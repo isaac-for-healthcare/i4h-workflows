@@ -388,10 +388,13 @@ def test_sensor_reset_invalidates_only_selected_display_environments(selected):
     ns = functions(
         ROOT / "arena/i4h_arena/sensors/fluoroscopy.py",
         {"FluoroscopySensor"},
-        dict(SensorBase=Base, np=np, torch=torch),
+        dict(SensorBase=Base, SlangFluoroscopyRenderer=type("Renderer", (), {}), np=np, torch=torch),
     )
     sensor = object.__new__(ns["FluoroscopySensor"])
     sensor.display_revision = np.array([4, 6, 8])
+    sensor._num_envs = 3
+    sensor._patient_renderers = []
+    sensor._renderer = None
     expected = sensor.display_revision.copy()
     expected[slice(None) if selected is None else selected] += 1
     sensor.reset(env_ids=selected)
@@ -408,9 +411,18 @@ def test_sensor_reset_mask_has_priority_and_preserves_peer_revisions():
     ns = functions(
         ROOT / "arena/i4h_arena/sensors/fluoroscopy.py",
         {"FluoroscopySensor"},
-        dict(SensorBase=Base, np=np, torch=torch, wp=SimpleNamespace(to_torch=lambda value: value)),
+        dict(
+            SensorBase=Base,
+            SlangFluoroscopyRenderer=type("Renderer", (), {}),
+            np=np,
+            torch=torch,
+            wp=SimpleNamespace(to_torch=lambda value: value),
+        ),
     )
     sensor = object.__new__(ns["FluoroscopySensor"])
     sensor.display_revision = np.array([4, 6, 8])
+    sensor._num_envs = 3
+    sensor._patient_renderers = []
+    sensor._renderer = None
     sensor.reset(env_ids=[0, 2], env_mask=torch.tensor([False, True, False]))
     np.testing.assert_array_equal(sensor.display_revision, [4, 7, 8])
