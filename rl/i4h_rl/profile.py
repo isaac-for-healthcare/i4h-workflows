@@ -13,6 +13,7 @@ import yaml
 from i4h_rl.backend_loader import BACKEND_MODULES
 
 FLUORO_DEVICES = ("cuda", "vulkan")
+CATHETER_BACKENDS = ("numerical", "legacy")
 
 
 class ProfileError(ValueError):
@@ -28,6 +29,9 @@ class SimulationProfile:
     enable_cameras: bool
     #: Slang device for patient-CT fluoroscopy, or ``None`` for the simulator's default.
     fluoro_device: str | None = None
+    #: Navigation catheter solver, or ``None`` for a scene without a catheter.
+    #: Checkpoint validation through ``run.sh`` has to select the same solver.
+    catheter_backend: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,7 +165,9 @@ class RLProfile:
             raise ProfileError(f"{path}: default_num_envs and default_epochs must be positive")
 
         simulation_raw = need("simulation", dict)
-        simulation_unknown = sorted(set(simulation_raw) - {"env_spacing", "presets", "enable_cameras", "fluoro_device"})
+        simulation_unknown = sorted(
+            set(simulation_raw) - {"env_spacing", "presets", "enable_cameras", "fluoro_device", "catheter_backend"}
+        )
         if simulation_unknown:
             raise ProfileError(f"{path}: unknown simulation fields: {', '.join(simulation_unknown)}")
         env_spacing = simulation_raw.get("env_spacing")
@@ -178,6 +184,9 @@ class RLProfile:
         fluoro_device = simulation_raw.get("fluoro_device")
         if fluoro_device is not None and fluoro_device not in FLUORO_DEVICES:
             raise ProfileError(f"{path}: simulation.fluoro_device must be one of {', '.join(FLUORO_DEVICES)}")
+        catheter_backend = simulation_raw.get("catheter_backend")
+        if catheter_backend is not None and catheter_backend not in CATHETER_BACKENDS:
+            raise ProfileError(f"{path}: simulation.catheter_backend must be one of {', '.join(CATHETER_BACKENDS)}")
 
         resources_raw = raw.get("resources")
         resources = None
@@ -231,6 +240,7 @@ class RLProfile:
                 presets=presets,
                 enable_cameras=enable_cameras,
                 fluoro_device=fluoro_device,
+                catheter_backend=catheter_backend,
             ),
             resources=resources,
         )

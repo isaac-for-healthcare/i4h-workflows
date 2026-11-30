@@ -37,6 +37,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--fluoro-backend", default=None)
     parser.add_argument("--fluoro-device", default=None)
+    parser.add_argument("--catheter-backend", dest="catheter_backend", choices=("numerical", "legacy"), default=None)
     parser.add_argument(
         "--hu-to-mu",
         choices=("interventional", "linear"),

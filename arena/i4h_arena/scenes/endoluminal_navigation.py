@@ -41,8 +41,10 @@ class EndoluminalNavigationScene(Scene):
 
     @property
     def _catheter_backend(self) -> str:
-        """``--catheter_backend``, which parsers that do not define it leave at ``legacy``."""
-        return getattr(self.args, "catheter_backend", "legacy")
+        """``--catheter_backend``, or the launcher's default when a caller's namespace leaves it unset."""
+        from i4h_common.catheter_backend import resolve_backend
+
+        return resolve_backend(getattr(self.args, "catheter_backend", None))
 
     @classmethod
     def add_cli_args(cls, parser: Any) -> None:

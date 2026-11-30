@@ -279,6 +279,8 @@ def _simulation_args(simulation: SimulationProfile) -> list[str]:
     ]
     if simulation.fluoro_device is not None:
         args += ["--fluoro-device", simulation.fluoro_device]
+    if simulation.catheter_backend is not None:
+        args += ["--catheter-backend", simulation.catheter_backend]
     return args
 
 

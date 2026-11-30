@@ -28,6 +28,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--patient-twin", action="append", default=None)
     parser.add_argument("--fluoro-backend", choices=("synthetic", "slang"), default=None)
     parser.add_argument("--fluoro-device", choices=("cuda", "vulkan"), default="vulkan")
+    parser.add_argument("--catheter-backend", choices=("numerical", "legacy"), default=None)
     parser.add_argument(
         "--hu-to-mu",
         choices=("interventional", "linear"),
@@ -61,6 +62,7 @@ def _scene_args(args: argparse.Namespace) -> argparse.Namespace:
         fluoro_device=args.fluoro_device,
         vessel_contrast=False,
         hu_to_mu=args.hu_to_mu,
+        catheter_backend=args.catheter_backend,
     )
 
 
