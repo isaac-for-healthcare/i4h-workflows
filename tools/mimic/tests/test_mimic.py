@@ -195,3 +195,18 @@ def test_overwrite_keeps_the_existing_output_mode(tmp_path):
     out.chmod(0o600)
     expand(src, out, episodes=1)
     assert out.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_clone_keeps_its_source_label_and_an_unlabelled_source_stays_unlabelled(tmp_path):
+    """A clone never claims more than its source (NVBug 7067550)."""
+    src = _recording(tmp_path / "in.hdf5", demos=3, successes=(True, False, True))
+    with h5py.File(src, "r+") as handle:
+        del handle["data/demo_2"].attrs["success"]
+    out = tmp_path / "out.hdf5"
+    expand(src, out, episodes=3)
+    with h5py.File(out, "r") as handle:
+        labels = {
+            handle["data"][name].attrs["source_demo"]: handle["data"][name].attrs.get("success")
+            for name in demo_names(handle)
+        }
+    assert labels == {"demo_0": True, "demo_1": False, "demo_2": None}

@@ -263,3 +263,25 @@ def test_inspect_native_policy_features(tmp_path, capsys):
     assert "actions(145, 4)" in output
     assert "policy observations(145, 57)" in output
     assert "cameras: none" in output
+
+
+def test_actions_summarises_an_so101_recording(tmp_path, capsys):
+    """6-wide actions have a layout, and joint motion is read from obs/joint_pos (NVBug 7067106)."""
+    import h5py
+
+    from i4h_tools.dataset.cli import actions
+
+    path = tmp_path / "so101.hdf5"
+    steps = np.linspace(0.0, 1.0, 20, dtype=np.float32)
+    with h5py.File(path, "w") as handle:
+        demo = handle.create_group("data/demo_0")
+        demo.create_dataset("actions", data=np.stack([steps] * 6, axis=1))
+        moving = np.zeros((20, 6), dtype=np.float32)
+        moving[:, 2] = steps  # only the elbow moves
+        demo.create_group("obs").create_dataset("joint_pos", data=moving)
+    actions(path)
+    output = capsys.readouterr().out
+    assert "action layout:" in output
+    assert "arm_joints" in output and "gripper" in output
+    assert "joint ranges above 0.05 (top 1):" in output
+    assert "joint 2 " in output

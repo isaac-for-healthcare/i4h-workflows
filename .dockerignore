@@ -60,7 +60,10 @@ runs/
 .github/
 
 # Setup-managed sources are cloned at their pinned revisions inside the image.
-# Never send local third-party worktrees through the Docker build context.
-third_party/*
-!third_party/setup.sh
-!third_party/*.patch
+# Never send local third-party worktrees through the Docker build context. Every
+# checkout directory name has a hyphen (IsaacLab-<rev>, i4h-digital-twin, ...) and
+# setup.sh and the patches (snake_case) have none, so one pattern excludes the
+# checkouts. Do not use `third_party/*` with `!` exceptions: with any `!` line in
+# this file BuildKit stops pruning excluded directories and walks them, and a
+# native checkout's arena/.venv then fails the build with "permission denied".
+third_party/*-*

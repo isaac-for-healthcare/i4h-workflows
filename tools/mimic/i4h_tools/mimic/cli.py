@@ -52,7 +52,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="only jitter frames recorded while this workflow node was active (needs a node-tagged recording)",
     )
     parser.add_argument("--include-source", action="store_true", help="copy the source demos in first")
-    parser.add_argument("--successful-only", action="store_true", help="clone only demos marked success")
+    parser.add_argument(
+        "--successful-only",
+        action="store_true",
+        help="clone only demos marked success (by default every demo is cloned, failed ones included)",
+    )
     return parser
 
 
@@ -172,7 +176,8 @@ def expand(
             clone.attrs["mimic_noise"] = noise
             clone.attrs["mimic_node"] = node or ""
             clone.attrs["mimic_frames_jittered"] = touched
-            clone.attrs.setdefault("success", True)
+            # A clone never claims more than its source: the label was copied with the
+            # group, and a demo that had none leaves its clone unlabelled.
             # Segments survive the copy, so a downstream tool can still tell
             # which skill each frame belongs to.
             write_segments(clone, read_segments(src_data[origin]))

@@ -75,11 +75,16 @@ class SoArmScissorsScene(Scene):
         from i4h_arena.devices.so_arm import SoArmKeyboardCfg, SoArmLeaderCfg  # noqa: PLC0415
 
         # Isaac Lab's record_demos.py --teleop_device keyboard|so101_leader finds the devices here.
-        home = tuple(get_robot_config(self.spec.embodiment).home_joint_pos_rad)
+        robot = get_robot_config(self.spec.embodiment)
+        home = tuple(robot.home_joint_pos_rad)
         device = env_cfg.sim.device
         env_cfg.teleop_devices = DevicesCfg(
             devices={
-                "keyboard": SoArmKeyboardCfg(home_joint_pos_rad=home, sim_device=device),
+                "keyboard": SoArmKeyboardCfg(
+                    home_joint_pos_rad=home,
+                    joint_pos_limit_range_deg=tuple(robot.isaaclab_joint_pos_limit_range),
+                    sim_device=device,
+                ),
                 "so101_leader": SoArmLeaderCfg(
                     port=getattr(self.args, "leader_port", "/dev/ttyACM1"),
                     robot=self.spec.embodiment,

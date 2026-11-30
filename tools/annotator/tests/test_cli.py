@@ -230,7 +230,7 @@ def test_dry_run_reports_what_would_be_sent(tmp_path, vlm) -> None:
 
     results = cli.annotate(path, task="Scan", camera="room,wrist", judge="trajectory", dry_run=True)
 
-    assert results == [cli.Verdict("demo_0", False, "dry-run: 6 frames from room, 6 frames from wrist (trajectory)")]
+    assert results == [cli.Verdict("demo_0", False, "dry-run: 4 frames from room, 4 frames from wrist (trajectory)")]
     assert vlm.calls == []
 
 
@@ -443,3 +443,37 @@ def test_sampling_reads_only_selected_pixels(tmp_path, vlm, monkeypatch, length,
         np.testing.assert_array_equal(captured[key], reference[key])
     assert cli._fingerprint(captured) == cli._fingerprint(reference)
     assert content_builder("Scan", captured) == content_builder("Scan", reference)
+
+
+def test_two_cameras_by_default_fit_the_images_a_hosted_model_takes(tmp_path, vlm) -> None:
+    """12 images per prompt made the default vision model answer 400 (NVBug 7079727)."""
+    path = _recording(tmp_path / "r.hdf5", {"demo_0": {"room": _video(30, 200), "wrist": _video(30, 200)}})
+
+    cli.annotate(path, task="Scan", camera="room,wrist")
+    cli.annotate(path, task="Scan", camera="room,wrist", frames=6)
+
+    default, explicit = vlm.calls
+    assert sum(item["type"] == "image_url" for item in default) == cli.MAX_PROMPT_IMAGES
+    assert sum(item["type"] == "image_url" for item in explicit) == 12  # an explicit --frames is honoured
+
+
+def test_an_unreachable_endpoint_is_a_one_line_error_naming_the_url(tmp_path, monkeypatch, capsys) -> None:
+    """The user used to get a 91-line traceback that never said which URL failed (NVBug 7066559)."""
+    import httpx
+
+    class _Down:
+        def __init__(self, **_kwargs) -> None:
+            def refuse(**_kw):
+                raise openai.APIConnectionError(request=httpx.Request("POST", "http://127.0.0.1:9/v1"))
+
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=refuse))
+
+    monkeypatch.setattr(openai, "OpenAI", _Down)
+    path = _recording(tmp_path / "r.hdf5", {"demo_0": {"room": _video(12, 200)}})
+
+    code = cli.main(["--task", "Scan", "--base-url", "http://127.0.0.1:9/v1", "offline", str(path)])
+
+    err = capsys.readouterr().err
+    assert code == 1
+    assert err.count("\n") == 1
+    assert "http://127.0.0.1:9/v1" in err and "vllm.sh ensure" in err

@@ -119,7 +119,9 @@ def main(argv: list[str] | None = None) -> int:
         _finetune.check_video_codecs(cfg.dataset_path[0], cfg.video_backend)
         return 0
 
-    _finetune.run(cfg)
+    returncode = _finetune.run(cfg)
+    if returncode:
+        return returncode
     print(f"finetuned {args.task} -> {cfg.output_dir}")
     return 0
 

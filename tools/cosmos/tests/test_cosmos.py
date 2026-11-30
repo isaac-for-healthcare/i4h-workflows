@@ -99,3 +99,22 @@ def test_refused_import_creates_no_output(clips, tmp_path):
         import_videos(source, videodir, target, camera="room")
     assert not target.exists()
     assert _leftovers(target.parent) == []
+
+
+def test_export_of_an_unknown_camera_names_it_and_the_cameras_there_are(tmp_path, capsys):
+    """It used to exit 0 with 'exported 0 clips' (NVBug 7066562)."""
+    from i4h_tools.cosmos.cli import main
+
+    source = _recording(tmp_path / "in.hdf5")
+    with pytest.raises(ValueError, match=r"no_such_camera.*\['room', 'wrist'\]"):
+        export(source, tmp_path / "mp4", camera="no_such_camera")
+    assert main(["export", str(source), str(tmp_path / "mp4"), "--camera", "no_such_camera"]) == 1
+    assert "no_such_camera" in capsys.readouterr().err
+
+
+def test_import_reports_each_source_demo_without_a_video(clips, tmp_path, caplog):
+    source, videodir = clips
+    (videodir / "demo_1__room.mp4").unlink()
+    with caplog.at_level("WARNING", logger="i4h_tools.cosmos"):
+        assert import_videos(source, videodir, tmp_path / "aug.hdf5", camera="room") == 1
+    assert [r.getMessage() for r in caplog.records if "demo_1" in r.getMessage() and "not imported" in r.getMessage()]

@@ -114,7 +114,9 @@ ACTION_LAYOUTS: dict[int, list[tuple[str, int, int]]] = {
         ("base_height_command", 46, 47),
         ("torso_orientation_rpy_command", 47, 50),
     ],
-    # SO-ARM 101: 6 arm joints + jaw.
+    # SO-101 (so101.yaml action_names): 5 arm joints + gripper.
+    6: [("arm_joints", 0, 5), ("gripper", 5, 6)],
+    # SO-ARM with 6 arm joints + jaw.
     7: [("arm_joints", 0, 6), ("gripper", 6, 7)],
 }
 
@@ -419,9 +421,12 @@ def _translation(demo: h5py.Group) -> tuple[float, float, float] | None:
 
 
 def _moving_joints(demo: h5py.Group, threshold: float) -> list[tuple[int, float, float, float]]:
-    if "obs/robot_joint_pos" not in demo:
+    # Every recording carries obs/joint_pos (i4h_common.episode); robot_joint_pos is the
+    # name some earlier recordings used.
+    key = next((k for k in ("obs/joint_pos", "obs/robot_joint_pos") if k in demo), None)
+    if key is None:
         return []
-    joints = demo["obs/robot_joint_pos"][()]
+    joints = demo[key][()]
     if joints.ndim < 2:
         return []
     spread = joints.max(axis=0) - joints.min(axis=0)

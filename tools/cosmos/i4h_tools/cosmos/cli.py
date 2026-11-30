@@ -16,6 +16,7 @@ import contextlib
 import logging
 import os
 import stat
+import sys
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
@@ -66,6 +67,10 @@ def export(source: Path, outdir: Path, *, camera: str | None = None, fps: int = 
     written = 0
     with h5py.File(str(source), "r") as handle:
         data = handle[DATA_GROUP]
+        if camera:
+            have = sorted({key for name in demo_names(handle) for key in camera_keys(data[name])})
+            if camera not in have:
+                raise ValueError(f"no demo has camera {camera!r}; have {have}")
         for name in tqdm(demo_names(handle), desc="export"):
             demo = data[name]
             cameras = [camera] if camera else camera_keys(demo)
@@ -81,6 +86,8 @@ def export(source: Path, outdir: Path, *, camera: str | None = None, fps: int = 
                 path = outdir / f"{name}__{key}.mp4"
                 iio.imwrite(str(path), video.astype(np.uint8), fps=fps, codec="libx264")
                 written += 1
+    if written == 0:
+        raise ValueError(f"exported 0 clips: no demo has a frame to export{f' for node {node!r}' if node else ''}")
     logger.info("exported %s clips to %s", written, outdir)
     return written
 
@@ -136,6 +143,7 @@ def import_videos(source: Path, videodir: Path, target: Path, *, camera: str, in
                 _copy(src_data[name], dst_data, f"demo_{written}")
                 written += 1
 
+        imported_from: set[str] = set()
         for path in tqdm(sorted(videodir.glob("*.mp4")), desc="import"):
             origin = path.stem.split("__")[0]
             if origin not in src_data:
@@ -158,7 +166,15 @@ def import_videos(source: Path, videodir: Path, target: Path, *, camera: str, in
             obs.create_dataset(camera, data=frames, compression="gzip", compression_opts=4)
             demo.attrs["cosmos_source"] = origin
             demo.attrs["cosmos_video"] = path.name
+            imported_from.add(origin)
             written += 1
+
+        # A batch with a clip missing would otherwise train a recording quietly one demo short.
+        for name in demo_names(src):
+            if name not in imported_from:
+                logger.warning(
+                    "%s has no augmented video in %s (expected %s__*.mp4); not imported", name, videodir, name
+                )
 
         dst_data.attrs["total"] = written
     logger.info("wrote %s demos to %s", written, target)
@@ -185,13 +201,17 @@ def main(argv: list[str] | None = None) -> int:
     if not args.input.is_file():
         print(f"error: no recording at {args.input}")
         return 1
-    if args.command == "export":
-        count = export(args.input, args.outdir, camera=args.camera, fps=args.fps, node=args.node)
-        print(f"exported {count} clips to {args.outdir}")
-        return 0
-    count = import_videos(
-        args.input, args.videodir, args.output, camera=args.camera, include_source=args.include_source
-    )
+    try:
+        if args.command == "export":
+            count = export(args.input, args.outdir, camera=args.camera, fps=args.fps, node=args.node)
+            print(f"exported {count} clips to {args.outdir}")
+            return 0
+        count = import_videos(
+            args.input, args.videodir, args.output, camera=args.camera, include_source=args.include_source
+        )
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     print(f"wrote {count} demos to {args.output}")
     return 0
 
