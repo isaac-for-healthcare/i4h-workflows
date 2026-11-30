@@ -40,7 +40,7 @@ def resolve_backend(requested=None, recording=None):
     if requested not in (None, "numerical", "legacy"):
         raise ValueError(f"unknown catheter backend {requested!r}")
     if recording is None:
-        return requested or "legacy"
+        return requested or "numerical"
     metadata = recording_provenance(recording)
     recorded = metadata.get("catheter_backend")
     if recorded is None:

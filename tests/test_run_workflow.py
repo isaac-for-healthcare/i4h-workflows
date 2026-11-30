@@ -549,6 +549,24 @@ def test_backend_is_forwarded_through_every_navigation_mode(workflow, tmp_path):
         assert built.command[offset + 1] == "legacy"
 
 
+@pytest.mark.parametrize("workflow", ["endoluminal_navigation", "endoluminal_navigation_arm"])
+def test_navigation_runs_on_the_numerical_solver_by_default(workflow):
+    for mode in ("demo", "teleop"):
+        built = _plan(workflow, "--teleop") if mode == "teleop" else _plan(workflow, "--mode", mode)
+        assert built.catheter_backend == "numerical"
+        assert built.command[built.command.index("--catheter_backend") + 1] == "numerical"
+
+
+def test_a_patient_per_environment_needs_the_legacy_solver(tmp_path):
+    twins = [str(tmp_path / f"twin_{index}.yaml") for index in range(2)]
+    per_env = ["--num-envs", "2", "--patient-twin", twins[0], "--patient-twin", twins[1]]
+
+    with pytest.raises(run_workflow.UsageError, match="--catheter-backend legacy"):
+        _plan("endoluminal_navigation", "--mode", "demo", *per_env)
+    built = _plan("endoluminal_navigation", "--mode", "demo", "--catheter-backend", "legacy", *per_env)
+    assert built.catheter_backend == "legacy"
+
+
 def test_recording_conflict_is_rejected_before_publishing_sidecar(tmp_path, monkeypatch):
     import h5py
 
@@ -628,7 +646,8 @@ def test_legacy_recording_metadata_needs_no_numerical_installation(tmp_path, mon
 
 @pytest.mark.parametrize("name", [name for name, workflow in WORKFLOWS.items() if "teleop" in workflow.modes])
 @pytest.mark.parametrize("capture", [None, "", "explicit.hdf5"])
-def test_all_teleop_workflows_capture_only_when_requested(name, capture, tmp_path):
+def test_all_teleop_workflows_capture_only_when_requested(name, capture, tmp_path, monkeypatch):
+    monkeypatch.setattr(run_workflow, "installed_numerical_revision", lambda: "candidate")
     argv = [name, "--teleop", "--run-dir", str(tmp_path)]
     if capture is not None:
         argv += ["--record"] + ([str(tmp_path / capture)] if capture else [])
@@ -693,6 +712,8 @@ def test_native_navigation_passes_one_patient_per_environment(tmp_path):
     second.write_text("second")
     plan = _plan(
         "endoluminal_navigation",
+        "--catheter-backend",
+        "legacy",
         "--envs",
         "2",
         "--patient-twin",

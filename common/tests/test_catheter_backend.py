@@ -15,9 +15,9 @@ def recording(tmp_path, native):
     return path
 
 
-def test_fresh_default_stays_legacy_until_native_promotion():
-    assert resolve_backend() == "legacy"
-    assert resolve_backend("numerical") == "numerical"
+def test_a_fresh_run_defaults_to_the_numerical_solver():
+    assert resolve_backend() == "numerical"
+    assert resolve_backend("legacy") == "legacy"
 
 
 @pytest.mark.parametrize("backend", ["numerical", "legacy"])

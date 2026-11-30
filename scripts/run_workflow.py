@@ -190,7 +190,11 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--patient-twin", action="append")
     parser.add_argument("--envs", "--num-envs", "--num_envs", dest="num_envs", type=int)
     parser.add_argument("--vessel-contrast", action="store_true")
-    parser.add_argument("--catheter-backend", choices=("numerical", "legacy"))
+    parser.add_argument(
+        "--catheter-backend",
+        choices=("numerical", "legacy"),
+        help="navigation catheter solver (default: numerical, or the recording's own on replay)",
+    )
     parser.add_argument("--fluoro-backend")
     parser.add_argument("--fluoro-device", choices=("auto", "cuda", "vulkan"))
     parser.add_argument("--hu-to-mu", choices=("interventional", "linear"))
@@ -341,6 +345,11 @@ def plan(argv: list[str]) -> Plan:
         )
     if len(_patient_paths(args.patient_twin)) > 1 and len(_patient_paths(args.patient_twin)) != (args.num_envs or 1):
         raise UsageError("--patient-twin must be given once or once per environment")
+    if catheter_backend == "numerical" and len(_patient_paths(args.patient_twin)) > 1:
+        raise UsageError(
+            "the numerical catheter solver needs one patient twin shared by every environment; "
+            "pass --catheter-backend legacy for a patient per environment"
+        )
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     run_dir = _caller_path(args.run_dir) if args.run_dir else ROOT / "runs" / workflow.name / stamp
     record = None

@@ -38,6 +38,16 @@ Start endoluminal_navigation keyboard teleop with the prepared s0011 patient twi
 
 Run both workflows with `./run.sh` from the repository root. It runs each mode as an IsaacLab-Arena environment with Arena's policy runner, or with Isaac Lab's `record_demos.py` and `replay_demos.py`. [`workflows/endoluminal-robotics/endoluminal_navigation.yaml`](../../workflows/endoluminal-robotics/endoluminal_navigation.yaml) declares the modes and runs the catheter on Newton. Each run opens a Kit window unless you pass `--headless`. Add `show` after `./run.sh` to print the commands instead of running them. Swap in `endoluminal_navigation_arm` for the arm-borne drive.
 
+### Catheter solver
+
+Both workflows simulate the catheter and the vessel wall with the Numerical Sim solver from [i4h-physics-simulation](https://github.com/isaac-for-healthcare/i4h-physics-simulation), selected by `--catheter-backend numerical`, the default. `--catheter-backend legacy` selects the earlier Newton XPBD rod that this workflow carried itself.
+
+- A replay uses the backend its recording was made with. A recording without backend metadata needs an explicit `--catheter-backend legacy`.
+- A patient per environment, given by repeating `--patient-twin`, needs `--catheter-backend legacy`. The numerical solver shares one patient twin across every environment, and `run.sh` stops with that message otherwise.
+- Online RL training (`rl/`) still runs on the legacy solver.
+
+The [physics reference](#unified-simulation-loop) below describes the legacy rod. The numerical solver is configured from the same rod and patient description in `arena/i4h_arena/envcfg/endoluminal_navigation/numerical.py`.
+
 ### Procedural demonstration
 
 Exercise every channel once without patient data: settle, advance, hold, rotate, bend and unbend the tip, retract, then orbit the C-arm out and back.
@@ -47,7 +57,7 @@ Exercise every channel once without patient data: settle, advance, hold, rotate,
 ./run.sh endoluminal_navigation --mode demo
 ```
 
-This uses a procedural patient shape, synthetic fluoroscopy, and the default physics settings. The catheter still runs on the Newton rod solver, but with no vessel to contain it, so the episode has no goal and ends after the sweep's 192 steps. The demo and the fluoroscopy validation are sweeps rather than navigation, so `run.sh` reports how many episodes they ran, not how many reached the target, also with a patient twin.
+This uses a procedural patient shape, synthetic fluoroscopy, and the default physics settings. The catheter still runs on the catheter solver, but with no vessel to contain it, so the episode has no goal and ends after the sweep's 192 steps. The demo and the fluoroscopy validation are sweeps rather than navigation, so `run.sh` reports how many episodes they ran, not how many reached the target, also with a patient twin.
 
 ### Patient CT
 
@@ -380,6 +390,8 @@ For a real procedure, target offset and route distances require a registered ana
 
 ## Unified Simulation Loop
 
+This section and the physics reference after it describe the legacy rod solver (`--catheter-backend legacy`); see [Catheter solver](#catheter-solver).
+
 The loop is unified in the sense that three separately maintained packages act on one anatomical domain, through one coordinate chain, advanced by one owner of time. No stage re-derives the anatomy for its own use.
 
 | Stage | Artifact it owns | Role in the loop |
@@ -690,4 +702,4 @@ Ray marching uses `FluoroscopySensorCfg.step_mm = 1.0` against the twin's 1.5 mm
 
 `./run.sh endoluminal_aorta_fluoroscopy --mode demo` runs the preserved 115-command normalized catheter sweep through Arena's policy runner. Its declaration selects Newton and a fixed synthetic XY detector. This diagnostic sweep is unscored; it does not establish navigation success. The scene uses the same Numerical Sim dependency and custom-host entry-point support as the liver workflow.
 
-Per-environment patient anatomy uses the legacy catheter backend. The Numerical backend currently requires one patient twin shared by all environments.
+The navigation workflows run on this same Numerical Sim solver by default; see [Catheter solver](#catheter-solver) for when they need the legacy one.

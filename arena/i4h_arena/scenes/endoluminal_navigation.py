@@ -48,7 +48,12 @@ class EndoluminalNavigationScene(Scene):
     def add_cli_args(cls, parser: Any) -> None:
         parser.add_argument("--fluoro_device", choices=("cuda", "vulkan"), default=None)
         parser.add_argument("--vessel_contrast", action="store_true", default=False)
-        parser.add_argument("--catheter_backend", choices=("numerical", "legacy"), default="legacy")
+        parser.add_argument(
+            "--catheter_backend",
+            choices=("numerical", "legacy"),
+            default="numerical",
+            help="Catheter and vessel solver (default: numerical; legacy for a patient per environment).",
+        )
         parser.add_argument(
             "--patient_twin",
             action="append",
