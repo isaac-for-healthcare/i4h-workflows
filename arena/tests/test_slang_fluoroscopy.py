@@ -1292,6 +1292,38 @@ def test_renderer_continuation_reproduces_next_frame_and_preserves_peers(tmp_pat
         np.testing.assert_array_equal(value[0], expected[key][5])
 
 
+def test_display_mapping_matches_each_worlds_own_settings(tmp_path, monkeypatch):
+    import torch
+
+    from i4h_arena.medical.fluoroscopy_display import display_frames
+
+    _ramp_renderer_class(monkeypatch)
+    patient = _patient_volume(tmp_path)
+    renderer = _renderer_with(patient, _carm(patient))
+    transmission = torch.stack(
+        (
+            torch.linspace(0.15, 0.45, 4096).reshape(64, 64),
+            torch.linspace(0.6, 0.9, 4096).reshape(64, 64),
+            torch.linspace(0.3, 0.7, 4096).reshape(64, 64),
+        )
+    )
+    boosted = 0.9 * transmission
+
+    renderer._map_display(transmission, boosted, torch.tensor([True, True, False]))
+    states = [renderer._decode_display(row) for row in renderer.continuation_arrays(3)["display"]]
+    assert [state["calibrated"] for state in states] == [True, True, False]
+
+    plain, contrast, gamma = renderer._map_display(transmission, boosted, torch.tensor([True, True, False]))
+    for world, state in enumerate(states):
+        torch.testing.assert_close(
+            plain[world : world + 1], display_frames(transmission[world : world + 1], state["display"])
+        )
+        torch.testing.assert_close(
+            contrast[world : world + 1], display_frames(boosted[world : world + 1], state["display"])
+        )
+        assert float(gamma[world]) == pytest.approx(state["gamma"])
+
+
 def test_display_controls_preserve_each_worlds_fitted_window(tmp_path, monkeypatch):
     import torch
 

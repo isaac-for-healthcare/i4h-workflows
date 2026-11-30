@@ -157,3 +157,30 @@ def test_batched_episode_diagnostics_select_the_requested_world():
     provider = CatheterEpisodeDiagnostics(SimpleNamespace(data=SimpleNamespace(positions_world_m=points)))
     np.testing.assert_array_equal(provider.diagnostics(0)["tip_world_m"], [1, 0, 0])
     np.testing.assert_array_equal(provider.diagnostics(1)["tip_world_m"], [2, 1, 0])
+
+
+def test_batch_diagnostics_copy_the_positions_once_per_frame():
+    """One host copy per recorded frame, not one per environment."""
+    copies = []
+
+    class Positions:
+        def __init__(self, points):
+            self._points = points
+
+        def detach(self):
+            return self
+
+        def cpu(self):
+            copies.append(1)
+            return self
+
+        def numpy(self):
+            return self._points
+
+    points = np.array([[[0.0, 0, 0], [1.0, 0, 0]], [[0.0, 1, 0], [2.0, 1, 0]], [[0.0, 2, 0], [3.0, 2, 0]]])
+    provider = CatheterEpisodeDiagnostics(SimpleNamespace(data=SimpleNamespace(positions_world_m=Positions(points))))
+
+    measured = provider.diagnostics_batch(3)
+
+    assert len(copies) == 1
+    assert [values["tip_world_m"].tolist() for values in measured] == [[1, 0, 0], [2, 1, 0], [3, 2, 0]]

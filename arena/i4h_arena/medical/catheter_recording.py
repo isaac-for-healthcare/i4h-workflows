@@ -127,7 +127,7 @@ class CatheterDiagnosticsRecorder(RecorderTerm):
 
     def record_pre_step(self) -> tuple[str, dict[str, torch.Tensor]]:
         n = self._env.num_envs
-        measured = [self._provider.diagnostics(index) for index in range(n)]
+        measured = self._provider.diagnostics_batch(n)
         values = {}
         for name, width in self._widths.items():
             value = np.full((n, width), np.nan, dtype=np.float32)

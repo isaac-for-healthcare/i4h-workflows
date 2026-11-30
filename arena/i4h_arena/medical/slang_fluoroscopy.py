@@ -471,6 +471,11 @@ class SlangFluoroscopyRenderer:
             state.update(self._cinematic.continuation_arrays(num_envs))
         return state
 
+    def forget_history(self, env_mask: np.ndarray) -> None:
+        """Drop the cine persistence of the environments an episode reset selects."""
+        if self._cinematic is not None:
+            self._cinematic.forget(torch.as_tensor(env_mask, dtype=torch.bool, device=self._device))
+
     def sync_display_state(self):
         """Expose env 0's restored settings to the operator panel."""
         if self._display_states is not None:
@@ -488,19 +493,38 @@ class SlangFluoroscopyRenderer:
         self.sync_display_state()
 
     def _map_display(self, transmission, boosted, env_mask):
-        self.continuation_arrays(len(transmission))
-        plain, contrast, gamma = [], [], []
-        for world in range(len(transmission)):
-            self._load_display(self._decode_display(self._display_states[world]))
-            if not self._display_calibrated and (env_mask is None or bool(env_mask[world])):
+        """Map each world through its own display settings, one batch per distinct setting.
+
+        Worlds normally share one fitted window, so this is one ``display_frames`` call per
+        stream rather than one per world, and the mask is read to the host once.
+        """
+        num_envs = len(transmission)
+        self.continuation_arrays(num_envs)
+        selected = (
+            np.ones(num_envs, dtype=bool) if env_mask is None else torch.as_tensor(env_mask).cpu().numpy().astype(bool)
+        )
+        states = [self._decode_display(row) for row in self._display_states]
+        for world in np.flatnonzero(selected):
+            if not states[world]["calibrated"]:
+                self._load_display(states[world])
                 self._calibrate_display(transmission[world].cpu().numpy())
-            plain.append(display_frames(transmission[world : world + 1], self._display))
-            contrast.append(display_frames(boosted[world : world + 1], self._display))
-            gamma.append(self._dsa_gamma)
-            if env_mask is None or bool(env_mask[world]):
                 self._store_display(world)
+                states[world] = self._decode_display(self._display_states[world])
+        worlds_by_display: dict[DisplaySettings, list[int]] = {}
+        for world, state in enumerate(states):
+            worlds_by_display.setdefault(state["display"], []).append(world)
+        plain = torch.empty(transmission.shape, dtype=torch.float32, device=transmission.device)
+        contrast = torch.empty(boosted.shape, dtype=torch.float32, device=boosted.device)
+        for settings, worlds in worlds_by_display.items():
+            if len(worlds) == num_envs:
+                plain, contrast = display_frames(transmission, settings), display_frames(boosted, settings)
+                break
+            rows = torch.as_tensor(worlds, device=transmission.device)
+            plain[rows] = display_frames(transmission[rows], settings)
+            contrast[rows] = display_frames(boosted[rows], settings)
         self.sync_display_state()
-        return torch.cat(plain), torch.cat(contrast), torch.tensor(gamma, device=self._device)[:, None, None]
+        gamma = torch.tensor([state["gamma"] for state in states], device=self._device)
+        return plain, contrast, gamma[:, None, None]
 
     def render(
         self,

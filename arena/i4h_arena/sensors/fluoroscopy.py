@@ -188,6 +188,13 @@ class FluoroscopySensor(SensorBase):
         else:
             selected = env_ids
         self.display_revision[selected] += 1
+        reset = np.zeros(self._num_envs, dtype=bool)
+        reset[selected] = True
+        if self._patient_renderers:
+            for renderer, group in zip(self._patient_renderers, self._group_env_ids):
+                renderer.forget_history(reset[np.asarray(group)])
+        elif isinstance(self._renderer, SlangFluoroscopyRenderer):
+            self._renderer.forget_history(reset)
 
     def _update_buffers_impl(self, env_mask: wp.array) -> None:
         mask = wp.to_torch(env_mask).to(device=self._device, dtype=torch.bool)

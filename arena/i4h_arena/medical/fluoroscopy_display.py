@@ -141,6 +141,16 @@ class CinematicStyle:
             **{f"valid_{key}": value for key, value in self._valid.items()},
         }
 
+    def forget(self, env_mask: torch.Tensor) -> None:
+        """Start the masked environments' next frame without persistence from the last one.
+
+        Called on episode reset, so a new episode does not open on the previous one's afterglow.
+        The history is cleared in place because continuation holds these same tensors.
+        """
+        for valid in self._valid.values():
+            if len(valid) == len(env_mask):
+                valid[env_mask.to(valid.device)] = False
+
     def __call__(self, grayscale: torch.Tensor, *, key: str, env_mask=None) -> torch.Tensor:
         """Style ``(N, H, W)`` grey levels and return grey levels on the same 0-255 scale."""
         base = gaussian_blur(grayscale, 0.9) / 255.0
