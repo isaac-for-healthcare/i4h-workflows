@@ -33,6 +33,7 @@ from .catheter_diagnostics import InsertionSample, insertion_report
 from .catheter_drive import quat_to_w_first, quat_to_xyzw
 from .newton_catheter_physics import require_active_handle
 from .newton_providers import NewtonRodCatheterStateProvider
+from .nvtx import nvtx_range
 
 # The narrowest lumen on the routes we drive is about 3 mm in radius. A marker
 # wider than that cannot be drawn inside the vessel at all, so it reads as wall
@@ -179,13 +180,14 @@ class XpbdCatheterAsset(SensorBase):
         command = commands.detach().to(device=self._device, dtype=torch.float32)
         if command.shape != (self._num_envs, 2):
             raise ValueError(f"catheter command must have shape ({self._num_envs}, 2), got {tuple(command.shape)}")
-        # Sample the result of previous physics steps before accounting for
-        # this command, which has not yet been integrated by Newton.
-        self._log_insertion()
-        self._log_probe()
-        rod = require_active_handle().rod
-        rod.apply_proximal_control_gpu(command[:, 0], command[:, 1], float(dt))
-        self._record_spent(command, dt)
+        with nvtx_range("catheter.control"):
+            # Sample the result of previous physics steps before accounting for
+            # this command, which has not yet been integrated by Newton.
+            self._log_insertion()
+            self._log_probe()
+            rod = require_active_handle().rod
+            rod.apply_proximal_control_gpu(command[:, 0], command[:, 1], float(dt))
+            self._record_spent(command, dt)
 
     def set_tip_bend(self, angles_rad: torch.Tensor) -> None:
         """Shape the distal tip to an absolute bend angle per environment.

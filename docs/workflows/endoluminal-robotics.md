@@ -44,9 +44,9 @@ Both workflows simulate the catheter and the vessel wall with the Numerical Sim 
 
 - A replay uses the backend its recording was made with. A recording without backend metadata needs an explicit `--catheter-backend legacy`.
 - A patient per environment, given by repeating `--patient-twin`, needs `--catheter-backend legacy`. The numerical solver shares one patient twin across every environment, and `run.sh` stops with that message otherwise.
-- Online RL training (`rl/`) still runs on the legacy solver.
+- Online RL training (`rl/`) runs on the solver its profile names in `simulation.catheter_backend`, which is `legacy` for both navigation profiles. Validate an RL checkpoint with `./run.sh` and `--catheter-backend legacy`, so it runs on the solver it was trained on.
 
-The [physics reference](#unified-simulation-loop) below describes the legacy rod. The numerical solver is configured from the same rod and patient description in `arena/i4h_arena/envcfg/endoluminal_navigation/numerical.py`.
+The [physics reference](#unified-simulation-loop) below describes the legacy rod. The numerical solver is configured from the same rod and patient description in `arena/i4h_arena/envcfg/endoluminal_navigation/numerical.py`. To see where a step's time goes on either solver, see [Profiling with Nsight Systems](endoluminal-profiling.md).
 
 ### Procedural demonstration
 
@@ -367,6 +367,8 @@ EVAL_RUN="$(pwd)/runs/endoluminal_navigation_arm/$(date +%Y%m%d_%H%M%S)"
   --episodes 20 --headless --run-dir "$EVAL_RUN" --record "$EVAL_RUN/evaluation.hdf5" \
   --patient-twin /absolute/path/to/patient_twin.yaml
 ```
+
+For an RL checkpoint, add `--catheter-backend legacy`: RL post-training runs on the legacy solver (see [Catheter solver](#catheter-solver)).
 
 The policy runner writes each episode's success and length to `outputs/<timestamp>/episode_results_rank0.jsonl` under `$EVAL_RUN`, and `run.sh` prints how many succeeded.
 

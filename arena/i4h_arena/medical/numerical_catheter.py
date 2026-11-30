@@ -16,6 +16,7 @@ from isaaclab.utils import configclass
 
 from .catheter import CatheterState
 from .catheter_drive import _quat_mul, quat_about_axis, quat_to_w_first, quat_to_xyzw
+from .nvtx import nvtx_range
 from .xpbd_catheter import XpbdCatheterAsset, XpbdCatheterAssetCfg
 
 
@@ -63,13 +64,14 @@ class NumericalCatheterAsset(XpbdCatheterAsset):
         return points[:, 0], quat_to_w_first(frames[:, 0]), points[:, 1] - points[:, 0]
 
     def advance(self, commands, dt):
-        points = self.data.positions_world_m
-        tangent = points[:, 1] - points[:, 0]
-        tangent = tangent / torch.linalg.vector_norm(tangent, dim=-1, keepdim=True).clamp_min(1e-12)
-        _, quat, _ = self.proximal_frame()
-        position = points[:, 0] + tangent * commands[:, :1] * dt
-        quat = _quat_mul(quat_about_axis(tangent, commands[:, 1] * dt), quat)
-        self.place_proximal(position, quat, commands, dt)
+        with nvtx_range("catheter.control"):
+            points = self.data.positions_world_m
+            tangent = points[:, 1] - points[:, 0]
+            tangent = tangent / torch.linalg.vector_norm(tangent, dim=-1, keepdim=True).clamp_min(1e-12)
+            _, quat, _ = self.proximal_frame()
+            position = points[:, 0] + tangent * commands[:, :1] * dt
+            quat = _quat_mul(quat_about_axis(tangent, commands[:, 1] * dt), quat)
+            self.place_proximal(position, quat, commands, dt)
 
     def place_proximal(self, positions, orientations, commands, dt):
         control = self._control()

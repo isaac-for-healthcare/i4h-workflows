@@ -21,6 +21,7 @@ from isaaclab.managers import RecorderTerm, RecorderTermCfg
 from isaaclab.utils import configclass
 
 from i4h_arena.medical.catheter_diagnostics import RECORDED_CONTAINMENT_FIELDS, CatheterEpisodeDiagnostics
+from i4h_arena.medical.nvtx import nvtx_range
 
 #: Shortest side the fluoroscopy frame is recorded at. The converter resizes to 256
 #: before training, so recording more is disk spent on pixels it discards.
@@ -127,7 +128,8 @@ class CatheterDiagnosticsRecorder(RecorderTerm):
 
     def record_pre_step(self) -> tuple[str, dict[str, torch.Tensor]]:
         n = self._env.num_envs
-        measured = self._provider.diagnostics_batch(n)
+        with nvtx_range("catheter.diagnostics"):
+            measured = self._provider.diagnostics_batch(n)
         values = {}
         for name, width in self._widths.items():
             value = np.full((n, width), np.nan, dtype=np.float32)

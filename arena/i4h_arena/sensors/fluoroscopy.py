@@ -18,6 +18,7 @@ from xray_simulator.config import DisplaySettings
 
 from i4h_arena.medical.carm import CArmStateProvider
 from i4h_arena.medical.catheter import CatheterState, CatheterStateProvider, StaticCatheterStateProvider
+from i4h_arena.medical.nvtx import nvtx_range
 from i4h_arena.medical.patient_twin import PatientTwin
 from i4h_arena.medical.patient_volume import PatientVolume
 from i4h_arena.medical.slang_fluoroscopy import SlangFluoroscopyRenderer
@@ -197,20 +198,28 @@ class FluoroscopySensor(SensorBase):
             self._renderer.forget_history(reset)
 
     def _update_buffers_impl(self, env_mask: wp.array) -> None:
+        with nvtx_range("fluoroscopy.update"):
+            self._update_frames(env_mask)
+
+    def _update_frames(self, env_mask: wp.array) -> None:
         mask = wp.to_torch(env_mask).to(device=self._device, dtype=torch.bool)
         if not bool(mask.any()):
             return
         if self._data.frame_id is None:
             raise RuntimeError("fluoroscopy sensor has not been initialized")
-        provider = self._catheter_provider
-        catheter = provider.snapshot(self._num_envs) if provider is not None else CatheterState.empty(self._num_envs)
-        if catheter.num_envs != self._num_envs:
-            raise ValueError(f"catheter provider returned {catheter.num_envs} environments; expected {self._num_envs}")
-        carm = self._carm_provider.snapshot(self._num_envs) if self._carm_provider is not None else None
-        if self.cfg.backend == "slang" and carm is None:
-            raise RuntimeError("the slang fluoroscopy backend requires a bound C-arm provider")
-        mask = wp.to_torch(env_mask).to(device=self._device, dtype=torch.bool)
-        motion = self._vessel_provider.snapshot(self._num_envs) if self._vessel_provider is not None else None
+        with nvtx_range("fluoroscopy.inputs"):
+            provider = self._catheter_provider
+            catheter = (
+                provider.snapshot(self._num_envs) if provider is not None else CatheterState.empty(self._num_envs)
+            )
+            if catheter.num_envs != self._num_envs:
+                raise ValueError(
+                    f"catheter provider returned {catheter.num_envs} environments; expected {self._num_envs}"
+                )
+            carm = self._carm_provider.snapshot(self._num_envs) if self._carm_provider is not None else None
+            if self.cfg.backend == "slang" and carm is None:
+                raise RuntimeError("the slang fluoroscopy backend requires a bound C-arm provider")
+            motion = self._vessel_provider.snapshot(self._num_envs) if self._vessel_provider is not None else None
         if self.cfg.backend == "slang" and self._group_twins:
             assert carm is not None
             self._render_each_patient(catheter, carm, mask, motion)

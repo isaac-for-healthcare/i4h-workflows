@@ -16,6 +16,7 @@ from i4h_arena.embodiments.catheter import CatheterEmbodiment
 from i4h_arena.embodiments.franka_catheter import FrankaCatheterEmbodiment
 from i4h_arena.medical.newton_catheter_physics import rod_solver_cfg
 from i4h_arena.medical.numerical_catheter import NumericalCatheterAssetCfg
+from i4h_arena.medical.nvtx import nvtx_range
 
 
 def add_lumen(scene, name, points, edges, radii, endpoints_locked=True):
@@ -228,7 +229,8 @@ class NumericalNavigationEnv(I4hHostMixin, IsaacLabArenaManagerBasedRLEnv):
 
     def step(self, action):
         self.extras.pop("navigation_terminal", None)
-        return super().step(action)
+        with nvtx_range("navigation.step"):
+            return super().step(action)
 
     def capture_complete_state(self, env_ids=None):
         from i4h_arena.medical.navigation_continuation import capture
