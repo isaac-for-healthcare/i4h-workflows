@@ -34,6 +34,7 @@ RUN apt-get update \
       libxi6 \
       libxrandr2 \
       libxt6 \
+      python3 \
       unzip \
       util-linux \
     && rm -rf /var/lib/apt/lists/*
