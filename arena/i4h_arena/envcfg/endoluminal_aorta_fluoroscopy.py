@@ -69,7 +69,7 @@ def aorta_recorders():
     )
 
 
-class NumericalCatheterEmbodiment(EmbodimentBase):
+class AortaCatheterEmbodiment(EmbodimentBase):
     registry_name = "numerical_catheter"
 
     def __init__(self):
@@ -130,7 +130,7 @@ def make_environment():
                 ),
             ]
         ),
-        embodiment=NumericalCatheterEmbodiment(),
+        embodiment=AortaCatheterEmbodiment(),
         task=AortaDiagnosticTask(episode_length_s=600 / 30),
         default_physics_backend=PhysicsBackend.NEWTON,
         env_cfg_callback=configure,

@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import math
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -39,6 +38,11 @@ class EndoluminalNavigationScene(Scene):
         disagreeing about what counts as a training run.
         """
         return bool(getattr(self.args, "rl_observations", False)) or bool(getattr(self.args, "rl_training_mode", False))
+
+    @property
+    def _catheter_backend(self) -> str:
+        """``--catheter_backend``, which parsers that do not define it leave at ``legacy``."""
+        return getattr(self.args, "catheter_backend", "legacy")
 
     @classmethod
     def add_cli_args(cls, parser: Any) -> None:
@@ -90,7 +94,7 @@ class EndoluminalNavigationScene(Scene):
         from i4h_arena.embodiments.catheter import CatheterEmbodiment
 
         embodiment = CatheterEmbodiment
-        if getattr(self.args, "catheter_backend", "legacy") == "numerical":
+        if self._catheter_backend == "numerical":
             from i4h_arena.envcfg.endoluminal_navigation.numerical import NumericalCatheterEmbodiment
 
             embodiment = NumericalCatheterEmbodiment
@@ -141,7 +145,7 @@ class EndoluminalNavigationScene(Scene):
             hu_to_mu_preset=getattr(self.args, "hu_to_mu", None),
             vessel_contrast=getattr(self.args, "vessel_contrast", None),
         )
-        if getattr(self.args, "catheter_backend", "legacy") == "numerical":
+        if self._catheter_backend == "numerical":
             import copy
 
             from i4h_isaaclab.manager import I4H_ROOT
@@ -166,7 +170,7 @@ class EndoluminalNavigationScene(Scene):
             default_physics_backend=PhysicsBackend.NEWTON,
         )
 
-        if getattr(self.args, "catheter_backend", "legacy") == "numerical":
+        if self._catheter_backend == "numerical":
             from i4h_arena.envcfg.endoluminal_navigation.numerical import NumericalNavigationEnv
 
             environment.env_entry_point = NumericalNavigationEnv
@@ -178,7 +182,7 @@ class EndoluminalNavigationScene(Scene):
 
         from i4h_arena.devices.catheter import CatheterKeyboardCfg
 
-        env_cfg.navigation_backend = getattr(self.args, "catheter_backend", "legacy")
+        env_cfg.navigation_backend = self._catheter_backend
         env_cfg.navigation_patient_twin = getattr(self.args, "patient_twin", None)
         # A wider three-quarter view keeps the detector, arc, support, patient, and table
         # visible together in the viewport's narrower docked layout.
@@ -236,14 +240,9 @@ class EndoluminalNavigationScene(Scene):
         }
 
     def sensor_view_projection_presets(self) -> dict[str, tuple[tuple[str, str, float], ...]]:
-        return {
-            "fluoroscopy": (
-                ("1 AP", "1", 0.0),
-                ("2 LAO-45", "2", math.radians(45.0)),
-                ("3 Lateral", "3", math.radians(90.0)),
-                ("4 RAO-30", "4", math.radians(-30.0)),
-            )
-        }
+        from i4h_arena.medical.carm import PROJECTION_PRESETS
+
+        return {"fluoroscopy": PROJECTION_PRESETS}
 
     def sensor_view_projection_defaults(self) -> dict[str, int]:
         return {"fluoroscopy": 1}

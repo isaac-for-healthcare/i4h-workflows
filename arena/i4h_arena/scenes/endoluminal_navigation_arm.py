@@ -59,7 +59,7 @@ class EndoluminalNavigationArmScene(EndoluminalNavigationScene):
         from i4h_arena.embodiments.franka_catheter import FrankaCatheterEmbodiment
 
         embodiment = FrankaCatheterEmbodiment
-        if getattr(self.args, "catheter_backend", "legacy") == "numerical":
+        if self._catheter_backend == "numerical":
             from i4h_arena.envcfg.endoluminal_navigation.numerical import NumericalFrankaCatheterEmbodiment
 
             embodiment = NumericalFrankaCatheterEmbodiment

@@ -104,7 +104,7 @@ def configuration_identity(env):
 
 
 def host_arrays(env):
-    from .navigation_goal import HOLD_COUNTER_ATTR, hold_counter
+    from .navigation_goal import hold_counter
     from .navigation_reward import REMAINING_ARC_ATTR
 
     catheter = env.scene["catheter"]
@@ -114,6 +114,7 @@ def host_arrays(env):
         "episode_length": env.episode_length_buf,
         "action": env.action_manager.action,
         "previous_action": env.action_manager.prev_action,
+        # Capture the current tensor: arrival replaces this env attribute each evaluation.
         "arrival_hold": hold_counter(env),
     }
     if not hasattr(env, "reward_buf"):
@@ -129,8 +130,6 @@ def host_arrays(env):
         result[f"reward{name}"] = getattr(env.reward_manager, name)
     for name in ("_term_dones", "_last_episode_dones", "_truncated_buf", "_terminated_buf"):
         result[f"termination{name}"] = getattr(env.termination_manager, name)
-    # Capture the current tensor: arrival replaces this env attribute each evaluation.
-    result["arrival_hold"] = getattr(env, HOLD_COUNTER_ATTR)
     if not hasattr(env, REMAINING_ARC_ATTR):
         setattr(env, REMAINING_ARC_ATTR, torch.full((env.num_envs,), float("nan"), device=env.device))
     result["remaining_arc"] = getattr(env, REMAINING_ARC_ATTR)
@@ -285,16 +284,15 @@ def restore(env, bundle, env_ids=None):
     invalidate_arrival_readout(env)
     # Host scene assets are restored by reset_to before this boundary. Flush the
     # host's deferred solver cache reset before writing numerical history.
+    device_ids = torch.as_tensor(ids, device=env.device)
     if env.i4h.physics.coupled is not None:
         robot = env.scene["robot"]
-        device_ids = torch.as_tensor(ids, device=env.device)
         robot.write_joint_state_to_sim(
             torch.as_tensor(bundle["host"]["robot_joint_pos"], device=env.device),
             torch.as_tensor(bundle["host"]["robot_joint_vel"], device=env.device),
             env_ids=device_ids,
         )
     env.sim.forward()
-    device_ids = torch.as_tensor(ids, device=env.device)
     for key, destination in destinations.items():
         if isinstance(destination, torch.Tensor):
             destination[device_ids] = torch.as_tensor(bundle["host"][key], device=destination.device)
