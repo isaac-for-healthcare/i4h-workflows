@@ -83,6 +83,9 @@ def export(source: Path, outdir: Path, *, camera: str | None = None, fps: int = 
                     if segment is None:
                         continue
                     video = video[segment.start : segment.end]
+                if len(video) == 0:
+                    # The encoder writes no file for zero frames; counting it would hide an empty export.
+                    continue
                 path = outdir / f"{name}__{key}.mp4"
                 iio.imwrite(str(path), video.astype(np.uint8), fps=fps, codec="libx264")
                 written += 1

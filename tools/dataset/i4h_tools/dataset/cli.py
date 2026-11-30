@@ -79,6 +79,13 @@ def build_parser() -> argparse.ArgumentParser:
     actions_cmd = sub.add_parser("actions", help="decode the action tensor slot by slot")
     actions_cmd.add_argument("input", type=Path)
     actions_cmd.add_argument("--threshold", type=float, default=0.05, help="joint range to count as motion")
+    actions_cmd.add_argument(
+        "--embodiment",
+        choices=sorted(EMBODIMENT_LAYOUTS),
+        default=None,
+        help="decode the actions with this embodiment's layout; by default it is read from the recording's "
+        "environment name, and an unrecognised one is shown as raw columns",
+    )
     return parser
 
 
@@ -114,11 +121,34 @@ ACTION_LAYOUTS: dict[int, list[tuple[str, int, int]]] = {
         ("base_height_command", 46, 47),
         ("torso_orientation_rpy_command", 47, 50),
     ],
-    # SO-101 (so101.yaml action_names): 5 arm joints + gripper.
-    6: [("arm_joints", 0, 5), ("gripper", 5, 6)],
     # SO-ARM with 6 arm joints + jaw.
     7: [("arm_joints", 0, 6), ("gripper", 6, 7)],
 }
+
+#: Layouts that share a width with an embodiment that decodes differently, so the width alone
+#: cannot select them. ``panda_phantom`` and ``ultrasound_probe_reach`` also record six values
+#: (a relative translation and rotation, no gripper). Keyed by ``--embodiment``.
+EMBODIMENT_LAYOUTS: dict[str, tuple[int, list[tuple[str, int, int]]]] = {
+    # SO-101 (so101.yaml action_names): 5 arm joints + gripper.
+    "so101": (6, [("arm_joints", 0, 5), ("gripper", 5, 6)]),
+}
+
+#: Substrings of a recording's environment name that identify an embodiment in ``EMBODIMENT_LAYOUTS``.
+EMBODIMENT_ENV_MARKERS = {"so101": ("so101", "soarm", "so_arm")}
+
+
+def _recorded_embodiment(handle: h5py.File) -> str | None:
+    """The embodiment named by the recording's ``env_args`` environment name, if it is a known one."""
+    try:
+        env_args = json.loads(handle[DATA_GROUP].attrs.get("env_args", "{}"))
+    except (ValueError, TypeError):
+        return None
+    env_name = str(env_args.get("env_name", "")).lower() if isinstance(env_args, dict) else ""
+    for embodiment, markers in EMBODIMENT_ENV_MARKERS.items():
+        if any(marker in env_name for marker in markers):
+            return embodiment
+    return None
+
 
 G1_WBC_ACTION_NAMES = (
     "navigate_command.x",
@@ -435,17 +465,21 @@ def _moving_joints(demo: h5py.Group, threshold: float) -> list[tuple[int, float,
     ]
 
 
-def actions(path: Path, *, threshold: float = 0.05) -> None:
+def actions(path: Path, *, threshold: float = 0.05, embodiment: str | None = None) -> None:
     """Decode the recorded action tensor.
 
     For when a policy runs but the robot does not move: it separates "the policy
     emitted nothing" from "the policy emitted commands the embodiment ignored",
     which the frame counts in ``inspect`` cannot distinguish.
+
+    Some widths belong to more than one controller, so those layouts are chosen by
+    ``embodiment`` (or the recording's environment name), never by width alone.
     """
     with h5py.File(str(path), "r") as handle:
         if DATA_GROUP not in handle:
             print(f"{path}: no {DATA_GROUP}/ group; not a recording")
             return
+        embodiment = embodiment or _recorded_embodiment(handle)
         names = demo_names(handle)
         print(f"{path}: {len(names)} demos")
         for name in names:
@@ -458,9 +492,17 @@ def actions(path: Path, *, threshold: float = 0.05) -> None:
             print(f"  steps: {values.shape[0]}    action dim: {values.shape[1]}")
 
             layout = ACTION_LAYOUTS.get(values.shape[1])
+            if embodiment is not None:
+                width, chosen = EMBODIMENT_LAYOUTS[embodiment]
+                if width == values.shape[1]:
+                    layout = chosen
+                else:
+                    print(f"  {embodiment} layout needs action_dim={width}, recorded {values.shape[1]}")
             if layout is None:
                 spread = (values.max(axis=0) - values.min(axis=0)).max()
-                print(f"  no known layout for action_dim={values.shape[1]}; raw max_range={spread:.4f}")
+                hint = [name for name, (width, _) in EMBODIMENT_LAYOUTS.items() if width == values.shape[1]]
+                note = f" (if this is {hint[0]}, pass --embodiment {hint[0]})" if hint else ""
+                print(f"  no known layout for action_dim={values.shape[1]}{note}; raw max_range={spread:.4f}")
             else:
                 print("  action layout:")
                 for slot_name, start, end in layout:
@@ -726,7 +768,7 @@ def main(argv: list[str] | None = None) -> int:
         inspect(args.input, show_segments=args.segments)
         return 0
     if args.command == "actions":
-        actions(args.input, threshold=args.threshold)
+        actions(args.input, threshold=args.threshold, embodiment=args.embodiment)
         return 0
     written = convert(
         inputs,

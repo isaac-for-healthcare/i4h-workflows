@@ -477,3 +477,28 @@ def test_an_unreachable_endpoint_is_a_one_line_error_naming_the_url(tmp_path, mo
     assert code == 1
     assert err.count("\n") == 1
     assert "http://127.0.0.1:9/v1" in err and "vllm.sh ensure" in err
+
+
+def test_a_single_frame_per_camera_is_the_final_state(tmp_path, vlm, monkeypatch) -> None:
+    """Five cameras share the budget at one frame each; frame 0 would hide the outcome from the judge."""
+    names = [f"cam{i}" for i in range(5)]
+    path = _recording(tmp_path / "r.hdf5", {"demo_0": {name: _video(30, 200) for name in names}})
+    captured = {}
+    monkeypatch.setattr(cli, "_ask", lambda _c, _m, content, _u: (captured.update(content=content) or (True, "ok")))
+    monkeypatch.setattr(cli, "build_content", lambda task, frames, **_kw: captured.update(frames=frames) or [])
+
+    cli.annotate(path, task="Place it", camera=",".join(names))
+
+    assert all(len(sampled) == 1 for sampled in captured["frames"].values())
+    with h5py.File(path, "r") as handle:
+        final = handle["data/demo_0/obs/cam0"][29]
+    np.testing.assert_array_equal(captured["frames"]["cam0"][0], final)
+
+
+def test_more_cameras_than_the_image_budget_are_rejected(tmp_path, vlm) -> None:
+    names = [f"cam{i}" for i in range(cli.MAX_PROMPT_IMAGES + 1)]
+    path = _recording(tmp_path / "r.hdf5", {"demo_0": {name: _video(30, 200) for name in names}})
+
+    with pytest.raises(ValueError, match="cannot share one prompt"):
+        cli.annotate(path, task="Place it", camera=",".join(names))
+    assert vlm.calls == []

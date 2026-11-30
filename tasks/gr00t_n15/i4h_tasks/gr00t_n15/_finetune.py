@@ -276,8 +276,9 @@ def _run_torchrun(cfg: TrainConfig, *, module: str | None = None) -> int:
     if cfg.num_gpus > _available_gpus():
         raise SystemExit(f"requested {cfg.num_gpus} GPUs but only {_available_gpus()} available")
 
+    # Keep the caller's CUDA_VISIBLE_DEVICES: dropping it would let the ranks land on
+    # physical GPUs 0..n-1, which may belong to another job.
     env = os.environ.copy()
-    env.pop("CUDA_VISIBLE_DEVICES", None)
     env["IS_TORCHRUN"] = "1"
     return subprocess.run(_torchrun_command(cfg, module=module), env=env).returncode
 

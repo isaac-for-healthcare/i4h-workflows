@@ -39,7 +39,7 @@ printf '%s' "$STUB_HEALTH"
 """
 
 
-def _start(tmp_path: Path, states: list[str], *, health: str = "000", timeout: int = 600):
+def _start(tmp_path: Path, states: list[str], *, health: str = "000", timeout: int = 600, extra_env=None):
     stub = tmp_path / "stub"
     stub.mkdir()
     (stub / "states").write_text("".join(f"{state}\n" for state in states))
@@ -57,6 +57,7 @@ def _start(tmp_path: Path, states: list[str], *, health: str = "000", timeout: i
         I4H_AGENT_HF_CACHE=str(tmp_path / "hf"),
         I4H_AGENT_STARTUP_TIMEOUT=str(timeout),
         I4H_AGENT_WARMUP="0",
+        **(extra_env or {}),
     )
     began = time.monotonic()
     result = subprocess.run(
@@ -110,3 +111,58 @@ def test_start_still_times_out_when_the_container_stays_up(tmp_path) -> None:
     assert int((tmp_path / "stub" / "inspect_calls").read_text()) >= 2
     assert "timed out waiting for model" in result.stderr
     assert "error: model server container" not in result.stderr
+
+
+def _snapshot(tmp_path: Path, *files: str) -> None:
+    snap = tmp_path / "hf" / "hub" / "models--org--model" / "snapshots" / "abc"
+    snap.mkdir(parents=True)
+    for name in files:
+        (snap / name).write_text("{}")
+
+
+@pytest.mark.parametrize(
+    ("files", "offline"),
+    [
+        (("model.safetensors", "config.json", "tokenizer.json"), True),
+        (("model.safetensors", "tokenizer.json"), False),  # no config.json
+        (("model.safetensors", "config.json"), False),  # no tokenizer
+        (("config.json", "tokenizer.json"), False),  # no weights
+    ],
+)
+def test_offline_mode_needs_a_snapshot_the_server_can_load_without_the_network(tmp_path, files, offline) -> None:
+    _snapshot(tmp_path, *files)
+    env = {"I4H_AGENT_MODEL": "org/model", "I4H_AGENT_HF_OFFLINE": "auto"}
+
+    result, _ = _start(tmp_path, ["running 0"], health="200", extra_env=env)
+
+    assert result.returncode == 0, result.stderr
+    assert ("using Hugging Face offline mode" in result.stdout) is offline
+    assert ("cached model is incomplete" in result.stdout) is not offline
+
+
+def test_the_agent_config_denies_directories_it_was_not_given(tmp_path) -> None:
+    import json
+    import re
+
+    source = RUN_SH.read_text()
+    function = re.search(r"^write_opencode_config\(\) \{.*?^\}\n", source, re.S | re.M).group(0)
+    root = tmp_path / "agent"
+    root.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("I4H_AGENT_")}
+    env.update(
+        HOME=str(tmp_path),
+        I4H_AGENT_PROFILE="nemotron-3.5-lightning",
+        I4H_AGENT_HF_CACHE=str(tmp_path / "hf"),
+        I4H_AGENT_ALLOWED_DIRS="/data/runs:/data/cache/",
+    )
+    script = (
+        f'ROOT="{root}"; source "{ROOT}/local-agent/config.env"; is_remote() {{ return 1; }}; '
+        f"API_BASE=http://x/v1; {function}\nwrite_opencode_config served"
+    )
+    done = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60, check=False)
+    assert done.returncode == 0, done.stderr
+    external = json.loads((root / "opencode.json").read_text())["permission"]["external_directory"]
+    assert external["*"] == "deny"
+    assert external["/data/runs/**"] == "allow" and external["/data/cache/**"] == "allow"
+    assert external[f"{tmp_path}/.cache/**"] == "allow"
+    assert external[f"{root}/**"] == "allow"

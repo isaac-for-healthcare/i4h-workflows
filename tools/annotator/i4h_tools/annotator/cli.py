@@ -156,9 +156,14 @@ class Verdict(NamedTuple):
 
 
 def _sample_indices(length: int, count: int) -> list[int]:
-    """``count`` evenly spaced frame indices into ``length`` frames, ascending and distinct."""
+    """``count`` evenly spaced frame indices into ``length`` frames, ascending and distinct.
+
+    A single sample is the last frame: it is the outcome, where frame 0 is only the start.
+    """
     if length <= count:
         return list(range(length))
+    if count == 1:
+        return [length - 1]
     return np.linspace(0, length - 1, count).astype(int).tolist()
 
 
@@ -240,6 +245,11 @@ def annotate(
     if frames is not None and frames < 1:
         raise ValueError(f"frames must be at least 1, got {frames}")
     requested = camera_list(camera)
+    if frames is None and len(requested) > MAX_PROMPT_IMAGES:
+        raise ValueError(
+            f"{len(requested)} cameras cannot share one prompt of at most {MAX_PROMPT_IMAGES} images; "
+            f"name at most {MAX_PROMPT_IMAGES} cameras, or pass --frames to take the prompt size on yourself"
+        )
     client = None
     if not dry_run:
         from openai import OpenAI  # noqa: PLC0415

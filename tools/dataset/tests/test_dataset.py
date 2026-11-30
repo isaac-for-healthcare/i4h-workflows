@@ -265,23 +265,48 @@ def test_inspect_native_policy_features(tmp_path, capsys):
     assert "cameras: none" in output
 
 
-def test_actions_summarises_an_so101_recording(tmp_path, capsys):
-    """6-wide actions have a layout, and joint motion is read from obs/joint_pos (NVBug 7067106)."""
+def _six_wide_recording(path, env_name=None):
+    import json
+
     import h5py
 
-    from i4h_tools.dataset.cli import actions
-
-    path = tmp_path / "so101.hdf5"
     steps = np.linspace(0.0, 1.0, 20, dtype=np.float32)
     with h5py.File(path, "w") as handle:
         demo = handle.create_group("data/demo_0")
+        if env_name is not None:
+            handle["data"].attrs["env_args"] = json.dumps({"env_name": env_name})
         demo.create_dataset("actions", data=np.stack([steps] * 6, axis=1))
         moving = np.zeros((20, 6), dtype=np.float32)
         moving[:, 2] = steps  # only the elbow moves
         demo.create_group("obs").create_dataset("joint_pos", data=moving)
-    actions(path)
+    return path
+
+
+def test_actions_summarises_an_so101_recording(tmp_path, capsys):
+    """6-wide SO-101 actions have a layout, and joint motion is read from obs/joint_pos (NVBug 7067106)."""
+    from i4h_tools.dataset.cli import actions
+
+    actions(_six_wide_recording(tmp_path / "so101.hdf5", env_name="soarm_scissors"))
     output = capsys.readouterr().out
     assert "action layout:" in output
     assert "arm_joints" in output and "gripper" in output
     assert "joint ranges above 0.05 (top 1):" in output
     assert "joint 2 " in output
+
+
+def test_actions_takes_the_so101_layout_from_an_explicit_embodiment(tmp_path, capsys):
+    from i4h_tools.dataset.cli import actions
+
+    actions(_six_wide_recording(tmp_path / "unnamed.hdf5"), embodiment="so101")
+    assert "gripper" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("env_name", ["panda_phantom", "ultrasound_probe_reach", None])
+def test_actions_does_not_call_another_six_wide_controller_an_so101(tmp_path, capsys, env_name):
+    """Their six values are a relative translation and rotation, with no gripper."""
+    from i4h_tools.dataset.cli import actions
+
+    actions(_six_wide_recording(tmp_path / "other.hdf5", env_name=env_name))
+    output = capsys.readouterr().out
+    assert "gripper" not in output and "arm_joints" not in output
+    assert "no known layout for action_dim=6" in output

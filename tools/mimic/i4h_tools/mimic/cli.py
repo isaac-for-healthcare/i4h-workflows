@@ -43,7 +43,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="i4h-mimic", description="Clone HDF5 demos with noise.")
     parser.add_argument("input", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--episodes", type=int, default=10, help="how many variants to generate")
+    parser.add_argument(
+        "--episodes",
+        type=int,
+        default=10,
+        help="total variants to generate, from the eligible demos in round-robin order "
+        "(with fewer variants than eligible demos, the last demos get none)",
+    )
     parser.add_argument("--noise", type=float, default=0.01, help="std-dev of the action jitter, in action units")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument(
@@ -55,7 +61,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--successful-only",
         action="store_true",
-        help="clone only demos marked success (by default every demo is cloned, failed ones included)",
+        help="clone only demos marked success (by default failed and unlabelled demos are eligible too)",
     )
     return parser
 

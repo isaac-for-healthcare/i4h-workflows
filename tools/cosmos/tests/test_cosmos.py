@@ -118,3 +118,18 @@ def test_import_reports_each_source_demo_without_a_video(clips, tmp_path, caplog
     with caplog.at_level("WARNING", logger="i4h_tools.cosmos"):
         assert import_videos(source, videodir, tmp_path / "aug.hdf5", camera="room") == 1
     assert [r.getMessage() for r in caplog.records if "demo_1" in r.getMessage() and "not imported" in r.getMessage()]
+
+
+def test_export_counts_only_videos_with_frames(tmp_path):
+    """The encoder writes no file for zero frames, so an empty camera must not count as an export."""
+    source = tmp_path / "empty.hdf5"
+    with h5py.File(source, "w") as handle:
+        demo = handle.create_group("data/demo_0")
+        demo.create_dataset("actions", data=np.zeros((0, 6), dtype=np.float32))
+        demo.create_group("obs").create_dataset("room", data=np.zeros((0, 16, 16, 3), dtype=np.uint8))
+        demo.attrs["num_samples"] = 0
+    outdir = tmp_path / "mp4"
+
+    with pytest.raises(ValueError, match="exported 0 clips"):
+        export(source, outdir, camera="room")
+    assert list(outdir.iterdir()) == []

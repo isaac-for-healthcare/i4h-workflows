@@ -95,7 +95,7 @@ Tools consume recordings or derived datasets in their own uv environments. They 
 
 | Component | Entry point | Primary input | Output or effect |
 | --- | --- | --- | --- |
-| Trajectory mimic | `uv run --project tools/mimic i4h-mimic` | HDF5 recording | Expanded HDF5 recording with bounded action jitter; every demo is cloned unless `--successful-only` is given, and a clone keeps its source's `success` label |
+| Trajectory mimic | `uv run --project tools/mimic i4h-mimic` | HDF5 recording | Expanded HDF5 recording with bounded action jitter; failed and unlabelled demos are eligible unless `--successful-only` is given, `--episodes` sets the total variants generated from the eligible demos in round-robin order (so a recording with more eligible demos than `--episodes` leaves some uncloned), and a clone keeps its source's `success` label |
 | VLM annotator | `uv run --project tools/annotator i4h-annotator offline` | HDF5 recording | Episode labels and an optional filtered HDF5 |
 | Dataset utility | `uv run --project tools/dataset i4h-dataset` | HDF5 recording | Inspection reports, decoded actions, or a LeRobot dataset |
 | LeRobot viewer | `tools/dataset/scripts/viz.sh` | LeRobot dataset | Local HTML viewer |

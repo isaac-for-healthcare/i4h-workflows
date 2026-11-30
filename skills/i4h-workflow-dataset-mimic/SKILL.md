@@ -74,9 +74,9 @@ uv run --project tools/mimic i4h-mimic \
   --successful-only
 ```
 
-`--episodes` is the number of generated variants, not the final total; with `--include-source` the output holds the successful sources first, then the variants, renumbered from `demo_0`. Variants cycle through the sources. `--noise` is the standard deviation in action units. Add `--node <node-id>` only when requested and the recording carries that node's segments. Preserve the default seed `0` unless the user supplies another.
+`--episodes` is the number of generated variants, not the final total; with `--include-source` the output holds the successful sources first, then the variants, renumbered from `demo_0`. Variants cycle through the eligible sources (failed and unlabelled demos too, unless `--successful-only`), so with more eligible sources than `--episodes` the last sources get no variant. `--noise` is the standard deviation in action units. Add `--node <node-id>` only when requested and the recording carries that node's segments. Preserve the default seed `0` unless the user supplies another.
 
-The tool jitters the `actions` dataset only. `processed_actions`, `states`, `initial_state`, observations, and camera frames are copied from the source demo, as are the file's `format_version` and the `env_args` naming its environment, so the output still replays with `replay_demos.py`. Each variant records `source_demo`, `variant_index`, `mimic_noise`, `mimic_node`, and `mimic_frames_jittered`, and inherits its source's `success` flag (`True` when the source has none) without re-simulation.
+The tool jitters the `actions` dataset only. `processed_actions`, `states`, `initial_state`, observations, and camera frames are copied from the source demo, as are the file's `format_version` and the `env_args` naming its environment, so the output still replays with `replay_demos.py`. Each variant records `source_demo`, `variant_index`, `mimic_noise`, `mimic_node`, and `mimic_frames_jittered`, and inherits its source's `success` flag without re-simulation: a source with no flag leaves its variants unlabelled, so report the labels the output actually has and do not promise those variants pass a success-only filter.
 
 ## Verify and compose
 

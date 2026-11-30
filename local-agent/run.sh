@@ -142,8 +142,9 @@ apply_restart_policy() {
 }
 
 # A model cache directory also exists after an interrupted download. Offline mode
-# is only right for a complete snapshot: every shard named in the safetensors index
-# (or at least one *.safetensors file without an index) present, no *.incomplete blobs.
+# is only right for a snapshot the server can load without the network: no
+# *.incomplete blobs, config.json and a tokenizer file present, and every shard named
+# in the safetensors index (or at least one *.safetensors file without an index).
 model_cache_complete() {
     python3 - "$1" <<'PY'
 import glob
@@ -152,9 +153,14 @@ import os
 import sys
 
 root = sys.argv[1]
+TOKENIZER_FILES = ("tokenizer.json", "tokenizer.model", "vocab.json", "tiktoken.model")
 if glob.glob(os.path.join(root, "blobs", "*.incomplete")):
     sys.exit(1)
 for snap in sorted(glob.glob(os.path.join(root, "snapshots", "*"))):
+    if not os.path.exists(os.path.join(snap, "config.json")):
+        continue
+    if not any(os.path.exists(os.path.join(snap, name)) for name in TOKENIZER_FILES):
+        continue
     index = os.path.join(snap, "model.safetensors.index.json")
     if os.path.exists(index):
         try:
@@ -302,12 +308,16 @@ write_opencode_config() {
     python3 - "${API_BASE}" "${served_name}" "${I4H_AGENT_MAX_MODEL_LEN}" "${I4H_AGENT_OUTPUT_LIMIT}" \
         "local/${served_name}" "${ROOT}/tmux-shell.sh" "${I4H_AGENT_REPO_ROOT}" "${api_key}" \
         "${I4H_AGENT_REQUEST_TIMEOUT_MS:-600000}" "${I4H_AGENT_HEADER_TIMEOUT_MS:-90000}" "${I4H_AGENT_CHUNK_TIMEOUT_MS:-90000}" \
+        "${ROOT}:${TMPDIR:-/tmp}:/tmp:${HOME}/.cache:${I4H_AGENT_HF_CACHE}:${I4H_AGENT_ALLOWED_DIRS:-}" \
         > "${config_tmp}" <<'PY'
 import json
 import os
 import sys
 
-base, served, context, output, model, shell, repo, api_key, req_to, hdr_to, chunk_to = sys.argv[1:12]
+base, served, context, output, model, shell, repo, api_key, req_to, hdr_to, chunk_to, allowed = sys.argv[1:13]
+external = {"*": "deny"}
+for directory in dict.fromkeys(d.rstrip("/") for d in allowed.split(":") if d.strip("/")):
+    external[directory + "/**"] = "allow"
 json.dump({
     "$schema": "https://opencode.ai/config.json",
     "shell": shell,
@@ -332,9 +342,12 @@ json.dump({
     "permission": {
         "edit": "allow",
         # Shell commands already run without asking; opencode run has nobody to answer
-        # the "external_directory" prompt for /tmp or ~/.cache, so it would auto-reject
-        # the call and end the turn with no report.
-        "external_directory": "allow",
+        # an "external_directory" prompt, so it would auto-reject the call and end the turn
+        # with no report. Allow only the directories the workflows use (this directory,
+        # temporary and cache directories, the model cache, and I4H_AGENT_ALLOWED_DIRS,
+        # colon-separated); every other path outside the repository is denied, so an
+        # edit with a wrong output path cannot reach a sibling project or the home directory.
+        "external_directory": external,
         "webfetch": "allow",
         "skill": {"*": "allow"},
         "bash": {"*": "allow"},

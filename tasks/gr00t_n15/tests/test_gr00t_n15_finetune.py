@@ -81,3 +81,26 @@ def test_a_torchrun_rank_trains_instead_of_launching_torchrun_again(monkeypatch)
     _finetune.run(cfg)
 
     assert trained == [cfg]
+
+
+def test_the_torchrun_child_keeps_the_callers_gpu_mask(monkeypatch) -> None:
+    """CUDA_VISIBLE_DEVICES=2,3 with --num-gpus 2 must not let the ranks land on physical GPUs 0 and 1."""
+    import subprocess
+
+    from i4h_tasks.gr00t_n15 import _finetune
+
+    seen = {}
+
+    def fake_run(command, env):
+        seen["env"] = env
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2,3")
+    monkeypatch.setattr(sys, "argv", ["train", "--num-gpus", "2"])
+    monkeypatch.setattr(_finetune, "_available_gpus", lambda: 2)
+    monkeypatch.setattr(_finetune.subprocess, "run", fake_run)
+
+    cfg = _finetune.TrainConfig(dataset_path=["d"], num_gpus=2)
+    assert _finetune._run_torchrun(cfg) == 0
+    assert seen["env"]["CUDA_VISIBLE_DEVICES"] == "2,3"
+    assert seen["env"]["IS_TORCHRUN"] == "1"

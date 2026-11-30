@@ -60,8 +60,16 @@ def so_arm(monkeypatch):
         "isaaclab.utils": utils,
     }.items():
         monkeypatch.setitem(sys.modules, name, module)
-    monkeypatch.delitem(sys.modules, "i4h_arena.devices.so_arm", raising=False)
-    return importlib.import_module("i4h_arena.devices.so_arm")
+    name = "i4h_arena.devices.so_arm"
+    previous = sys.modules.pop(name, None)
+    try:
+        yield importlib.import_module(name)
+    finally:
+        # The module built on the fakes must not outlive the test: drop it, and put back any
+        # real one that was loaded before, so later tests import against their own classes.
+        sys.modules.pop(name, None)
+        if previous is not None:
+            sys.modules[name] = previous
 
 
 def _keyboard(so_arm, limits=LIMITS_DEG):
