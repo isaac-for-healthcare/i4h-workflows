@@ -231,7 +231,8 @@ def _build_cmd(cfg: TrainConfig, launch_script: Path, dataset_path: str) -> list
     return cmd
 
 
-def run(cfg: TrainConfig) -> None:
+def run(cfg: TrainConfig) -> int:
+    """Launch the fine-tune and return its exit code; the caller decides whether to exit."""
     if not cfg.dataset_path:
         raise SystemExit("--dataset-path is required")
     available_gpus = torch.cuda.device_count() if torch.cuda.is_available() else 1
@@ -251,12 +252,12 @@ def run(cfg: TrainConfig) -> None:
 
     cmd = _build_cmd(cfg, launch_script, cfg.dataset_path[0])
     logger.info("Running: %s", " ".join(cmd))
-    sys.exit(subprocess.run(cmd, cwd=str(groot_root)).returncode)
+    return subprocess.run(cmd, cwd=str(groot_root)).returncode
 
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="[%(asctime)s] %(name)s %(levelname)s: %(message)s")
-    run(tyro.cli(TrainConfig))
+    sys.exit(run(tyro.cli(TrainConfig)))
 
 
 if __name__ == "__main__":

@@ -33,6 +33,13 @@ class SoArmKeyboardCfg(DeviceCfg):
     step_rad: float = 0.02
     """Joint step per keyboard tick [rad]."""
 
+    joint_pos_limit_range_deg: tuple[tuple[float, float], ...] = ()
+    """Per-joint (low, high) limits [deg] the targets are held inside, arm joints first.
+
+    Without them a key held against a joint stop keeps adding steps to the target, and the
+    opposite key must undo all of them before the joint moves again.
+    """
+
     sensitivity: float = 1.0
     class_type: type[DeviceBase] | str = "{DIR}.so_arm:SoArmKeyboard"
 
@@ -48,6 +55,8 @@ class SoArmKeyboard(DeviceBase):
         )
         self._home = np.asarray(cfg.home_joint_pos_rad, dtype=np.float32)
         self._targets = self._home.copy()
+        limits = np.deg2rad(np.asarray(cfg.joint_pos_limit_range_deg, dtype=np.float32)).reshape(-1, 2)
+        self._low, self._high = limits[:5, 0], limits[:5, 1]
 
     def __str__(self) -> str:
         return f"SO-ARM keyboard: {self._keyboard}"
@@ -62,6 +71,8 @@ class SoArmKeyboard(DeviceBase):
     def advance(self) -> torch.Tensor:
         command = self._keyboard.advance().detach().cpu().numpy().reshape(-1)
         self._targets[:5] += command[:5] * self.cfg.step_rad
+        if self._low.size == 5:
+            self._targets[:5] = np.clip(self._targets[:5], self._low, self._high)
         self._targets[5] = _JAW_OPEN if command[6] > 0 else _JAW_CLOSED
         return torch.from_numpy(self._targets.copy()).to(self.cfg.sim_device)
 

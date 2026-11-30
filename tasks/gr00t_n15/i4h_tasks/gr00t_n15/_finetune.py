@@ -253,22 +253,34 @@ def _pin_single_gpu() -> None:
     os.environ.setdefault("CUDA_VISIBLE_DEVICES", "0")
 
 
-def _run_torchrun(cfg: TrainConfig) -> int:
-    if cfg.num_gpus > _available_gpus():
-        raise SystemExit(f"requested {cfg.num_gpus} GPUs but only {_available_gpus()} available")
+def _torchrun_command(cfg: TrainConfig, *, module: str | None = None) -> list[str]:
+    """The torchrun command that relaunches the process that called it.
 
-    env = os.environ.copy()
-    env.pop("CUDA_VISIBLE_DEVICES", None)
-    env["IS_TORCHRUN"] = "1"
-    cmd = [
+    ``sys.argv[1:]`` belongs to that process, so the entry point it names has to be the
+    one that parses them: this file when it was run directly, or the ``module`` (the
+    train.py console script) when it was reached through ``run``. Relaunching this file
+    with train.py's ``--task`` and ``--dataset`` made every rank exit 2.
+    """
+    target = ["-m", module] if module else [str(Path(__file__).absolute())]
+    return [
         "torchrun",
         "--standalone",
         f"--nproc_per_node={cfg.num_gpus}",
         "--nnodes=1",
-        str(Path(__file__).absolute()),
+        *target,
         *sys.argv[1:],
     ]
-    return subprocess.run(cmd, env=env).returncode
+
+
+def _run_torchrun(cfg: TrainConfig, *, module: str | None = None) -> int:
+    if cfg.num_gpus > _available_gpus():
+        raise SystemExit(f"requested {cfg.num_gpus} GPUs but only {_available_gpus()} available")
+
+    # Keep the caller's CUDA_VISIBLE_DEVICES: dropping it would let the ranks land on
+    # physical GPUs 0..n-1, which may belong to another job.
+    env = os.environ.copy()
+    env["IS_TORCHRUN"] = "1"
+    return subprocess.run(_torchrun_command(cfg, module=module), env=env).returncode
 
 
 def main() -> None:
@@ -303,6 +315,10 @@ def run(cfg: TrainConfig) -> None:
     """Stable entry point for train.py, independent of this module's internals."""
     _validate(cfg)
     if cfg.num_gpus > 1:
-        raise SystemExit(_run_torchrun(cfg))
+        # Each rank torchrun starts re-enters train.py and arrives here with IS_TORCHRUN set.
+        if os.environ.get("IS_TORCHRUN", "0") != "1":
+            raise SystemExit(_run_torchrun(cfg, module="i4h_tasks.gr00t_n15.train"))
+        _train(cfg)
+        return
     _pin_single_gpu()
     _train(cfg)

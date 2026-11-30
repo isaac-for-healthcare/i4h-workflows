@@ -49,3 +49,58 @@ def test_a_dry_run_does_not_download_a_hugging_face_dataset(monkeypatch, capsys)
 
     assert train.main(_train_argv("--max-steps", "1", "--dry-run")) == 0
     assert "dataset_path = ['lerobot/svla_so101_pickplace']" in capsys.readouterr().out
+
+
+def test_multi_gpu_from_train_py_relaunches_train_py_not_the_trainer_file(monkeypatch) -> None:
+    """NVBug 7083314: torchrun started _finetune.py with train.py's --task/--dataset and every rank exited 2."""
+    from i4h_tasks.gr00t_n15 import _finetune
+
+    argv = _train_argv("--num-gpus", "2")
+    monkeypatch.setattr(sys, "argv", ["i4h-tasks-gr00t-n15-train", *argv])
+    cfg = _finetune.TrainConfig(dataset_path=["d"], num_gpus=2)
+
+    command = _finetune._torchrun_command(cfg, module="i4h_tasks.gr00t_n15.train")
+
+    assert command[:4] == ["torchrun", "--standalone", "--nproc_per_node=2", "--nnodes=1"]
+    assert command[4:6] == ["-m", "i4h_tasks.gr00t_n15.train"]
+    assert command[6:] == argv
+    # Run directly, the trainer file still relaunches itself with its own arguments.
+    assert _finetune._torchrun_command(cfg)[4] == str(Path(_finetune.__file__).absolute())
+
+
+def test_a_torchrun_rank_trains_instead_of_launching_torchrun_again(monkeypatch) -> None:
+    from i4h_tasks.gr00t_n15 import _finetune
+
+    trained = []
+    monkeypatch.setenv("IS_TORCHRUN", "1")
+    monkeypatch.setattr(_finetune, "_validate", lambda _cfg: None)
+    monkeypatch.setattr(_finetune, "_train", trained.append)
+    monkeypatch.setattr(_finetune, "_run_torchrun", lambda *a, **k: pytest.fail("a rank must not relaunch"))
+
+    cfg = _finetune.TrainConfig(dataset_path=["d"], num_gpus=2)
+    _finetune.run(cfg)
+
+    assert trained == [cfg]
+
+
+def test_the_torchrun_child_keeps_the_callers_gpu_mask(monkeypatch) -> None:
+    """CUDA_VISIBLE_DEVICES=2,3 with --num-gpus 2 must not let the ranks land on physical GPUs 0 and 1."""
+    import subprocess
+
+    from i4h_tasks.gr00t_n15 import _finetune
+
+    seen = {}
+
+    def fake_run(command, env):
+        seen["env"] = env
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2,3")
+    monkeypatch.setattr(sys, "argv", ["train", "--num-gpus", "2"])
+    monkeypatch.setattr(_finetune, "_available_gpus", lambda: 2)
+    monkeypatch.setattr(_finetune.subprocess, "run", fake_run)
+
+    cfg = _finetune.TrainConfig(dataset_path=["d"], num_gpus=2)
+    assert _finetune._run_torchrun(cfg) == 0
+    assert seen["env"]["CUDA_VISIBLE_DEVICES"] == "2,3"
+    assert seen["env"]["IS_TORCHRUN"] == "1"

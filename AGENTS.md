@@ -38,13 +38,19 @@ I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME%.git}"
 ROOT="${I4H_WORKFLOWS:-$(git rev-parse --show-toplevel 2>/dev/null)}"
 if [ ! -d "$ROOT/arena/i4h_arena/scenes/manifest" ]; then
   ROOT="${I4H_WORKFLOWS:-$HOME/$I4H_REPO_DIR_NAME}"
-  [ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || git clone "$I4H_WORKFLOWS_REPO_URL" "$ROOT"
+  [ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || {
+    case "${I4H_WORKFLOWS_REPO_URL%/}" in
+      https://github.com/isaac-for-healthcare/i4h-workflows|https://github.com/isaac-for-healthcare/i4h-workflows.git|git@github.com:isaac-for-healthcare/i4h-workflows.git) ;;
+      *) [ "${I4H_WORKFLOWS_REPO_URL_TRUSTED:-}" = "${I4H_WORKFLOWS_REPO_URL%/}" ] || { echo "Untrusted workflows source $I4H_WORKFLOWS_REPO_URL: ask the user to confirm it, then set I4H_WORKFLOWS_REPO_URL_TRUSTED to the same URL" >&2; exit 2; } ;;
+    esac
+    git clone "$I4H_WORKFLOWS_REPO_URL" "$ROOT"
+  }
 fi
 export I4H_WORKFLOWS="$ROOT"
 cd "$ROOT"
 ```
 
-`I4H_WORKFLOWS_REPO_URL` chooses the clone source and `I4H_WORKFLOWS` chooses or reuses a specific checkout. Never replace an existing checkout.
+`I4H_WORKFLOWS_REPO_URL` chooses the clone source and `I4H_WORKFLOWS` chooses or reuses a specific checkout. Never replace an existing checkout. The resolver clones only the maintained URL: any other `I4H_WORKFLOWS_REPO_URL` stops it until the user has confirmed that source and `I4H_WORKFLOWS_REPO_URL_TRUSTED` is set to the same URL.
 
 To edit a scene live, open it with `./local-agent/bridge.sh start <scene>`, which runs `./run.sh <scene> --live` with its timeline paused and Isaac Sim's Python server open, then apply one edit at a time with `arena/.venv/bin/python scripts/live_scene_edit.py`. Export confirmed edits with `scripts/live_scene_edit.py export-scene --workflow <scene> --output-path <run-dir>/live_scene.json` and resolve reusable facts with `arena/.venv/bin/python scripts/authoring_info.py snapshot <scene> <run-dir>/live_scene.json`. These utilities do not generate code; the coding agent patches the owning scene, asset source, and manifest while the snapshot remains a run artifact.
 
