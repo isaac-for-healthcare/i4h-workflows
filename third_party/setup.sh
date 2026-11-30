@@ -34,12 +34,12 @@ ISAACSIM_SKILLS_DIR="IsaacSim-74a9356"
 # simulation #72, in main since d7d3f29, now main at ccf0843; the twin pins the same xray_simulator). Override *_REF to
 # test another revision (I4H_DIGITAL_TWIN_REF=main tracks the twin's main branch) and *_URL to
 # build against a local checkout.
-I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-e649b72dde776398f1b100192182c308e5404193}"
+I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-111fb12f9b52ea6540862fa92d8d085d138dab52}"
 I4H_PHYSICS_SIM_DIR="i4h-physics-simulation"
 I4H_SENSOR_SIM_REF="${I4H_SENSOR_SIM_REF:-ccf0843180ce430ee8a0b3550e230abe5c991969}"
 I4H_SENSOR_SIM_DIR="i4h-sensor-simulation"
 I4H_SENSOR_SIM_URL="${I4H_SENSOR_SIM_URL:-https://github.com/isaac-for-healthcare/i4h-sensor-simulation.git}"
-I4H_DIGITAL_TWIN_REF="${I4H_DIGITAL_TWIN_REF:-2136e743b20a625e465f394045bcccb1fd96fe0d}"
+I4H_DIGITAL_TWIN_REF="${I4H_DIGITAL_TWIN_REF:-a02bca91847df85bf5ebc0ee71a0113add6acc54}"
 I4H_DIGITAL_TWIN_DIR="i4h-digital-twin"
 I4H_DIGITAL_TWIN_URL="${I4H_DIGITAL_TWIN_URL:-https://github.com/isaac-for-healthcare/i4h-digital-twin.git}"
 
