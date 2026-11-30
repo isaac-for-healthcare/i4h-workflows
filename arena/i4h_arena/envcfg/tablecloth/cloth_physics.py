@@ -50,6 +50,8 @@ from isaaclab_contrib.custom_coupling.newton_manager_cfg import CoupledMJWarpVBD
 from isaaclab_newton.physics import MJWarpSolverCfg, NewtonCfg, NewtonShapeCfg, NewtonSoftContactCfg, VBDSolverCfg
 from pxr import Usd, UsdGeom
 
+from .rigid_mjwarp import RigidOnlyMJWarpManager
+
 
 def make_newton_physics() -> NewtonCfg:
     """Coupled MJWarp (robot) + VBD (cloth) Newton physics preset."""
@@ -60,7 +62,9 @@ def make_newton_physics() -> NewtonCfg:
     njmax, nconmax = 400, 300
     return NewtonCfg(
         solver_cfg=CoupledMJWarpVBDSolverCfg(
+            # MuJoCo simulates the robot only; VBD owns the cloth (NVBug 7163495).
             rigid_solver_cfg=MJWarpSolverCfg(
+                class_type=RigidOnlyMJWarpManager,
                 njmax=njmax,
                 nconmax=nconmax,
                 ls_iterations=10,
