@@ -27,19 +27,19 @@ POLICY_ARENA_REV="c7edf3a9d5d8276565208f72422f8f8a0806d6cf"
 POLICY_ARENA_DIR="IsaacLab-Arena-c7edf3a"
 ISAACSIM_SKILLS_REV="74a9356b20250dd60337d90b4b4d913c9454d32b"
 ISAACSIM_SKILLS_DIR="IsaacSim-74a9356"
-# Physics main includes PR #35: Newton b70ad54 with MuJoCo Core/Warp 4.0.1 and
-# the matching numerical_sim Lab contact and camera integration.
-# Sensor simulation and the patient twin are pinned to
-# commits on their main branches that read and write the native scan bundle format (sensor
-# simulation #72, in main since d7d3f29, now main at ccf0843; the twin pins the same xray_simulator). Override *_REF to
-# test another revision (I4H_DIGITAL_TWIN_REF=main tracks the twin's main branch) and *_URL to
-# build against a local checkout.
-I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-e649b72dde776398f1b100192182c308e5404193}"
+# Physics, sensor simulation and the patient twin are pinned to the heads of their main branches (physics a472bc2,
+# twin a1670716 and sensor simulation ccf0843), which include the vessel-stiffness change (physics #40, twin #36:
+# the twin writes the `territory` sidecar and physics main rejects one the twin did not write, so bump those two
+# together). Physics includes #35: Newton b70ad54 with MuJoCo Core/Warp 4.0.1 and the matching numerical_sim Lab
+# contact and camera integration. Sensor simulation reads and writes the native scan bundle format (#72, in main
+# since d7d3f29); the twin's own pyproject pins an older xray_simulator (d7d3f29). Override *_REF to test another
+# revision (I4H_DIGITAL_TWIN_REF=main tracks the twin's main branch) and *_URL to build against a local checkout.
+I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-a472bc21d38819add78244fa284f12e7f93a1a95}"
 I4H_PHYSICS_SIM_DIR="i4h-physics-simulation"
 I4H_SENSOR_SIM_REF="${I4H_SENSOR_SIM_REF:-ccf0843180ce430ee8a0b3550e230abe5c991969}"
 I4H_SENSOR_SIM_DIR="i4h-sensor-simulation"
 I4H_SENSOR_SIM_URL="${I4H_SENSOR_SIM_URL:-https://github.com/isaac-for-healthcare/i4h-sensor-simulation.git}"
-I4H_DIGITAL_TWIN_REF="${I4H_DIGITAL_TWIN_REF:-2136e743b20a625e465f394045bcccb1fd96fe0d}"
+I4H_DIGITAL_TWIN_REF="${I4H_DIGITAL_TWIN_REF:-a1670716bd0db565eb1baeae4bccd100e94bdafd}"
 I4H_DIGITAL_TWIN_DIR="i4h-digital-twin"
 I4H_DIGITAL_TWIN_URL="${I4H_DIGITAL_TWIN_URL:-https://github.com/isaac-for-healthcare/i4h-digital-twin.git}"
 
