@@ -14,7 +14,7 @@ tasks/gr00t_n17_tactile/
 ├── i4h_tasks/gr00t_n17_tactile/
 │   ├── manifest/h2_sharpa_tactile.yaml  the one task: embodiment + sensor configuration
 │   ├── config.py                        modality config incl. `tactile` and `tactile_force`
-│   ├── server.py                        GR00T PolicyServer with tactile options + server_info
+│   ├── serve.py                         GR00T PolicyServer with tactile options + server_info
 │   ├── train.py                         finetune launcher argv from the manifest; --dry-run
 │   ├── tactile/
 │   │   ├── interface.py                 TactileSource / TactileEncoder / FingertipKinematics

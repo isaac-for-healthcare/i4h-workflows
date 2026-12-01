@@ -45,7 +45,7 @@ ALL_STATE = ("left_arm", "right_arm", "left_hand", "right_hand")
 
 
 def _served(bimanual: bool = True) -> dict:
-    """What ``server.py:served_info()`` returns for the manifest checkpoint and for a left-only finetune."""
+    """What ``serve.py:served_info()`` returns for the manifest checkpoint and for a left-only finetune."""
     fingertips = list(FINGERTIPS) if bimanual else list(LEFT)
     video = ["high", "left_wrist_view", "right_wrist_view"] if bimanual else ["high", "right_wrist_view"]
     state = list(ALL_STATE) if bimanual else ["left_arm", "right_arm", "left_hand"]

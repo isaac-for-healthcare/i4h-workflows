@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The glue between the manifest, the pinned checkouts and the model, without the model.
 
-Everything here is the pure part of what ``server.py`` and ``train.py`` do
+Everything here is the pure part of what ``serve.py`` and ``train.py`` do
 right before they touch gr00t or torch, so it runs in the light venv.
 """
 
@@ -18,7 +18,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from i4h_tasks.gr00t_n17_tactile.server import (  # noqa: E402
+from i4h_tasks.gr00t_n17_tactile.serve import (  # noqa: E402
     ServeOptions,
     build_tactile_provider,
     checkpoint_config,

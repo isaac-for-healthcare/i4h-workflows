@@ -4,7 +4,7 @@
 
 Same mechanism as ``tasks/gr00t_n17/config.py``: importing this module registers
 the modality config under ``EmbodimentTag.NEW_EMBODIMENT`` as a side effect, and
-both ``server.py`` and ``train.py`` resolve the manifest's ``modality_config``
+both ``serve.py`` and ``train.py`` resolve the manifest's ``modality_config``
 name to this file. The ``tactile`` and ``tactile_force`` categories are read by
 the data loader and processor of the GR00T patch series (``patches/README.md``);
 the vanilla N1.7 loader ignores them.

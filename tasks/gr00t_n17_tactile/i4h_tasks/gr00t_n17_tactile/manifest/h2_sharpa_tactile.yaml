@@ -1,20 +1,20 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 #
-# One remote task: a bimanual Unitree H2 with SharpaWave hands, driven by a
+# One policy task: a bimanual Unitree H2 with SharpaWave hands, driven by a
 # GR00T N1.7 checkpoint that is conditioned on fingertip tactile data. Nothing
 # can import this stack (its torch pins conflict with Isaac's), so its
 # declaration is data.
 #
 # summary / embodiment / cameras / requires are read in the light venv.
 # model / observation / train             are read only by this stack's
-#                                         server.py and train.py, in its own venv.
+#                                         serve.py and train.py, in its own venv.
 # `train:` present -> finetunable.
 #
 # The task is the embodiment plus its sensor configuration, not one
 # manipulation task. The same recipe is finetuned per dataset (dressing pads,
 # bottle caps, ...), so the dataset is a parameter of train.py, the checkpoint
-# a parameter of server.py, and the language instruction comes from the
+# a parameter of serve.py, and the language instruction comes from the
 # dataset at training time and from the client at deployment time. That is why
 # there is no `prompt` here and no second manifest per object.
 
@@ -25,9 +25,9 @@ cameras:
 - left_wrist_view
 - right_wrist_view
 # No Arena scene provides fingertip tactile data today, which is why no
-# workflow module references this task yet: the pipeline runs on the real
-# robot. When a scene offers `tactile: sharpa_wave_fingertip`, lint can match
-# it to this task without any change here.
+# workflow declaration names this task yet: the pipeline runs on the real
+# robot. A scene that offers `tactile: sharpa_wave_fingertip` can be paired
+# with this task without any change here.
 requires:
   tactile: sharpa_wave_fingertip
 model:
@@ -35,7 +35,7 @@ model:
   # Naming a `repo` here would imply one exists.
   embodiment_tag: new_embodiment
   # Selects config.py: H2 + SharpaWave modalities plus the two tactile
-  # categories. Read by both this stack's server.py and its train.py.
+  # categories. Read by both this stack's serve.py and its train.py.
   modality_config: config
   action_horizon: 32
   execution_steps: 16

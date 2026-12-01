@@ -5,13 +5,14 @@
 Serves ``gr00t_n17_tactile/*`` tasks to a real Unitree H2 over Isaac-GR00T's own
 ``PolicyServer`` (ZMQ request/reply with msgpack, ``gr00t/policy/server_client.py``
 in the n1.7 release), the protocol that the deployment clients shipped with
-Isaac-GR00T already speak. It does not subclass
-:class:`i4h_common.server.PolicyServer`: that bus carries simulator
-observations, and no Arena scene produces fingertip tactile data today. When
-one does, the adapter is one class that wraps the same policy; everything in
-this module stays as it is.
+Isaac-GR00T already speak. The simulated workflows use the same protocol: an
+Arena policy is a ``PolicyClient`` of its stack's server
+(``arena/i4h_arena/policies/gr00t_n17.py``). This stack has no such client,
+because no Arena scene produces fingertip tactile data today. When one does,
+its policy is a client of this server; everything in this module stays as it
+is.
 
-What differs from ``tasks/gr00t_n17/server.py``:
+What differs from ``tasks/gr00t_n17/serve.py``:
 
 * the observation carries ten fingertip deformation maps and a causal 6-axis
   force window next to video, state and language;

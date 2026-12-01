@@ -153,6 +153,7 @@ checkout is described in
 
 - Connect to Isaac Sim once a SharpaWave tactile simulation exists. The task
   already declares `requires: tactile: sharpa_wave_fingertip`; a scene that
-  provides it gets a workflow module composed like the other humanoid
-  workflows, with no change to the stack.
+  provides it gets a workflow declaration and an Arena policy that is a
+  client of this stack's server, like the other policy workflows, with no
+  change to the stack.
 - Carry the tactile path to the next GR00T generation when its code is public.

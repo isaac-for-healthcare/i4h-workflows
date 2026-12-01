@@ -19,7 +19,7 @@ from i4h_common.taskdef import load_taskdef
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from i4h_tasks.gr00t_n17_tactile.server import ServeOptions, inference_settings, main, server_info  # noqa: E402
+from i4h_tasks.gr00t_n17_tactile.serve import ServeOptions, inference_settings, main, server_info  # noqa: E402
 from i4h_tasks.gr00t_n17_tactile.tactile.interface import FINGERTIPS  # noqa: E402
 from i4h_tasks.gr00t_n17_tactile.tactile.sharpa import parse_hf_uri  # noqa: E402
 from i4h_tasks.gr00t_n17_tactile.train import finetune_argv  # noqa: E402

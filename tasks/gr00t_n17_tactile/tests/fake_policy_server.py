@@ -5,7 +5,7 @@
 Not a test (no ``test_`` prefix, never collected). It answers ``ping``,
 ``server_info``, ``reset`` and ``get_action`` on the wire format of
 ``client/protocol.py``, serves a ``server_info`` shaped like
-``server.py:served_info()`` for a bimanual or a left-only checkpoint, validates
+``serve.py:served_info()`` for a bimanual or a left-only checkpoint, validates
 every observation against its own ``required_observation_keys`` the way the
 policy's strict input check would, and returns a ``(1, 32, D)`` chunk per
 action key that continues the current state with a small ramp. Needs pyzmq
@@ -35,7 +35,7 @@ LANGUAGE_KEY = "annotation.human.task_description"
 
 
 def served_info(hands: str, force: bool, cascade: bool) -> dict[str, Any]:
-    """``server_info`` for the chosen topology, in the schema of ``server.py:served_info()``."""
+    """``server_info`` for the chosen topology, in the schema of ``serve.py:served_info()``."""
     if hands == "left":
         fingertips = [name for name in FINGERTIPS if name.startswith("left_")]
         video = ["high", "right_wrist_view"]

@@ -28,7 +28,7 @@ from i4h_tasks.gr00t_n17_tactile.tactile.interface import FINGERTIPS  # noqa: E4
 
 # ── fixtures ─────────────────────────────────────────────────────────────────
 
-#: Shaped like ``server.py:served_info()`` for the bimanual force checkpoint, with
+#: Shaped like ``serve.py:served_info()`` for the bimanual force checkpoint, with
 #: non-default rate and execution length so the tests can tell server values apart.
 SERVED_INFO = {
     "task": "gr00t_n17_tactile/h2_sharpa_tactile",

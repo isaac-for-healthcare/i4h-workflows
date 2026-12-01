@@ -124,7 +124,7 @@ def default_spec(
 
 
 def spec_from_server_info(info: dict[str, Any]) -> ObservationSpec:
-    """Read what ``server.py:served_info()`` serves.
+    """Read what ``serve.py:served_info()`` serves.
 
     ``required_observation_keys`` is authoritative per modality when present; the
     legacy fields (``video_modality_keys``, ``state_groups``, ``tactile.fingertips``
