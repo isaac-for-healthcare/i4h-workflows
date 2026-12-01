@@ -170,7 +170,12 @@ def test_empty_sensor_mask_skips_even_provider_and_renderer_initialization():
     ns = functions(
         ROOT / "arena/i4h_arena/sensors/fluoroscopy.py",
         {"FluoroscopySensor"},
-        dict(SensorBase=object, wp=SimpleNamespace(to_torch=lambda x: x), torch=torch),
+        dict(
+            SensorBase=object,
+            wp=SimpleNamespace(to_torch=lambda x: x),
+            torch=torch,
+            nvtx_range=lambda name: contextlib.nullcontext(),
+        ),
     )
     sensor = object.__new__(ns["FluoroscopySensor"])
     sensor._device = "cpu"
@@ -233,6 +238,7 @@ def test_partial_sensor_mask_preserves_unselected_buffers_and_frames():
             torch=torch,
             CatheterState=CatheterState,
             SlangFluoroscopyRenderer=Renderer,
+            nvtx_range=lambda name: contextlib.nullcontext(),
         ),
     )
     sensor = object.__new__(ns["FluoroscopySensor"])
