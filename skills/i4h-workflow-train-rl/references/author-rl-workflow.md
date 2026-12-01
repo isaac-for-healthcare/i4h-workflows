@@ -1,6 +1,6 @@
 # Author a New RL-Backed Workflow
 
-Use this reference from the train-rl skill when a workflow has no RL profile yet. Paths are relative to the workflows checkout.
+Steps for a workflow that has no RL profile yet. Paths are relative to the workflows checkout.
 
 1. Create and visibly validate the scene as an IsaacLab-Arena environment before adding training. Keep assets, embodiment, observations, actions, rewards, resets, termination, and success in their scene, embodiment, and objective owners under `arena/i4h_arena/`.
 2. Add `./rl/profiles/<workflow>.yaml` using the schema below. The filename and `workflow` value must match.

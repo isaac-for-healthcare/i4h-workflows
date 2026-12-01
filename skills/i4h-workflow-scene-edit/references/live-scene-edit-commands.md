@@ -1,6 +1,6 @@
 # Live Scene Edit Commands
 
-Command forms of `scripts/live_scene_edit.py`, the one-operation helper of the scene-edit skill. Run each from the repository root, one observable edit per call.
+Command forms of `scripts/live_scene_edit.py`, which applies one operation to the live stage per call. Run each from the repository root.
 
 ```bash
 arena/.venv/bin/python scripts/live_scene_edit.py add-known-asset \
