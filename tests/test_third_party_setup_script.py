@@ -28,6 +28,13 @@ GIT_ENV = {
 }
 
 
+def _default_ref(variable: str) -> str:
+    """The default commit ``setup.sh`` pins for ``variable``, so a repin edits one file."""
+    match = re.search(rf'^{variable}="\${{{variable}:-([0-9a-f]{{40}})}}"$', THIRD_PARTY_SETUP.read_text(), re.MULTILINE)
+    assert match, f"{variable} is not pinned to a full commit in setup.sh"
+    return match.group(1)
+
+
 def _run_setup(
     tmp_path: Path,
     root_origin: str,
@@ -121,7 +128,7 @@ def test_components_use_declared_public_https_sources(tmp_path: Path, root_origi
     for repository in ("i4h-physics-simulation", "i4h-sensor-simulation", "i4h-digital-twin"):
         assert f"remote set-url origin https://github.com/isaac-for-healthcare/{repository}.git" in git_log
     assert "i4h-physics-simulation-internal" not in git_log
-    assert "111fb12f9b52ea6540862fa92d8d085d138dab52" in git_log
+    assert _default_ref("I4H_PHYSICS_SIM_REF") in git_log
     assert "Isaac-GR00T-1.6 fetch" not in git_log
     assert "i4h_numerical_liver_host.patch" not in git_log
     assert "git@github.com" not in git_log
@@ -160,9 +167,9 @@ def test_release_component_refs_are_fetched(tmp_path: Path, monkeypatch: pytest.
     result, git_log = _run_setup(tmp_path, "")
     assert result.returncode == 0, result.stderr
     for component, ref in (
-        ("physics-simulation", "111fb12f9b52ea6540862fa92d8d085d138dab52"),
-        ("sensor-simulation", "ccf0843180ce430ee8a0b3550e230abe5c991969"),
-        ("digital-twin", "a02bca91847df85bf5ebc0ee71a0113add6acc54"),
+        ("physics-simulation", _default_ref("I4H_PHYSICS_SIM_REF")),
+        ("sensor-simulation", _default_ref("I4H_SENSOR_SIM_REF")),
+        ("digital-twin", _default_ref("I4H_DIGITAL_TWIN_REF")),
     ):
         assert any(f"i4h-{component} fetch" in line and line.endswith(f"origin {ref}") for line in git_log.splitlines())
 
