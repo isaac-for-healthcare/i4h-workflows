@@ -58,11 +58,12 @@ def build_parser() -> argparse.ArgumentParser:
     convert_cmd.add_argument(
         "--patient-twin",
         type=Path,
+        nargs="+",
         default=None,
         help=(
             "patient twin manifest, for descriptors whose trailing state columns are derived "
-            "navigation goals; defaults to the patient_twin recorded in the recording's sibling "
-            "run.json, which is the only way to describe several recordings at once"
+            "navigation goals: one per recording, in the order the recordings are given; "
+            "defaults to the patient_twin in the run.json beside each recording"
         ),
     )
     convert_cmd.add_argument(
@@ -78,6 +79,13 @@ def build_parser() -> argparse.ArgumentParser:
     actions_cmd = sub.add_parser("actions", help="decode the action tensor slot by slot")
     actions_cmd.add_argument("input", type=Path)
     actions_cmd.add_argument("--threshold", type=float, default=0.05, help="joint range to count as motion")
+    actions_cmd.add_argument(
+        "--embodiment",
+        choices=sorted(EMBODIMENT_LAYOUTS),
+        default=None,
+        help="decode the actions with this embodiment's layout; by default it is read from the recording's "
+        "environment name, and an unrecognised one is shown as raw columns",
+    )
     return parser
 
 
@@ -94,6 +102,9 @@ def inspect(path: Path, *, show_segments: bool = False) -> None:
                 f"  {name:<12} {flag} {episode.num_samples:>5} frames  "
                 f"actions{episode.actions.shape}  cameras: {cameras}"
             )
+            observations = episode.policy_observations
+            if observations is not None:
+                summary += f"  policy observations{observations.shape}"
             print(summary)
             if show_segments:
                 for segment in episode.segments:
@@ -110,9 +121,34 @@ ACTION_LAYOUTS: dict[int, list[tuple[str, int, int]]] = {
         ("base_height_command", 46, 47),
         ("torso_orientation_rpy_command", 47, 50),
     ],
-    # SO-ARM 101: 6 arm joints + jaw.
+    # SO-ARM with 6 arm joints + jaw.
     7: [("arm_joints", 0, 6), ("gripper", 6, 7)],
 }
+
+#: Layouts that share a width with an embodiment that decodes differently, so the width alone
+#: cannot select them. ``panda_phantom`` and ``ultrasound_probe_reach`` also record six values
+#: (a relative translation and rotation, no gripper). Keyed by ``--embodiment``.
+EMBODIMENT_LAYOUTS: dict[str, tuple[int, list[tuple[str, int, int]]]] = {
+    # SO-101 (so101.yaml action_names): 5 arm joints + gripper.
+    "so101": (6, [("arm_joints", 0, 5), ("gripper", 5, 6)]),
+}
+
+#: Substrings of a recording's environment name that identify an embodiment in ``EMBODIMENT_LAYOUTS``.
+EMBODIMENT_ENV_MARKERS = {"so101": ("so101", "soarm", "so_arm")}
+
+
+def _recorded_embodiment(handle: h5py.File) -> str | None:
+    """The embodiment named by the recording's ``env_args`` environment name, if it is a known one."""
+    try:
+        env_args = json.loads(handle[DATA_GROUP].attrs.get("env_args", "{}"))
+    except (ValueError, TypeError):
+        return None
+    env_name = str(env_args.get("env_name", "")).lower() if isinstance(env_args, dict) else ""
+    for embodiment, markers in EMBODIMENT_ENV_MARKERS.items():
+        if any(marker in env_name for marker in markers):
+            return embodiment
+    return None
+
 
 G1_WBC_ACTION_NAMES = (
     "navigate_command.x",
@@ -305,23 +341,38 @@ def _declares_derived_goal_columns(config) -> bool:
 def _resolve_patient_twin(source: Path, explicit: Path | None) -> Path:
     """The twin whose centerline the goal columns are measured against.
 
-    An explicit path wins; otherwise the launcher already wrote the answer into
-    ``run.json`` beside the recording, so the common case needs no flag. Read
-    from there rather than guessed from the scene name because one scene is run
-    against several subjects and the wrong twin yields plausible-looking arc
-    figures for the wrong anatomy.
+    Typed navigation provenance permits relocation of the same manifest, and
+    rejects a conflicting anatomy override. Otherwise native metadata or the
+    launcher sidecar selects the patient; older untyped recordings retain their
+    explicit-override behavior.
     """
     if explicit is not None:
+        from i4h_common.catheter_backend import recording_provenance
+
+        provenance = recording_provenance(source)
         if not explicit.is_file():
             raise ValueError(f"--patient-twin {explicit} does not exist")
+        if provenance.get("catheter_backend") is not None:
+            import hashlib
+
+            expected = provenance.get("patient_twin_sha256")
+            if not provenance.get("patient_twin") or (
+                expected and hashlib.sha256(explicit.read_bytes()).hexdigest() != expected
+            ):
+                raise ValueError("explicit conversion patient conflicts with recorded anatomy provenance")
         return explicit
+    from i4h_common.catheter_backend import recording_provenance
+
     run_json = source.parent / "run.json"
-    if not run_json.is_file():
+    if not run_json.is_file() and not recording_provenance(source).get("patient_twin"):
         raise ValueError(
             f"{source}: this descriptor derives its trailing state columns from the patient twin, and "
             f"there is no run.json beside the recording to name one. Pass --patient-twin."
         )
-    recorded = (json.loads(run_json.read_text()) or {}).get("patient_twin")
+    metadata = recording_provenance(source)
+    # Expanded/annotated/filtered siblings share the recording's anatomy sidecar.
+    # Its recording field identifies the original capture, not an exclusive input.
+    recorded = metadata.get("patient_twin")
     if not recorded:
         raise ValueError(
             f"{run_json}: no patient_twin entry, so the route these columns are measured against is "
@@ -333,6 +384,11 @@ def _resolve_patient_twin(source: Path, explicit: Path | None) -> Path:
             f"{run_json}: records patient_twin {resolved}, which no longer exists. Pass --patient-twin "
             f"to point at where it moved to."
         )
+    if metadata.get("patient_twin_sha256"):
+        import hashlib
+
+        if hashlib.sha256(resolved.read_bytes()).hexdigest() != metadata["patient_twin_sha256"]:
+            raise ValueError(f"{run_json}: conflicting patient anatomy provenance. Pass --patient-twin.")
     return resolved
 
 
@@ -395,9 +451,12 @@ def _translation(demo: h5py.Group) -> tuple[float, float, float] | None:
 
 
 def _moving_joints(demo: h5py.Group, threshold: float) -> list[tuple[int, float, float, float]]:
-    if "obs/robot_joint_pos" not in demo:
+    # Every recording carries obs/joint_pos (i4h_common.episode); robot_joint_pos is the
+    # name some earlier recordings used.
+    key = next((k for k in ("obs/joint_pos", "obs/robot_joint_pos") if k in demo), None)
+    if key is None:
         return []
-    joints = demo["obs/robot_joint_pos"][()]
+    joints = demo[key][()]
     if joints.ndim < 2:
         return []
     spread = joints.max(axis=0) - joints.min(axis=0)
@@ -406,17 +465,21 @@ def _moving_joints(demo: h5py.Group, threshold: float) -> list[tuple[int, float,
     ]
 
 
-def actions(path: Path, *, threshold: float = 0.05) -> None:
+def actions(path: Path, *, threshold: float = 0.05, embodiment: str | None = None) -> None:
     """Decode the recorded action tensor.
 
     For when a policy runs but the robot does not move: it separates "the policy
     emitted nothing" from "the policy emitted commands the embodiment ignored",
     which the frame counts in ``inspect`` cannot distinguish.
+
+    Some widths belong to more than one controller, so those layouts are chosen by
+    ``embodiment`` (or the recording's environment name), never by width alone.
     """
     with h5py.File(str(path), "r") as handle:
         if DATA_GROUP not in handle:
             print(f"{path}: no {DATA_GROUP}/ group; not a recording")
             return
+        embodiment = embodiment or _recorded_embodiment(handle)
         names = demo_names(handle)
         print(f"{path}: {len(names)} demos")
         for name in names:
@@ -429,9 +492,17 @@ def actions(path: Path, *, threshold: float = 0.05) -> None:
             print(f"  steps: {values.shape[0]}    action dim: {values.shape[1]}")
 
             layout = ACTION_LAYOUTS.get(values.shape[1])
+            if embodiment is not None:
+                width, chosen = EMBODIMENT_LAYOUTS[embodiment]
+                if width == values.shape[1]:
+                    layout = chosen
+                else:
+                    print(f"  {embodiment} layout needs action_dim={width}, recorded {values.shape[1]}")
             if layout is None:
                 spread = (values.max(axis=0) - values.min(axis=0)).max()
-                print(f"  no known layout for action_dim={values.shape[1]}; raw max_range={spread:.4f}")
+                hint = [name for name, (width, _) in EMBODIMENT_LAYOUTS.items() if width == values.shape[1]]
+                note = f" (if this is {hint[0]}, pass --embodiment {hint[0]})" if hint else ""
+                print(f"  no known layout for action_dim={values.shape[1]}{note}; raw max_range={spread:.4f}")
             else:
                 print("  action layout:")
                 for slot_name, start, end in layout:
@@ -467,7 +538,7 @@ def convert(
     successful_only: bool = False,
     task: str = "",
     g1_wbc_policy_actions: bool = False,
-    patient_twin: Path | None = None,
+    patient_twin: Path | Sequence[Path] | None = None,
 ) -> int:
     """Write one LeRobot dataset from one or more recordings.
 
@@ -477,7 +548,8 @@ def convert(
     ``unnormalize_values_minmax`` has no guard for that, so the policy's output
     on that channel denormalizes to exactly zero however it was trained. Pooling
     the recordings makes the statistics span everything the operator actually
-    did. Each recording resolves its own patient twin, so the goal columns stay
+    did. Each recording resolves its own patient twin, given in ``patient_twin``
+    in the order of ``sources`` or named in its run.json, so the goal columns stay
     measured against the route that recording was navigated on.
 
     Returns the number of episodes written.
@@ -512,10 +584,11 @@ def convert(
     sources = [Path(source) for source in sources]
     if not sources:
         raise ValueError("no recordings to convert")
-    if patient_twin is not None and len(sources) > 1:
+    twins = [Path(patient_twin)] if isinstance(patient_twin, str | Path) else list(patient_twin or ())
+    if twins and len(twins) != len(sources):
         raise ValueError(
-            "--patient-twin names one anatomy and cannot describe several recordings. Drop it and "
-            "let each recording resolve its own twin from the run.json beside it."
+            f"{len(twins)} --patient-twin manifests for {len(sources)} recordings: one anatomy cannot "
+            "describe several recordings, so name one twin per recording, in the same order."
         )
 
     config = get_robot_config(robot)
@@ -530,9 +603,11 @@ def convert(
         # that matters more, not less: the failure would land after the earlier
         # ones had already been written.
         inputs: list[tuple[Path, NavigationRoute | None, h5py.Group, list[str]]] = []
-        for source in sources:
+        for index, source in enumerate(sources):
             route = (
-                resolve_navigation_route(_resolve_patient_twin(source, patient_twin)) if derives_goal_columns else None
+                resolve_navigation_route(_resolve_patient_twin(source, twins[index] if twins else None))
+                if derives_goal_columns
+                else None
             )
             if route is not None:
                 # Named by the run directory: every recording is called
@@ -643,6 +718,25 @@ def convert(
                 dataset.save_episode()
                 written += 1
 
+        from i4h_common.catheter_backend import recording_provenance
+
+        provenance = []
+        episode_start = 0
+        for index, (source, route, _data, names) in enumerate(inputs):
+            provenance.append(
+                dict(
+                    recording=str(source),
+                    **recording_provenance(source),
+                    conversion_patient_twin=str(_resolve_patient_twin(source, twins[index] if twins else None))
+                    if route is not None
+                    else None,
+                    episode_start=episode_start,
+                    episode_count=len(names),
+                    source_demos=names,
+                )
+            )
+            episode_start += len(names)
+        (target / "meta" / "source_recordings.json").write_text(json.dumps(provenance, indent=2) + "\n")
         _write_dataset_stats(target, dataset.meta.stats)
         if _uses_declared_modality(
             config=config,
@@ -674,7 +768,7 @@ def main(argv: list[str] | None = None) -> int:
         inspect(args.input, show_segments=args.segments)
         return 0
     if args.command == "actions":
-        actions(args.input, threshold=args.threshold)
+        actions(args.input, threshold=args.threshold, embodiment=args.embodiment)
         return 0
     written = convert(
         inputs,

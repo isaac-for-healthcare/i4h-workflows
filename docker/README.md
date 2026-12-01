@@ -74,21 +74,25 @@ i4h-docker() {
 Commands use the default image. To use the full image, change only the image selection:
 
 ```bash
-I4H_DOCKER_IMAGE=i4h-workflows:full i4h-docker ./run.sh scissor_pick_and_place --policy --episodes 1
+I4H_DOCKER_IMAGE=i4h-workflows:full i4h-docker bash
 ```
+
+### Hosts with more than one GPU
+
+The container sees every GPU on the host, whatever `CUDA_VISIBLE_DEVICES` the host shell sets. On hosts with two different GPU models, such as a DGX Station with a display GPU or an IGX Thor with a discrete GPU, the arena or policy server can then stop at start with `DeferredCudaCallError ... device=1, num_gpus=1`. Give the container one GPU by adding `-e NVIDIA_VISIBLE_DEVICES=<index> \` to the `docker run` command in `i4h-docker`, where `<index>` is the GPU's index in `nvidia-smi`. Use `NVIDIA_VISIBLE_DEVICES` rather than `CUDA_VISIBLE_DEVICES` here: CUDA can number the GPUs in a different order from `nvidia-smi`.
 
 ## Commands
 
 | Container command | Use it for |
 | --- | --- |
-| `./run.sh ...` | Full workflow with arena, Isaac Sim, and any local policy backend selected by the workflow |
-| `i4h-policy <task-id>` | Policy inference only, including on Jetson AGX Thor |
+| `./run.sh <workflow> ...` | Running a workflow with Arena's policy runner or Isaac Lab's recording and replay tools; `./run.sh list` and `./run.sh show` list workflows and print their commands |
+| `i4h-policy <stack>/<task> [serve options]` | Serving one policy checkpoint with its stack's server, including on Jetson AGX Thor |
 | `i4h-annotator ...` | Visual validation against an OpenAI-compatible VLM service |
 | `bash` | Interactive work inside the image |
 
 Use the same named `i4h-state` volume in every command. It preserves model downloads, simulator caches, recordings, and the default image's uv cache and virtual environments.
 
-With the default image, the first command downloads only the environment it needs and later containers reuse it automatically. The full image skips dependency setup, but policy models still download on first use and persist in `i4h-state`.
+With the default image, the first command downloads only the environment it needs and later containers reuse it automatically: `common` and `arena` by default, `common` alone for `./run.sh list` and `./run.sh show`, and only the named policy stack for `i4h-policy`. The full image skips dependency setup, but policy models still download on first use and persist in `i4h-state`.
 
 `HF_TOKEN` is forwarded when it is set, which allows gated model downloads to use the same helper.
 
@@ -96,32 +100,38 @@ To reuse an existing host uv cache during the default image's first setup, prefi
 
 ## Full workflow
 
-On x86 or DGX Spark, `run.sh` behaves like it does in a host checkout and starts the policy locally when the selected mode needs one.
+Serve the policy in one container and run the environment in another; both use the host network. For the scissors' GR00T N1.5 checkpoint:
 
 ```bash
-i4h-docker ./run.sh scissor_pick_and_place --policy --episodes 1
+# Terminal 1: serve the checkpoint.
+i4h-docker i4h-policy gr00t_n15/scissor_pick_and_place --port 5555
+
+# Terminal 2: evaluate it for one episode against that server.
+i4h-docker ./run.sh scissor_pick_and_place --policy --policy-endpoint localhost:5555 --episodes 1 --headless
 ```
+
+Each workflow's commands are in its specialty page under [docs/workflows](../docs/workflows/).
 
 ## Policy on Thor
 
-Run only the policy on Thor. The task ID selects the policy stack and the Zenoh namespace, and the server listens on port `7448` by default.
+Run only the policy on Thor. The task ID selects the policy stack and the task it serves; the options after it go to the stack's `serve` module.
 
 ```bash
-i4h-docker i4h-policy gr00t_n15/scissor_pick_and_place
+i4h-docker i4h-policy gr00t_n15/scissor_pick_and_place --port 5555
 ```
 
-Run the arena on an x86 or DGX Spark host and point the same workflow at Thor:
+Run the environment on an x86 or DGX Spark host and point the client policy at Thor:
 
 ```bash
-i4h-docker ./run.sh scissor_pick_and_place --policy --policy-endpoint 192.168.1.50:7448 --episodes 1
+i4h-docker ./run.sh scissor_pick_and_place --policy --policy-endpoint 192.168.1.50:5555 --episodes 1 --headless
 ```
 
 ## Visual validation
 
-Record a workflow to a known path:
+Record a workflow to a known path by adding the recorder options after the environment name in the [full workflow](#full-workflow) command:
 
 ```bash
-i4h-docker ./run.sh scissor_pick_and_place --policy --episodes 1 --record /workspace/runs/demos.hdf5
+  --recorder_dataset_export_dir_path /workspace/runs --recorder_dataset_filename demos
 ```
 
 Start vLLM as a sibling container:
@@ -133,9 +143,21 @@ docker run --rm -d \
   --network host \
   --ipc host \
   -e HF_HOME=/opt/i4h-state/huggingface \
+  -e HF_TOKEN \
   -v i4h-state:/opt/i4h-state \
   nvcr.io/nvidia/vllm:26.03.post1-py3 \
-  vllm serve Qwen/Qwen3-VL-8B-Instruct --port 8000 --dtype auto --gpu-memory-utilization 0.4 --max-model-len 32768 --trust-remote-code
+  vllm serve Qwen/Qwen3-VL-8B-Instruct --port 8000 --dtype auto --gpu-memory-utilization 0.6 --max-model-len 32768 --trust-remote-code
+```
+
+`-e HF_TOKEN` forwards the token when it is set, so an exported token avoids the rate limit on anonymous downloads. The model weights take about 17 GiB, and vLLM also needs room for the KV cache of `--max-model-len 32768`: `--gpu-memory-utilization 0.4` leaves none on a 48 GB GPU, so the command uses 0.6. On an aarch64 host with unified memory, such as DGX Spark, the simulator shares the same memory; `tools/annotator/scripts/vllm.sh` uses 0.4 there.
+
+The model takes about two minutes to download and load on a fresh `i4h-state` volume. Wait until the server answers before grading:
+
+```bash
+until curl -sf http://localhost:8000/health >/dev/null; do
+  docker container inspect i4h-workflows-vllm >/dev/null 2>&1 || { echo "vLLM exited before it was ready" >&2; break; }
+  sleep 5
+done
 ```
 
 Grade a recording with the i4h image:

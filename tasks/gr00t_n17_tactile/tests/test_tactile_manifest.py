@@ -32,9 +32,7 @@ MANIFEST = (
 
 @pytest.fixture(scope="module")
 def spec():
-    runtime, impl, definition = load_taskdef(MANIFEST)
-    assert runtime == "remote" and impl is None
-    return definition
+    return load_taskdef(MANIFEST)
 
 
 # -- the declaration ------------------------------------------------------

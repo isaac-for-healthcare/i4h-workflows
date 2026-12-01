@@ -82,8 +82,12 @@ class TrainConfig:
     dataloader_num_workers: int = 8
     """Number of workers for data loading."""
 
-    report_to: Literal["wandb", "tensorboard"] = "tensorboard"
-    """Where to report training metrics."""
+    report_to: Literal["none", "wandb"] = "none"
+    """Where to report training metrics: ``wandb``, or ``none`` for the console only.
+
+    Isaac-GR00T's ``launch_finetune.py`` exposes only ``--use_wandb`` and otherwise
+    hands the trainer ``report_to="none"``, so there is no TensorBoard option.
+    """
 
     state_dropout_prob: float = 0.2
     """Probability of dropping out state inputs during training."""
@@ -227,7 +231,8 @@ def _build_cmd(cfg: TrainConfig, launch_script: Path, dataset_path: str) -> list
     return cmd
 
 
-def run(cfg: TrainConfig) -> None:
+def run(cfg: TrainConfig) -> int:
+    """Launch the fine-tune and return its exit code; the caller decides whether to exit."""
     if not cfg.dataset_path:
         raise SystemExit("--dataset-path is required")
     available_gpus = torch.cuda.device_count() if torch.cuda.is_available() else 1
@@ -247,12 +252,12 @@ def run(cfg: TrainConfig) -> None:
 
     cmd = _build_cmd(cfg, launch_script, cfg.dataset_path[0])
     logger.info("Running: %s", " ".join(cmd))
-    sys.exit(subprocess.run(cmd, cwd=str(groot_root)).returncode)
+    return subprocess.run(cmd, cwd=str(groot_root)).returncode
 
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="[%(asctime)s] %(name)s %(levelname)s: %(message)s")
-    run(tyro.cli(TrainConfig))
+    sys.exit(run(tyro.cli(TrainConfig)))
 
 
 if __name__ == "__main__":

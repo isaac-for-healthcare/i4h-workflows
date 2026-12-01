@@ -5,20 +5,25 @@
 from __future__ import annotations
 
 import math
+import os
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any, ClassVar
 
 import isaaclab.sim as sim_utils
 import numpy as np
 import torch
+import warp as wp
 from isaaclab.assets import AssetBaseCfg
 from isaaclab.managers.action_manager import ActionTerm, ActionTermCfg
 from isaaclab.utils.configclass import configclass
+from isaaclab_arena.embodiments.embodiment_base import EmbodimentBase
 
 from i4h_arena.medical.catheter_drive import RouteRailedIntroducer
 from i4h_arena.medical.centerline import ordered_centerline_lumen
 from i4h_arena.medical.newton_catheter_physics import (
     DEFAULT_NUM_SEGMENTS,
+    CatheterEnvAnatomy,
     CatheterRodHandle,
     CatheterRodSpec,
     cleanup_sweeps_override,
@@ -28,58 +33,14 @@ from i4h_arena.medical.newton_catheter_physics import (
     segment_count_override,
 )
 from i4h_arena.medical.patient_twin import PatientTwin
-from i4h_arena.medical.patient_volume import PatientVolume
+from i4h_arena.medical.route_progress import (
+    DEFAULT_INSERTION_ALLOWANCE_M,
+    is_per_env_routes,
+    route_initial_catheter_length_m,
+)
 from i4h_arena.medical.xpbd_catheter import XpbdCatheterAsset, XpbdCatheterAssetCfg
 from i4h_common.navigation_route import ROUTE_SPACING_MM
 from i4h_common.types import JointState
-
-#: Route left ahead of the tip at reset, which is the navigation an episode is
-#: actually about.
-#:
-#: This is bounded by the step cap rather than by anatomy. The scene is
-#: validated to 600 steps, which is twenty seconds at 30 Hz, and the insertion
-#: slider defaults to 9 mm/s because faster sustained feed drives the shaft
-#: into the wall. Twenty seconds at 9 mm/s is 180 mm, so nothing longer than
-#: that can be navigated within one episode whatever the operator does. The
-#: default keeps a third of the budget back for the steering, pausing and
-#: correcting that the insertion arithmetic ignores.
-DEFAULT_INSERTION_ALLOWANCE_M = 0.12
-
-
-def route_initial_catheter_length_m(
-    route_length_m: float,
-    *,
-    allowance_m: float = DEFAULT_INSERTION_ALLOWANCE_M,
-) -> float:
-    """Seeded shaft length that leaves ``allowance_m`` of route ahead of the tip.
-
-    The shaft is inextensible, so advancing the tip by one millimetre of arc
-    costs one millimetre at the root: the route left unseeded *is* the
-    insertion the episode has to perform. Sizing the shaft from the route makes
-    that quantity the thing being chosen, instead of a residue of how the seed
-    length and the route happen to compare.
-
-    The rule this replaced took 65% of the CT volume's width, matching the
-    reference viewport's initialization. Nothing in that ties it to the vessel
-    being navigated, and on ``s0011`` it produced a 303 mm shaft for a 646 mm
-    route, leaving 343 mm to insert where the cap affords 180 mm. Arrival was
-    unreachable on arithmetic alone, before any question of whether the
-    operator steered well, so every episode recorded a failure and the goal's
-    hold condition had never once been exercised.
-
-    A short route is returned nearly whole rather than clamped to a negative
-    length; the tip then starts essentially at the entry and the allowance is
-    whatever the route affords.
-    """
-    route_length_m = float(route_length_m)
-    if not np.isfinite(route_length_m) or route_length_m <= 0.0:
-        raise ValueError(f"route_length_m must be positive and finite, got {route_length_m}")
-    allowance_m = float(allowance_m)
-    if not np.isfinite(allowance_m) or allowance_m <= 0.0:
-        raise ValueError(f"allowance_m must be positive and finite, got {allowance_m}")
-    # Leaves a tenth of a short route seeded so the shaft still has a direction
-    # to be inserted along.
-    return max(0.1 * route_length_m, route_length_m - allowance_m)
 
 
 class CatheterVelocityAction(ActionTerm):
@@ -100,8 +61,13 @@ class CatheterVelocityAction(ActionTerm):
 
     def __init__(self, cfg: CatheterVelocityActionCfg, env: Any):
         super().__init__(cfg, env)
-        if not isinstance(self._asset, XpbdCatheterAsset):
-            raise TypeError(f"asset {cfg.asset_name!r} must be XpbdCatheterAsset")
+        from i4h_arena.medical.catheter import CatheterDrive
+
+        if not isinstance(self._asset, CatheterDrive):
+            raise TypeError(f"asset {cfg.asset_name!r} must implement CatheterDrive")
+        bind = getattr(self._asset, "bind_component", None)
+        if bind is not None:
+            bind(env.i4h)
         self._raw_actions = torch.zeros((self.num_envs, 3), device=self.device)
         self._processed_actions = torch.zeros_like(self._raw_actions)
         # Held here rather than on the asset because it is this term's
@@ -122,6 +88,9 @@ class CatheterVelocityAction(ActionTerm):
         route = self.cfg.route_world_m
         if route is None:
             return None
+        if is_per_env_routes(route):
+            paths = [torch.as_tensor(env_route, dtype=torch.float32) for env_route in route]
+            return RouteRailedIntroducer(paths, self.num_envs, device=self.device)
         return RouteRailedIntroducer(
             torch.as_tensor(route, dtype=torch.float32),
             self.num_envs,
@@ -239,8 +208,9 @@ class CatheterVelocityActionCfg(ActionTermCfg):
     #: what keeps the prescribed particle in the vessel under sustained feed;
     #: see :class:`~i4h_arena.medical.catheter_drive.RouteRailedIntroducer`.
     #: ``None`` for a scene with no centerline, which falls back to the
-    #: solver's tangent feed.
-    route_world_m: tuple[tuple[float, float, float], ...] | None = None
+    #: solver's tangent feed. One route per environment when each holds its
+    #: own patient.
+    route_world_m: Any = None
 
 
 class CArmOrbitAction(ActionTerm):
@@ -249,15 +219,24 @@ class CArmOrbitAction(ActionTerm):
     cfg: CArmOrbitActionCfg
 
     def __init__(self, cfg: CArmOrbitActionCfg, env: Any):
+        from isaaclab.sim.views import FrameView  # noqa: PLC0415
+
         super().__init__(cfg, env)
+        # The orbit root is an authoring-only scene extra; Isaac Lab 3 gives it no
+        # runtime view, so the term poses it through a FrameView over its prims.
+        self._frames = FrameView(self._asset.cfg.prim_path, device=self.device)
         self._raw_actions = torch.zeros((self.num_envs, 1), device=self.device)
         self._processed_actions = torch.zeros_like(self._raw_actions)
         self._angle_rad = torch.full(
             (self.num_envs,), float(cfg.initial_orbit_angle_rad), device=self.device, dtype=torch.float32
         )
-        self._root_position = torch.tensor(cfg.isocenter_world_m, device=self.device, dtype=torch.float32).repeat(
-            self.num_envs, 1
-        )
+        isocenter = torch.tensor(cfg.isocenter_world_m, device=self.device, dtype=torch.float32)
+        if isocenter.ndim == 2:
+            if isocenter.shape != (self.num_envs, 3):
+                raise ValueError(f"isocenter_world_m needs one point or {self.num_envs}, got {tuple(isocenter.shape)}")
+            self._root_position = isocenter.clone()
+        else:
+            self._root_position = isocenter.repeat(self.num_envs, 1)
         self._root_orientation = torch.zeros((self.num_envs, 4), device=self.device, dtype=torch.float32)
         self._write_pose()
 
@@ -315,9 +294,9 @@ class CArmOrbitAction(ActionTerm):
         self._root_orientation[:, 0] = torch.sin(half_angle)
         self._root_orientation[:, 1:3] = 0.0
         self._root_orientation[:, 3] = torch.cos(half_angle)
-        self._asset.set_local_poses(
-            translations=self._root_position,
-            orientations=self._root_orientation,
+        self._frames.set_local_poses(
+            translations=wp.from_torch(self._root_position.contiguous(), dtype=wp.vec3f),
+            orientations=wp.from_torch(self._root_orientation.contiguous(), dtype=wp.vec4f),
         )
 
 
@@ -325,7 +304,9 @@ class CArmOrbitAction(ActionTerm):
 class CArmOrbitActionCfg(ActionTermCfg):
     class_type: type[CArmOrbitAction] = CArmOrbitAction
     asset_name: str = "carm_orbit_root"
-    isocenter_world_m: tuple[float, float, float] = (0.0, 0.0, 0.85)
+    #: One point shared by every environment, or one per environment when each
+    #: holds its own patient.
+    isocenter_world_m: Any = (0.0, 0.0, 0.85)
     initial_orbit_angle_rad: float = math.pi / 4.0
     max_orbit_rate_radps: float = 0.6
     min_orbit_angle_rad: float = -math.pi / 6.0
@@ -369,67 +350,179 @@ class _ActionsCfg:
     carm_orbit = CArmOrbitActionCfg()
 
 
-class CatheterEmbodiment:
-    """Minimal Arena embodiment whose scene entity is an external rod solver."""
+@dataclass(frozen=True)
+class PatientRoute:
+    """Where one patient's catheter goes, derived from its twin.
 
-    name = "catheter"
+    Attributes:
+        twin_manifest: The twin this was derived from.
+        isocenter_world_m: Centre of the CT volume, which the C-arm orbits.
+        route: Access site, insertion axis, catheter length and seeded route,
+            or ``None`` for a twin without a centerline graph.
+        target_world_m: Distal route point the tip has to reach, or ``None``.
+    """
+
+    twin_manifest: str
+    isocenter_world_m: tuple[float, float, float]
+    route: CatheterEnvAnatomy | None
+    target_world_m: tuple[float, float, float] | None
+
+
+def patient_route(twin_manifest: str) -> PatientRoute:
+    """Resolve one twin into the geometry its catheter and C-arm are placed by."""
+    twin = PatientTwin.load(twin_manifest)
+    isocenter = tuple(float(value) for value in twin.isocenter_world_m)
+    centerline = twin.centerline()
+    if centerline is None:
+        return PatientRoute(str(twin_manifest), isocenter, None, None)
+    # Spacing comes from i4h_common rather than a literal here because
+    # dataset conversion resamples the same centerline to label the goal
+    # columns. Two different spacings produce two plausible routes and two
+    # sets of arc figures that mean different things, with nothing raising.
+    path_patient_mm, lumen_radii_mm = ordered_centerline_lumen(
+        centerline.points_mm,
+        centerline.edges,
+        target_spacing_mm=ROUTE_SPACING_MM,
+        radii_mm=centerline.radii_mm,
+    )
+    path_world_m = twin.patient_mm_to_world(path_patient_mm)
+    path_segments = np.linalg.norm(np.diff(path_world_m, axis=0), axis=1)
+    path_length = float(np.sum(path_segments))
+    direction = path_world_m[1] - path_world_m[0]
+    direction /= np.linalg.norm(direction)
+    route = CatheterEnvAnatomy(
+        patient_twin_manifest=str(twin_manifest),
+        origin_world_m=tuple(float(value) for value in path_world_m[0]),
+        track_direction_world=tuple(float(value) for value in direction),
+        length_m=route_initial_catheter_length_m(path_length),
+        initial_path_world_m=tuple(tuple(float(value) for value in point) for point in path_world_m),
+        lumen_radii_m=(None if lumen_radii_mm is None else tuple(float(value) / 1000.0 for value in lumen_radii_mm)),
+    )
+    # The rod is seeded over the first ``length_m`` of the path, so its tip
+    # starts short of the far end and insertion has to cover the remainder.
+    target = tuple(float(value) for value in path_world_m[-1])
+    return PatientRoute(str(twin_manifest), isocenter, route, target)
+
+
+def per_env_twin_manifests(patient_twin_manifest: str | Sequence[str] | None) -> tuple[str, ...] | None:
+    """The per-environment twin list, or ``None`` when every environment shares one twin.
+
+    A single manifest, or a list holding one, is shared by every environment
+    whatever their count. Two or more name one twin per environment, in
+    environment order, and must then match the scene's environment count.
+    """
+    if patient_twin_manifest is None or isinstance(patient_twin_manifest, (str, os.PathLike)):
+        return None
+    manifests = tuple(str(manifest) for manifest in patient_twin_manifest)
+    if len(manifests) < 2:
+        return None
+    return manifests
+
+
+class CatheterEmbodiment(EmbodimentBase):
+    """Minimal Arena embodiment whose scene entity is an external rod solver.
+
+    ``patient_twin_manifest`` is one twin shared by every environment, or a
+    list of twins with one entry per environment so each holds its own
+    patient. The list length must then equal the scene's ``num_envs``.
+    """
+
+    registry_name = "catheter"
     tags: ClassVar[list[str]] = ["embodiment", "medical", "catheter"]
 
-    def __init__(self, patient_twin_manifest: str | None = None) -> None:
+    def __init__(self, patient_twin_manifest: str | Sequence[str] | None = None) -> None:
+        super().__init__()
         self.scene_config = _CatheterSceneCfg()
         self.action_config = _ActionsCfg()
+        env_manifests = per_env_twin_manifests(patient_twin_manifest)
+        if env_manifests is None and patient_twin_manifest is not None and not isinstance(patient_twin_manifest, str):
+            patient_twin_manifest = next(iter(patient_twin_manifest), None)
         # Rod geometry belongs to the physics spec now that Newton's manager
         # owns the solver; the scene entity only needs the radius it draws.
         self.rod_spec = CatheterRodSpec(
             origin_world_m=(-0.11, 0.04, 0.68),
             radius_m=float(self.scene_config.catheter.radius_m),
-            patient_twin_manifest=patient_twin_manifest,
+            patient_twin_manifest=env_manifests[0] if env_manifests else patient_twin_manifest,
         )
         #: Distal centerline point the tip has to reach, in Isaac world metres.
         #: Stays ``None`` without a twin, where there is no vessel to navigate.
+        #: Environment 0's when each environment holds its own patient.
         self.navigation_target_world_m: tuple[float, float, float] | None = None
+        #: One :class:`PatientRoute` per environment, or ``None`` when every
+        #: environment shares one twin.
+        self.env_patient_routes: tuple[PatientRoute, ...] | None = None
         self._rod_handle: CatheterRodHandle | None = None
-        if patient_twin_manifest is not None:
-            self._align_to_patient_centerline(PatientTwin.load(patient_twin_manifest))
+        if env_manifests is not None:
+            self._align_to_patient_centerlines(env_manifests)
+        elif patient_twin_manifest is not None:
+            self._align_to_patient_centerline(patient_route(str(patient_twin_manifest)))
 
-    def _align_to_patient_centerline(self, twin: PatientTwin) -> None:
-        patient = PatientVolume.load(twin)
-        isocenter = patient.volume_mm_to_world(patient.center_xyz_mm)
-        self.action_config.carm_orbit.isocenter_world_m = tuple(float(value) for value in isocenter)
-        centerline_path = twin.artifacts.get("centerline_points")
-        if centerline_path is None:
-            return
-        points_patient_mm = np.load(centerline_path)
-        edges_path = twin.artifacts.get("centerline_edges")
-        if edges_path is None:
-            return
-        edges = np.load(edges_path)
-        radii_path = twin.artifacts.get("centerline_radii")
-        radii = np.load(radii_path) if radii_path is not None else None
-        # Spacing comes from i4h_common rather than a literal here because
-        # dataset conversion resamples the same centerline to label the goal
-        # columns. Two different spacings produce two plausible routes and two
-        # sets of arc figures that mean different things, with nothing raising.
-        path_patient_mm, lumen_radii_mm = ordered_centerline_lumen(
-            points_patient_mm,
-            edges,
-            target_spacing_mm=ROUTE_SPACING_MM,
-            radii_mm=radii,
-        )
-        path_world_m = twin.patient_mm_to_world(path_patient_mm)
-        path_segments = np.linalg.norm(np.diff(path_world_m, axis=0), axis=1)
-        path_length = float(np.sum(path_segments))
-        length = route_initial_catheter_length_m(path_length)
-        start = path_world_m[0]
-        direction = path_world_m[1] - path_world_m[0]
-        direction /= np.linalg.norm(direction)
+    def get_recorder_term_cfg(self, record_trajectories: bool = False) -> Any:
+        from i4h_arena.embodiments.recorders import action_state_recorders  # noqa: PLC0415
+        from i4h_arena.medical.catheter_recording import catheter_recorders  # noqa: PLC0415
 
-        origin = tuple(float(value) for value in start)
-        track_direction = tuple(float(value) for value in direction)
-        self.scene_config.catheter_root.init_state.pos = origin
-        self.rod_spec.origin_world_m = origin
-        self.rod_spec.track_direction_world = track_direction
-        self.rod_spec.length_m = length
+        base = action_state_recorders(super().get_recorder_term_cfg(record_trajectories))
+        return catheter_recorders(base, self._navigation_targets())
+
+    @property
+    def per_env_anatomy(self) -> bool:
+        """Whether each environment holds its own patient."""
+        return self.env_patient_routes is not None
+
+    def _navigation_targets(self) -> Any:
+        """The target the navigation terms are bound to: one, or one per environment."""
+        if self.env_patient_routes is None:
+            return self.navigation_target_world_m
+        return tuple(route.target_world_m for route in self.env_patient_routes)
+
+    def _navigation_routes(self) -> Any:
+        """The seeded route the navigation terms are bound to: one, or one per environment."""
+        if self.rod_spec.env_anatomies is None:
+            return self.rod_spec.initial_path_world_m
+        return tuple(anatomy.initial_path_world_m for anatomy in self.rod_spec.env_anatomies)
+
+    def _navigation_lumen_radii(self) -> Any:
+        """Lumen radii along the navigation route: one set, or one per environment."""
+        if self.rod_spec.env_anatomies is None:
+            return self.rod_spec.lumen_radii_m
+        radii = tuple(anatomy.lumen_radii_m for anatomy in self.rod_spec.env_anatomies)
+        return None if any(entry is None for entry in radii) else radii
+
+    def _align_to_patient_centerlines(self, manifests: tuple[str, ...]) -> None:
+        """Give each environment its own patient, in ``manifests`` order.
+
+        The single-patient fields are set from environment 0 first, which is
+        what keeps every reader that only looks at one environment unchanged.
+        Twins named more than once are resolved once.
+        """
+        resolved: dict[str, PatientRoute] = {}
+        for manifest in manifests:
+            if manifest not in resolved:
+                resolved[manifest] = patient_route(manifest)
+        routes = tuple(resolved[manifest] for manifest in manifests)
+        missing = sorted({route.twin_manifest for route in routes if route.route is None})
+        if missing:
+            raise ValueError(
+                f"per-environment patients need a centerline graph in every twin; {', '.join(missing)} "
+                "has none, so its environment would have no vessel to navigate"
+            )
+        self._align_to_patient_centerline(routes[0])
+        self.env_patient_routes = routes
+        self.rod_spec.num_envs = len(routes)
+        self.rod_spec.env_anatomies = tuple(route.route for route in routes)
+        self.rod_spec.__post_init__()
+        self.action_config.carm_orbit.isocenter_world_m = tuple(route.isocenter_world_m for route in routes)
+        self.action_config.catheter.route_world_m = self._navigation_routes()
+
+    def _align_to_patient_centerline(self, patient: PatientRoute) -> None:
+        self.action_config.carm_orbit.isocenter_world_m = patient.isocenter_world_m
+        if patient.route is None:
+            return
+        route = patient.route
+        self.scene_config.catheter_root.init_state.pos = route.origin_world_m
+        self.rod_spec.origin_world_m = route.origin_world_m
+        self.rod_spec.track_direction_world = route.track_direction_world
+        self.rod_spec.length_m = route.length_m
         # 40 segments over this route put a joint every ~16 mm, too coarse to
         # sit smoothly against the lumen: a joint held one containment state
         # until the solve tipped it into another, which read as the tip jumping
@@ -462,7 +555,7 @@ class CatheterEmbodiment:
         if sweeps is None:
             sweeps = self.rod_spec.containment_cleanup_iterations
         self.rod_spec.containment_cleanup_iterations = sweeps if stage == "post" else 0
-        self.rod_spec.initial_path_world_m = tuple(tuple(float(value) for value in point) for point in path_world_m)
+        self.rod_spec.initial_path_world_m = route.initial_path_world_m
         # The drive feeds the root along the same polyline the rod is seeded on,
         # so arc zero is where the root already sits and the first prescribed
         # pose is the one it was seeded with.
@@ -497,98 +590,20 @@ class CatheterEmbodiment:
         # path because "on the centerline" is not a testable claim without a
         # tolerance: a prescribed particle exempt from wall contact can sit
         # centimetres outside the lumen and nothing in the path alone objects.
-        if lumen_radii_mm is not None:
-            self.rod_spec.lumen_radii_m = tuple(float(value) / 1000.0 for value in lumen_radii_mm)
+        if route.lumen_radii_m is not None:
+            self.rod_spec.lumen_radii_m = route.lumen_radii_m
         self.rod_spec.__post_init__()
-        # The rod is seeded over the first ``length_m`` of the path, so its tip
-        # starts short of the far end and insertion has to cover the remainder.
-        self.navigation_target_world_m = tuple(float(value) for value in path_world_m[-1])
+        self.navigation_target_world_m = patient.target_world_m
 
-    def get_scene_cfg(self) -> Any:
-        return self.scene_config
-
-    def get_action_cfg(self) -> Any:
-        return self.action_config
-
-    def get_observation_cfg(self) -> Any:
-        """Low-dimensional navigation state, bound to this scene's route and target.
-
-        Omitted without a twin, matching the reward and the termination: the
-        route terms would be projecting onto a vessel that is not there. Teleop
-        and replay drive the action terms directly and never read the
-        observation manager, so they are unaffected either way.
-        """
-        if self.navigation_target_world_m is None:
-            return None
-        from i4h_arena.envcfg.endoluminal_navigation import navigation_observations_cfg
-
-        return navigation_observations_cfg(
-            self.navigation_target_world_m,
-            route_world_m=self.rod_spec.initial_path_world_m,
-        )
-
-    def get_events_cfg(self) -> Any:
-        if self.navigation_target_world_m is None:
-            return None
-        from i4h_arena.envcfg.endoluminal_navigation import CatheterNavigationEventsCfg
-
-        return CatheterNavigationEventsCfg()
-
-    def get_rewards_cfg(self) -> Any:
-        """Dense navigation objective, bound to this scene's own route and wall.
-
-        Omitted without a twin for the same reason the termination is: there is
-        no vessel, so remaining arc and lumen width are undefined and every
-        term would be measuring against nothing. Teleop and replay ignore the
-        reward manager, so this costs them nothing.
-        """
-        if self.navigation_target_world_m is None:
-            return None
-        from i4h_arena.envcfg.endoluminal_navigation import navigation_rewards_cfg
-
-        return navigation_rewards_cfg(
-            self.navigation_target_world_m,
-            route_world_m=self.rod_spec.initial_path_world_m,
-            lumen_radii_m=self.rod_spec.lumen_radii_m,
-        )
-
-    def get_curriculum_cfg(self) -> None:
-        return None
-
-    def get_commands_cfg(self) -> None:
-        return None
-
-    def get_xr_cfg(self) -> None:
-        return None
-
-    def get_recorder_term_cfg(self) -> None:
-        return None
-
-    def get_termination_cfg(self) -> Any:
-        """Report arrival at the distal centerline as IsaacLab's ``success`` term.
-
-        Omitted without a twin rather than reported as permanently unsatisfied:
-        there is no vessel to navigate, so a workflow reading the term gets the
-        absent-term zeros instead of a goal it can never meet.
-        """
-        if self.navigation_target_world_m is None:
-            return None
-        from i4h_arena.envcfg.endoluminal_navigation import navigation_terminations_cfg
-
-        # The same polyline the rod was seeded along, so the readout measures
-        # remaining vessel against the route the target is the far end of.
-        return navigation_terminations_cfg(
-            self.navigation_target_world_m,
-            route_world_m=self.rod_spec.initial_path_world_m,
-        )
-
-    def modify_env_cfg(self, env_cfg: Any) -> Any:
+    def tune_env_cfg(self, env_cfg: Any) -> Any:
         env_cfg.sim.dt = 1.0 / 120.0
         # The reference catheter viewport advances controls at 30 Hz. Keep the
         # same control period while retaining 120 Hz XPBD substeps.
         env_cfg.decimation = 4
         env_cfg.sim.render_interval = 4
-        env_cfg.scene.replicate_physics = False
+        # Isaac Lab 3 builds the Newton model only through physics replication:
+        # without it, nothing authored in USD reaches the model next to the rod.
+        env_cfg.scene.replicate_physics = True
         # Zero for the reason ``franka_catheter.py`` zeroes it: every rod is
         # seeded from the same absolute centerline, so the cloned environments
         # are coincident whatever this says. Left positive, the origins are a
@@ -609,42 +624,3 @@ class CatheterEmbodiment:
         # is being built and before the model is finalized.
         self._rod_handle = CatheterRodHandle(self.rod_spec).install()
         return env_cfg
-
-
-class FlatRLObservations:
-    """Mixin dropping the fluoroscopy view and flattening the navigation group.
-
-    The navigation group leaves its terms unconcatenated and carries the
-    fluoroscopy view, because the RLinf bridge composes GR00T's modality dict
-    out of named keys. An RSL-RL actor wants a single vector and cannot
-    concatenate an image with fifteen scalars, so the view is dropped here and
-    the rest flattened.
-
-    Dropping the image is the point rather than a concession. These embodiments
-    exist to ask whether the navigation reward is learnable from the geometry
-    alone, and eleven of those fifteen numbers are ones the N1.7 checkpoint
-    never receives. If a small MLP with all fifteen cannot learn the objective,
-    the objective is the problem; if it can, what remains is an observability
-    problem on the policy side.
-
-    A mixin rather than a method on each because the arm-borne embodiment does
-    not override ``get_observation_cfg`` either: the arm is a servo'd
-    positioner, so it adds recorded joint columns but no observation and no
-    action channel. The same fifteen columns describe both scenes, and one
-    implementation covers them.
-    """
-
-    def get_observation_cfg(self) -> Any:
-        config = super().get_observation_cfg()
-        if config is None:
-            # No twin, so no route to navigate and nothing to train against.
-            return None
-        config.policy.fluoroscopy_rgb = None
-        config.policy.concatenate_terms = True
-        return config
-
-
-class CatheterRLEmbodiment(FlatRLObservations, CatheterEmbodiment):
-    """Catheter on the rod-only solver, with flat observations for online RSL-RL."""
-
-    name: str = "catheter_rl"

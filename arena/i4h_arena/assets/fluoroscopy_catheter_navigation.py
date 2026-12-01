@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from copy import deepcopy
 from itertools import pairwise
 from typing import Any
@@ -14,31 +15,18 @@ import numpy as np
 from isaaclab.assets import AssetBaseCfg
 from isaaclab.scene import InteractiveSceneCfg
 from isaaclab.utils.configclass import configclass
-from isaaclab_arena.assets.asset import Asset
 
+from i4h_arena.assets.config_asset import ConfigAsset
+from i4h_arena.assets.constants import GRID_GROUND_PLANE_COLOR, GRID_GROUND_PLANE_USD
 from i4h_arena.medical.patient_twin import PatientTwin
 from i4h_arena.sensors.fluoroscopy import FluoroscopySensorCfg
-
-
-class ConfigAsset(Asset):
-    """Arena wrapper around an Isaac Lab scene config."""
-
-    def __init__(self, name: str, cfg: Any):
-        super().__init__(name=name, tags=["scene"])
-        self._cfg = cfg
-
-    def get_object_cfg(self) -> tuple[str, Any]:
-        return self.name, self._cfg
-
-    def get_event_cfg(self) -> tuple[str, None]:
-        return self.name, None
 
 
 @configclass
 class FluoroscopyCatheterNavigationSceneCfg(InteractiveSceneCfg):
     ground = AssetBaseCfg(
         prim_path="/World/GroundPlane",
-        spawn=sim_utils.GroundPlaneCfg(),
+        spawn=sim_utils.GroundPlaneCfg(usd_path=GRID_GROUND_PLANE_USD, color=GRID_GROUND_PLANE_COLOR),
     )
     light = AssetBaseCfg(
         prim_path="/World/DomeLight",
@@ -422,30 +410,84 @@ def _patient_asset(fallback: AssetBaseCfg, manifest: str | None) -> AssetBaseCfg
     anatomy = twin.artifacts.get("anatomy_usd")
     if anatomy is None:
         return fallback
-    transform = twin.world_from_patient_m
+    position, rotation, scale = twin.anatomy_world_pose()
     return AssetBaseCfg(
         prim_path="{ENV_REGEX_NS}/Patient",
-        spawn=sim_utils.UsdFileCfg(usd_path=str(anatomy)),
+        spawn=sim_utils.UsdFileCfg(usd_path=str(anatomy), scale=(scale,) * 3),
         init_state=AssetBaseCfg.InitialStateCfg(
-            pos=tuple(float(value) for value in transform[:3, 3]),
-            rot=_quat_xyzw(transform[:3, :3]),
+            pos=tuple(float(value) for value in position),
+            rot=_quat_xyzw(rotation),
         ),
     )
+
+
+def place_patient_anatomies(env: Any, env_ids: Any, manifests: Sequence[str]) -> None:
+    """Give each environment its own patient's anatomy mesh, posed by its own twin.
+
+    The scene config spawns one anatomy, environment 0's, into every
+    environment. The anatomy is visual-only, so re-pointing each environment's
+    ``Patient`` reference at its own twin's USD changes nothing the physics sees.
+    An environment whose twin has no anatomy mesh shows none, rather than
+    another patient's.
+    """
+    from pxr import Gf, UsdGeom
+
+    if len(manifests) != env.num_envs:
+        raise ValueError(f"expected one patient per environment ({env.num_envs}), got {len(manifests)}")
+    stage = sim_utils.get_current_stage()
+    for prim_path, manifest in zip(env.scene.env_prim_paths, manifests):
+        twin = PatientTwin.load(manifest)
+        anatomy = twin.artifacts.get("anatomy_usd")
+        prim = stage.GetPrimAtPath(f"{prim_path}/Patient")
+        if not prim.IsValid():
+            continue
+        if anatomy is None:
+            UsdGeom.Imageable(prim).MakeInvisible()
+            continue
+        prim.SetInstanceable(False)
+        references = prim.GetReferences()
+        references.ClearReferences()
+        references.AddReference(str(anatomy))
+        transform = twin.world_from_patient_m
+        x, y, z, w = _quat_xyzw(transform[:3, :3])
+        xform = UsdGeom.Xformable(prim)
+        xform.ClearXformOpOrder()
+        xform.AddTranslateOp(UsdGeom.XformOp.PrecisionDouble).Set(Gf.Vec3d(*(float(v) for v in transform[:3, 3])))
+        xform.AddOrientOp(UsdGeom.XformOp.PrecisionDouble).Set(Gf.Quatd(w, x, y, z))
 
 
 def make_assets(
     *,
     fluoro_backend: str = "synthetic",
     fluoro_device: str = "vulkan",
-    patient_twin_manifest: str | None = None,
+    patient_twin_manifest: str | Sequence[str] | None = None,
+    vessel_contrast: bool = False,
+    hu_to_mu_preset: str | None = None,
 ) -> list[ConfigAsset]:
-    """Return the patient/C-arm world and custom image sensor."""
+    """Return the patient/C-arm world and custom image sensor.
+
+    A sequence of manifests gives each environment its own patient. The scene
+    spawns environment 0's anatomy everywhere; :func:`place_patient_anatomies`
+    swaps in the others on startup.
+
+    Raises:
+        ValueError: If ``vessel_contrast`` is requested without the Slang backend,
+            which is the only one with a patient centerline to carve.
+    """
+    if vessel_contrast and fluoro_backend != "slang":
+        raise ValueError("vessel contrast needs the Slang fluoroscopy backend and a patient twin")
     source = FluoroscopyCatheterNavigationSceneCfg(env_spacing=4.0)
     source.fluoroscopy.backend = fluoro_backend
     source.fluoroscopy.dsa = fluoro_backend == "slang"
+    source.fluoroscopy.vessel_contrast = vessel_contrast
     source.fluoroscopy.slang_device_type = fluoro_device
+    shared = patient_twin_manifest
+    if patient_twin_manifest is not None and not isinstance(patient_twin_manifest, str):
+        patient_twin_manifest = tuple(str(manifest) for manifest in patient_twin_manifest)
+        shared = patient_twin_manifest[0]
     source.fluoroscopy.patient_twin_manifest = patient_twin_manifest
-    source.patient = _patient_asset(source.patient, patient_twin_manifest)
+    source.fluoroscopy.hu_to_mu_preset = hu_to_mu_preset
+    source.patient = _patient_asset(source.patient, shared)
     names = (
         "ground",
         "light",

@@ -13,7 +13,7 @@ import openai
 import pytest
 
 from i4h_common.annotate import JUDGES as ANNOTATE_JUDGES
-from i4h_common.episode import RECORDING_VERSION
+from i4h_common.episode import DATASET_FORMAT_VERSION, RECORDING_VERSION
 from i4h_tools.annotator import cli
 
 #: The prompt every placement task has been graded with; scissor pick-and-place
@@ -167,6 +167,23 @@ def test_a_failed_episode_is_still_labelled_failure_and_filtered_out(tmp_path, v
     with h5py.File(path, "r") as handle:
         assert not handle["data/demo_1"].attrs["vlm_success"]
         assert handle["data/demo_1"].attrs["vlm_success_reason"] == "The probe never reaches the phantom."
+    # The source declares no format, as recordings made before the attribute do;
+    # the filtered copy must still tell Isaac Lab its root poses are XYZW.
+    with h5py.File(tmp_path / "filtered.hdf5", "r") as handle:
+        assert handle.attrs["format_version"] == DATASET_FORMAT_VERSION
+
+
+def test_filtering_keeps_the_source_file_attributes(tmp_path, vlm) -> None:
+    """Isaac Lab reads format_version from the file root, so the filtered copy has to carry it."""
+    path = _recording(tmp_path / "r.hdf5", {"demo_0": {"wrist": _video(20, 200)}})
+    with h5py.File(path, "a") as handle:
+        handle.attrs["format_version"] = 1
+
+    results = cli.annotate(path, task="Scan", camera="wrist")
+    cli.filter_successful(path, tmp_path / "filtered.hdf5", results)
+
+    with h5py.File(tmp_path / "filtered.hdf5", "r") as handle:
+        assert handle.attrs["format_version"] == 1
 
 
 def test_all_failures_refuse_to_write_an_empty_filter(tmp_path, vlm) -> None:
@@ -213,7 +230,7 @@ def test_dry_run_reports_what_would_be_sent(tmp_path, vlm) -> None:
 
     results = cli.annotate(path, task="Scan", camera="room,wrist", judge="trajectory", dry_run=True)
 
-    assert results == [cli.Verdict("demo_0", False, "dry-run: 6 frames from room, 6 frames from wrist (trajectory)")]
+    assert results == [cli.Verdict("demo_0", False, "dry-run: 4 frames from room, 4 frames from wrist (trajectory)")]
     assert vlm.calls == []
 
 
@@ -228,11 +245,6 @@ def test_main_accepts_repeated_cameras_and_a_judge(tmp_path, vlm, capsys) -> Non
     assert "1/1 succeeded" in capsys.readouterr().out
     (content,) = vlm.calls
     assert [item["text"] for item in content if item["type"] == "text"][1:] == ["Camera room:", "Camera wrist:"]
-
-
-def test_live_grading_takes_one_camera(capsys) -> None:
-    assert cli.main(["--task", "Scan", "--camera", "room,wrist", "live", "--namespace", "x"]) == 2
-    assert "one camera" in capsys.readouterr().out
 
 
 # -- review of PR 275 ------------------------------------------------------
@@ -304,15 +316,29 @@ def test_filtering_renames_the_demo_a_reused_verdict_points_at(tmp_path, vlm) ->
         assert "vlm_success_from" not in data["demo_0"].attrs
 
 
-def test_demos_recorded_before_the_reset_step_rule_are_named(tmp_path, vlm, caplog) -> None:
+def test_runtime_demos_recorded_before_the_reset_step_rule_are_named(tmp_path, vlm, caplog) -> None:
     path = _recording(tmp_path / "r.hdf5", {"demo_0": {"room": _video(5, 200)}, "demo_1": {"room": _video(5, 200)}})
     with h5py.File(path, "a") as handle:
+        handle["data"].attrs["workflow"] = "ultrasound_liver_scan"
         del handle["data/demo_1"].attrs["recording_version"]
 
     with caplog.at_level("WARNING", logger="i4h_tools.annotator"):
         cli.annotate(path, task="Scan", dry_run=True)
 
     assert "1 demo(s) predate recording_version 1 (demo_1)" in caplog.text
+
+
+def test_isaac_lab_recordings_are_not_suspected_of_the_reset_step(tmp_path, vlm, caplog) -> None:
+    """Isaac Lab writes an episode before resetting it, and stamps no recording_version."""
+    path = _recording(tmp_path / "r.hdf5", {"demo_0": {"room": _video(5, 200)}})
+    with h5py.File(path, "a") as handle:
+        handle["data"].attrs["env_args"] = "{}"
+        del handle["data/demo_0"].attrs["recording_version"]
+
+    with caplog.at_level("WARNING", logger="i4h_tools.annotator"):
+        cli.annotate(path, task="Scan", dry_run=True)
+
+    assert "predate" not in caplog.text
 
 
 def test_filter_remaps_reused_episode_and_node_verdicts_and_can_be_filtered_again(tmp_path, vlm, caplog) -> None:
@@ -417,3 +443,62 @@ def test_sampling_reads_only_selected_pixels(tmp_path, vlm, monkeypatch, length,
         np.testing.assert_array_equal(captured[key], reference[key])
     assert cli._fingerprint(captured) == cli._fingerprint(reference)
     assert content_builder("Scan", captured) == content_builder("Scan", reference)
+
+
+def test_two_cameras_by_default_fit_the_images_a_hosted_model_takes(tmp_path, vlm) -> None:
+    """12 images per prompt made the default vision model answer 400 (NVBug 7079727)."""
+    path = _recording(tmp_path / "r.hdf5", {"demo_0": {"room": _video(30, 200), "wrist": _video(30, 200)}})
+
+    cli.annotate(path, task="Scan", camera="room,wrist")
+    cli.annotate(path, task="Scan", camera="room,wrist", frames=6)
+
+    default, explicit = vlm.calls
+    assert sum(item["type"] == "image_url" for item in default) == cli.MAX_PROMPT_IMAGES
+    assert sum(item["type"] == "image_url" for item in explicit) == 12  # an explicit --frames is honoured
+
+
+def test_an_unreachable_endpoint_is_a_one_line_error_naming_the_url(tmp_path, monkeypatch, capsys) -> None:
+    """The user used to get a 91-line traceback that never said which URL failed (NVBug 7066559)."""
+    import httpx
+
+    class _Down:
+        def __init__(self, **_kwargs) -> None:
+            def refuse(**_kw):
+                raise openai.APIConnectionError(request=httpx.Request("POST", "http://127.0.0.1:9/v1"))
+
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=refuse))
+
+    monkeypatch.setattr(openai, "OpenAI", _Down)
+    path = _recording(tmp_path / "r.hdf5", {"demo_0": {"room": _video(12, 200)}})
+
+    code = cli.main(["--task", "Scan", "--base-url", "http://127.0.0.1:9/v1", "offline", str(path)])
+
+    err = capsys.readouterr().err
+    assert code == 1
+    assert err.count("\n") == 1
+    assert "http://127.0.0.1:9/v1" in err and "vllm.sh ensure" in err
+
+
+def test_a_single_frame_per_camera_is_the_final_state(tmp_path, vlm, monkeypatch) -> None:
+    """Five cameras share the budget at one frame each; frame 0 would hide the outcome from the judge."""
+    names = [f"cam{i}" for i in range(5)]
+    path = _recording(tmp_path / "r.hdf5", {"demo_0": {name: _video(30, 200) for name in names}})
+    captured = {}
+    monkeypatch.setattr(cli, "_ask", lambda _c, _m, content, _u: (captured.update(content=content) or (True, "ok")))
+    monkeypatch.setattr(cli, "build_content", lambda task, frames, **_kw: captured.update(frames=frames) or [])
+
+    cli.annotate(path, task="Place it", camera=",".join(names))
+
+    assert all(len(sampled) == 1 for sampled in captured["frames"].values())
+    with h5py.File(path, "r") as handle:
+        final = handle["data/demo_0/obs/cam0"][29]
+    np.testing.assert_array_equal(captured["frames"]["cam0"][0], final)
+
+
+def test_more_cameras_than_the_image_budget_are_rejected(tmp_path, vlm) -> None:
+    names = [f"cam{i}" for i in range(cli.MAX_PROMPT_IMAGES + 1)]
+    path = _recording(tmp_path / "r.hdf5", {"demo_0": {name: _video(30, 200) for name in names}})
+
+    with pytest.raises(ValueError, match="cannot share one prompt"):
+        cli.annotate(path, task="Place it", camera=",".join(names))
+    assert vlm.calls == []

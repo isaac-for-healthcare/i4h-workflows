@@ -103,16 +103,19 @@ def test_patient_twin_reaches_rsl_rl_scene_and_artifacts(
             def load_scene(task, args):
                 assert task == navigation_profile.scene
                 assert args.patient_twin == str(twin.resolve())
-                assert args.fluoro_backend is None and args.fluoro_device is None
+                assert args.fluoro_backend is None and args.fluoro_device is None and args.hu_to_mu is None
                 scenes.append(task)
-                return SimpleNamespace(configure_args=lambda _args: None, build=lambda: object())
+                return SimpleNamespace(
+                    configure_args=lambda _args: None,
+                    gym_spec=lambda config_transform: ("test", config_transform(SimpleNamespace(recorders=object()))),
+                )
 
-            isaac_cli("i4h_arena.scenes.base", load_scene=load_scene)
+            isaac_cli("i4h_arena.scenes.base", load_scene=load_scene, arena_builder_cfg=lambda args: args)
             isaac_cli(
                 "isaaclab_arena.environments.arena_env_builder",
                 ArenaEnvBuilder=lambda *_args: SimpleNamespace(
-                    compose_manager_cfg=lambda: SimpleNamespace(recorders=None),
-                    build_registered=lambda env_cfg: None,
+                    build_env_cfg=lambda: (SimpleNamespace(recorders=None), {}),
+                    build_registered=lambda env_cfg, env_kwargs: None,
                 ),
             )
             monkeypatch.setattr(sys, "argv", [command[1], *command[2:]])
@@ -125,8 +128,8 @@ def test_patient_twin_reaches_rsl_rl_scene_and_artifacts(
             (bundle / "params/agent.yaml").write_text("policy: {}\n")
         else:
             args = rsl_rl_eval._parser().parse_args(command[3:])
-            assert args.patient_twin == str(twin.resolve())
-            assert args.fluoro_backend is None and args.fluoro_device is None
+            assert args.patient_twin == [str(twin.resolve())]
+            assert args.fluoro_backend is None and args.fluoro_device is None and args.hu_to_mu is None
             Path(args.output).write_text('{"episodes": 1}\n')
             if args.export_policy:
                 Path(args.export_policy).write_bytes(b"policy")
@@ -212,4 +215,21 @@ def test_evaluation_defaults_allow_scenes_without_anatomy(isaac_cli):
         ["--task", "ultrasound_probe_reach", "--checkpoint", "model.pt", "--output", "evaluation.json"]
     )
     assert args.patient_twin is None
-    assert args.fluoro_backend is None and args.fluoro_device is None
+    assert args.fluoro_backend is None and args.fluoro_device is None and args.hu_to_mu is None
+
+
+def test_a_fast_patient_cannot_fill_a_slower_patients_episodes():
+    quota = rsl_rl_eval.PatientEpisodeQuota(episodes=2, num_envs=2)
+
+    finished = [0, 0, 0, 1]
+    accepted = [env_id for env_id in finished if quota.accept(env_id)]
+
+    assert accepted == [0, 1]
+
+
+def test_episodes_spread_evenly_over_per_environment_patients():
+    quota = rsl_rl_eval.PatientEpisodeQuota(episodes=7, num_envs=3)
+
+    assert quota.quotas == [3, 2, 2]
+    with pytest.raises(ValueError, match="at least 3 episodes"):
+        rsl_rl_eval.PatientEpisodeQuota(episodes=2, num_envs=3)

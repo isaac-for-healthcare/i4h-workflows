@@ -43,7 +43,7 @@ TELEOP_SUBDIR = "third_party/xr_teleoperate"
 #: Files that together identify the repository root (the same markers as
 #: ``i4h_common.paths``, which the client must not import: it runs outside the
 #: task venv).
-ROOT_MARKERS = ("DESIGN.md", "engine", "common")
+ROOT_MARKERS = ("DESIGN.md", "arena", "common")
 SETUP_HINT = "run ./third_party/setup.sh tasks/gr00t_n17_tactile"
 
 ARM_DOF = 14

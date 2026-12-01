@@ -4,23 +4,28 @@
 
 from __future__ import annotations
 
+import contextlib
+import json
 import logging
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 
 import numpy as np
 import torch
 from PIL import Image, ImageDraw
+from xray_simulator.absorbers import CatheterAttenuation, CatheterMaterial, DetectorRays
 from xray_simulator.config import DisplaySettings
 from xray_simulator.display import calibrate_display
+from xray_simulator.vessel import VesselContrast, VesselState, subtract
 
 from .carm import CArmState
 from .catheter import CatheterState
-from .catheter_attenuation import CatheterAttenuation, CatheterMaterial
 from .centerline import ordered_centerline_path
 from .fluoroscopy_display import CinematicStyle, display_frames, percentile, vessel_overlay
 from .fluoroscopy_guidance import draw_catheter_guidance
 from .patient_volume import PatientVolume
 from .slang_cuda import DEVICE_FAILURE, cuda_device_error
+from .vessel_motion import VesselMotion
+from .vessel_twin import vessel_contrast as build_vessel_contrast
 
 logger = logging.getLogger("i4h_arena.fluoroscopy")
 
@@ -58,9 +63,54 @@ def _renderer_sharing_device(renderer_class: type, source: object) -> type:
     return SharedDeviceRenderer
 
 
-def _build_renderer(renderer_class: type, volume: np.ndarray, spacing_zyx_mm, cfg, device_type: str):
+def _simulation_cuda_context(device: torch.device):
+    """Make the simulation GPU's CUDA context current for the block; a no-op off CUDA."""
+    return torch.cuda.device(device) if device.type == "cuda" else contextlib.nullcontext()
+
+
+def _cuda_context_handles(device: torch.device) -> list:
+    """The native handles of ``device``'s CUDA context, the one PyTorch, Warp and Newton use."""
+    import slangpy  # noqa: PLC0415 - only the CUDA fluoroscopy path needs it
+
+    with torch.cuda.device(device):
+        # Selecting the device does not create its context; the first allocation does.
+        torch.zeros(1, device=device)
+        return slangpy.get_cuda_current_context_native_handles()
+
+
+def _renderer_on_cuda_context(renderer_class: type, handles: list) -> type:
+    """Return a renderer class whose Slang CUDA device is built on an existing CUDA context.
+
+    The pinned xray_simulator creates its device with ``slangpy.create_device(device_type)``
+    and no device argument, so Slang opens its own context on the first GPU. When the
+    simulation runs on another one (``--device cuda:1``), the frames it hands to PyTorch and
+    the kernels it launches belong to a context that is not current, and the first dispatch
+    aborts with CUDA_ERROR_INVALID_HANDLE. Built from the simulation's context instead, the
+    device, its buffers and the torch tensors read from them share one GPU and one context.
+    """
+
+    class CudaContextRenderer(renderer_class):
+        def _init_slang(self) -> None:
+            import slangpy  # noqa: PLC0415
+
+            create_device = slangpy.create_device
+
+            def create_on_context(*args, **kwargs):
+                kwargs.setdefault("existing_device_handles", handles)
+                return create_device(*args, **kwargs)
+
+            slangpy.create_device = create_on_context
+            try:
+                super()._init_slang()
+            finally:
+                slangpy.create_device = create_device
+
+    return CudaContextRenderer
+
+
+def _build_renderer(renderer_class: type, volume: np.ndarray, spacing_zyx_mm, cfg, device_type: str, **kwargs):
     try:
-        return renderer_class(volume, spacing_zyx_mm, cfg=cfg)
+        return renderer_class(volume, spacing_zyx_mm, cfg=cfg, **kwargs)
     except RuntimeError as error:
         if device_type == "cuda" and DEVICE_FAILURE in str(error):
             raise RuntimeError(cuda_device_error(error)) from error
@@ -69,30 +119,23 @@ def _build_renderer(renderer_class: type, volume: np.ndarray, spacing_zyx_mm, cf
 
 def _contrast_bolus_mask(patient: PatientVolume) -> np.ndarray:
     """Build the thin centerline-derived mask used by the reference DSA view."""
-    centerline_path = patient.twin.artifacts.get("centerline_points")
-    if centerline_path is None:
-        vessel_path = patient.twin.artifacts.get("vessel_mask")
-        if vessel_path is None:
-            raise ValueError("DSA fluoroscopy requires centerline_points or vessel_mask in the patient twin")
-        return np.asarray(np.load(vessel_path), dtype=np.uint8)
+    centerline = patient.twin.centerline()
+    if centerline is None:
+        vessel_mask = patient.twin.vessel_mask_kji()
+        if vessel_mask is None:
+            raise ValueError("DSA fluoroscopy requires a centerline or vessel_mask in the patient twin")
+        return vessel_mask
 
     from scipy.ndimage import binary_dilation, generate_binary_structure
 
-    points_patient_mm = np.asarray(np.load(centerline_path), dtype=np.float64)
-    edges_path = patient.twin.artifacts.get("centerline_edges")
-    radii_path = patient.twin.artifacts.get("centerline_radii")
-    if edges_path is not None:
-        reference_segment_mm = 0.65 * float(patient.shape_zyx[2]) * float(patient.spacing_xyz_mm[0]) / 40.0
-        points_patient_mm = ordered_centerline_path(
-            points_patient_mm,
-            np.load(edges_path),
-            target_spacing_mm=reference_segment_mm,
-            radii_mm=np.load(radii_path) if radii_path is not None else None,
-        )
-    points_world_m = patient.twin.patient_mm_to_world(points_patient_mm)
-    points_volume_mm = patient.world_to_volume_mm(points_world_m)
-    spacing_xyz = np.asarray(patient.spacing_xyz_mm, dtype=np.float64)
-    indices_xyz = np.rint(points_volume_mm / spacing_xyz).astype(np.int64)
+    points_patient_mm = ordered_centerline_path(
+        centerline.points_mm,
+        centerline.edges,
+        target_spacing_mm=0.65 * patient.twin.width_mm / 40.0,
+        radii_mm=centerline.radii_mm,
+    )
+    patient_to_voxel = np.linalg.inv(patient.voxel_to_volume_mm)
+    indices_xyz = np.rint(points_patient_mm @ patient_to_voxel[:3, :3].T + patient_to_voxel[:3, 3]).astype(np.int64)
     shape_xyz = np.asarray(patient.shape_zyx[::-1], dtype=np.int64)
     valid = np.all((indices_xyz >= 0) & (indices_xyz < shape_xyz), axis=1)
     indices_xyz = indices_xyz[valid]
@@ -110,6 +153,26 @@ def _contrast_bolus_mask(patient: PatientVolume) -> np.ndarray:
     ).astype(np.uint8)
 
 
+def _broadcast_vessel(state: VesselState, num_envs: int) -> VesselState:
+    """Repeat a single-environment vessel across a batch that shares one anatomy."""
+    return VesselState(
+        points_mm=np.repeat(state.points_mm, num_envs, axis=0),
+        edges=state.edges,
+        radii_mm=np.repeat(state.radii_mm, num_envs, axis=0),
+        mu_per_mm=np.repeat(state.mu_per_mm, num_envs, axis=0),
+    )
+
+
+def _select_env(state: VesselState, env_index: int) -> VesselState:
+    """One environment's vessel, kept as a batch of one so the kernel's launch shape is unchanged."""
+    return VesselState(
+        points_mm=state.points_mm[env_index : env_index + 1],
+        edges=state.edges,
+        radii_mm=state.radii_mm[env_index : env_index + 1],
+        mu_per_mm=state.mu_per_mm[env_index : env_index + 1],
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class ProjectionGeometry:
     """Slang pose plus matrices needed to project the catheter consistently."""
@@ -121,6 +184,18 @@ class ProjectionGeometry:
     pixel_spacing_mm: float
     local_to_volume: np.ndarray
     isocenter_volume_mm: np.ndarray
+
+    def rays(self, *, width: int, height: int) -> DetectorRays:
+        """The renderer's detector rays for this pose, in volume millimetres."""
+        return DetectorRays.from_axes(
+            self.local_to_volume,
+            self.isocenter_volume_mm,
+            source_to_detector_mm=self.source_to_detector_mm,
+            source_to_isocenter_mm=self.source_to_isocenter_mm,
+            width=width,
+            height=height,
+            pixel_spacing_mm=self.pixel_spacing_mm,
+        )
 
 
 def _matrix_to_zxy(matrix: np.ndarray) -> tuple[float, float, float]:
@@ -199,16 +274,37 @@ class SlangFluoroscopyRenderer:
         dsa: bool = False,
         dsa_boost: float = 6.0,
         dsa_gamma: float = 1.0,
+        vessel_contrast: bool = False,
+        carve_supersample: int = 1,
+        dsa_reference_mg_per_ml: float = 60.0,
         visual_style: str = "default",
         display: DisplaySettings | None = None,
         catheter_attenuation: bool = True,
         catheter_material: CatheterMaterial | None = None,
         catheter_device: str | None = None,
+        share_device_with: SlangFluoroscopyRenderer | None = None,
     ) -> None:
-        if patient.twin.coordinate_frame not in {"DICOM_LPS", "NIFTI_RAS"}:
-            raise ValueError(f"unsupported patient coordinate frame {patient.twin.coordinate_frame!r}")
+        """
+        Args:
+            share_device_with: Another patient's renderer whose Slang device and
+                compiled kernels this one reuses, so several patients render in
+                one process on one device.
+            vessel_contrast: Carve the contrast lumen out of the volume and
+                composite it back per frame as moving, injectable geometry. Off
+                by default, which keeps ``dsa_boost``'s static voxel multiply.
+                Turning it on is what makes the vessel deform and the contrast
+                wash in and out; it also makes DSA a true subtraction, so the
+                second boosted volume and its per-frame render go away.
+            carve_supersample: Sub-voxel samples per axis for the carve boundary.
+                Build-time cost only, cubic in this value.
+            dsa_reference_mg_per_ml: Iodine concentration that renders the subtracted channel
+                saturated. The default is roughly what a power injection reaches intra-arterially
+                once aortic flow has diluted the stock: 350 mg I/mL at 20 mL/s into about
+                100 mL/s of blood comes out near 60.
+        """
         self._patient = patient
         self._display = display if display is not None else DisplaySettings()
+        self._display_states = None
         self._display_calibrated = False
         self._base_log_window: tuple[float, float] | None = None
         self._window_level = 0.0
@@ -225,6 +321,7 @@ class SlangFluoroscopyRenderer:
             raise ValueError("visual_style must be 'default' or 'cinematic'")
         # Frames stay on the device the catheter is composited on, the simulation's own.
         self._device = torch.device(catheter_device) if catheter_device is not None else torch.device("cpu")
+        self._device_type = str(device_type)
         self._cinematic = (
             CinematicStyle(height=self.height, width=self.width, device=self._device)
             if self._visual_style == "cinematic"
@@ -253,13 +350,59 @@ class SlangFluoroscopyRenderer:
             invert=False,
             device_type=device_type,
         )
-        # The renderer takes origin_xyz_mm ahead of the config, and leaving it at the default
-        # keeps the volume centred, which is the frame solve_projection_geometry poses into.
-        self._renderer = _build_renderer(
-            SlangDiffDRRRenderer, patient.mu_volume, patient.spacing_zyx_mm, base_config, device_type
-        )
+        # The renderer marches the native grid through its voxel-to-patient affine and poses
+        # about the grid centre, the same centre solve_projection_geometry measures from.
+        # A renderer shares another one's Slang device when asked; otherwise a CUDA renderer is put
+        # on the simulation GPU's own context, where the frames it hands to PyTorch are composited.
+        # On Vulkan or without a simulation GPU it is left as is.
+        if share_device_with is not None:
+            renderer_class = _renderer_sharing_device(SlangDiffDRRRenderer, share_device_with._renderer)
+        elif device_type == "cuda" and self._device.type == "cuda":
+            renderer_class = _renderer_on_cuda_context(SlangDiffDRRRenderer, _cuda_context_handles(self._device))
+        else:
+            renderer_class = SlangDiffDRRRenderer
+        # With the lumen carved out, what the volume renderer produces is the contrast-free mask
+        # frame, and every frame's contrast is composited on top of it. That is the whole reason
+        # a bolus can wash in and a wall can move: neither is in the voxels any more.
+        self._vessel: VesselContrast | None = None
+        self._dsa_display: DisplaySettings | None = None
+        render_volume = patient.mu_volume
+        if vessel_contrast:
+            self._vessel = build_vessel_contrast(patient, supersample=int(carve_supersample), device=catheter_device)
+            render_volume = self._vessel.mask_volume
+            if self._dsa:
+                window = self._vessel.subtracted_window(
+                    self._projection.rays(width=self.width, height=self.height), dsa_reference_mg_per_ml
+                )
+                self._dsa_display = replace(self._display, scaling="log", log_window=window)
+                logger.info(
+                    "subtracted-channel window set to line integral %s, from %.0f mg I/mL",
+                    tuple(round(value, 5) for value in window),
+                    dsa_reference_mg_per_ml,
+                )
+            carve = self._vessel.carve
+            logger.info(
+                "carved %d voxels (%.1f mL) of contrast lumen; compositing it back at mu %.5f /mm",
+                carve.carved_voxels,
+                carve.carved_volume_ml,
+                carve.contrast_mu_per_mm,
+            )
+
+        with self._slang_context():
+            self._renderer = _build_renderer(
+                renderer_class,
+                render_volume,
+                patient.spacing_zyx_mm,
+                base_config,
+                device_type,
+                voxel_to_world_mm=patient.voxel_to_volume_mm,
+            )
         self._dsa_renderer = None
-        if self._dsa:
+        if self._dsa and vessel_contrast:
+            # Nothing to build: the mask is the carved volume this renderer already produces, so
+            # subtraction needs no second pass over the anatomy.
+            pass
+        elif self._dsa:
             vessel_mask = _contrast_bolus_mask(patient)
             if vessel_mask.shape != patient.mu_volume.shape:
                 raise ValueError(
@@ -268,40 +411,142 @@ class SlangFluoroscopyRenderer:
                 )
             boosted_volume = patient.mu_volume.copy()
             boosted_volume[vessel_mask > 0] *= float(dsa_boost)
-            self._dsa_renderer = _build_renderer(
-                _renderer_sharing_device(SlangDiffDRRRenderer, self._renderer),
-                boosted_volume,
-                patient.spacing_zyx_mm,
-                base_config,
-                device_type,
-            )
+            with self._slang_context():
+                self._dsa_renderer = _build_renderer(
+                    _renderer_sharing_device(SlangDiffDRRRenderer, self._renderer),
+                    boosted_volume,
+                    patient.spacing_zyx_mm,
+                    base_config,
+                    device_type,
+                    voxel_to_world_mm=patient.voxel_to_volume_mm,
+                )
 
-    def render(self, catheter: CatheterState, carm: CArmState | None = None) -> dict[str, torch.Tensor]:
+    def _slang_context(self):
+        """The CUDA context the Slang device lives on, current while it allocates or dispatches."""
+        if self._device_type == "cuda":
+            return _simulation_cuda_context(self._device)
+        return contextlib.nullcontext()
+
+    def _display_snapshot(self):
+        return dict(
+            display=asdict(self._display),
+            calibrated=self._display_calibrated,
+            base=self._base_log_window,
+            level=self._window_level,
+            width=self._window_width,
+            gamma=self._dsa_gamma,
+        )
+
+    @staticmethod
+    def _decode_display(row):
+        state = json.loads(row.tobytes().split(b"\0", 1)[0])
+        if set(state) != {"display", "calibrated", "base", "level", "width", "gamma"}:
+            raise ValueError("fluoroscopy display continuation layout mismatch")
+        for key in ("window", "log_window"):
+            state["display"][key] = tuple(state["display"][key])
+        state["display"] = DisplaySettings(**state["display"])
+        return state
+
+    def _load_display(self, state):
+        self._display = state["display"]
+        self._display_calibrated = state["calibrated"]
+        self._base_log_window = tuple(state["base"]) if state["base"] is not None else None
+        self._window_level, self._window_width, self._dsa_gamma = state["level"], state["width"], state["gamma"]
+
+    def _store_display(self, world):
+        data = json.dumps(self._display_snapshot(), allow_nan=False, sort_keys=True).encode()
+        if len(data) >= self._display_states.shape[1]:
+            raise ValueError("fluoroscopy display continuation exceeds capacity")
+        self._display_states[world].fill(0)
+        self._display_states[world, : len(data)] = np.frombuffer(data, np.uint8)
+
+    def continuation_arrays(self, num_envs):
+        """Per-world fitted display settings, cinematic history and random state."""
+        if self._display_states is None or len(self._display_states) != num_envs:
+            self._display_states = np.zeros((num_envs, 4096), np.uint8)
+            for world in range(num_envs):
+                self._store_display(world)
+        state = {"display": self._display_states}
+        if self._cinematic is not None:
+            state.update(self._cinematic.continuation_arrays(num_envs))
+        return state
+
+    def sync_display_state(self):
+        """Expose env 0's restored settings to the operator panel."""
+        if self._display_states is not None:
+            self._load_display(self._decode_display(self._display_states[0]))
+
+    def _update_display_states(self, update):
+        """Apply an operator control without replacing other worlds' fitted windows."""
+        if self._display_states is None:
+            update()
+            return
+        for world in range(len(self._display_states)):
+            self._load_display(self._decode_display(self._display_states[world]))
+            update()
+            self._store_display(world)
+        self.sync_display_state()
+
+    def _map_display(self, transmission, boosted, env_mask):
+        self.continuation_arrays(len(transmission))
+        plain, contrast, gamma = [], [], []
+        for world in range(len(transmission)):
+            self._load_display(self._decode_display(self._display_states[world]))
+            if not self._display_calibrated and (env_mask is None or bool(env_mask[world])):
+                self._calibrate_display(transmission[world].cpu().numpy())
+            plain.append(display_frames(transmission[world : world + 1], self._display))
+            contrast.append(display_frames(boosted[world : world + 1], self._display))
+            gamma.append(self._dsa_gamma)
+            if env_mask is None or bool(env_mask[world]):
+                self._store_display(world)
+        self.sync_display_state()
+        return torch.cat(plain), torch.cat(contrast), torch.tensor(gamma, device=self._device)[:, None, None]
+
+    def render(
+        self,
+        catheter: CatheterState,
+        carm: CArmState | None = None,
+        vessel: VesselState | None = None,
+        *,
+        env_mask=None,
+    ) -> dict[str, torch.Tensor]:
         """Render one detector frame per environment, stacked along the leading axis.
 
         Every environment is posed in one batched dispatch and mapped to display values as a
         batch, on the renderer's torch device; only the guidance overlays are drawn on the host.
         Every catheter embodiment pins ``env_spacing`` to zero, which puts each environment's
         catheter and C-arm in the patient's own world frame; no origin shift is applied here.
+
+        Args:
+            catheter: This frame's instrument state.
+            carm: This frame's gantry pose, or ``None`` to hold the initial projection.
+            vessel: Deformed centerline and per-node contrast attenuation, when the renderer was
+                built with ``vessel_contrast``. Omitting it renders the vessel undeformed at the
+                scan's own contrast, which reproduces the uncarved image and is the check the
+                carve has to pass.
         """
         num_envs = catheter.num_envs
         if carm is not None and carm.num_envs != num_envs:
             raise ValueError(f"C-arm state has {carm.num_envs} environments; catheter has {num_envs}")
         projections = [self._projection_for(carm, env_index) for env_index in range(num_envs)]
-        transmission = self._render_volume(self._renderer, projections)
+        # Carved anatomy with no contrast and no instrument: exactly the mask frame a DSA run
+        # acquires before injecting, held here rather than recorded because it is deterministic.
+        mask_transmission = self._render_volume(self._renderer, projections)
+        transmission = mask_transmission
+        vessel_transmission = self._vessel_transmission(vessel, projections, num_envs=num_envs)
+        if vessel_transmission is not None:
+            transmission = transmission * vessel_transmission
         catheter_transmission = self._catheter_transmission(catheter, projections)
         if catheter_transmission is not None:
             transmission = transmission * catheter_transmission
-        if not self._display_calibrated:
-            self._calibrate_display(transmission[0].cpu().numpy())
-        drr_image = display_frames(transmission, self._display)
-        dsa_image = drr_image
+        boosted_transmission = transmission
         vessel_alpha = None
-        if self._dsa_renderer is not None:
+        if self._vessel is not None and self._dsa:
+            dsa_image, vessel_alpha = self._subtracted(transmission, mask_transmission, vessel_transmission)
+        elif self._dsa_renderer is not None:
             boosted_transmission = self._render_volume(self._dsa_renderer, projections)
             if catheter_transmission is not None:
                 boosted_transmission = boosted_transmission * catheter_transmission
-            dsa_image = display_frames(boosted_transmission, self._display)
             vessel_signal = (transmission - boosted_transmission).clamp(min=0.0)
             scale = percentile(vessel_signal, 99.5)[:, None, None]
             # A frame with no vessel in view gets no tint rather than amplified noise.
@@ -309,13 +554,15 @@ class SlangFluoroscopyRenderer:
                 scale > 1e-8, (vessel_signal / scale.clamp(min=1e-8)).clamp(0.0, 0.82), torch.zeros_like(vessel_signal)
             )
 
+        drr_image, mapped_dsa_image, dsa_gamma = self._map_display(transmission, boosted_transmission, env_mask)
+        if self._vessel is None or not self._dsa:
+            dsa_image = mapped_dsa_image
         grayscale = torch.round(255.0 * drr_image).clamp(0.0, 255.0)
         dsa_grayscale = torch.round(255.0 * dsa_image).clamp(0.0, 255.0)
         if self._cinematic is not None:
-            grayscale = self._cinematic(grayscale, key="drr")
-            dsa_grayscale = self._cinematic(dsa_grayscale, key="dsa")
-        if abs(self._dsa_gamma - 1.0) > 1e-3:
-            dsa_grayscale = torch.round(255.0 * (dsa_grayscale / 255.0).pow(self._dsa_gamma))
+            grayscale = self._cinematic(grayscale, key="drr", env_mask=env_mask)
+            dsa_grayscale = self._cinematic(dsa_grayscale, key="dsa", env_mask=env_mask)
+        dsa_grayscale = torch.round(255.0 * (dsa_grayscale / 255.0).pow(dsa_gamma))
         rgb = grayscale.to(torch.uint8)[..., None].expand(-1, -1, -1, 3).contiguous()
         dsa_rgb = dsa_grayscale.to(torch.uint8)[..., None].expand(-1, -1, -1, 3).contiguous()
         guidance = vessel_overlay(rgb, vessel_alpha) if vessel_alpha is not None else rgb.clone()
@@ -337,21 +584,22 @@ class SlangFluoroscopyRenderer:
     def _render_volume(self, renderer, projections: list[ProjectionGeometry]) -> torch.Tensor:
         """Transmission ``(N, H, W)`` for every pose, in one dispatch when the renderer batches."""
         render_batch = getattr(renderer, "render_batch", None)
-        if render_batch is not None:
-            images = render_batch(
-                np.asarray([projection.rotation_zxy_rad for projection in projections], dtype=np.float32),
-                np.asarray([projection.translation_xyz_mm for projection in projections], dtype=np.float32),
-                as_torch=True,
-            )
-        else:
-            images = torch.from_numpy(
-                np.stack(
-                    [
-                        renderer.render(projection.rotation_zxy_rad, projection.translation_xyz_mm)
-                        for projection in projections
-                    ]
+        with self._slang_context():
+            if render_batch is not None:
+                images = render_batch(
+                    np.asarray([projection.rotation_zxy_rad for projection in projections], dtype=np.float32),
+                    np.asarray([projection.translation_xyz_mm for projection in projections], dtype=np.float32),
+                    as_torch=True,
                 )
-            )
+            else:
+                images = torch.from_numpy(
+                    np.stack(
+                        [
+                            renderer.render(projection.rotation_zxy_rad, projection.translation_xyz_mm)
+                            for projection in projections
+                        ]
+                    )
+                )
         return images.to(device=self._device, dtype=torch.float32)
 
     def _draw_catheter_overlays(
@@ -428,6 +676,85 @@ class SlangFluoroscopyRenderer:
             tuple(round(float(value), 4) for value in self._display.log_window),
         )
 
+    def _vessel_transmission(
+        self,
+        vessel: VesselState | None,
+        projections: list[ProjectionGeometry],
+        *,
+        num_envs: int,
+    ) -> torch.Tensor | None:
+        """Transmission ``(N, H, W)`` through the contrast in the lumen alone, or ``None``.
+
+        Separate from the anatomy for the same reason the catheter is: Beer-Lambert makes
+        attenuators multiply, so the moving part can be solved analytically every frame while the
+        static volume is rendered once. Falling back to the rest state when the caller passes no
+        vessel is what makes the carve invisible at equilibrium rather than a hole in the image.
+
+        Raises:
+            ValueError: If the supplied state does not cover every environment.
+        """
+        if self._vessel is None:
+            return None
+        state = vessel if vessel is not None else self._vessel.rest_state
+        if state.points_mm.shape[0] == 1 and num_envs > 1:
+            state = _broadcast_vessel(state, num_envs)
+        if state.points_mm.shape[0] != num_envs:
+            raise ValueError(f"vessel state covers {state.points_mm.shape[0]} environments; catheter has {num_envs}")
+        # One pose per environment, and the kernel is launched per environment, so the geometry
+        # has to be solved against each projection in turn.
+        line_integral = torch.zeros((num_envs, self.height, self.width), device=self._device)
+        for env_index in range(num_envs):
+            line_integral[env_index] = self._vessel.line_integral(
+                _select_env(state, env_index),
+                projections[env_index].rays(width=self.width, height=self.height),
+                as_torch=True,
+            )[0].to(self._device)
+        return torch.exp(-line_integral)
+
+    def _subtracted(
+        self,
+        transmission: torch.Tensor,
+        mask_transmission: torch.Tensor,
+        vessel_transmission: torch.Tensor | None,
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """A true DSA frame: the live image divided by the contrast-free mask.
+
+        Everything static cancels identically -- including the carve's own residual, which on
+        ``s0011`` is several times the wall-motion signal. That cancellation is the property the
+        boosted-volume path never had, because a brightened vessel is not the same image minus a
+        vessel.
+        """
+        dsa_image = display_frames(subtract(transmission, mask_transmission), self._dsa_display or self._display)
+        if vessel_transmission is None:
+            return dsa_image, None
+        vessel_signal = (1.0 - vessel_transmission).clamp(min=0.0)
+        scale = percentile(vessel_signal, 99.5)[:, None, None]
+        # A frame with no contrast in view gets no tint rather than amplified noise.
+        vessel_alpha = torch.where(
+            scale > 1e-8, (vessel_signal / scale.clamp(min=1e-8)).clamp(0.0, 0.82), torch.zeros_like(vessel_signal)
+        )
+        return dsa_image, vessel_alpha
+
+    def vessel_state(self, motion: VesselMotion) -> VesselState:
+        """Apply a frame of solver motion to the rest vessel this renderer already holds.
+
+        Displacement arrives in world metres and is rotated and scaled into volume millimetres
+        here rather than by the caller, because this is the only object that knows which frame
+        the composited geometry is posed in. Adding it to the rest state also means the rendered
+        centerline keeps the smoothing applied when it was built, which a provider handing over
+        absolute solver positions would undo.
+
+        Raises:
+            RuntimeError: If the renderer was built without ``vessel_contrast``, so there is no
+                rest vessel to move.
+        """
+        if self._vessel is None:
+            raise RuntimeError("this renderer was built without vessel_contrast; there is no vessel to move")
+        displacement = np.asarray(motion.displacement_world_m, dtype=np.float64)
+        origin = self._patient.world_to_volume_mm(np.zeros((1, 3)))
+        shift_mm = self._patient.world_to_volume_mm(displacement.reshape(-1, 3)) - origin
+        return self._vessel.state(shift_mm.reshape(displacement.shape), motion.concentration_mg_per_ml)
+
     def _catheter_transmission(
         self, catheter: CatheterState, projections: list[ProjectionGeometry]
     ) -> torch.Tensor | None:
@@ -450,21 +777,24 @@ class SlangFluoroscopyRenderer:
             line_integral[env_index] = self._catheter_attenuation.line_integral(
                 points_volume_mm,
                 1000.0 * float(catheter.radius_m),
-                projections[env_index],
-                width=self.width,
-                height=self.height,
+                projections[env_index].rays(width=self.width, height=self.height),
                 as_torch=True,
             ).to(self._device)
         return torch.exp(-line_integral)
 
     def adjust_dsa_gamma(self, delta: float) -> float:
         """Adjust live angiogram brightness and return the bounded gamma."""
-        self._dsa_gamma = float(np.clip(self._dsa_gamma + float(delta), 0.3, 3.0))
+
+        def update():
+            self._dsa_gamma = float(np.clip(self._dsa_gamma + float(delta), 0.3, 3.0))
+
+        self._update_display_states(update)
         return self._dsa_gamma
 
     def set_dsa_gamma(self, gamma: float) -> float:
         """Set live angiogram gamma and return the bounded value."""
-        self._dsa_gamma = float(np.clip(gamma, 0.3, 3.0))
+        bounded = float(np.clip(gamma, 0.3, 3.0))
+        self._update_display_states(lambda: setattr(self, "_dsa_gamma", bounded))
         return self._dsa_gamma
 
     @property
@@ -480,8 +810,9 @@ class SlangFluoroscopyRenderer:
         the one calibrated from the first frame and flatten the image mid-run.
         """
         polarity = DisplaySettings.preset(appearance).polarity
-        if polarity != self._display.polarity:
-            self._display = replace(self._display, polarity=polarity)
+        changed = polarity != self._display.polarity
+        self._update_display_states(lambda: setattr(self, "_display", replace(self._display, polarity=polarity)))
+        if changed:
             logger.info("switched fluoroscopy display to %s polarity", polarity)
         return self._display.polarity
 
@@ -501,11 +832,15 @@ class SlangFluoroscopyRenderer:
         except KeyError:
             raise ValueError(f"unknown display control {control!r}") from None
         bounded = float(np.clip(value, minimum, maximum))
-        if control == "window_level":
-            self._window_level = bounded
-        else:
-            self._window_width = bounded
-        self._apply_display_window()
+
+        def update():
+            if control == "window_level":
+                self._window_level = bounded
+            else:
+                self._window_width = bounded
+            self._apply_display_window()
+
+        self._update_display_states(update)
         return bounded
 
     def recalibrate_display(self) -> None:
@@ -514,10 +849,14 @@ class SlangFluoroscopyRenderer:
         The fit holds for the body region that was in the beam at the time, so a large
         oblique or a move along the table can leave it a poor match with no way back.
         """
-        self._display_calibrated = False
-        self._base_log_window = None
-        self._window_level = 0.0
-        self._window_width = 1.0
+
+        def update():
+            self._display_calibrated = False
+            self._base_log_window = None
+            self._window_level = 0.0
+            self._window_width = 1.0
+
+        self._update_display_states(update)
 
     def _apply_display_window(self) -> None:
         base_low, base_high = self._base_log_window or self._display.log_window

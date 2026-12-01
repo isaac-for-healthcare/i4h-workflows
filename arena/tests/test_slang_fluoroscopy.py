@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import types
 
 import numpy as np
@@ -26,6 +25,9 @@ from i4h_arena.medical.patient_twin import PatientTwin
 from i4h_arena.medical.patient_volume import PatientVolume
 from i4h_arena.medical.slang_fluoroscopy import SlangFluoroscopyRenderer, solve_projection_geometry
 
+# 1100 HU maps to 0.01 /mm on the default interventional curve.
+_UNIFORM_HU = 1100.0
+
 
 def _patient_volume(
     tmp_path,
@@ -33,34 +35,45 @@ def _patient_volume(
     with_vessel_mask: bool = False,
     coordinate_frame: str = "DICOM_LPS",
     world_from_lps_m: np.ndarray | None = None,
+    hu: np.ndarray | None = None,
+    vessel_mask: np.ndarray | None = None,
 ) -> PatientVolume:
-    shape = (4, 4, 4)
-    spacing_zyx = (3.0, 2.0, 1.0)
-    np.save(tmp_path / "mu_volume.npy", np.ones(shape, dtype=np.float32) * 0.01)
-    (tmp_path / "metadata.json").write_text(
-        json.dumps({"shape_zyx": list(shape), "spacing_zyx_mm": list(spacing_zyx)}),
-        encoding="utf-8",
-    )
-    artifacts = {
-        "attenuation_volume": "mu_volume.npy",
-        "volume_metadata": "metadata.json",
-    }
-    if with_vessel_mask:
-        vessel_mask = np.zeros(shape, dtype=np.uint8)
-        vessel_mask[:, 1:3, 1:3] = 1
-        np.save(tmp_path / "vessel_mask.npy", vessel_mask)
-        artifacts["vessel_mask"] = "vessel_mask.npy"
-    patient_from_lps = np.diag((-1.0, -1.0, 1.0, 1.0)) if coordinate_frame == "NIFTI_RAS" else np.eye(4)
+    """A schema-2 bundle; ``hu`` and ``vessel_mask`` replace the default uniform 4x4x4 cube."""
+    from xray_simulator.scan_volume import from_array
+
+    # Spacing (1, 2, 3) mm along x, y, z with voxel corners at the origin, so the volume
+    # frame matches the renderer's default axis-aligned frame.
+    voxel_to_lps_mm = np.diag([1.0, 2.0, 3.0, 1.0])
+    voxel_to_lps_mm[:3, 3] = (0.5, 1.0, 1.5)
+    # The same patient stored in either scanner frame: RAS flips the first two axes.
+    ras = coordinate_frame == "NIFTI_RAS"
+    scan_from_lps = np.diag((-1.0, -1.0, 1.0, 1.0)) if ras else np.eye(4)
     world_from_lps_m = np.eye(4) if world_from_lps_m is None else world_from_lps_m
-    (tmp_path / "patient_twin.yaml").write_text(
+    folder = tmp_path / "bundle"
+    from_array(
+        np.full((4, 4, 4), _UNIFORM_HU, dtype=np.float32) if hu is None else np.asarray(hu, dtype=np.float32),
+        scan_from_lps @ voxel_to_lps_mm,
+        world_frame="RAS" if ras else "LPS",
+    ).save(folder)
+    artifacts = {"hu_volume": "volume.npy", "volume_metadata": "volume.yaml"}
+    if with_vessel_mask or vessel_mask is not None:
+        if vessel_mask is None:
+            vessel_mask = np.zeros((4, 4, 4), dtype=np.uint8)
+            vessel_mask[1:3, 1:3, :] = 1
+        np.save(folder / "vessel_mask.npy", np.asarray(vessel_mask, dtype=np.uint8))
+        artifacts["vessel_mask"] = "vessel_mask.npy"
+    (folder / "patient_twin.yaml").write_text(
         yaml.safe_dump(
             {
-                "schema_version": 1,
+                "schema_version": 2,
                 "patient_id": "synthetic",
-                "coordinate_frame": coordinate_frame,
+                "coordinate_frame": "RAS" if ras else "LPS",
+                "spatial_unit": "mm",
+                "meters_per_unit": 0.001,
                 "transforms": {
-                    "voxel_to_patient_mm": (patient_from_lps @ np.diag((1.0, 2.0, 3.0, 1.0))).tolist(),
-                    "world_from_patient_m": (world_from_lps_m @ patient_from_lps).tolist(),
+                    "voxel_to_scan": (scan_from_lps @ voxel_to_lps_mm).tolist(),
+                    # Placement hints are expressed in the scan frame.
+                    "world_from_scan_m": (world_from_lps_m @ scan_from_lps).tolist(),
                 },
                 "artifacts": artifacts,
             },
@@ -68,7 +81,7 @@ def _patient_volume(
         ),
         encoding="utf-8",
     )
-    return PatientVolume.load(PatientTwin.load(tmp_path / "patient_twin.yaml"))
+    return PatientVolume.load(PatientTwin.load(folder / "patient_twin.yaml"))
 
 
 def _carm(patient: PatientVolume) -> CArmState:
@@ -126,7 +139,7 @@ def test_reference_projection_provider_aims_the_named_views_at_the_patient(tmp_p
 
     orbit = Orbit()
     provider = ReferenceProjectionCArmStateProvider(
-        patient,
+        patient.twin,
         orbit,
         detector_size_m=(0.6144, 0.6144),
     )
@@ -172,13 +185,13 @@ def test_lps_and_ras_produce_identical_carm_poses_and_renderer_geometry(tmp_path
         patient = _patient_volume(directory, coordinate_frame=frame, world_from_lps_m=world_from_lps_m)
         original_transform = patient.twin.world_from_patient_m.copy()
         provider = ReferenceProjectionCArmStateProvider(
-            patient, types.SimpleNamespace(angle_rad=angles), detector_size_m=(0.6144, 0.6144)
+            patient.twin, types.SimpleNamespace(angle_rad=angles), detector_size_m=(0.6144, 0.6144)
         )
         states.append(provider.snapshot(len(angles)))
         patients.append(patient)
         np.testing.assert_array_equal(patient.twin.world_from_patient_m, original_transform)
 
-    np.testing.assert_allclose(patients[0].volume_xyz_mm_to_world_m, patients[1].volume_xyz_mm_to_world_m)
+    np.testing.assert_allclose(patients[0].twin.voxel_to_world_m, patients[1].twin.voxel_to_world_m)
     for name in ("source_world_m", "detector_center_world_m", "detector_x_axis_world"):
         np.testing.assert_allclose(getattr(states[0], name), getattr(states[1], name), atol=1e-12)
     for index in range(len(angles)):
@@ -329,7 +342,7 @@ def _orbit_at_zero():
 def test_without_a_tip_source_the_isocenter_stays_on_the_volume_centre(tmp_path) -> None:
     """The projection tests were all written against a fixed isocenter."""
     patient = _patient_volume(tmp_path)
-    provider = ReferenceProjectionCArmStateProvider(patient, _orbit_at_zero(), detector_size_m=(0.6144, 0.6144))
+    provider = ReferenceProjectionCArmStateProvider(patient.twin, _orbit_at_zero(), detector_size_m=(0.6144, 0.6144))
 
     state = provider.snapshot(1)
 
@@ -346,7 +359,7 @@ def test_the_isocenter_follows_the_tip_along_the_head_foot_axis(tmp_path) -> Non
     # The fixture's world_from_patient_m is the identity, so +z is superior.
     far_superior = centre + np.array([0.0, 0.0, 0.5])
     provider = ReferenceProjectionCArmStateProvider(
-        patient,
+        patient.twin,
         _orbit_at_zero(),
         detector_size_m=(0.6144, 0.6144),
         tip_source=_Tip([centre, far_superior]),
@@ -366,9 +379,9 @@ def test_panning_does_not_disturb_the_beam_direction(tmp_path) -> None:
     is the bug the anatomical basis was introduced to fix."""
     patient = _patient_volume(tmp_path)
     centre = patient.volume_mm_to_world(patient.center_xyz_mm)
-    fixed = ReferenceProjectionCArmStateProvider(patient, _orbit_at_zero(), detector_size_m=(0.6144, 0.6144))
+    fixed = ReferenceProjectionCArmStateProvider(patient.twin, _orbit_at_zero(), detector_size_m=(0.6144, 0.6144))
     following = ReferenceProjectionCArmStateProvider(
-        patient,
+        patient.twin,
         _orbit_at_zero(),
         detector_size_m=(0.6144, 0.6144),
         tip_source=_Tip([centre, centre + np.array([0.0, 0.0, 0.5])]),
@@ -395,7 +408,7 @@ def test_a_positive_orbit_angle_is_lao_and_a_negative_one_is_rao(tmp_path) -> No
         angle_rad = np.zeros(1, dtype=np.float32)
 
     orbit = Orbit()
-    provider = ReferenceProjectionCArmStateProvider(patient, orbit, detector_size_m=(0.6, 0.6))
+    provider = ReferenceProjectionCArmStateProvider(patient.twin, orbit, detector_size_m=(0.6, 0.6))
     isocenter = patient.volume_mm_to_world(patient.center_xyz_mm)
 
     orbit.angle_rad[:] = np.deg2rad(45.0)
@@ -405,18 +418,6 @@ def test_a_positive_orbit_angle_is_lao_and_a_negative_one_is_rao(tmp_path) -> No
 
     assert float(np.dot(lao, left)) > 0.0, "a positive angle must carry the detector to the patient's left"
     assert float(np.dot(rao, left)) < 0.0, "a negative angle must carry the detector to the patient's right"
-
-
-def test_an_unsupported_patient_frame_is_refused(tmp_path) -> None:
-    """A different frame convention would silently reorient every view."""
-    from i4h_arena.medical.carm import anatomical_projection_basis
-
-    class Twin:
-        coordinate_frame = "RAS"
-        world_from_patient_m = np.eye(4)
-
-    with pytest.raises(ValueError, match="coordinate_frame"):
-        anatomical_projection_basis(Twin())
 
 
 def test_patient_volume_preserves_physical_coordinates(tmp_path) -> None:
@@ -479,7 +480,7 @@ def test_slang_adapter_builds_dsa_volume_and_cinematic_frame(tmp_path, monkeypat
     captured = {"volumes": [], "configs": []}
 
     class FakeRenderer:
-        def __init__(self, volume, spacing, origin_xyz_mm=(0.0, 0.0, 0.0), cfg=None):
+        def __init__(self, volume, spacing, origin_xyz_mm=(0.0, 0.0, 0.0), cfg=None, voxel_to_world_mm=None):
             del spacing, origin_xyz_mm
             captured["volumes"].append(np.asarray(volume).copy())
             captured["configs"].append(cfg)
@@ -524,7 +525,7 @@ def test_slang_adapter_renders_fluoro_polarity_on_a_frame_independent_window(tmp
     frames = iter((first_frame, second_frame))
 
     class FakeRenderer:
-        def __init__(self, volume, spacing, origin_xyz_mm=(0.0, 0.0, 0.0), cfg=None):
+        def __init__(self, volume, spacing, origin_xyz_mm=(0.0, 0.0, 0.0), cfg=None, voxel_to_world_mm=None):
             del volume, spacing, origin_xyz_mm, cfg
 
         def render(self, rotation, translation):
@@ -552,7 +553,7 @@ def test_switching_to_xray_inverts_the_greys_and_keeps_the_calibrated_window(tmp
     frame[:, 8:16] = 0.02
 
     class FakeRenderer:
-        def __init__(self, volume, spacing, origin_xyz_mm=(0.0, 0.0, 0.0), cfg=None):
+        def __init__(self, volume, spacing, origin_xyz_mm=(0.0, 0.0, 0.0), cfg=None, voxel_to_world_mm=None):
             del volume, spacing, origin_xyz_mm, cfg
 
         def render(self, rotation, translation):
@@ -585,7 +586,7 @@ def test_an_unknown_appearance_is_rejected(tmp_path, monkeypatch) -> None:
     from xray_simulator.rendering import diffdrr_slang_renderer
 
     class FakeRenderer:
-        def __init__(self, volume, spacing, origin_xyz_mm=(0.0, 0.0, 0.0), cfg=None):
+        def __init__(self, volume, spacing, origin_xyz_mm=(0.0, 0.0, 0.0), cfg=None, voxel_to_world_mm=None):
             del volume, spacing, origin_xyz_mm, cfg
 
         def render(self, rotation, translation):
@@ -608,7 +609,7 @@ def _window_renderer(tmp_path, monkeypatch) -> SlangFluoroscopyRenderer:
     frame[:, 8:16] = 0.02
 
     class FakeRenderer:
-        def __init__(self, volume, spacing, origin_xyz_mm=(0.0, 0.0, 0.0), cfg=None):
+        def __init__(self, volume, spacing, origin_xyz_mm=(0.0, 0.0, 0.0), cfg=None, voxel_to_world_mm=None):
             del volume, spacing, origin_xyz_mm, cfg
 
         def render(self, rotation, translation):
@@ -717,7 +718,7 @@ def _ramp_renderer_class(monkeypatch):
     from xray_simulator.rendering import diffdrr_slang_renderer
 
     class FakeRenderer:
-        def __init__(self, volume, spacing, origin_xyz_mm=(0.0, 0.0, 0.0), cfg=None):
+        def __init__(self, volume, spacing, origin_xyz_mm=(0.0, 0.0, 0.0), cfg=None, voxel_to_world_mm=None):
             del volume, spacing, origin_xyz_mm, cfg
 
         def render(self, rotation, translation):
@@ -781,7 +782,7 @@ def test_slang_adapter_uses_upstream_renderer_and_composites_catheter(tmp_path, 
     calls = {}
 
     class FakeRenderer:
-        def __init__(self, volume, spacing, origin_xyz_mm=(0.0, 0.0, 0.0), cfg=None):
+        def __init__(self, volume, spacing, origin_xyz_mm=(0.0, 0.0, 0.0), cfg=None, voxel_to_world_mm=None):
             calls["shape"] = volume.shape
             calls["spacing"] = spacing
             calls["origin"] = origin_xyz_mm
@@ -834,6 +835,10 @@ def test_slang_adapter_uses_upstream_renderer_and_composites_catheter(tmp_path, 
     assert len(calls["poses"]) == 2
     assert not np.allclose(calls["poses"][0][0], calls["poses"][1][0])
     assert not np.array_equal(output["attenuation"], orbit_output["attenuation"])
+
+
+# Device-failure, shared-device and per-environment rendering checks (#278, #282;
+# NVBugs 6952579, 6952597), ported onto schema-2 patient bundles.
 
 
 def _renderer_raising(monkeypatch, error: Exception) -> None:
@@ -903,7 +908,7 @@ def _slang_like_renderer_class(monkeypatch, fail_on: int | None = None) -> list[
     constructed: list[int] = []
 
     class SlangLikeRenderer:
-        def __init__(self, volume, spacing, origin_xyz_mm=(0.0, 0.0, 0.0), cfg=None):
+        def __init__(self, volume, spacing, origin_xyz_mm=(0.0, 0.0, 0.0), cfg=None, voxel_to_world_mm=None):
             constructed.append(1)
             if len(constructed) == fail_on:
                 raise RuntimeError("Failed to create device!")
@@ -973,11 +978,141 @@ def test_a_contrast_renderer_device_failure_explains_nvrtc_too(tmp_path, monkeyp
         )
 
 
+class _CudaContextRecorder:
+    """Stands in for the simulation GPU's CUDA context: records the devices it is made current for."""
+
+    def __init__(self) -> None:
+        self.entered: list[str] = []
+        self.current: str | None = None
+
+    def __call__(self, device):
+        recorder = self
+
+        class Scope:
+            def __enter__(self):
+                recorder.entered.append(str(device))
+                recorder.current = str(device)
+
+            def __exit__(self, *exc):
+                recorder.current = None
+                return False
+
+        return Scope()
+
+
+def _context_recording_slang(monkeypatch, recorder: _CudaContextRecorder) -> dict:
+    """A slangpy whose create_device records its arguments, and a renderer that calls it as upstream does."""
+    import sys
+
+    from xray_simulator.rendering import diffdrr_slang_renderer
+
+    seen: dict = {"create_device": [], "dispatch_context": []}
+    fake_slangpy = types.ModuleType("slangpy")
+
+    def create_device(device_type, **kwargs):
+        seen["create_device"].append((device_type, kwargs, recorder.current))
+        return object()
+
+    fake_slangpy.create_device = create_device
+    monkeypatch.setitem(sys.modules, "slangpy", fake_slangpy)
+
+    class UpstreamLikeRenderer:
+        def __init__(self, volume, spacing, origin_xyz_mm=(0.0, 0.0, 0.0), cfg=None, voxel_to_world_mm=None):
+            self._cfg = cfg
+            self._init_slang()
+
+        def _init_slang(self):
+            import slangpy
+
+            # xray_simulator's own call: the device type only (diffdrr_slang_renderer.py _init_slang).
+            self._device = slangpy.create_device(self._cfg.device_type)
+            self._module, self._forward_fn, self._backward_fn, self._normalize_fn = (object() for _ in range(4))
+            self._forward_batch_fn = object()
+            self._batch_cache = None
+            self._create_resources()
+
+        def _create_resources(self):
+            pass
+
+        def render(self, rotation, translation):
+            del rotation, translation
+            seen["dispatch_context"].append(recorder.current)
+            return np.full((64, 64), 0.5, dtype=np.float32)
+
+    monkeypatch.setattr(diffdrr_slang_renderer, "SlangDiffDRRRenderer", UpstreamLikeRenderer)
+    monkeypatch.setattr(slang_fluoroscopy, "_simulation_cuda_context", recorder)
+    monkeypatch.setattr(slang_fluoroscopy, "_cuda_context_handles", lambda device: [f"handles of {device}"])
+    return seen
+
+
+def test_a_cuda_renderer_is_built_on_the_simulation_gpus_context(tmp_path, monkeypatch) -> None:
+    """--device cuda:1 aborted at the first CUDA frame: Slang had opened its own context (NVBug 7106509)."""
+    recorder = _CudaContextRecorder()
+    seen = _context_recording_slang(monkeypatch, recorder)
+    patient = _patient_volume(tmp_path, with_vessel_mask=True)
+
+    renderer = SlangFluoroscopyRenderer(
+        patient,
+        _carm(patient),
+        width=64,
+        height=64,
+        step_mm=1.0,
+        device_type="cuda",
+        dsa=True,
+        catheter_attenuation=False,
+        catheter_device="cuda:1",
+    )
+
+    # One device for both renderers, created on the simulation GPU's context while it is current.
+    assert seen["create_device"] == [("cuda", {"existing_device_handles": ["handles of cuda:1"]}, "cuda:1")]
+    assert renderer._dsa_renderer._device is renderer._renderer._device
+    # The patch is undone once the device exists.
+    import slangpy
+
+    assert slangpy.create_device.__name__ == "create_device"
+
+    # Every dispatch runs with that context current. The frames are kept on the host here
+    # because the test has no GPU; the context the renderer asks for is what is checked.
+    renderer._device = __import__("torch").device("cpu")
+    renderer._render_volume(renderer._renderer, [renderer._projection])
+    assert seen["dispatch_context"] == ["cpu"]
+    assert recorder.entered[-1] == "cpu"
+
+
+@pytest.mark.parametrize(
+    ("device_type", "catheter_device"),
+    [("vulkan", "cuda:1"), ("cuda", None), ("cuda", "cpu")],
+)
+def test_the_slang_device_is_left_alone_off_a_cuda_simulation(
+    tmp_path, monkeypatch, device_type, catheter_device
+) -> None:
+    """Vulkan, or a simulation without a CUDA device, keeps xray_simulator's own device setup."""
+    recorder = _CudaContextRecorder()
+    seen = _context_recording_slang(monkeypatch, recorder)
+    patient = _patient_volume(tmp_path)
+
+    renderer = SlangFluoroscopyRenderer(
+        patient,
+        _carm(patient),
+        width=64,
+        height=64,
+        step_mm=1.0,
+        device_type=device_type,
+        catheter_attenuation=False,
+        catheter_device=catheter_device,
+    )
+    renderer._device = __import__("torch").device("cpu")
+    renderer._render_volume(renderer._renderer, [renderer._projection])
+
+    assert seen["create_device"] == [(device_type, {}, "cpu" if device_type == "cuda" else None)]
+    assert seen["dispatch_context"] == ["cpu" if device_type == "cuda" else None]
+
+
 def _pose_dependent_renderer_class(monkeypatch, poses: list) -> None:
     from xray_simulator.rendering import diffdrr_slang_renderer
 
     class FakeRenderer:
-        def __init__(self, volume, spacing, origin_xyz_mm=(0.0, 0.0, 0.0), cfg=None):
+        def __init__(self, volume, spacing, origin_xyz_mm=(0.0, 0.0, 0.0), cfg=None, voxel_to_world_mm=None):
             del volume, spacing, origin_xyz_mm, cfg
 
         def render(self, rotation, translation):
@@ -1037,7 +1172,7 @@ def test_a_batching_renderer_poses_every_environment_in_one_call(tmp_path, monke
     batches: list = []
 
     class BatchingRenderer:
-        def __init__(self, volume, spacing, origin_xyz_mm=(0.0, 0.0, 0.0), cfg=None):
+        def __init__(self, volume, spacing, origin_xyz_mm=(0.0, 0.0, 0.0), cfg=None, voxel_to_world_mm=None):
             del volume, spacing, origin_xyz_mm, cfg
 
         def render(self, rotation, translation):
@@ -1094,3 +1229,103 @@ def test_a_carm_with_a_different_environment_count_is_refused(tmp_path, monkeypa
 
     with pytest.raises(ValueError, match="C-arm state has 1 environments; catheter has 2"):
         _renderer_with(patient, carm).render(catheters, carm)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_renderer_continuation_reproduces_next_frame_and_preserves_peers(tmp_path, monkeypatch, device):
+    """Next RGB/DSA frames survive selected restore and an 8-to-1 reconstruction."""
+    import torch
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA is not available")
+    _ramp_renderer_class(monkeypatch)
+    patient = _patient_volume(tmp_path, with_vessel_mask=True)
+
+    def make():
+        return _renderer_with(patient, _carm(patient), dsa=True, visual_style="cinematic", catheter_device=device)
+
+    renderer = make()
+    empty = CatheterState.empty(8)
+
+    def snapshot(renderer, count):
+        return {
+            k: (v.cpu().numpy() if isinstance(v, torch.Tensor) else v).copy()
+            for k, v in renderer.continuation_arrays(count).items()
+        }
+
+    def restore(renderer, count, saved, source, destination):
+        for key, value in renderer.continuation_arrays(count).items():
+            if isinstance(value, torch.Tensor):
+                value[destination] = torch.as_tensor(saved[key][source].copy())
+            else:
+                value[destination] = saved[key][source]
+        renderer.sync_display_state()
+
+    # An initial snapshot must not draw a frame or consume noise.
+    initial = snapshot(renderer, 8)
+    first = _host(renderer.render(empty))
+    restore(renderer, 8, initial, slice(None), slice(None))
+    for key, value in _host(renderer.render(empty)).items():
+        np.testing.assert_array_equal(value, first[key])
+    renderer.render(empty)
+    saved = snapshot(renderer, 8)
+    expected = _host(renderer.render(empty))
+    renderer.set_display_control("window_width", 0.5)
+    renderer.set_dsa_gamma(0.7)
+    for _ in range(3):
+        renderer.render(empty)
+    peers = snapshot(renderer, 8)
+    restore(renderer, 8, saved, 5, 5)
+    peer_ids = [i for i in range(8) if i != 5]
+    for key, value in snapshot(renderer, 8).items():
+        np.testing.assert_array_equal(value[peer_ids], peers[key][peer_ids])
+    mask = torch.arange(8, device=device) == 5
+    resumed = _host(renderer.render(empty, env_mask=mask))
+    for key in expected:
+        np.testing.assert_array_equal(resumed[key][5], expected[key][5])
+    for key, value in snapshot(renderer, 8).items():
+        np.testing.assert_array_equal(value[peer_ids], peers[key][peer_ids])
+
+    fresh = make()
+    restore(fresh, 1, saved, 5, 0)
+    for key, value in _host(fresh.render(CatheterState.empty(1))).items():
+        np.testing.assert_array_equal(value[0], expected[key][5])
+
+
+def test_display_controls_preserve_each_worlds_fitted_window(tmp_path, monkeypatch):
+    import torch
+
+    _ramp_renderer_class(monkeypatch)
+    patient = _patient_volume(tmp_path)
+    renderer = _renderer_with(patient, _carm(patient))
+    transmission = torch.stack(
+        (torch.linspace(0.15, 0.45, 4096).reshape(64, 64), torch.linspace(0.6, 0.9, 4096).reshape(64, 64))
+    )
+    renderer._map_display(transmission, transmission, None)
+
+    def states():
+        return [renderer._decode_display(row) for row in renderer.continuation_arrays(2)["display"]]
+
+    initial = states()
+    assert initial[0]["base"] != initial[1]["base"]
+    renderer.set_dsa_gamma(1.8)
+    renderer.adjust_dsa_gamma(-0.2)
+    renderer.set_display_appearance("xray")
+    for world, state in enumerate(states()):
+        assert state["gamma"] == pytest.approx(1.6)
+        assert state["display"].polarity == "diagnostic"
+        assert state["base"] == initial[world]["base"]
+        assert state["display"].log_window == initial[world]["display"].log_window
+        assert state["calibrated"]
+    renderer.set_display_control("window_level", 0.2)
+    renderer.set_display_control("window_width", 0.5)
+    for world, state in enumerate(states()):
+        low, high = initial[world]["base"]
+        assert state["base"] == initial[world]["base"]
+        assert state["display"].log_window == pytest.approx((low + 0.45 * (high - low), low + 0.95 * (high - low)))
+    renderer.recalibrate_display()
+    assert all(not state["calibrated"] and state["base"] is None for state in states())
+    renderer._map_display(transmission, transmission, None)
+    for world, state in enumerate(states()):
+        assert state["calibrated"]
+        assert state["base"] == initial[world]["base"]

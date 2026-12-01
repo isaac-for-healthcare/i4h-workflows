@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Provider binding must precede observation-manager shape discovery."""
 
+from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -11,7 +11,7 @@ import torch
 
 from i4h_arena.medical.carm import ReferenceProjectionCArmStateProvider, SceneCArmStateProvider
 from i4h_arena.medical.navigation_observation import fluoroscopy_rgb
-from i4h_arena.medical.patient_volume import PatientVolume
+from i4h_arena.medical.patient_twin import PatientTwin
 from i4h_arena.scenes.endoluminal_navigation import EndoluminalNavigationScene
 
 
@@ -19,6 +19,7 @@ class _Sensor:
     """A lazy image read has the same provider precondition as Slang."""
 
     def __init__(self, patient_twin, num_envs):
+        self.cfg = SimpleNamespace(vessel_contrast=False)
         self.patient_twin = patient_twin
         self.catheter = None
         self.carm = None
@@ -43,19 +44,21 @@ class _Sensor:
 
 
 @pytest.fixture
-def patient(monkeypatch):
-    twin = SimpleNamespace(coordinate_frame="DICOM_LPS", world_from_patient_m=np.eye(4))
-    transform = np.diag([0.001, 0.001, 0.001, 1.0])
-    volume = PatientVolume(
-        twin=twin,
-        mu_volume=np.zeros((8, 8, 8), dtype=np.float32),
-        spacing_zyx_mm=(100.0, 100.0, 100.0),
-        volume_xyz_mm_to_world_m=transform,
-        world_m_to_volume_xyz_mm=np.linalg.inv(transform),
+def patient():
+    # An 8-voxel cube of 100 mm voxels spanning 0-800 mm, so the isocenter is 0.4 m along each axis.
+    voxel_to_patient_mm = np.diag([100.0, 100.0, 100.0, 1.0])
+    voxel_to_patient_mm[:3, 3] = 50.0
+    twin = PatientTwin(
+        patient_id="synthetic",
+        voxel_to_patient_mm=voxel_to_patient_mm,
+        world_from_patient_m=np.eye(4),
+        shape_ijk=(8, 8, 8),
+        artifacts={},
+        source=Path("patient_twin.yaml"),
+        patient_mm_from_scan=np.eye(4),
+        array_axes="ijk",
     )
-    load = Mock(return_value=volume)
-    monkeypatch.setattr(PatientVolume, "load", load)
-    return twin, load
+    return twin
 
 
 def _env(twin, num_envs=1):
@@ -74,14 +77,13 @@ def _env(twin, num_envs=1):
 def _make_view(env, monkeypatch):
     spec = SimpleNamespace(objects=(), robots=("robot",), cameras=("fluoroscopy",))
     scene = EndoluminalNavigationScene(spec, SimpleNamespace())
-    monkeypatch.setattr(scene, "_joint_state_providers", lambda *args: {})
-    return scene.make_view(env)
+    return scene.make_sensor_view(env)
 
 
 @pytest.mark.parametrize("num_envs", [1, 3])
 @pytest.mark.parametrize("follow_tip", [True, False])
 def test_first_observation_binds_patient_geometry_without_a_view(patient, monkeypatch, num_envs, follow_tip):
-    twin, load = patient
+    twin = patient
     monkeypatch.setenv("I4H_CARM_FOLLOW_TIP", str(int(follow_tip)))
     env = _env(twin, num_envs)
     sensor = env.scene["fluoroscopy"]
@@ -93,7 +95,6 @@ def test_first_observation_binds_patient_geometry_without_a_view(patient, monkey
     assert isinstance(sensor.carm, ReferenceProjectionCArmStateProvider)
     assert sensor.catheter is env.scene["catheter"]
     assert (sensor.carm._tip_source is sensor.catheter) == follow_tip
-    load.assert_called_once_with(twin)
     assert rgb.shape == (num_envs, 8, 12, 3)
     assert rgb.dtype == torch.uint8
     assert torch.all(rgb == 127)
@@ -102,7 +103,7 @@ def test_first_observation_binds_patient_geometry_without_a_view(patient, monkey
 
 
 def test_view_and_repeated_observations_preserve_live_provider_and_pan(patient, monkeypatch):
-    twin, load = patient
+    twin = patient
     monkeypatch.setenv("I4H_CARM_FOLLOW_TIP", "1")
     env = _env(twin)
     fluoroscopy_rgb(env)
@@ -121,7 +122,6 @@ def test_view_and_repeated_observations_preserve_live_provider_and_pan(patient, 
 
     assert view.camera("fluoroscopy") is not None
     assert sensor.carm is provider
-    load.assert_called_once_with(twin)
     np.testing.assert_allclose(provider._pan_m, pan)
     assert not np.allclose(provider.snapshot(1).source_world_m, first_pose.source_world_m)
 
@@ -129,12 +129,64 @@ def test_view_and_repeated_observations_preserve_live_provider_and_pan(patient, 
 def test_view_still_binds_phantom_without_image_observations(monkeypatch):
     env = _env(None)
     monkeypatch.setattr("i4h_arena.medical.fluoroscopy_sources._scene_data_carm_provider", lambda *args: None)
-    for name, z in (("xray_source", 0.0), ("detector", 1.0)):
-        env.scene[name] = SimpleNamespace(
-            get_world_poses=lambda z=z: (np.array([[0.0, 0.0, z]]), np.array([[0.0, 0.0, 0.0, 1.0]]))
-        )
+    frames = {
+        name: SimpleNamespace(get_world_poses=lambda z=z: (np.array([[0.0, 0.0, z]]), np.array([[0.0, 0.0, 0.0, 1.0]])))
+        for name, z in (("xray_source", 0.0), ("detector", 1.0))
+    }
+    # Scene extras are posed through FrameViews over their prims.
+    monkeypatch.setattr("i4h_arena.medical.fluoroscopy_sources._frame_view", lambda env, name: frames[name])
 
     view = _make_view(env, monkeypatch)
 
-    assert isinstance(env.scene["fluoroscopy"].carm, SceneCArmStateProvider)
+    from i4h_arena.medical.fluoroscopy_sources import OrbitCArmStateProvider
+
+    assert isinstance(env.scene["fluoroscopy"].carm, OrbitCArmStateProvider)
+    assert isinstance(env.scene["fluoroscopy"].carm._provider, SceneCArmStateProvider)
     assert view.camera("fluoroscopy") is not None
+
+
+@pytest.mark.parametrize("with_patient", [True, False])
+def test_headless_reset_binds_without_views_and_reconstruction_rebinds(patient, monkeypatch, with_patient):
+    from i4h_arena.medical.fluoroscopy_sources import initialize_fluoroscopy_sources
+
+    monkeypatch.setattr("i4h_arena.medical.fluoroscopy_sources._scene_data_carm_provider", lambda *args: None)
+    frames = {
+        name: SimpleNamespace(get_world_poses=lambda z=z: (np.array([[0.0, 0.0, z]]), np.array([[0.0, 0.0, 0.0, 1.0]])))
+        for name, z in (("xray_source", 0.0), ("detector", 1.0))
+    }
+    monkeypatch.setattr("i4h_arena.medical.fluoroscopy_sources._frame_view", lambda env, name: frames[name])
+    env = _env(patient if with_patient else None)
+    from isaaclab.managers.manager_base import _populate_term_defaults
+
+    params = {}
+    _populate_term_defaults(initialize_fluoroscopy_sources, params)
+    initialize_fluoroscopy_sources(env, torch.tensor([0]), **params)
+    sensor = env.scene["fluoroscopy"]
+    assert sensor.catheter is env.scene["catheter"]
+    first = sensor.carm
+    _ = sensor.data
+    initialize_fluoroscopy_sources(env, env_ids=torch.tensor([0]))
+    assert sensor.carm is first
+    fluoroscopy_rgb(env)
+    assert sensor.carm is first
+    rebuilt = _env(patient if with_patient else None)
+    env.scene, env.action_manager = rebuilt.scene, rebuilt.action_manager
+    initialize_fluoroscopy_sources(env, env_ids=torch.tensor([0]))
+    assert env.scene["fluoroscopy"].carm is not first
+    assert env.scene["fluoroscopy"].catheter is rebuilt.scene["catheter"]
+    _ = env.scene["fluoroscopy"].data
+
+
+def test_nonpatient_adapter_keeps_raw_poses_and_delegates_presets():
+    from unittest.mock import Mock
+
+    from i4h_arena.medical.fluoroscopy_sources import OrbitCArmStateProvider
+
+    pose = object()
+    raw = SimpleNamespace(snapshot=Mock(return_value=pose))
+    orbit = SimpleNamespace(set_orbit_angle=Mock(return_value=0.75))
+    provider = OrbitCArmStateProvider(raw, orbit)
+    assert provider.snapshot(3) is pose
+    raw.snapshot.assert_called_once_with(3)
+    assert provider.select_angle(0.75) == 0.75
+    orbit.set_orbit_angle.assert_called_once_with(0.75)

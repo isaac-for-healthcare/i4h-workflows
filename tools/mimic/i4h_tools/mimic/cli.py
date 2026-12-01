@@ -14,14 +14,27 @@ of that, and it is what makes half the generated demos useless.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import logging
+import os
+import stat
+import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 import h5py
 import numpy as np
 from tqdm import tqdm
 
-from i4h_common.episode import DATA_GROUP, action_path, demo_names, read_segments, write_segments
+from i4h_common.episode import (
+    DATA_GROUP,
+    action_path,
+    dataset_format_version,
+    demo_names,
+    read_segments,
+    write_dataset_format_version,
+    write_segments,
+)
 
 logger = logging.getLogger("i4h_tools.mimic")
 
@@ -30,7 +43,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="i4h-mimic", description="Clone HDF5 demos with noise.")
     parser.add_argument("input", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--episodes", type=int, default=10, help="how many variants to generate")
+    parser.add_argument(
+        "--episodes",
+        type=int,
+        default=10,
+        help="total variants to generate, from the eligible demos in round-robin order "
+        "(with fewer variants than eligible demos, the last demos get none)",
+    )
     parser.add_argument("--noise", type=float, default=0.01, help="std-dev of the action jitter, in action units")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument(
@@ -39,7 +58,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="only jitter frames recorded while this workflow node was active (needs a node-tagged recording)",
     )
     parser.add_argument("--include-source", action="store_true", help="copy the source demos in first")
-    parser.add_argument("--successful-only", action="store_true", help="clone only demos marked success")
+    parser.add_argument(
+        "--successful-only",
+        action="store_true",
+        help="clone only demos marked success (by default failed and unlabelled demos are eligible too)",
+    )
     return parser
 
 
@@ -53,6 +76,35 @@ def _copy_group(src: h5py.Group, dst_parent: h5py.Group, name: str) -> h5py.Grou
         else:
             dst.create_dataset(key, data=item[()], dtype=item.dtype)
     return dst
+
+
+@contextlib.contextmanager
+def _staged(target: Path) -> Iterator[Path]:
+    """Yield a temporary path next to ``target``; move it over ``target`` only on success.
+
+    A refused or failed run leaves ``target`` as it was: an existing file is
+    kept and no new file appears. The temporary file is created exclusively
+    under a random name, so a planted file or symlink is never written through.
+    """
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+    os.close(fd)
+    staging = Path(name)
+    try:
+        # The temporary file stays 0600 (mkstemp) while it is written. On success it takes the
+        # mode the output would have had without staging: an existing target keeps its own
+        # (a 0600 recording stays private), a new one gets what a plain create would.
+        yield staging
+        try:
+            mode = stat.S_IMODE(target.stat().st_mode)
+        except FileNotFoundError:
+            umask = os.umask(0)
+            os.umask(umask)
+            mode = 0o666 & ~umask
+        os.chmod(staging, mode)
+        os.replace(staging, target)
+    finally:
+        staging.unlink(missing_ok=True)
 
 
 def _jitter(demo: h5py.Group, rng: np.random.Generator, noise: float, node: str | None) -> int:
@@ -85,9 +137,8 @@ def expand(
 ) -> int:
     """Write ``episodes`` jittered variants of ``source`` into ``target``."""
     rng = np.random.default_rng(seed)
-    target.parent.mkdir(parents=True, exist_ok=True)
 
-    with h5py.File(str(source), "r") as src, h5py.File(str(target), "w") as dst:
+    with _staged(target) as staging, h5py.File(str(source), "r") as src, h5py.File(str(staging), "w") as dst:
         names = demo_names(src)
         if not names:
             raise ValueError(f"{source} has no demo_* groups")
@@ -97,9 +148,15 @@ def expand(
             if not names:
                 raise ValueError(f"{source} has no successful demos to clone")
 
+        # File-root attributes too, such as Isaac Lab's format_version.
+        for key, value in src.attrs.items():
+            dst.attrs[key] = value
         dst_data = dst.create_group(DATA_GROUP)
         for key, value in src_data.attrs.items():
             dst_data.attrs[key] = value
+        # The copies keep the source's root poses, so they keep its declared
+        # format; an undeclared i4h recording is XYZW and is declared so here.
+        write_dataset_format_version(dst, dataset_format_version(src))
 
         written = 0
         if include_source:
@@ -125,15 +182,16 @@ def expand(
             clone.attrs["mimic_noise"] = noise
             clone.attrs["mimic_node"] = node or ""
             clone.attrs["mimic_frames_jittered"] = touched
-            clone.attrs.setdefault("success", True)
+            # A clone never claims more than its source: the label was copied with the
+            # group, and a demo that had none leaves its clone unlabelled.
             # Segments survive the copy, so a downstream tool can still tell
             # which skill each frame belongs to.
             write_segments(clone, read_segments(src_data[origin]))
             written += 1
 
         dst_data.attrs["total"] = written
-        logger.info("wrote %s demos to %s", written, target)
-        return written
+    logger.info("wrote %s demos to %s", written, target)
+    return written
 
 
 def main(argv: list[str] | None = None) -> int:

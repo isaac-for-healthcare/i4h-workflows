@@ -166,7 +166,7 @@ def _runtime_env(workflows_root: Path, profile: RLProfile) -> dict[str, str]:
         workflows_root / "tasks" / task_dir,
         rlinf_dirs[-1],
         third_party / gr00t_source,
-        third_party / "IsaacLab-ffff603/source/isaaclab_contrib",
+        third_party / "IsaacLab-3939445/source/isaaclab_contrib",
     )
     env = os.environ.copy()
     env.pop("VIRTUAL_ENV", None)
@@ -197,8 +197,6 @@ def _sim_env(workflows_root: Path, model_env: dict[str, str], *, gpu: str) -> di
         workflows_root / "rl",
         workflows_root / "arena",
         workflows_root / "common",
-        workflows_root / "engine",
-        workflows_root / "workflows",
     )
     env = model_env.copy()
     env["PYTHONPATH"] = os.pathsep.join(str(path) for path in sim_roots)
@@ -672,6 +670,14 @@ def launch(
     }
     if native_checkpoint is not None:
         metadata["native_checkpoint"] = str(native_checkpoint)
+    patient_twin = getattr(args, "resolved_patient_twin", None)
+    patient_twins = tuple(getattr(args, "resolved_patient_twins", ())) or (
+        () if patient_twin is None else (patient_twin,)
+    )
+    if patient_twin is not None:
+        metadata["patient_twin"] = str(patient_twin)
+    if len(patient_twins) > 1:
+        metadata["patient_twins"] = [str(twin) for twin in patient_twins]
     write_json(run_dir / "run.json", metadata)
 
     command = [
@@ -719,12 +725,11 @@ def launch(
         str(_episode_steps(profile, only_eval=args.only_eval, overrides=overrides)),
         *_simulation_args(profile.simulation),
     ]
-    patient_twin = getattr(args, "resolved_patient_twin", None)
-    if patient_twin is not None:
+    for twin in patient_twins:
         # Already resolved and existence-checked by the caller. Passed as an
         # absolute path because the simulator runs with cwd set to the
         # repository root, which is not where the user invoked this.
-        sim_command += ["--patient-twin", str(patient_twin)]
+        sim_command += ["--patient-twin", str(twin)]
     bridge_key = secrets.token_hex(32)
     sim_env["I4H_RL_SIM_AUTHKEY"] = bridge_key
     model_env["I4H_RL_SIM_AUTHKEY"] = bridge_key

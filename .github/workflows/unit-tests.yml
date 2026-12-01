@@ -28,15 +28,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # Match the public release component used by third_party/setup.sh.
-      - name: Checkout the patient digital twin component
-        uses: actions/checkout@v4
-        with:
-          repository: isaac-for-healthcare/i4h-digital-twin
-          ref: 6b6470cff156ba15b573ae1b4b44c3a77654b8b3 # v0.9.0
-          path: third_party/i4h-digital-twin-internal
-          persist-credentials: false
-
       - name: Install uv
         uses: astral-sh/setup-uv@v9.0.0
         with:
@@ -46,7 +37,7 @@ jobs:
           cache-python: true
           cache-dependency-glob: |
             rl/uv.lock
-            workflows/uv.lock
+            common/uv.lock
             tools/dataset/uv.lock
             tools/mimic/uv.lock
             tools/patient_twin/uv.lock
@@ -62,7 +53,7 @@ jobs:
         run: |
           echo '## CPU unit-test coverage' >> "$GITHUB_STEP_SUMMARY"
           echo '```text' >> "$GITHUB_STEP_SUMMARY"
-          uv run --project workflows --with coverage==7.4.4 \
+          uv run --project common --with coverage==7.4.4 \
             coverage report >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 

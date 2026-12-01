@@ -97,8 +97,6 @@ def _runtime_env(workflows_root: Path, profile: RLProfile) -> dict[str, str]:
         workflows_root / "rl",
         workflows_root / "arena",
         workflows_root / "common",
-        workflows_root / "engine",
-        workflows_root / "workflows",
     )
     env = os.environ.copy()
     env.pop("VIRTUAL_ENV", None)
@@ -107,9 +105,9 @@ def _runtime_env(workflows_root: Path, profile: RLProfile) -> dict[str, str]:
     env["PYTHONPATH"] = os.pathsep.join([*(str(path) for path in roots), *([existing] if existing else [])])
     env["I4H_WORKFLOWS"] = str(workflows_root)
     env["I4H_RL_TRAINER_CONFIG"] = str(profile.trainer_config)
-    # Match the normal Workflow launcher. RSL-RL starts Kit through Isaac Lab's
-    # trainer entry point instead of run.sh, so it must carry the noninteractive
-    # EULA acceptance itself or stdin-less agent/CI launches stop at a prompt.
+    # RSL-RL starts Kit through Isaac Lab's trainer entry point, so it must carry
+    # the noninteractive EULA acceptance itself or stdin-less agent/CI launches
+    # stop at a prompt.
     if not env.get("OMNI_KIT_ACCEPT_EULA"):
         env["OMNI_KIT_ACCEPT_EULA"] = "YES"
     apply_arm_openmp_env(env)
@@ -134,7 +132,7 @@ def _evaluation_command(
     episodes: int,
     num_envs: int,
     output: Path,
-    patient_twin: Path | None = None,
+    patient_twins: tuple[Path, ...] = (),
     export_policy: Path | None = None,
 ) -> list[str]:
     command = [
@@ -158,8 +156,8 @@ def _evaluation_command(
     ]
     if profile.adapter_module:
         command.extend(("--adapter-module", profile.adapter_module))
-    if patient_twin is not None:
-        command.extend(("--patient-twin", str(patient_twin)))
+    for twin in patient_twins:
+        command.extend(("--patient-twin", str(twin)))
     if export_policy is not None:
         command.extend(("--export-policy", str(export_policy)))
     return command
@@ -178,8 +176,6 @@ def validate_launch(args: argparse.Namespace, _profile: RLProfile, _workflows_ro
         raise SystemExit("RSL-RL evaluation video is not yet supported; use normal Workflow validation for review")
     if args.only_eval and args.overrides:
         raise SystemExit("RSL-RL evaluation does not accept --set overrides")
-    if not args.only_eval and args.rl_model_path:
-        raise SystemExit("--checkpoint is only valid with --eval or export")
 
 
 def launch(
@@ -192,8 +188,14 @@ def launch(
     overrides: tuple[str, ...],
 ) -> int:
     patient_twin = getattr(args, "resolved_patient_twin", None)
+    patient_twins = tuple(getattr(args, "resolved_patient_twins", ()))
+    per_env_patients = len(patient_twins) > 1
+    if args.only_eval and per_env_patients and args.episodes < num_envs:
+        raise SystemExit(
+            f"evaluating across {num_envs} per-environment patients needs --episodes of at least {num_envs}"
+        )
     checkpoint: Path | None = None
-    if args.only_eval:
+    if args.rl_model_path:
         checkpoint = resolve_input_path(workflows_root, args.rl_model_path)
         if not checkpoint.is_file():
             raise SystemExit(f"checkpoint does not exist: {checkpoint}")
@@ -211,7 +213,7 @@ def launch(
         "trainer": profile.trainer,
         "algorithm": profile.algorithm,
         "run_dir": str(run_dir),
-        "num_envs": min(num_envs, args.episodes) if args.only_eval else num_envs,
+        "num_envs": min(num_envs, args.episodes) if args.only_eval and not per_env_patients else num_envs,
         # As in the RLinf backend: the knobs read from the environment, so
         # two runs of one profile cannot differ in physics invisibly.
         "overrides": environment_overrides(),
@@ -219,10 +221,16 @@ def launch(
     }
     if patient_twin is not None:
         metadata["patient_twin"] = str(patient_twin)
+    if per_env_patients:
+        metadata["patient_twins"] = [str(twin) for twin in patient_twins]
     if args.only_eval:
         metadata.update({"checkpoint": str(checkpoint), "episodes": args.episodes})
     else:
         metadata["max_epochs"] = epochs
+    if checkpoint is not None:
+        metadata["checkpoint"] = str(checkpoint)
+        if not args.only_eval:
+            metadata["mode"] = "rl-resume"
     write_json(run_dir / "run.json", metadata)
 
     if args.only_eval:
@@ -233,9 +241,9 @@ def launch(
             profile,
             checkpoint,
             episodes=args.episodes,
-            num_envs=min(num_envs, args.episodes),
+            num_envs=metadata["num_envs"],
             output=evaluation,
-            patient_twin=patient_twin,
+            patient_twins=patient_twins,
         )
         print(f"run dir: {run_dir}")
         print("launch: " + shlex.join(command), flush=True)
@@ -248,10 +256,14 @@ def launch(
             return return_code or 1
         return 0
 
-    train_script = workflows_root / "third_party/IsaacLab-ffff603/scripts/reinforcement_learning/rsl_rl/train.py"
+    # Isaac Lab 3.0 replaced the per-library rsl_rl/train.py with one train.py that selects the
+    # library with --rl_library.
+    train_script = workflows_root / "third_party/IsaacLab-3939445/scripts/reinforcement_learning/train.py"
     command = [
         str(runtime),
         str(train_script),
+        "--rl_library",
+        "rsl_rl",
         "--external_callback",
         "i4h_rl.rsl_rl_interop.environment_registration_callback",
         "--task",
@@ -267,8 +279,10 @@ def launch(
         profile.simulation.presets,
         f"agent.experiment_name={run_dir}",
     ]
-    if patient_twin is not None:
-        command.extend(("--patient-twin", str(patient_twin)))
+    if checkpoint is not None:
+        command.extend(("--checkpoint", str(checkpoint), "--resume_optimizer_state"))
+    for twin in patient_twins:
+        command.extend(("--patient-twin", str(twin)))
     if args.video:
         command.append("--video")
     command.extend(overrides)
@@ -318,7 +332,7 @@ def export(args: argparse.Namespace, profile: RLProfile, workflows_root: Path) -
         episodes=1,
         num_envs=1,
         output=evaluation,
-        patient_twin=patient_twin,
+        patient_twins=() if patient_twin is None else (patient_twin,),
         export_policy=policy,
     )
     print(f"workflow: {profile.workflow}")
