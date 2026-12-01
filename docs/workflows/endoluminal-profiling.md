@@ -40,7 +40,7 @@ I4H_NVTX=1 nsys profile \
 ```
 
 - Add `--envs 16` to see how the batch scales. The numerical solver shares one patient twin across every environment.
-- Add `--catheter-backend legacy` to profile the legacy rod. It has no `navigation.step` range.
+- Add `--catheter-backend legacy` to profile the legacy rod. It has no `navigation.step` range. `endoluminal_navigation_arm` runs the legacy rod by default; add `--catheter-backend numerical` to profile it on the numerical solver.
 
 ## Read the Report
 

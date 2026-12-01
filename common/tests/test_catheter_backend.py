@@ -20,6 +20,11 @@ def test_a_fresh_run_defaults_to_the_numerical_solver():
     assert resolve_backend("legacy") == "legacy"
 
 
+def test_the_mounted_arm_defaults_to_the_legacy_solver():
+    assert resolve_backend(scene="endoluminal_navigation_arm") == "legacy"
+    assert resolve_backend("numerical", scene="endoluminal_navigation_arm") == "numerical"
+
+
 @pytest.mark.parametrize("backend", ["numerical", "legacy"])
 def test_replay_selects_backend_and_rejects_explicit_mismatch(tmp_path, backend):
     path = recording(

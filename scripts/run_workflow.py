@@ -193,7 +193,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--catheter-backend",
         choices=("numerical", "legacy"),
-        help="navigation catheter solver (default: numerical, or the recording's own on replay)",
+        help="navigation catheter solver (default: numerical, legacy for endoluminal_navigation_arm, "
+        "or the recording's own on replay)",
     )
     parser.add_argument("--fluoro-backend")
     parser.add_argument("--fluoro-device", choices=("auto", "cuda", "vulkan"))
@@ -304,7 +305,7 @@ def plan(argv: list[str]) -> Plan:
 
         try:
             catheter_backend = resolve_backend(
-                args.catheter_backend, _caller_path(args.replay) if mode == "replay" else None
+                args.catheter_backend, _caller_path(args.replay) if mode == "replay" else None, scene=workflow.scene
             )
             if any(option.split("=", 1)[0] in ("--catheter_backend", "--catheter-backend") for option in extra):
                 raise ValueError("pass --catheter-backend before the -- separator so provenance matches execution")
@@ -1021,7 +1022,8 @@ Options:
   --no-cameras              run without the scene's cameras
   --headless                run without the viewport
   --patient-twin PATH       patient-twin manifest for the endoluminal scenes
-  --catheter-backend NAME   numerical or legacy (fresh default: legacy; replay uses recording)
+  --catheter-backend NAME   numerical or legacy (fresh default: numerical, legacy for endoluminal_navigation_arm;
+                            replay uses recording)
   --fluoro-backend NAME     synthetic or slang fluoroscopy
   --fluoro-device DEVICE    auto, cuda or vulkan (patient default: auto)
   --hu-to-mu PRESET         interventional or linear HU-to-attenuation preset for patient twins

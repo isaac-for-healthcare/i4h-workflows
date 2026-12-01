@@ -549,12 +549,29 @@ def test_backend_is_forwarded_through_every_navigation_mode(workflow, tmp_path):
         assert built.command[offset + 1] == "legacy"
 
 
-@pytest.mark.parametrize("workflow", ["endoluminal_navigation", "endoluminal_navigation_arm"])
-def test_navigation_runs_on_the_numerical_solver_by_default(workflow):
+@pytest.mark.parametrize(
+    "workflow,expected", [("endoluminal_navigation", "numerical"), ("endoluminal_navigation_arm", "legacy")]
+)
+def test_each_navigation_workflow_runs_on_its_own_default_solver(workflow, expected):
     for mode in ("demo", "teleop"):
         built = _plan(workflow, "--teleop") if mode == "teleop" else _plan(workflow, "--mode", mode)
-        assert built.catheter_backend == "numerical"
-        assert built.command[built.command.index("--catheter_backend") + 1] == "numerical"
+        assert built.catheter_backend == expected
+        assert built.command[built.command.index("--catheter_backend") + 1] == expected
+
+
+def test_the_mounted_arm_still_runs_numerical_when_asked():
+    built = _plan("endoluminal_navigation_arm", "--mode", "demo", "--catheter-backend", "numerical")
+    assert built.catheter_backend == "numerical"
+
+
+def test_usage_names_each_workflows_default_solver():
+    from i4h_common.catheter_backend import DEFAULT_BACKENDS, resolve_backend
+
+    line = " ".join(run_workflow.USAGE.split("--catheter-backend NAME", 1)[1].split("\n  --", 1)[0].split())
+    assert f"fresh default: {resolve_backend()}" in line
+    for scene, backend in DEFAULT_BACKENDS.items():
+        if backend != resolve_backend():
+            assert f"{backend} for {scene}" in line
 
 
 def test_a_patient_per_environment_needs_the_legacy_solver(tmp_path):

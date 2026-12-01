@@ -41,10 +41,10 @@ class EndoluminalNavigationScene(Scene):
 
     @property
     def _catheter_backend(self) -> str:
-        """``--catheter_backend``, or the launcher's default when a caller's namespace leaves it unset."""
+        """``--catheter_backend``, or this scene's launcher default when a caller leaves it unset."""
         from i4h_common.catheter_backend import resolve_backend
 
-        return resolve_backend(getattr(self.args, "catheter_backend", None))
+        return resolve_backend(getattr(self.args, "catheter_backend", None), scene=self.name)
 
     @classmethod
     def add_cli_args(cls, parser: Any) -> None:
@@ -53,8 +53,9 @@ class EndoluminalNavigationScene(Scene):
         parser.add_argument(
             "--catheter_backend",
             choices=("numerical", "legacy"),
-            default="numerical",
-            help="Catheter and vessel solver (default: numerical; legacy for a patient per environment).",
+            default=None,
+            help="Catheter and vessel solver (default: numerical, legacy for the mounted arm; "
+            "legacy for a patient per environment).",
         )
         parser.add_argument(
             "--patient_twin",

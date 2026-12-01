@@ -36,11 +36,17 @@ def recording_provenance(path):
     return {key: native.get(key, external.get(key)) for key in PROVENANCE_KEYS if key in native or key in external}
 
 
-def resolve_backend(requested=None, recording=None):
+#: The solver a fresh run of each navigation scene gets without ``--catheter-backend``. The mounted
+#: arm stays on the legacy rod: on the numerical solver its catheter root starts about a metre from
+#: the access site and the rod penetrates the vessel wall.
+DEFAULT_BACKENDS = {"endoluminal_navigation": "numerical", "endoluminal_navigation_arm": "legacy"}
+
+
+def resolve_backend(requested=None, recording=None, scene="endoluminal_navigation"):
     if requested not in (None, "numerical", "legacy"):
         raise ValueError(f"unknown catheter backend {requested!r}")
     if recording is None:
-        return requested or "numerical"
+        return requested or DEFAULT_BACKENDS[scene]
     metadata = recording_provenance(recording)
     recorded = metadata.get("catheter_backend")
     if recorded is None:
