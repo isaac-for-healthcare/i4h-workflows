@@ -30,7 +30,9 @@ GIT_ENV = {
 
 def _default_ref(variable: str) -> str:
     """The default commit ``setup.sh`` pins for ``variable``, so a repin edits one file."""
-    match = re.search(rf'^{variable}="\${{{variable}:-([0-9a-f]{{40}})}}"$', THIRD_PARTY_SETUP.read_text(), re.MULTILINE)
+    match = re.search(
+        rf'^{variable}="\${{{variable}:-([0-9a-f]{{40}})}}"$', THIRD_PARTY_SETUP.read_text(), re.MULTILINE
+    )
     assert match, f"{variable} is not pinned to a full commit in setup.sh"
     return match.group(1)
 
