@@ -90,42 +90,7 @@ Once ready, inspect and modify the running stage with `scripts/live_scene_edit.p
 
 Treat a compound prompt as an ordered stream of edits, not as one batch script. Run one bridge transaction for one user-visible operation, wait for its viewport update, inspect its result, and only then apply the next operation. For example, adding a table, two tools, two trays, and a robot is six live transactions. Never hide all requested edits inside one remote Python file or patch owning source while the user is waiting for the stage to change.
 
-Use the one-operation helper from the repository root for common edits:
-
-```bash
-arena/.venv/bin/python scripts/live_scene_edit.py add-known-asset \
-  --asset surgical_table \
-  --prim-path /World/envs/env_0/Table \
-  --position 0,0,0
-
-arena/.venv/bin/python scripts/live_scene_edit.py add-cube \
-  --prim-path /World/envs/env_0/RedCube \
-  --position 0,0,0.3 \
-  --size 0.1 \
-  --color 1,0,0
-
-arena/.venv/bin/python scripts/live_scene_edit.py scale-by \
-  --prim-path /World/envs/env_0/RedCube \
-  --factor 2
-
-arena/.venv/bin/python scripts/live_scene_edit.py set-transform \
-  --prim-path /World/envs/env_0/Robot \
-  --position=-4.64,0,0.8 \
-  --rotation 0,0,0
-
-arena/.venv/bin/python scripts/live_scene_edit.py set-view \
-  --eye 2.6,-7,3.4 \
-  --target=-1.8,0,0.75
-
-arena/.venv/bin/python scripts/live_scene_edit.py camera-from-view \
-  --prim-path /World/envs/env_0/RoomCamera
-
-arena/.venv/bin/python scripts/live_scene_edit.py capture-camera \
-  --prim-path /World/envs/env_0/RoomCamera \
-  --output-path "$I4H_RUN_DIR/room-camera.png"
-```
-
-When a comma-separated vector begins with a negative number, bind it with `=` (for example, `--position=-0.5,0.5,0.1`) so the argument parser does not treat the value as another option.
+Use the one-operation helper from the repository root for common edits; `references/live-scene-edit-commands.md` shows each command form (`add-known-asset`, `add-cube`, `scale-by`, `set-transform`, `set-view`, `camera-from-view`, `capture-camera`).
 
 <!-- markdownlint-disable-next-line MD013 -->
 The helper intentionally accepts one operation per invocation, selects the affected prim, advances visible render updates, and prints the resulting world bounds. Prefer `add-known-asset` for catalogued Healthcare assets: it reuses canonical USD, scale, orientation, physics metadata, attached-camera metadata, embodiment metadata, and expected metric bounds, then rejects a result whose size differs by more than 20%. The `g1` preset must create the standard `head` camera below the live robot preview; treat a missing camera prim as a failed robot edit, activate it, and verify its view before continuing. If no executable preset exists, warm-start from `references/existing-scene-assets.md` and its owning source before using generic `add-usd`. `add-known-asset`, `add-usd`, `add-cube`, and `camera-from-view` tag their prims for deterministic export; pass `--name` or `--alias` when the source/manifest name cannot be derived generically from the prim path. Inspect bounds before continuing. Use `capture-camera` for fast visible camera checks: it activates the requested camera, schedules a synchronous `FileCapture`, advances the renderer, and rejects an absent, empty, or stale output. Do not use the upstream asynchronous viewport screenshot helper in the persistent bridge session. Use `activate-camera` when capture is unnecessary, `inspect` for one-prim verification, and `--help` for the other operations. Use raw `isaacsim_send.py` only for an operation the helper does not support, and still send one observable edit per call; record any untagged prim explicitly when baking.
