@@ -62,7 +62,7 @@ Check that the reported origin is the intended source and review local changes b
 
 Keep the profiled `run.sh` as this agent's foreground tool call, as in `i4h-workflow-validate`. Fix every input that changes per-step cost and reuse it unchanged for the comparison capture: workflow, mode, checkpoint, device, `--headless` or visible, episode count, step cap, and warmup. A visible viewport renders every step, so never compare a visible capture with a headless one.
 
-`--nsys-range` opens the capture with `cudaProfilerStart` after `--nsys-warmup` completed steps, counted across episodes, and closes it when the run ends. Bound the capture with the episode count and, if needed, a lower `--episode-steps`. Choose the run directory first so the report lands beside the launcher's logs:
+`--nsys-range` runs IsaacLab-Arena's policy runner through `i4h_arena.profiling`, which opens the capture with `cudaProfilerStart` after `--nsys-warmup` completed steps, counted across episodes, and closes it when the rollout ends. It applies to every mode the policy runner runs; teleop and replay run Isaac Lab's `record_demos.py` and `replay_demos.py`, and `run.sh` rejects the flag for them. Bound the capture with the episode count and, if needed, a lower `--episode-steps`. Choose the run directory first so the report lands beside the launcher's logs:
 
 ```bash
 RUN_DIR="$PWD/runs/<workflow>/$(date +%Y%m%d_%H%M%S)"
@@ -70,17 +70,17 @@ mkdir -p "$RUN_DIR"
 nsys profile --output "$RUN_DIR/profile" --force-overwrite=true \
   --trace=cuda,nvtx --sample=none --cpuctxsw=none \
   --capture-range=cudaProfilerApi \
-  ./run.sh <workflow> --<mode> --episodes 1 --attempts 1 \
+  ./run.sh <workflow> --<mode> --episodes 1 \
   --run-dir "$RUN_DIR" --nsys-range --nsys-warmup=50
 ```
 
-The default warmup is 20 steps. Raise it when the first policy requests or the first sensor renders are still slow after that. Use the `--nsys-warmup=N` form so the value stays attached to the flag. Require `$RUN_DIR/profile.nsys-rep` and the `nsys capture range opened` line in `$RUN_DIR/i4h_arena.log`. Add `osrt` to `--trace` only when a CPU-bound phase needs OS-runtime evidence, because it enlarges the report.
+The default warmup is 20 steps. Raise it when the first policy requests or the first sensor renders are still slow after that. Use the `--nsys-warmup=N` form so the value stays attached to the flag. Require `$RUN_DIR/profile.nsys-rep` and the `[i4h] nsys capture range opened` line in the run's output. Add `osrt` to `--trace` only when a CPU-bound phase needs OS-runtime evidence, because it enlarges the report.
 
 ## Summarize
 
 Run the exports in [references/nsys-analysis.md](references/nsys-analysis.md) and read them in this order:
 
-1. `nvtx_pushpop_sum`: wall time per phase. Divide each phase's `Total Time (ns)` by the `:env.step` instance count, which is the number of captured steps, to get its per-step cost; treat the largest phase as the target. Do not use `Avg (ns)` for `tick`: a remote policy that returns `WAITING` re-ticks without stepping, so `tick` has many instances per step and its average is one poll.
+1. `nvtx_pushpop_sum`: wall time per phase. Divide each phase's `Total Time (ns)` by the `:env.step` instance count, which is the number of captured steps, to get its per-step cost; treat the largest phase as the target. `record` nests inside `env.step`, so subtract it to get the step's own cost.
 2. `nvtx_gpu_proj_sum`: GPU time each range launched. Range time far above projected GPU time means that phase is CPU-bound or waiting.
 3. `cuda_gpu_kern_sum`, `cuda_gpu_mem_time_sum`, `cuda_gpu_mem_size_sum`: which kernels and copies the GPU time goes to.
 4. `cuda_api_sum` and the `nsys analyze` rules: synchronizing calls and GPU idle gaps.
@@ -92,13 +92,13 @@ Report a per-step table with phase, milliseconds per step, share of the step, GP
 
 | NVTX range | Covers | Owning code |
 |---|---|---|
-| `tick` | `engine.tick`: every active Task, including policy inference and any remote policy round trip | the Task under `tasks/<project>/i4h_tasks/<project>/` named by `./run.sh show` |
-| `env.step` | physics sub-steps, sensor updates such as fluoroscopy, and the renders between them | the Scene under `arena/i4h_arena/scenes/`, its manifest, and sensors under `arena/i4h_arena/sensors/` |
-| `record` | HDF5 capture, including reading camera frames back to the host | the recorder under `arena/i4h_arena/recording/` |
+| `tick` | the policy's `get_action`, including inference and any remote policy round trip | the `--policy_type` printed by `./run.sh show`: a policy under `arena/i4h_arena/policies/`, or the stack under `tasks/<stack>/` that serves it |
+| `env.step` | physics sub-steps, sensor updates such as fluoroscopy, the renders between them, and the recorder | the Scene under `arena/i4h_arena/scenes/`, its manifest and config under `arena/i4h_arena/envcfg/`, and sensors under `arena/i4h_arena/sensors/` |
+| `record` | Isaac Lab's recorder hooks inside `env.step` and its resets, including reading camera frames back to the host and exporting HDF5 episodes | the recorder terms the environment declares, under `arena/i4h_arena/environments.py`, `arena/i4h_arena/envcfg/` and `arena/i4h_arena/medical/` |
 
-Time between ranges inside a step belongs to reset handling, sensor windows, and publishing in `arena/i4h_arena/runner.py`. Find it as step-to-step time not covered by the three ranges.
+Time between ranges inside a step belongs to IsaacLab-Arena's rollout loop: policy resets, the progress bar, and episode counting. Find it as step-to-step time not covered by `tick` and `env.step`; it is not code this repository owns.
 
-`nsys` wraps the whole launcher, so a remote policy backend started by `run.sh` is inside the capture as its own process. Its GPU work appears in the per-process query, not under the simulator's ranges, and the simulator's wait for it appears as CPU time inside `tick`. Attribute that to the backend and its `backend-*.log`.
+`nsys` wraps the whole launcher, so a remote policy backend started by `run.sh` is inside the capture as its own process. Its GPU work appears in the per-process query, not under the simulator's ranges, and the simulator's wait for it appears as CPU time inside `tick`. Attribute that to the backend and its `server.log`.
 
 Ranges from Kit or other libraries can appear beside these. Name them, but optimize only code this repository owns.
 
@@ -112,7 +112,7 @@ These changes alter what the workflow means, not only how fast it runs. Treat th
 - Changing the physics time step, decimation, solver iterations, or a camera resolution, rate, or observation that a trained policy consumes.
 - Dropping recorded fields or cameras from the HDF5 contract in `common/i4h_common/episode.py`.
 
-Follow the repository change discipline: a Task reads `ctx.scene` and writes `ctx.act` and never calls `env.step`, and policy packages stay out of arena. Add or update CPU tests for any changed Task or graph behavior. When a phase needs finer attribution, add a `phase(...)` range from `i4h_arena.profiling` around the suspect call with `enabled=self.capture.enabled`, so it stays inert outside a capture.
+Follow the repository change discipline: a Task reads `ctx.scene` and writes `ctx.act` and never calls `env.step`, and policy packages stay out of arena. Add or update CPU tests for any changed Task or graph behavior. When a phase needs finer attribution, wrap the suspect call in a `phase(...)` range from `i4h_arena.profiling` while investigating, and keep it only behind a disabled-by-default switch.
 
 ## Verify
 
@@ -124,6 +124,7 @@ Then run the same command without `nsys` and `--nsys-range` through `i4h-workflo
 
 - **Empty report:** the run ended before warmup did. Lower `--nsys-warmup` or raise `--episodes`.
 - **`--nsys-range needs a CUDA device`:** the simulator has no CUDA device; select one with `--device`.
+- **`--nsys-range captures Arena's policy runner`:** teleop and replay cannot be captured; profile a policy or rule-based mode.
 - **The whole run is captured:** `--capture-range=cudaProfilerApi` is missing from the `nsys` command.
 - **A report too large to open:** lower the episode count or `--episode-steps` instead of dropping traces.
 

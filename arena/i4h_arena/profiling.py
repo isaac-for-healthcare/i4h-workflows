@@ -1,12 +1,13 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Nsight Systems capture of the runner's steady-state stepping.
+"""Nsight Systems capture of a rollout's steady-state steps.
 
 ``nsys profile`` over a whole workflow run is dominated by what the run spends
 most of its wall clock on, which is Kit booting, assets loading and kernels
 compiling on first use. None of that is the per-step cost anyone profiling a
-workflow is asking about. ``--nsys-range`` instead brackets the stepping loop
-with ``cudaProfilerStart``/``cudaProfilerStop`` so that
+workflow is asking about. ``run.sh --nsys-range`` instead launches IsaacLab-Arena's
+policy runner through this module, which brackets the rollout's steps with
+``cudaProfilerStart``/``cudaProfilerStop`` so that
 
     nsys profile --capture-range=cudaProfilerApi ./run.sh <workflow> --nsys-range
 
@@ -17,35 +18,44 @@ The phase ranges exist because the per-step cost has to be *attributed* to be
 actionable. A catheter environment steps an XPBD rod against a deformable
 vessel and renders fluoroscopy, and the open question for vectorized RL is
 which of those dominates -- a kernel timeline alone does not say which phase a
-kernel was launched from. ``phase`` wraps each one in NVTX so the capture reads
-as tick, step and record rather than as an undifferentiated kernel list.
+kernel was launched from. The rollout's ``policy.get_action`` is ranged as
+``tick``, its ``env.step`` as ``env.step``, and the recorder's hooks inside that
+step as ``record``.
 
-Everything here is inert unless ``--nsys-range`` is passed: ``CaptureRange``
-holds ``enabled=False``, ``phase`` yields without touching NVTX, and the step
-counter is never advanced.
+Arena's runner is left unchanged: :func:`main` replaces its ``rollout_policy``
+before running it, so a run without ``--nsys-range`` never imports this module.
 """
 
 from __future__ import annotations
 
-import logging
+import functools
+import importlib
+import os
+import runpy
 from contextlib import contextmanager
-from typing import Iterator
-
-logger = logging.getLogger("i4h_arena.profiling")
+from typing import Any, Callable, Iterator
 
 #: Steps skipped before the capture opens. Twenty is the same default the
 #: numerical_sim runner uses for its untimed steps, and it is enough to clear
 #: first-use kernel compilation and lazy tensor allocation in the task terms.
 DEFAULT_WARMUP_STEPS = 20
 
+#: How ``run.sh`` passes ``--nsys-warmup``. Arena's runner rejects arguments it
+#: does not know, so the warmup cannot travel on its command line.
+WARMUP_ENV = "I4H_NSYS_WARMUP"
+
+POLICY_RUNNER = "isaaclab_arena.evaluation.policy_runner"
+ROLLOUT = "isaaclab_arena.evaluation.rollout"
+
+#: Isaac Lab's recorder hooks, which ``env.step`` and its resets call.
+RECORDER_HOOKS = ("record_pre_step", "record_post_step", "record_pre_reset", "record_post_reset")
+
 
 @contextmanager
 def phase(name: str, *, enabled: bool = True) -> Iterator[None]:
     """Mark ``name`` as an NVTX range for the duration of the block.
 
-    Disabled, this is a bare yield: the workflow loop runs this three times per
-    step whether or not anyone is profiling, so it must not cost a CUDA call or
-    an import when it is off.
+    Disabled, this is a bare yield that costs neither a CUDA call nor an import.
     """
     if not enabled:
         yield
@@ -103,7 +113,7 @@ class CaptureRange:
         return self._started
 
     def step(self) -> None:
-        """Count one completed physics step toward warmup."""
+        """Count one completed environment step toward warmup."""
         if not self._enabled or self._started:
             return
         self._steps += 1
@@ -111,10 +121,9 @@ class CaptureRange:
     def open_if_warm(self) -> None:
         """Open the capture once ``warmup_steps`` steps have completed.
 
-        Called at the top of every loop iteration, before its ``tick``, so the
-        capture holds whole steps: the first one recorded is step
-        ``warmup_steps + 1``, tick included, and a warmup of zero records the
-        first tick.
+        Called before each ``tick``, so the capture holds whole steps: the first
+        one recorded is step ``warmup_steps + 1``, tick included, and a warmup of
+        zero records the first tick.
         """
         if not self._enabled or self._started or self._steps < self._warmup_steps:
             return
@@ -122,12 +131,12 @@ class CaptureRange:
 
         torch.cuda.profiler.start()
         self._started = True
-        logger.info("nsys capture range opened after %s warmup steps", self._warmup_steps)
+        print(f"[i4h] nsys capture range opened after {self._warmup_steps} warmup steps", flush=True)
 
     def close(self) -> None:
         """Close the capture range if it was opened.
 
-        Idempotent, because the runner closes this from a ``finally`` and an
+        Idempotent, because the rollout closes this from a ``finally`` and an
         aborted run may have never reached the threshold at all.
         """
         if not self._started:
@@ -136,4 +145,69 @@ class CaptureRange:
 
         torch.cuda.profiler.stop()
         self._started = False
-        logger.info("nsys capture range closed")
+        print("[i4h] nsys capture range closed", flush=True)
+
+
+def instrument(env: Any, policy: Any, capture: CaptureRange) -> None:
+    """Range the rollout's phases on these instances and count its steps.
+
+    ``record`` nests inside ``env.step``, because Isaac Lab's recorder runs from
+    within the step and its resets.
+    """
+    get_action, step = policy.get_action, env.step
+
+    def ranged_get_action(*args, **kwargs):
+        capture.open_if_warm()
+        with phase("tick"):
+            return get_action(*args, **kwargs)
+
+    def ranged_step(*args, **kwargs):
+        with phase("env.step"):
+            result = step(*args, **kwargs)
+        # Counted after the step returns, so a failed step is not warmup.
+        capture.step()
+        return result
+
+    policy.get_action = ranged_get_action
+    env.step = ranged_step
+    recorder = getattr(env.unwrapped, "recorder_manager", None)
+    for name in RECORDER_HOOKS:
+        hook = getattr(recorder, name, None)
+        if hook is not None:
+            setattr(recorder, name, _ranged("record", hook))
+
+
+def _ranged(name: str, function: Callable) -> Callable:
+    @functools.wraps(function)
+    def ranged(*args, **kwargs):
+        with phase(name):
+            return function(*args, **kwargs)
+
+    return ranged
+
+
+def captured(rollout_policy: Callable, warmup_steps: int) -> Callable:
+    """``rollout_policy``, with its steps ranged and captured after warmup."""
+
+    @functools.wraps(rollout_policy)
+    def rollout(env, policy, num_steps, num_episodes):
+        capture = CaptureRange(enabled=True, warmup_steps=warmup_steps)
+        instrument(env, policy, capture)
+        try:
+            return rollout_policy(env, policy, num_steps, num_episodes)
+        finally:
+            # Before Arena closes the environment, so teardown is not reported as stepping cost.
+            capture.close()
+
+    return rollout
+
+
+def main() -> None:
+    """Run Arena's policy runner, unchanged apart from a captured rollout."""
+    rollout = importlib.import_module(ROLLOUT)
+    rollout.rollout_policy = captured(rollout.rollout_policy, int(os.environ.get(WARMUP_ENV, DEFAULT_WARMUP_STEPS)))
+    runpy.run_module(POLICY_RUNNER, run_name="__main__", alter_sys=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -37,7 +37,7 @@ PY
 | `rule_gpu_gaps`, `rule_gpu_time_util` | gap duration and utilization per interval | Whether the GPU sat idle between steps. |
 | `gpu_by_process` | `pid`, `role`, `kernels`, `gpu_ms` | How GPU time splits between the simulator and a backend. |
 
-Range names carry a leading `:` in these reports, for example `:env.step`. The capture opens at the start of a step, before its `tick`, so `:env.step` has one instance per captured step and is the step count to divide by. `record` has one instance per recorded step and is absent from runs without `--record`. `tick` can have many instances per step: a remote policy that returns `WAITING` is ticked again without stepping physics, so its `Avg (ns)` is one poll, not a step's share.
+Range names carry a leading `:` in these reports, for example `:env.step`. The capture opens before a step's `tick`, so `:env.step` and `:tick` each have one instance per captured step, and `:env.step` is the step count to divide by. `record` has several instances per step, one per recorder hook, all nested inside `env.step`; with `--record` they include the HDF5 capture and the episode export on reset.
 
 ## Classify a phase
 
@@ -60,4 +60,4 @@ Range names carry a leading `:` in these reports, for example `:env.step`. The c
 
 ## Compare two captures
 
-Compare each range's per-step cost, its `Total Time (ns)` divided by that capture's `:env.step` instances, from both `stats_nvtx_pushpop_sum.csv` files. For ranges with one instance per step, treat a difference smaller than either capture's `StdDev (ns)` as noise; for `tick` with polling, take one more capture of each version instead. Report both per-step costs, the difference in milliseconds per step, and the percentage change for every phase, not only the target.
+Compare each range's per-step cost, its `Total Time (ns)` divided by that capture's `:env.step` instances, from both `stats_nvtx_pushpop_sum.csv` files. For `tick` and `env.step`, which have one instance per step, treat a difference smaller than either capture's `StdDev (ns)` as noise; for `record`, take one more capture of each version instead. Report both per-step costs, the difference in milliseconds per step, and the percentage change for every phase, not only the target.

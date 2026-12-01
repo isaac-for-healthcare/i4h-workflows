@@ -2,22 +2,20 @@
 # SPDX-License-Identifier: Apache-2.0
 """The capture range and its NVTX phases, on CPU.
 
-Neither the capture nor the ranges can be observed here, so these check the
-property that makes them safe to leave in the loop -- disabled, nothing is
-called, and the step counter never moves -- and, with the profiler calls
-mocked, which step the capture opens on.
+Neither the capture nor the ranges can be observed here, so with the profiler
+and NVTX calls mocked these check which step the capture opens on and which
+phase each part of a rollout step is ranged as.
 """
 
 from __future__ import annotations
 
-import ast
-from pathlib import Path
+import sys
+import types
 
 import pytest
 
-from i4h_arena.profiling import DEFAULT_WARMUP_STEPS, CaptureRange, phase
-
-RUNNER = Path(__file__).resolve().parents[1] / "i4h_arena" / "runner.py"
+from i4h_arena import profiling
+from i4h_arena.profiling import DEFAULT_WARMUP_STEPS, CaptureRange, captured, instrument, phase
 
 
 def test_capture_is_disabled_by_default() -> None:
@@ -119,54 +117,146 @@ def test_waiting_ticks_do_not_count_as_warmup(profiler_calls: list[str]) -> None
     assert profiler_calls == []
 
 
-def test_the_capture_opens_before_the_tick_it_records() -> None:
-    """Opened after ``tick`` instead, a warmup of zero would miss the first step's tick."""
-    tree = ast.parse(RUNNER.read_text())
-    loop = next(
-        node
-        for function in ast.walk(tree)
-        if isinstance(function, ast.FunctionDef) and function.name == "_run_episode"
-        for node in ast.walk(function)
-        if isinstance(node, ast.While)
-    )
-    first, second = loop.body[0], loop.body[1]
+@pytest.fixture
+def events(monkeypatch: pytest.MonkeyPatch, profiler_calls: list[str]) -> list[str]:
+    """Profiler calls and NVTX pushes and pops, in order."""
+    import torch
 
-    assert ast.unparse(first) == "self.capture.open_if_warm()"
-    assert isinstance(second, ast.With)
-    assert ast.unparse(second.items[0].context_expr).startswith("phase('tick'")
+    monkeypatch.setattr(torch.cuda.nvtx, "range_push", lambda name: profiler_calls.append(f"push {name}"))
+    monkeypatch.setattr(torch.cuda.nvtx, "range_pop", lambda: profiler_calls.append("pop"))
+    return profiler_calls
 
 
-def _phase_names(function: str) -> list[str]:
-    """NVTX phase names opened inside ``function`` of the runner."""
-    tree = ast.parse(RUNNER.read_text())
-    target = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == function)
-    return [
-        item.context_expr.args[0].value
-        for node in ast.walk(target)
-        if isinstance(node, ast.With)
-        for item in node.items
-        if isinstance(item.context_expr, ast.Call)
-        and getattr(item.context_expr.func, "id", None) == "phase"
-        and item.context_expr.args
-        and isinstance(item.context_expr.args[0], ast.Constant)
+class FakeRecorder:
+    def __init__(self, events: list[str]) -> None:
+        self.events = events
+
+    def record_pre_step(self) -> None:
+        self.events.append("pre_step")
+
+    def record_post_step(self) -> None:
+        self.events.append("post_step")
+
+
+class FakeEnv:
+    """An environment whose step runs the recorder, as Isaac Lab's does."""
+
+    def __init__(self, events: list[str], fail: bool = False) -> None:
+        self.events = events
+        self.fail = fail
+        self.recorder_manager = FakeRecorder(events)
+
+    @property
+    def unwrapped(self) -> FakeEnv:
+        return self
+
+    def step(self, action):
+        self.recorder_manager.record_pre_step()
+        if self.fail:
+            raise RuntimeError("step failed")
+        self.events.append("physics")
+        self.recorder_manager.record_post_step()
+        return action
+
+
+class FakePolicy:
+    def __init__(self, events: list[str]) -> None:
+        self.events = events
+
+    def get_action(self, env, obs):
+        self.events.append("inference")
+        return obs
+
+
+def _rollout(env, policy, num_steps, num_episodes) -> None:
+    for step in range(num_steps):
+        env.step(policy.get_action(env, step))
+
+
+def test_a_step_ranges_inference_physics_and_recording(events: list[str]) -> None:
+    """Deciding an action, applying it and recording it are separable costs."""
+    env, policy = FakeEnv(events), FakePolicy(events)
+    instrument(env, policy, CaptureRange(enabled=True, warmup_steps=5))
+
+    env.step(policy.get_action(env, 0))
+
+    assert events == [
+        "push tick",
+        "inference",
+        "pop",
+        "push env.step",
+        "push record",
+        "pre_step",
+        "pop",
+        "physics",
+        "push record",
+        "post_step",
+        "pop",
+        "pop",
     ]
 
 
-def test_the_step_loop_ranges_the_phases_it_needs_to_attribute() -> None:
-    """Deciding an action, applying it and recording it are separable costs.
+def test_the_capture_opens_before_the_tick_it_records(events: list[str]) -> None:
+    """Opened after ``tick`` instead, a warmup of zero would miss the first step's tick."""
+    env, policy = FakeEnv(events), FakePolicy(events)
+    instrument(env, policy, CaptureRange(enabled=True, warmup_steps=0))
 
-    Without the split, a capture says the workflow spent its time in CUDA
-    kernels without saying whether inference, physics, rendering or the
-    recording read-back launched them -- which is the question profiling a
-    vectorized catheter environment is asked to answer.
-    """
-    assert set(_phase_names("_run_episode")) == {"tick", "env.step", "record"}
+    policy.get_action(env, 0)
+
+    assert events[:2] == ["start", "push tick"]
 
 
-def test_the_capture_advances_once_per_completed_step() -> None:
-    """One call, after the step, so a failed step is not counted as warmup."""
-    source = RUNNER.read_text()
+def test_a_failed_step_is_not_counted_as_warmup(events: list[str]) -> None:
+    capture = CaptureRange(enabled=True, warmup_steps=1)
+    env, policy = FakeEnv(events, fail=True), FakePolicy(events)
+    instrument(env, policy, capture)
 
-    assert source.count("self.capture.step()") == 1
-    assert source.count("self.capture.open_if_warm()") == 1
-    assert source.count("self.capture.close()") == 1
+    with pytest.raises(RuntimeError, match="step failed"):
+        env.step(policy.get_action(env, 0))
+    policy.get_action(env, 1)
+
+    assert not capture.started
+    assert "start" not in events
+    assert sum(event.startswith("push") for event in events) == events.count("pop")
+
+
+def test_a_captured_rollout_opens_after_warmup_and_closes_once(events: list[str]) -> None:
+    env, policy = FakeEnv(events), FakePolicy(events)
+
+    captured(_rollout, warmup_steps=2)(env, policy, 4, None)
+
+    ticks = [index for index, event in enumerate(events) if event == "push tick"]
+    assert len(ticks) == 4
+    assert events.count("start") == events.count("stop") == 1
+    assert events[ticks[2] - 1] == "start"
+    assert events[-1] == "stop"
+
+
+def test_a_failed_rollout_still_closes_the_capture(events: list[str]) -> None:
+    def failing(env, policy, num_steps, num_episodes):
+        policy.get_action(env, 0)
+        raise RuntimeError("rollout failed")
+
+    with pytest.raises(RuntimeError, match="rollout failed"):
+        captured(failing, warmup_steps=0)(FakeEnv(events), FakePolicy(events), None, 1)
+
+    assert events[0] == "start" and events[-1] == "stop"
+
+
+def test_main_runs_arenas_policy_runner_with_a_captured_rollout(monkeypatch: pytest.MonkeyPatch) -> None:
+    rollout = types.ModuleType(profiling.ROLLOUT)
+    rollout.rollout_policy = _rollout
+    monkeypatch.setitem(sys.modules, profiling.ROLLOUT, rollout)
+    monkeypatch.setenv(profiling.WARMUP_ENV, "7")
+    ran: list[tuple[str, str, object]] = []
+    monkeypatch.setattr(
+        profiling.runpy,
+        "run_module",
+        lambda name, run_name, alter_sys: ran.append((name, run_name, rollout.rollout_policy)),
+    )
+
+    profiling.main()
+
+    assert ran == [(profiling.POLICY_RUNNER, "__main__", rollout.rollout_policy)]
+    assert rollout.rollout_policy is not _rollout
+    assert rollout.rollout_policy.__wrapped__ is _rollout
