@@ -95,13 +95,13 @@ Tools consume recordings or derived datasets in their own uv environments. They 
 
 | Component | Entry point | Primary input | Output or effect |
 | --- | --- | --- | --- |
-| Trajectory mimic | `uv run --project tools/mimic i4h-mimic` | HDF5 recording | Expanded HDF5 recording with bounded action jitter |
+| Trajectory mimic | `uv run --project tools/mimic i4h-mimic` | HDF5 recording | Expanded HDF5 recording with bounded action jitter; failed and unlabelled demos are eligible unless `--successful-only` is given, `--episodes` sets the total variants generated from the eligible demos in round-robin order (so a recording with more eligible demos than `--episodes` leaves some uncloned), and a clone keeps its source's `success` label |
 | VLM annotator | `uv run --project tools/annotator i4h-annotator offline` | HDF5 recording | Episode labels and an optional filtered HDF5 |
 | Dataset utility | `uv run --project tools/dataset i4h-dataset` | HDF5 recording | Inspection reports, decoded actions, or a LeRobot dataset |
 | LeRobot viewer | `tools/dataset/scripts/viz.sh` | LeRobot dataset | Local HTML viewer |
 | Cosmos adapter | `uv run --project tools/cosmos i4h-cosmos` | HDF5 recording or augmented MP4 files | Per-camera MP4 exports or an HDF5 recording with imported visual variants |
 
-`tools/annotator/scripts/vllm.sh` manages the default local Qwen VLM container for annotation. `tools/cosmos/scripts/serve.sh` manages the optional local Cosmos service.
+`tools/annotator/scripts/vllm.sh` manages the default local Qwen VLM container for annotation. `tools/cosmos/scripts/serve.sh` manages the optional local Cosmos service; it needs an `HF_TOKEN` whose account has been granted the gated Cosmos 3 and `nvidia/Cosmos-1.0-Guardrail` repositories, and passes it into the container when it is set.
 
 ### Imports
 

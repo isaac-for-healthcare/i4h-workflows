@@ -141,6 +141,40 @@ apply_restart_policy() {
     log "restart policy: ${I4H_AGENT_DOCKER_RESTART}"
 }
 
+# A model cache directory also exists after an interrupted download. Offline mode
+# is only right for a snapshot the server can load without the network: no
+# *.incomplete blobs, config.json and a tokenizer file present, and every shard named
+# in the safetensors index (or at least one *.safetensors file without an index).
+model_cache_complete() {
+    python3 - "$1" <<'PY'
+import glob
+import json
+import os
+import sys
+
+root = sys.argv[1]
+TOKENIZER_FILES = ("tokenizer.json", "tokenizer.model", "vocab.json", "tiktoken.model")
+if glob.glob(os.path.join(root, "blobs", "*.incomplete")):
+    sys.exit(1)
+for snap in sorted(glob.glob(os.path.join(root, "snapshots", "*"))):
+    if not os.path.exists(os.path.join(snap, "config.json")):
+        continue
+    if not any(os.path.exists(os.path.join(snap, name)) for name in TOKENIZER_FILES):
+        continue
+    index = os.path.join(snap, "model.safetensors.index.json")
+    if os.path.exists(index):
+        try:
+            shards = set(json.load(open(index))["weight_map"].values())
+        except (OSError, ValueError, KeyError):
+            continue
+        if shards and all(os.path.exists(os.path.join(snap, name)) for name in shards):
+            sys.exit(0)
+    elif glob.glob(os.path.join(snap, "*.safetensors")):
+        sys.exit(0)
+sys.exit(1)
+PY
+}
+
 start_server() {
     remote_guard start
     need docker
@@ -227,9 +261,12 @@ start_server() {
         docker_args+=(--restart "${I4H_AGENT_DOCKER_RESTART}")
     fi
     local model_cache_dir="${I4H_AGENT_HF_CACHE}/hub/models--${I4H_AGENT_MODEL//\//--}"
-    if [[ "${I4H_AGENT_HF_OFFLINE}" == "1" || ( "${I4H_AGENT_HF_OFFLINE}" == "auto" && -d "${model_cache_dir}" ) ]]; then
+    if [[ "${I4H_AGENT_HF_OFFLINE}" == "1" ]] \
+        || { [[ "${I4H_AGENT_HF_OFFLINE}" == "auto" && -d "${model_cache_dir}" ]] && model_cache_complete "${model_cache_dir}"; }; then
         docker_args+=(-e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1)
         log "using Hugging Face offline mode for cached model"
+    elif [[ "${I4H_AGENT_HF_OFFLINE}" == "auto" && -d "${model_cache_dir}" ]]; then
+        log "cached model is incomplete (an interrupted download?); starting online so the download resumes"
     fi
 
     log "starting ${I4H_AGENT_MODEL} profile=${I4H_AGENT_PROFILE} on GPU(s) ${I4H_AGENT_GPU}"
@@ -271,12 +308,16 @@ write_opencode_config() {
     python3 - "${API_BASE}" "${served_name}" "${I4H_AGENT_MAX_MODEL_LEN}" "${I4H_AGENT_OUTPUT_LIMIT}" \
         "local/${served_name}" "${ROOT}/tmux-shell.sh" "${I4H_AGENT_REPO_ROOT}" "${api_key}" \
         "${I4H_AGENT_REQUEST_TIMEOUT_MS:-600000}" "${I4H_AGENT_HEADER_TIMEOUT_MS:-90000}" "${I4H_AGENT_CHUNK_TIMEOUT_MS:-90000}" \
+        "${ROOT}:${TMPDIR:-/tmp}:/tmp:${HOME}/.cache:${I4H_AGENT_HF_CACHE}:${I4H_AGENT_ALLOWED_DIRS:-}" \
         > "${config_tmp}" <<'PY'
 import json
 import os
 import sys
 
-base, served, context, output, model, shell, repo, api_key, req_to, hdr_to, chunk_to = sys.argv[1:12]
+base, served, context, output, model, shell, repo, api_key, req_to, hdr_to, chunk_to, allowed = sys.argv[1:13]
+external = {"*": "deny"}
+for directory in dict.fromkeys(d.rstrip("/") for d in allowed.split(":") if d.strip("/")):
+    external[directory + "/**"] = "allow"
 json.dump({
     "$schema": "https://opencode.ai/config.json",
     "shell": shell,
@@ -300,6 +341,13 @@ json.dump({
     "skills": {"paths": ["skills"]},
     "permission": {
         "edit": "allow",
+        # Shell commands already run without asking; opencode run has nobody to answer
+        # an "external_directory" prompt, so it would auto-reject the call and end the turn
+        # with no report. Allow only the directories the workflows use (this directory,
+        # temporary and cache directories, the model cache, and I4H_AGENT_ALLOWED_DIRS,
+        # colon-separated); every other path outside the repository is denied, so an
+        # edit with a wrong output path cannot reach a sibling project or the home directory.
+        "external_directory": external,
         "webfetch": "allow",
         "skill": {"*": "allow"},
         "bash": {"*": "allow"},
@@ -328,6 +376,10 @@ run_agent() {
     served_name="$(resolve_served_name)"
     write_opencode_config "${served_name}"
     export OPENCODE_CONFIG="${ROOT}/opencode.json"
+    # OpenCode's shell tool stops a command after 120 s unless the model passes a
+    # larger timeout, which kills teleop, replay and convert runs mid-write. Default
+    # to one hour; the model can still pass its own per-command timeout.
+    export OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS="${I4H_AGENT_BASH_TIMEOUT_MS:-3600000}"
     export I4H_WORKFLOWS="${I4H_AGENT_REPO_ROOT}" REPO_ROOT="${I4H_AGENT_REPO_ROOT}"
     export I4H_LOCAL_AGENT=1
     export I4H_TMUX_CWD="${I4H_AGENT_REPO_ROOT}" I4H_TMUX_SESSION="${I4H_TMUX_SESSION:-i4h_local_agent_$$}"

@@ -43,7 +43,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="i4h-mimic", description="Clone HDF5 demos with noise.")
     parser.add_argument("input", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--episodes", type=int, default=10, help="how many variants to generate")
+    parser.add_argument(
+        "--episodes",
+        type=int,
+        default=10,
+        help="total variants to generate, from the eligible demos in round-robin order "
+        "(with fewer variants than eligible demos, the last demos get none)",
+    )
     parser.add_argument("--noise", type=float, default=0.01, help="std-dev of the action jitter, in action units")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument(
@@ -52,7 +58,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="only jitter frames recorded while this workflow node was active (needs a node-tagged recording)",
     )
     parser.add_argument("--include-source", action="store_true", help="copy the source demos in first")
-    parser.add_argument("--successful-only", action="store_true", help="clone only demos marked success")
+    parser.add_argument(
+        "--successful-only",
+        action="store_true",
+        help="clone only demos marked success (by default failed and unlabelled demos are eligible too)",
+    )
     return parser
 
 
@@ -172,7 +182,8 @@ def expand(
             clone.attrs["mimic_noise"] = noise
             clone.attrs["mimic_node"] = node or ""
             clone.attrs["mimic_frames_jittered"] = touched
-            clone.attrs.setdefault("success", True)
+            # A clone never claims more than its source: the label was copied with the
+            # group, and a demo that had none leaves its clone unlabelled.
             # Segments survive the copy, so a downstream tool can still tell
             # which skill each frame belongs to.
             write_segments(clone, read_segments(src_data[origin]))

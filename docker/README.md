@@ -143,10 +143,13 @@ docker run --rm -d \
   --network host \
   --ipc host \
   -e HF_HOME=/opt/i4h-state/huggingface \
+  -e HF_TOKEN \
   -v i4h-state:/opt/i4h-state \
   nvcr.io/nvidia/vllm:26.03.post1-py3 \
-  vllm serve Qwen/Qwen3-VL-8B-Instruct --port 8000 --dtype auto --gpu-memory-utilization 0.4 --max-model-len 32768 --trust-remote-code
+  vllm serve Qwen/Qwen3-VL-8B-Instruct --port 8000 --dtype auto --gpu-memory-utilization 0.6 --max-model-len 32768 --trust-remote-code
 ```
+
+`-e HF_TOKEN` forwards the token when it is set, so an exported token avoids the rate limit on anonymous downloads. The model weights take about 17 GiB, and vLLM also needs room for the KV cache of `--max-model-len 32768`: `--gpu-memory-utilization 0.4` leaves none on a 48 GB GPU, so the command uses 0.6. On an aarch64 host with unified memory, such as DGX Spark, the simulator shares the same memory; `tools/annotator/scripts/vllm.sh` uses 0.4 there.
 
 The model takes about two minutes to download and load on a fresh `i4h-state` volume. Wait until the server answers before grading:
 

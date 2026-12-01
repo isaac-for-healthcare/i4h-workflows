@@ -332,6 +332,13 @@ def plan(argv: list[str]) -> Plan:
     elif args.catheter_backend is not None:
         raise UsageError("--catheter-backend applies only to navigation workflows")
 
+    max_envs = (_scene_manifest(workflow.scene) or {}).get("max_envs")
+    if max_envs is not None and (args.num_envs or 1) > max_envs:
+        plural = "s" if max_envs > 1 else ""
+        raise UsageError(
+            f"{workflow.name} supports {max_envs} environment{plural} per session (scene {workflow.scene}), "
+            f"not --envs {args.num_envs}"
+        )
     if len(_patient_paths(args.patient_twin)) > 1 and len(_patient_paths(args.patient_twin)) != (args.num_envs or 1):
         raise UsageError("--patient-twin must be given once or once per environment")
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")

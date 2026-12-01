@@ -472,7 +472,7 @@ world m -> patient mm   (W . S)^-1                      # the handoff T; the ren
 
 The centerline arrives as a graph rather than a path. `ordered_centerline_path` recovers the primary vessel by running Dijkstra between degree-one endpoints with edge weights `|p_a - p_b| / sqrt(mean radius)`, which biases the path into large vessels rather than into whatever branch happens to be longest, starts from the most caudal endpoint, smooths the result with a `[1/4, 1/2, 1/4]` stencil, and resamples it uniformly at 7.5 mm. Arclength is the cumulative chord length of that polyline. The rod's initial length is `L_path - 0.12 m` (`route_initial_catheter_length_m`), so every twin leaves the same 120 mm of route to insert within the 600-step budget; a route shorter than that allowance is seeded nearly whole.
 
-For the `s0011` twin this yields a 431x311x311 grid at 1.5 mm isotropic spacing (646.5 x 466.5 x 466.5 mm), `mu` in `[0, 0.0234]` 1/mm, a 646 mm route and so a rod of about 526 mm, divided into `N = 120` segments (`DEFAULT_NUM_SEGMENTS`) so `l` is about 4.4 mm, and `r = 0.5 mm`.
+For the `s0011` twin this yields a 431x311x311 grid at 1.5 mm isotropic spacing (646.5 x 466.5 x 466.5 mm), `mu` in `[0, 0.0234]` 1/mm, a 439 mm route and so a rod of about 319 mm, divided into `N = 120` segments (`DEFAULT_NUM_SEGMENTS`) so `l` is about 2.7 mm, and `r = 0.5 mm`.
 
 ### Control
 
@@ -513,7 +513,7 @@ S^h(X)                                              # XPBDRodSolver._substep
 
 `g` is zeroed for this scene, since a catheter inside a vessel is not a falling rod. The material defaults are `E = 1e9` Pa, `nu = 0.3` so `G = E/(2(1+nu)) = 3.85e8` Pa, bend multiplier `b_x = b_y = 0.1`, twist multiplier `b_z = 0.4`, and `d = 0.01` per substep. Compliance is inversely proportional to `h^2`, so it is the substep and not the control rate that sets the effective stiffness. The damping is per substep, so 0.01 at 120 Hz removes roughly 70% of residual velocity per second, which is the role the standalone viewport gives its per-frame 0.82 dissipation factor.
 
-The steerable tip is a rest shape rather than a force. Every physics step, `set_tip_bend(beta)` writes a rest Darboux vector `(sin(beta/(2 n_tip - 1)), 0, 0)` onto each of the last `n_tip` edges, so the bend constraint drives the tip polyline toward a turn of `beta` about the tip's local X axis and the solver resists straightening it. `beta` is the tip bend angle integrated from the `Z`/`C` rate command, and `n_tip` covers `tip_length_m = 25 mm` rounded up to whole segments, six at the `s0011` segment length. Axial rotation aims the bend at a branch.
+The steerable tip is a rest shape rather than a force. Every physics step, `set_tip_bend(beta)` writes a rest Darboux vector `(sin(beta/(2 n_tip - 1)), 0, 0)` onto each of the last `n_tip` edges, so the bend constraint drives the tip polyline toward a turn of `beta` about the tip's local X axis and the solver resists straightening it. `beta` is the tip bend angle integrated from the `Z`/`C` rate command, and `n_tip` covers `tip_length_m = 25 mm` rounded up to whole segments, `ceil(25 / (319 / 120)) = 10` at the `s0011` segment length of about 2.7 mm. Axial rotation aims the bend at a branch.
 
 ### The Cosserat constraint solve
 

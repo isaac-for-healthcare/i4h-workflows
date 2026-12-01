@@ -49,14 +49,20 @@ I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME%.git}"
 ROOT="${I4H_WORKFLOWS:-$(git rev-parse --show-toplevel 2>/dev/null)}"
 if [ ! -d "$ROOT/arena/i4h_arena/scenes/manifest" ]; then
   ROOT="${I4H_WORKFLOWS:-$HOME/$I4H_REPO_DIR_NAME}"
-  [ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || git clone "$I4H_WORKFLOWS_REPO_URL" "$ROOT" || exit 2
+  [ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || {
+    case "${I4H_WORKFLOWS_REPO_URL%/}" in
+      https://github.com/isaac-for-healthcare/i4h-workflows|https://github.com/isaac-for-healthcare/i4h-workflows.git|git@github.com:isaac-for-healthcare/i4h-workflows.git) ;;
+      *) [ "${I4H_WORKFLOWS_REPO_URL_TRUSTED:-}" = "${I4H_WORKFLOWS_REPO_URL%/}" ] || { echo "Untrusted workflows source $I4H_WORKFLOWS_REPO_URL: ask the user to confirm it, then set I4H_WORKFLOWS_REPO_URL_TRUSTED to the same URL" >&2; exit 2; } ;;
+    esac
+    git clone "$I4H_WORKFLOWS_REPO_URL" "$ROOT"
+  } || exit 2
 fi
 [ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] && [ -x "$ROOT/setup.sh" ] || { echo "Incomplete workflow checkout: $ROOT" >&2; exit 2; }
 export I4H_WORKFLOWS="$ROOT"
 cd "$ROOT" || exit 2
 ```
 
-Treat this resolver as part of the skill contract: a hosted copy may run outside the base repository, so never assume the current checkout contains `arena/i4h_arena/scenes/manifest`. `I4H_WORKFLOWS_REPO_URL` selects the clone source; `I4H_WORKFLOWS` selects or reuses a checkout. Never replace an existing checkout.
+Treat this resolver as part of the skill contract: a hosted copy may run outside the base repository, so never assume the current checkout contains `arena/i4h_arena/scenes/manifest`. `I4H_WORKFLOWS_REPO_URL` selects the clone source; `I4H_WORKFLOWS` selects or reuses a checkout. Never replace an existing checkout. The resolver clones only the maintained URL: any other `I4H_WORKFLOWS_REPO_URL` stops it until the user has confirmed that source and `I4H_WORKFLOWS_REPO_URL_TRUSTED` is set to the same URL.
 
 ## Resolve the profile and contracts
 
@@ -86,36 +92,7 @@ For the endoluminal profiles, follow the IL-to-RL sequence, reward, monitoring, 
 
 ## Author a new RL-backed workflow
 
-1. Create and visibly validate the scene as an IsaacLab-Arena environment before adding training. Keep assets, embodiment, observations, actions, rewards, resets, termination, and success in their scene, embodiment, and objective owners under `arena/i4h_arena/`.
-2. Add `./rl/profiles/<workflow>.yaml` using the schema below. The filename and `workflow` value must match.
-3. Add one declarative YAML trainer config under `./rl/config/`; use `<workflow>_<algorithm>_<backend>.yaml` and point `trainer_config` to it as `../config/<file>.yaml`.
-4. Reuse a generic backend under `./rl/i4h_rl/backends/`. Add `./rl/i4h_rl/adapters/<workflow>.py` only when the maintained scene needs workflow-specific observation, action, registration, or evaluation conversion. Do not add workflow branches to `cli.py`, `sim_server.py`, or a package `__init__.py`.
-5. Train and evaluate the native checkpoint, then validate it as a policy in the scene's environment under Arena's policy runner: an RSL-RL checkpoint with Arena's `rsl_rl` policy plus a scene flag that selects the training observations (as `ultrasound_probe_reach` declares `--rl_observations`), or a foundation-policy export behind its stack's server with the matching Arena client. Compare the runtime observation/action values with training, not only their dimensions and ordering: preserve coordinate frames, quaternion convention, normalization, action scaling, previous-action state, and reset semantics.
-
-```yaml
-schema_version: 1
-workflow: <workflow>
-scene: <scene>
-trainer: <rsl_rl-or-rlinf>
-algorithm: ppo
-adapter_module: i4h_rl.adapters.<workflow>
-trainer_config: ../config/<workflow>_ppo_<backend>.yaml
-train_task_id: <trainer-environment-id>
-eval_task_id: <trainer-evaluation-environment-id>
-task_description: <short instruction>
-action_dof: <scene-action-width>
-policy_action_dof: <policy-action-width>
-state_dof: <state-observation-width>
-cameras: []
-default_num_envs: <positive-integer>
-default_epochs: <positive-integer>
-simulation:
-  env_spacing: <positive-metres>
-  presets: physx
-  enable_cameras: false
-```
-
-`model_runtime`, `requires_patient_twin`, and `resources` (`model_gpu`, `simulator_gpu`, `allow_shared_gpu`) are optional; copy their use from an existing profile. Run `./train.sh rl show <workflow>` and a training/evaluation `--dry-run` immediately. The CLI calls `RLProfile.load` in `rl/i4h_rl/profile.py`, `validate_workflow_contract` in `rl/i4h_rl/contract.py`, and the selected backend's `validate_profile` before launch. These checks cover profile fields and sources, backend support, dimensions, scene cameras, and backend-specific task/config contracts. Require the applicable checks to exit successfully; if the checkout lacks these checks or a contract fails, stop before starting the simulator and report the failing check.
+When the workflow has no profile under `./rl/profiles/`, follow `references/author-rl-workflow.md`: the scene first, then the profile, trainer config, and optional adapter, then the contract checks before any launch.
 
 ## Dry-run
 
