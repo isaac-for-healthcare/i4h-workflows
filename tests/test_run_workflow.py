@@ -207,6 +207,16 @@ def test_retired_options_say_what_replaces_them(option: str) -> None:
         _plan("surgical_reach_psm", option, "x")
 
 
+@pytest.mark.parametrize("name", ["spread_tablecloth_g1", "spread_tablecloth_h2", "g1_tablecloth"])
+def test_a_one_environment_scene_refuses_more_environments_before_launch(name: str) -> None:
+    """docs/workflows/tablecloth.md: one environment per session; the scene manifest says max_envs: 1."""
+    with pytest.raises(run_workflow.UsageError, match="supports 1 environment per session .* not --envs 2"):
+        _plan(name, "--idle", "--envs", "2")
+    assert _plan(name, "--idle", "--envs", "1").command.count("--num_envs") == 1
+    assert "--num_envs" not in _plan(name, "--idle").command
+    assert _plan("psm_reach", "--envs", "4").command.count("--num_envs") == 1  # No limit declared.
+
+
 @pytest.mark.parametrize("argv", [["lint"], ["lint", "--all"], ["lint", "surgical_reach_psm"]])
 def test_retired_subcommands_say_what_replaces_them(argv: list[str], capsys) -> None:
     assert run_workflow.main(argv) == 2

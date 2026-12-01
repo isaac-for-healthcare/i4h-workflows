@@ -143,6 +143,21 @@ def test_arms_pair_ik_terms_with_their_frames(monkeypatch, width: int) -> None:
     assert arms[-1].pose == slice(width - 7, width)
 
 
+def test_environment_refuses_more_environments_than_its_scene_supports(monkeypatch) -> None:
+    built = []
+    scene = SimpleNamespace(
+        spec=SimpleNamespace(max_steps=150, max_envs=1),
+        arena_environment=lambda: built.append(1) or SimpleNamespace(env_cfg_callback=lambda cfg: cfg),
+        configure_env_cfg=lambda _cfg: None,
+    )
+    monkeypatch.setattr(environments, "load_scene", lambda _name, _args: scene)
+    with pytest.raises(ValueError, match="supports 1 environment\\(s\\) per session, not 2"):
+        environments.PsmReach().get_env(argparse.Namespace(num_envs=2))
+    assert built == []  # Refused before the scene is built.
+    environments.PsmReach().get_env(argparse.Namespace(num_envs=1))
+    assert built == [1]
+
+
 @pytest.mark.parametrize(("episode_steps", "expected"), [(None, 150), (40, 40)])
 def test_environment_times_out_after_the_validated_step_budget(monkeypatch, episode_steps, expected) -> None:
     configured = []
