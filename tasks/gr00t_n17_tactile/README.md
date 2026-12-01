@@ -89,9 +89,9 @@ uv run --project tasks/gr00t_n17_tactile i4h-tasks-gr00t-n17-tactile \
 
 # Drive the robot from the served checkpoint: see Deployment client below.
 
-# Tests: pure Python, run in the light `workflows` venv (no model stack needed);
+# Tests: pure Python, run in the light `common` venv (no model stack needed);
 # also part of the light suite in scripts/run_tests.py.
-uv run --project workflows --extra dev pytest tasks/gr00t_n17_tactile/tests
+uv run --project common --extra dev pytest tasks/gr00t_n17_tactile/tests
 ```
 
 `--num-gpus N` above one runs the finetune through `torch.distributed.run`
