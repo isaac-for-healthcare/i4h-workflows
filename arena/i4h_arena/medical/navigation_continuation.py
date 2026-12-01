@@ -56,6 +56,7 @@ def _source_identity(env):
         "medical/carm.py",
         "medical/catheter_drive.py",
         "medical/numerical_catheter.py",
+        "medical/mounted_catheter.py",
         "embodiments/catheter.py",
         "embodiments/franka_catheter.py",
         "envcfg/endoluminal_navigation/numerical.py",

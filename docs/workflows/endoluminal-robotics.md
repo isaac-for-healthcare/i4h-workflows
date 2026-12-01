@@ -42,7 +42,7 @@ Run both workflows with `./run.sh` from the repository root. It runs each mode a
 
 `endoluminal_navigation` simulates the catheter and the vessel wall with the Numerical Sim solver from [i4h-physics-simulation](https://github.com/isaac-for-healthcare/i4h-physics-simulation), selected by `--catheter-backend numerical`, the default. `--catheter-backend legacy` selects the earlier Newton XPBD rod that this workflow carried itself.
 
-`endoluminal_navigation_arm` defaults to the legacy rod. On the numerical solver its catheter root starts about a metre from the access site and the rod penetrates the vessel wall, so pass `--catheter-backend numerical` only to work on that coupling.
+`endoluminal_navigation_arm` defaults to the legacy rod. With `--catheter-backend numerical`, reset aligns the flange mount with the vessel-aligned catheter root before restoring the rod. It solves the home joints and horizontal cart placement while preserving the cart height, heading and table clearance. The controller holds that aligned flange pose rather than running the legacy approach motion. This numerical arm case uses 8 constraint iterations; navigation-policy qualification remains pending.
 
 - A replay uses the backend its recording was made with. A recording without backend metadata needs an explicit `--catheter-backend legacy`.
 - A patient per environment, given by repeating `--patient-twin`, needs `--catheter-backend legacy`. The numerical solver shares one patient twin across every environment, and `run.sh` stops with that message otherwise.

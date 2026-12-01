@@ -13,7 +13,7 @@ from i4h_isaaclab.manager import I4hHostMixin
 from isaaclab_arena.environments.isaaclab_arena_manager_based_env import IsaacLabArenaManagerBasedRLEnv
 
 from i4h_arena.embodiments.catheter import CatheterEmbodiment
-from i4h_arena.embodiments.franka_catheter import FrankaCatheterEmbodiment
+from i4h_arena.embodiments.franka_catheter import ArmDrivenCatheterAction, FrankaCatheterEmbodiment
 from i4h_arena.medical.newton_catheter_physics import rod_solver_cfg
 from i4h_arena.medical.numerical_catheter import NumericalCatheterAssetCfg
 from i4h_arena.medical.nvtx import nvtx_range
@@ -255,6 +255,12 @@ class NumericalNavigationEnv(I4hHostMixin, IsaacLabArenaManagerBasedRLEnv):
         self.obs_buf = self.observation_manager.compute(update_history=False)
         return self.obs_buf, self.extras
 
+    def i4h_after_reset(self, env_ids):
+        if self.cfg.navigation_rod_spec.rigid_bodies_enabled:
+            from i4h_arena.medical.mounted_catheter import align_mounted_arm
+
+            align_mounted_arm(self, env_ids)
+
     def _bind_i4h(self, component):
         from i4h_arena.medical.navigation_goal import invalidate_arrival_readout
 
@@ -330,5 +336,17 @@ class NumericalCatheterEmbodiment(CatheterEmbodiment):
         return cfg
 
 
+class NumericalArmDrivenCatheterAction(ArmDrivenCatheterAction):
+    """Hold the calibrated mount; the native coupling already owns the root pose."""
+
+    def _aim_at_the_introducer(self, flange_pos, flange_quat, root_pos, tangent):
+        self._approach.latch(flange_pos, flange_quat, flange_pos, flange_quat)
+
+
 class NumericalFrankaCatheterEmbodiment(NumericalCatheterEmbodiment, FrankaCatheterEmbodiment):
-    """The existing arm controller over Numerical Sim's shared-model mount coupling."""
+    """The arm controller over Numerical Sim's shared-model mount coupling."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.rod_spec.contact_coupling_iterations = 8
+        self.action_config.catheter.class_type = NumericalArmDrivenCatheterAction

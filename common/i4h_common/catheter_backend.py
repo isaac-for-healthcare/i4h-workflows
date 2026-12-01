@@ -37,8 +37,8 @@ def recording_provenance(path):
 
 
 #: The solver a fresh run of each navigation scene gets without ``--catheter-backend``. The mounted
-#: arm stays on the legacy rod: on the numerical solver its catheter root starts about a metre from
-#: the access site and the rod penetrates the vessel wall.
+#: arm keeps the legacy default pending navigation-policy qualification of the numerical mount.
+#: The numerical arm aligns its mount on reset and remains available through an explicit override.
 DEFAULT_BACKENDS = {"endoluminal_navigation": "numerical", "endoluminal_navigation_arm": "legacy"}
 
 
