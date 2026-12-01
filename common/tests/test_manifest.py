@@ -139,6 +139,14 @@ def test_scene_directory_must_exist(tmp_path):
         load_scene_manifest(tmp_path / "nope")
 
 
+def test_scene_max_envs_is_optional_and_positive(tmp_path):
+    assert load_scene_spec(_write(tmp_path, SCENE, "soarm_scissors.yaml")).max_envs is None
+    assert load_scene_spec(_write(tmp_path, SCENE + "max_envs: 1\n", "one.yaml")).max_envs == 1
+    for bad in ("0", "-1", "1.5", "true", "one"):
+        with pytest.raises(ManifestError, match="max_envs must be a positive integer"):
+            load_scene_spec(_write(tmp_path, SCENE + f"max_envs: {bad}\n", "bad.yaml"))
+
+
 PHANTOM_SCENE = """\
 impl: i4h_arena.scenes.panda_phantom:PandaPhantomScene
 embodiment: panda

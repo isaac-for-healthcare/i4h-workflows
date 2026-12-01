@@ -13,3 +13,5 @@ objects:
 - cloth_inner
 max_steps: 9000
 control_hz: 30.0
+# docs/workflows/tablecloth.md: one environment per session.
+max_envs: 1

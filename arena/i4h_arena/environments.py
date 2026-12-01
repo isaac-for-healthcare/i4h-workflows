@@ -60,6 +60,12 @@ class SceneEnvironment(ExampleEnvironmentBase):
 
     def get_env(self, args_cli: argparse.Namespace) -> Any:
         scene = load_scene(self.name, args_cli)
+        # Arena's runners parse the environment's options only after Kit starts, so run.sh refuses
+        # this first; this check covers the runners when they are called directly.
+        max_envs = getattr(scene.spec, "max_envs", None)
+        num_envs = getattr(args_cli, "num_envs", None) or 1
+        if max_envs is not None and num_envs > max_envs:
+            raise ValueError(f"{self.name} supports {max_envs} environment(s) per session, not {num_envs}")
         _LIVE_SCENES[self.name] = scene
         arena_env = scene.arena_environment()
         tune = arena_env.env_cfg_callback
