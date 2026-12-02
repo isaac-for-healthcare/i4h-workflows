@@ -130,10 +130,10 @@ i4h-docker ./run.sh scissor_pick_and_place --policy --policy-endpoint 192.168.1.
 
 ## Visual validation
 
-Record a workflow to a known path by adding the recorder options after the environment name in the [full workflow](#full-workflow) command:
+Record a workflow to a known path by adding `--record /workspace/runs/demos.hdf5` to the [full workflow](#full-workflow) command:
 
 ```bash
-  --recorder_dataset_export_dir_path /workspace/runs --recorder_dataset_filename demos
+i4h-docker ./run.sh scissor_pick_and_place --policy --policy-endpoint localhost:5555 --episodes 1 --headless --record /workspace/runs/demos.hdf5
 ```
 
 Start vLLM as a sibling container:
