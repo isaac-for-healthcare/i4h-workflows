@@ -63,6 +63,8 @@ def test_a_declaration_names_what_exists(name: str) -> None:
             assert f"class {cls}(" in source.read_text(), f"{name} {mode}: no {policy}"
         if "server" in spec:
             assert spec["server"]["task"] in _served_tasks(spec["server"]["stack"]), f"{name} {mode}"
+            serve = ROOT / "tasks" / spec["server"]["stack"] / "i4h_tasks" / spec["server"]["stack"] / "serve.py"
+            assert '"--host"' in serve.read_text(), f"{name} {mode}: run.sh binds the server with --host"
         for device in spec.get("devices", []):
             assert f'"{device}"' in scene_sources, f"{name}: no scene declares teleop device {device!r}"
 
@@ -90,6 +92,9 @@ def test_every_mode_composes_a_command(name: str, tmp_path) -> None:
         elif spec.get("checkpoint") == "required":
             argv += ["--checkpoint", "/tmp/checkpoint"]
         built = _plan(*argv)
+        if built.server:
+            # A server run.sh starts for its own run serves only this host's loopback.
+            assert built.server[built.server.index("--host") + 1] == "127.0.0.1", f"{name} {mode}"
         assert f"i4h_arena.environments:{workflow.environment_class}" in built.command
         assert built.mode == mode
 
@@ -100,6 +105,8 @@ def test_a_served_policy_starts_its_stack_and_points_the_client_at_it() -> None:
         "-m",
         "i4h_tasks.gr00t_n15.serve",
         "scissor_pick_and_place",
+        "--host",
+        "127.0.0.1",
         "--port",
         "6123",
         "--model-path",

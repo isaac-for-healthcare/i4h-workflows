@@ -120,6 +120,8 @@ Run only the policy on Thor. The task ID selects the policy stack and the task i
 i4h-docker i4h-policy gr00t_n15/scissor_pick_and_place --port 5555
 ```
 
+The server listens on every network interface unless `--host` names one, and it does not authenticate clients, so serve a policy only on a trusted network. A policy server that `run.sh` starts for its own run listens only on `127.0.0.1`.
+
 Run the environment on an x86 or DGX Spark host and point the client policy at Thor:
 
 ```bash

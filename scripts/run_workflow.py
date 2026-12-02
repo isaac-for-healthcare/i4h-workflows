@@ -444,7 +444,8 @@ def plan(argv: list[str]) -> Plan:
         else:
             port = args.port if args.port is not None else default_port
             server = [str(ROOT / "tasks" / stack / ".venv" / "bin" / "python"), "-m", f"i4h_tasks.{stack}.serve", task]
-            server += ["--port", str(port)]
+            # Only this run's client connects, from this host; i4h-policy serves other hosts.
+            server += ["--host", "127.0.0.1", "--port", str(port)]
             if checkpoint is not None:
                 server += [checkpoint_option, str(checkpoint)]
             policy_args += ["--remote_port", str(port)]
