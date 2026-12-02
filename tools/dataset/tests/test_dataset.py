@@ -164,6 +164,15 @@ def test_g1_modality_keeps_a_recorded_room_camera(tmp_path) -> None:
     }
 
 
+def test_g1_modality_names_the_arena_head_camera_ego_view(tmp_path) -> None:
+    """Arena-native G1 recordings name the head camera robot_head_cam; N1.6 asks for ego_view (NVBug 7176540)."""
+    (tmp_path / "meta").mkdir()
+
+    video = json.loads(_write_g1_wbc_modality(tmp_path, cameras=("robot_head_cam",)).read_text())["video"]
+
+    assert video == {"ego_view": {"original_key": "observation.images.robot_head_cam"}}
+
+
 def test_g1_modality_without_cameras_has_no_video(tmp_path) -> None:
     (tmp_path / "meta").mkdir()
 
