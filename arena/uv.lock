@@ -393,6 +393,7 @@ requires-dist = [
     { name = "newton", marker = "extra == 'newton'", specifier = ">=1.2.1,<1.3" },
     { name = "numpy", specifier = ">=1.24" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=7.0.0" },
+    { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6.0" },
     { name = "torch", specifier = ">=2.0" },
     { name = "twine", marker = "extra == 'dev'", specifier = ">=5.0.0" },
     { name = "warp-lang", specifier = ">=1.3" },
