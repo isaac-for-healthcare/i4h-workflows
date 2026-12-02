@@ -65,7 +65,11 @@ if ! tmux has-session -t "=${SESSION}" 2>/dev/null; then
     for variable in I4H_LOCAL_AGENT I4H_WORKFLOWS REPO_ROOT I4H_AGENT_BASE_URL I4H_AGENT_VL_BASE_URL I4H_AGENT_VL_MODEL I4H_AGENT_VL_API_KEY CUDA_VISIBLE_DEVICES CUDA_DEVICE_ORDER DISPLAY XAUTHORITY PATH; do
         [[ -n "${!variable:-}" ]] && printf 'export %s=%q\n' "${variable}" "${!variable}" >> "${env_file}"
     done
-    tmux new-session -d -s "${SESSION}" -x 220 -y 50 -c "${I4H_TMUX_CWD:-$PWD}" 'bash --noprofile --norc'
+    # The pane's shell starts from an empty environment, so the env file is all
+    # that reaches it: a tmux server copies the environment of whoever started it
+    # (this agent, or a user shell that holds other keys) into every pane.
+    tmux new-session -d -s "${SESSION}" -x 220 -y 50 -c "${I4H_TMUX_CWD:-$PWD}" \
+        'exec env -i HOME="$HOME" USER="$USER" LOGNAME="$LOGNAME" SHELL="$SHELL" TERM="$TERM" LANG="${LANG:-C.UTF-8}" bash --noprofile --norc'
     tmux send-keys -t "=${SESSION}:" 'set +x; export PS1="" PROMPT_COMMAND="" HISTFILE=/dev/null' Enter
     tmux send-keys -t "=${SESSION}:" "source $(printf '%q' "${env_file}"); rm -f $(printf '%q' "${env_file}")" Enter
     sleep 0.3
