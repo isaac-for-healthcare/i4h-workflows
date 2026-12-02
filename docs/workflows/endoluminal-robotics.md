@@ -42,11 +42,13 @@ Run both workflows with `./run.sh` from the repository root. It runs each mode a
 
 `endoluminal_navigation` simulates the catheter and the vessel wall with the Numerical Sim solver from [i4h-physics-simulation](https://github.com/isaac-for-healthcare/i4h-physics-simulation), selected by `--catheter-backend numerical`, the default. `--catheter-backend legacy` selects the earlier Newton XPBD rod that this workflow carried itself.
 
-`endoluminal_navigation_arm` defaults to the legacy rod. With `--catheter-backend numerical`, reset aligns the flange mount with the vessel-aligned catheter root before restoring the rod. It solves the home joints and horizontal cart placement while preserving the cart height, heading and table clearance. The controller holds that aligned flange pose rather than running the legacy approach motion. This numerical arm case uses 8 constraint iterations; navigation-policy qualification remains pending.
+`endoluminal_navigation_arm` defaults to the legacy rod. With `--catheter-backend numerical --patient-twin <manifest>`, reset aligns the hand to the legacy introducer pose before restoring the vessel-aligned rod. The mount includes the full hand-to-root translation and rotation for the existing 11 cm sheath and 45° tilt, computed from each patient’s authored root and tangent. It solves the home joints and horizontal cart placement while preserving the cart height, heading and table clearance. The controller holds that aligned flange pose rather than running the legacy approach motion. This numerical arm case uses 8 constraint iterations; navigation-policy qualification remains pending.
 
 - A replay uses the backend its recording was made with. A recording without backend metadata needs an explicit `--catheter-backend legacy`.
+- Numerical replay is strictly locked to the recorded Numerical Sim revision, Workflows source, mount geometry, sensor configuration and anatomy. Restore the matching checkout and dependency pins to replay it after an update. Use legacy when recordings must remain usable across source updates; anatomy and solver compatibility still apply.
+- Numerical mounted-arm runs require a shared patient twin; use legacy for the procedural scene. The fixed legacy sheath geometry does not provide a patient-specific skin-clearance guarantee: the older schema-1 bundle placed the grip below the skin. That limitation is not repaired by aligning the two solvers. Current patient loading requires schema 2 and rejects schema 1 with a rebuild hint.
 - A patient per environment, given by repeating `--patient-twin`, needs `--catheter-backend legacy`. The numerical solver shares one patient twin across every environment, and `run.sh` stops with that message otherwise.
-- Online RL training (`rl/`) runs on the solver its profile names in `simulation.catheter_backend`, which is `legacy` for both navigation profiles. Validate an RL checkpoint with `./run.sh` and `--catheter-backend legacy`, so it runs on the solver it was trained on.
+- Online RL training (`rl/`) runs on the solver its profile names in `simulation.catheter_backend`, which is `legacy` for both navigation profiles. For these profiles, collect legacy demonstrations, evaluate the IL baseline with legacy, and validate both RL and exported checkpoints with `--catheter-backend legacy`. Armless runs otherwise default to numerical.
 
 The [physics reference](#unified-simulation-loop) below describes the legacy rod. The numerical solver is configured from the same rod and patient description in `arena/i4h_arena/envcfg/endoluminal_navigation/numerical.py`. To see where a step's time goes on either solver, see [Profiling with Nsight Systems](endoluminal-profiling.md).
 
@@ -184,6 +186,8 @@ Teleoperation -> HDF5 recordings -> LeRobot dataset -> GR00T N1.7 IL checkpoint
     -> RL evaluation -> GR00T export -> GR00T N1.7 evaluation in Isaac Sim
 ```
 
+The current RL post-training profiles explicitly use **legacy**. Keep the solver consistent through demonstration collection, IL baseline evaluation, RL and exported-policy evaluation. Pass `--catheter-backend legacy` to `run.sh` at every collection and evaluation stage, including armless runs. Matching action dimensions does not imply matching dynamics. End-to-end provenance enforcement is a separate [follow-up](../development/pr322-provenance-follow-up.md); these instructions are a manual requirement today.
+
 ### Model inputs and actions
 
 The current [modality configuration](../../tasks/gr00t_n17/i4h_tasks/gr00t_n17/config_catheter.py) consumes a fluoroscopy image, a language instruction, and nine numeric state values:
@@ -208,7 +212,7 @@ Older checkpoints trained with only `catheter` and `carm` state do not have the 
 Use a patient twin so recording, goal labels, and reward all refer to the same route. For the intended Franka deployment, collect and validate in `endoluminal_navigation_arm`, which uses the coupled MJWarp + XPBD solver. Its four command channels match the armless scene, but the carrier arm changes the simulated dynamics.
 
 ```bash
-./run.sh endoluminal_navigation_arm --teleop --episodes 10 \
+./run.sh endoluminal_navigation_arm --teleop --episodes 10 --catheter-backend legacy \
   --patient-twin /absolute/path/to/patient_twin.yaml \
   --record "$(pwd)/runs/endoluminal_navigation_arm/teleop.hdf5"
 ```
@@ -231,7 +235,7 @@ uv run --project tools/dataset i4h-dataset convert \
 
 For armless recordings, use `--robot catheter`. The [converter](../../tools/dataset/i4h_tools/dataset/cli.py) derives the five target/route columns from the recorded tip trajectory and the twin's route. It requires the `diagnostics/tip_world_m` trajectory; an old recording without that trajectory cannot supply these columns merely by naming a patient twin. Verify nonzero episode count, camera videos, episode parquet files, and `meta/info.json`, `meta/stats.json`, and `meta/modality.json` before training.
 
-The converter also accepts multiple HDF5 inputs before the output path. This allows recordings of subjects `s0058`, `s0223`, and `s0250` to share one dataset and normalization statistics. For that case, pass one `--patient-twin` manifest per recording, in the order the recordings are given; the converter refuses a single twin for several recordings rather than assign one anatomy's route to all three subjects. Use recordings from the same embodiment descriptor in one conversion.
+The converter also accepts multiple HDF5 inputs before the output path. This allows recordings of subjects `s0058`, `s0223`, and `s0250` to share one dataset and normalization statistics. For that case, pass one `--patient-twin` manifest per recording, in the order the recordings are given; the converter refuses a single twin for several recordings rather than assign one anatomy's route to all three subjects. Use recordings from the same embodiment descriptor and solver in one conversion. Check their run metadata before mixing them.
 
 ### 2. Fine-tune and evaluate GR00T N1.7
 
@@ -247,7 +251,7 @@ uv run --project tasks/gr00t_n17 i4h-tasks-gr00t-n17-train \
 
 Remove `--dry-run` to train. These example values match the Task defaults: base model `nvidia/GR00T-N1.7-3B`, 10,000 optimizer steps, and checkpoints every 1,000 steps. The training wrapper defaults to learning rate `1e-4`, training the projector and diffusion model while leaving the language backbone and vision tower frozen. The resolved dry-run output is the authority for an individual run.
 
-Select an actual saved checkpoint directory and establish a baseline with the [policy rollout command](#policy-rollout), using the arm environment for arm deployment. Compare success, final route distance, and wall behavior across repeated episodes. A lower IL loss means closer agreement with demonstration commands; it does not establish navigation success.
+Select an actual saved checkpoint directory and establish a baseline with the [policy rollout command](#policy-rollout), using `--catheter-backend legacy` and the arm environment for arm deployment. Compare success, final route distance, and wall behavior across repeated episodes. A lower IL loss means closer agreement with demonstration commands; it does not establish navigation success.
 
 ### 3. Post-train with RLinf PPO
 
