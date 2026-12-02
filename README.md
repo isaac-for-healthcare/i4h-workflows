@@ -65,7 +65,7 @@ Workflows are organized by clinical robotics specialty. Each specialty page list
 
 | Preview | Workflow | Purpose | Robot | Policy readiness | Rule-based |
 | --- | --- | --- | --- | --- | --- |
-| ![Fluoroscopy scene](docs/workflows/images/thumbnail-fluoroscopy_catheter_navigation.webp) | [`endoluminal_navigation`](docs/workflows/endoluminal-robotics.md) | Navigate a catheter with live fluoroscopy. | XPBD catheter + orbital C-arm | — | — |
+| ![Fluoroscopy scene](docs/workflows/images/thumbnail-fluoroscopy_catheter_navigation.webp) | [`endoluminal_navigation`](docs/workflows/endoluminal-robotics.md) | Navigate a catheter with live fluoroscopy. | XPBD catheter + orbital C-arm | GR00T N1.7 training required | — |
 | ![Fluoroscopy scene](docs/workflows/images/thumbnail-fluoroscopy_catheter_navigation.webp) | [`endoluminal_navigation_arm`](docs/workflows/endoluminal-robotics.md) | Navigate a catheter carried on a Franka Panda flange with live fluoroscopy. | Franka Panda + XPBD catheter + orbital C-arm | GR00T N1.7 training required | — |
 
 ### [Hospital Automation Robotics](docs/workflows/hospital-automation-robotics.md)
@@ -312,7 +312,7 @@ arena/.venv/bin/python scripts/live_scene_edit.py export-scene \
   --output-path "$RUN_DIR/live_scene.json"
 
 arena/.venv/bin/python scripts/authoring_info.py snapshot \
-  my_workflow "$RUN_DIR/live_scene.json"
+  my_workflow "$RUN_DIR/live_scene.json" > "$RUN_DIR/authoring_info.json"
 
 ./local-agent/bridge.sh stop my_workflow
 ```

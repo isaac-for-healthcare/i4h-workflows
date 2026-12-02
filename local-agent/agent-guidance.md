@@ -49,7 +49,7 @@ For `Stop all`, do not load a stage skill. Stop each workflow you started with `
 An edit request is live-only unless the user explicitly asks to bake, save, or persist it.
 
 1. Start the scene with `./local-agent/bridge.sh start <scene>`. It launches the scene as an IsaacLab-Arena environment in a Kit window, pauses its timeline so nothing moves while you edit, and prints the run directory.
-2. Apply one observable operation at a time with `python scripts/live_scene_edit.py ...`. Use `--help` to select `add-known-asset`, `set-transform`, `set-view`, `camera-from-view`, `capture-camera`, `inspect`, `export-scene`, or another supported operation.
+2. Apply one observable operation at a time with `arena/.venv/bin/python scripts/live_scene_edit.py ...`. Use `--help` to select `add-known-asset`, `set-transform`, `set-view`, `camera-from-view`, `capture-camera`, `inspect`, `export-scene`, or another supported operation.
 3. Keep scripts, exports, captures, and logs in the run directory printed by `bridge.sh`.
 4. Bake only when explicitly requested, following `i4h-workflow-scene-edit` and validating the resulting source with its tests and a fresh simulator launch.
 5. When the user says stop or exit, stop the managed live session with `./local-agent/bridge.sh stop <scene>`. Until then, leave the simulator and bridge running when you return control. Baking does not imply stop.
