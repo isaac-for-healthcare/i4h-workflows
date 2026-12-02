@@ -52,6 +52,7 @@ i4h-docker() {
   if [ -n "${I4H_HOST_UV_CACHE:-}" ]; then
     uv_cache_args=(
       -e UV_LINK_MODE=copy
+      --ulimit nofile=524288:524288
       -v "$I4H_HOST_UV_CACHE:/opt/i4h-state/uv-cache"
     )
   fi
@@ -96,7 +97,7 @@ With the default image, the first command downloads only the environment it need
 
 `HF_TOKEN` is forwarded when it is set, which allows gated model downloads to use the same helper.
 
-To reuse an existing host uv cache during the default image's first setup, prefix a command with `I4H_HOST_UV_CACHE="$HOME/.cache/uv"`. The writable bind may create root-owned cache entries on the host, so leave it unset for the isolated Docker-managed cache.
+To reuse an existing host uv cache during the default image's first setup, prefix a command with `I4H_HOST_UV_CACHE="$HOME/.cache/uv"`. uv then copies every file out of the cache instead of hard-linking it, so `i4h-docker` also raises the container's open-file limit, which those copies can exceed. The writable bind may create root-owned cache entries on the host, so leave it unset for the isolated Docker-managed cache.
 
 ## Full workflow
 
