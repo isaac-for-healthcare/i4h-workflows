@@ -99,3 +99,29 @@ def test_openpi_starts_without_an_account_when_logging_is_off(monkeypatch, tmp_p
     cfg = _finetune(monkeypatch, tmp_path)
 
     openpi_train.init_wandb(cfg, resuming=False, enabled=cfg.wandb_enabled)
+
+
+def test_base_weights_come_from_the_public_gcs_bucket(monkeypatch, tmp_path) -> None:
+    """openpi's S3 bucket is gone; the PI0 base weights are in the GCS bucket of that name (NVBug 7049365)."""
+    from openpi.models import model as openpi_model
+    from openpi.shared import download
+    from openpi.training import weight_loaders
+
+    from i4h_tasks.openpi_pi0.ultrasound.config import get_config
+
+    requested: list[tuple[str, dict]] = []
+
+    def maybe_download(url: str, **kwargs) -> Path:
+        requested.append((url, kwargs))
+        return tmp_path
+
+    monkeypatch.setattr(download, "maybe_download", maybe_download)
+    monkeypatch.setattr(openpi_model, "restore_params", lambda path, restore_type: {"params": path})
+    monkeypatch.setattr(weight_loaders, "_merge_params", lambda loaded, params, missing_regex: loaded)
+
+    loaded = get_config("robotic_ultrasound", "local/demo").weight_loader.load({})
+
+    # Read anonymously, as openpi reads its other public buckets; openpi's own lookup then finds the download.
+    params = "gs://openpi-assets/checkpoints/pi0_base/params"
+    assert requested == [(params, {"gs": {"token": "anon"}}), (params, {})]
+    assert loaded == {"params": tmp_path}
