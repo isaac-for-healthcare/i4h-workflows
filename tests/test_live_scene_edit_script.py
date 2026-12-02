@@ -397,3 +397,17 @@ def test_first_export_requires_explicit_environment_root(tmp_path: Path) -> None
         assert "requires --root-path" in str(exc)
     else:
         raise AssertionError("expected root-free first export to be rejected")
+
+
+def test_agents_md_export_scene_command_runs_without_an_authoring_baseline(tmp_path: Path) -> None:
+    module = _load_script()
+    guide = (Path(__file__).parents[1] / "AGENTS.md").read_text(encoding="utf-8")
+    commands = [span for span in guide.split("`")[1::2] if "live_scene_edit.py export-scene" in span]
+    assert commands
+
+    for command in commands:
+        argv = command.replace("<scene>", "my_workflow").replace("<run-dir>", str(tmp_path)).split()
+        args = module.build_parser().parse_args(argv[argv.index("export-scene") :])
+
+        # No shipped workflow has an authoring baseline, so the command must name the environment root.
+        compile(args.code_builder(args), "export_scene_remote.py", "exec")
