@@ -185,6 +185,51 @@ def test_concurrent_launch_cannot_claim_reserved_session(tmp_path):
         first.communicate(timeout=10)
 
 
+@pytest.mark.parametrize("server", ["started_by_adapter", "started_by_user_with_keys"])
+def test_agent_shell_gets_only_the_allowlisted_environment(tmp_path, server):
+    """A tmux server copies its starter's environment into every pane (NVBug 7048362).
+
+    Neither the coding-model key and other variables of the adapter's caller nor those
+    of the shell that started an existing server may reach the agent shell.
+    """
+    subprocess.run(["tmux", "kill-server"], capture_output=True)
+    canaries = {"I4H_AGENT_API_KEY": "canary-coding-key", "HF_TOKEN": "canary-hf-token"}
+    if server == "started_by_user_with_keys":
+        subprocess.run(
+            ["tmux", "new-session", "-d", "-s", "user", "sleep 120"],
+            env=dict(os.environ, **canaries, USER_ONLY_SECRET="canary-user-secret"),
+            check=True,
+        )
+    session = f"i4h-env-{uuid.uuid4().hex}"
+    env = dict(
+        os.environ,
+        **canaries,
+        I4H_TMUX_SESSION=session,
+        I4H_AGENT_REPO_ROOT=str(tmp_path),
+        I4H_TMUX_CWD=str(tmp_path),
+        I4H_AGENT_VL_API_KEY="canary-vision-key",
+    )
+    command = (
+        'printf "%s|%s|%s|%s\\n" "${I4H_AGENT_API_KEY-unset}" "${HF_TOKEN-unset}" '
+        '"${USER_ONLY_SECRET-unset}" "${I4H_AGENT_VL_API_KEY-unset}"; '
+        "env | grep -c canary; command -v tmux >/dev/null && echo path-ok"
+    )
+    try:
+        result = subprocess.run(
+            [str(ROOT / "local-agent/tmux-shell.sh"), "-c", command],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert result.returncode == 0, result.stderr
+        lines = result.stdout.split()
+        # Only the allowlisted vision key arrives; PATH comes from the allowlist too.
+        assert lines == ["unset|unset|unset|canary-vision-key", "1", "path-ok"]
+    finally:
+        subprocess.run(["tmux", "kill-session", "-t", session], capture_output=True)
+
+
 def test_tmux_server_started_by_agent_does_not_keep_reservation(tmp_path):
     # The agent's first shell starts the tmux server, which must not inherit the lock.
     subprocess.run(["tmux", "kill-server"], capture_output=True)
