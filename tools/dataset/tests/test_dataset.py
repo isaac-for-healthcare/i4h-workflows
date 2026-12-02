@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -92,6 +93,15 @@ def test_column_names_append_g1_wbc_tail() -> None:
 def test_column_names_fall_back_to_positions() -> None:
     config = SimpleNamespace(name="panda", action_names=(), state_names=())
     assert _column_names(config, "state", 3) == ["state_0", "state_1", "state_2"]
+
+
+def test_star_descriptor_names_its_ee_pose_action(caplog) -> None:
+    """star_reach records the 7-D absolute IK tool-tip pose, not joint positions (NVBug 7035866)."""
+    with caplog.at_level(logging.WARNING, logger="i4h_tools.dataset"):
+        names = _column_names(get_robot_config("star"), "action", 7)
+
+    assert names == ["ee.x", "ee.y", "ee.z", "ee.qx", "ee.qy", "ee.qz", "ee.qw"]
+    assert "positional names" not in caplog.text
 
 
 def test_g1_wbc_policy_actions_lift_teleop_contract() -> None:
