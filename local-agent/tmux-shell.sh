@@ -22,7 +22,14 @@ done
 
 [[ -z "${cmd}" ]] && exec /usr/bin/env bash -l
 
-if printf '%s' "${cmd}" | grep -qiE '(^|[;&|])[[:space:]]*git[[:space:]]+(checkout|restore|reset|stash|clean)([[:space:]]|$)'; then
+# Refuse git that discards uncommitted changes, also behind (, { or !, a wrapper such as env,
+# command or sudo, VAR=value, a path to git, or global options such as -C <dir>.
+git_start='(^|[;&|])[[:space:]]*([({!][[:space:]]*)*'
+git_wrap='(((env|command|exec|nohup|time|nice|sudo)([[:space:]]+(-[^[:space:];&|()]*|[A-Za-z_][A-Za-z0-9_]*=[^[:space:];&|()]*))*|[A-Za-z_][A-Za-z0-9_]*=[^[:space:];&|()]*)[[:space:]]+)*'
+git_word='([^[:space:];&|()]*/)?git'
+git_opts='([[:space:]]+(-C|-c|--git-dir|--work-tree|--namespace)[[:space:]]+[^[:space:];&|()]+|[[:space:]]+--[^[:space:];&|()]+|[[:space:]]+-[^[:space:];&|()cC-])*'
+git_verb='[[:space:]]+((checkout|restore|reset|stash|clean)|switch([[:space:]]+[^[:space:];&|()]+)*[[:space:]]+(-f|--force|--discard-changes))([[:space:];&|)]|$)'
+if printf '%s' "${cmd}" | grep -qiE "${git_start}${git_wrap}${git_word}${git_opts}${git_verb}"; then
     echo "tmux-shell: BLOCKED destructive git. Undo changes with targeted file edits." >&2
     exit 1
 fi
