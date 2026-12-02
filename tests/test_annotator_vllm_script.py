@@ -38,8 +38,12 @@ def _start(tmp_path: Path, **overrides: str) -> list[str]:
 
 @pytest.mark.parametrize(
     ("overrides", "host"),
-    [({}, "127.0.0.1"), ({"I4H_ANNOTATOR_VLLM_HOST": "0.0.0.0"}, "0.0.0.0")],
-    ids=["default", "I4H_ANNOTATOR_VLLM_HOST"],
+    [
+        ({}, "127.0.0.1"),
+        ({"I4H_ANNOTATOR_VLLM_HOST": "0.0.0.0"}, "0.0.0.0"),
+        ({"I4H_ANNOTATOR_VLLM_HOST": "192.0.2.10"}, "192.0.2.10"),
+    ],
+    ids=["default", "wildcard", "specific-address"],
 )
 def test_vllm_listens_on_loopback_unless_asked(tmp_path, overrides, host) -> None:
     # The container shares the host's network, so --host is the host's own bind address.
@@ -49,3 +53,48 @@ def test_vllm_listens_on_loopback_unless_asked(tmp_path, overrides, host) -> Non
     serve = args[args.index("serve") + 1 :]
     assert serve[0] == "Qwen/Qwen3-VL-8B-Instruct"
     assert serve[serve.index("--host") + 1] == host
+
+
+@pytest.mark.parametrize("mode", ["status", "wait", "ensure"])
+@pytest.mark.parametrize(
+    ("host", "url_host"),
+    [
+        ("127.0.0.1", "127.0.0.1"),
+        ("192.0.2.10", "192.0.2.10"),
+        ("0.0.0.0", "127.0.0.1"),
+        ("::", "[::1]"),
+        ("2001:db8::10", "[2001:db8::10]"),
+    ],
+)
+def test_health_checks_follow_the_bind_address(tmp_path, mode, host, url_host) -> None:
+    stub = tmp_path / "stub"
+    stub.mkdir()
+    for name, body in {
+        "docker": 'echo "fake-container Up i4h-workflows-annotator-vllm"\n',
+        "curl": (
+            'for arg in "$@"; do\n'
+            '  case "$arg" in\n'
+            '    http://*) printf "%s\\n" "$arg" >> "$STUB/urls" ;;\n'
+            "  esac\n"
+            "done\n"
+            'case "$arg" in */health) printf 200 ;; *) printf "{}" ;; esac\n'
+        ),
+    }.items():
+        (stub / name).write_text(f"#!/bin/sh\n{body}")
+        (stub / name).chmod(0o755)
+    env = dict(
+        os.environ,
+        PATH=f"{stub}:{os.environ['PATH']}",
+        STUB=str(stub),
+        I4H_ANNOTATOR_VLLM_HOST=host,
+        I4H_ANNOTATOR_VLLM_PORT="8123",
+        I4H_ANNOTATOR_VLLM_WAIT_TIMEOUT="1",
+    )
+
+    result = subprocess.run(["bash", str(VLLM_SH), mode], env=env, capture_output=True, text=True, timeout=10)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    expected = [f"http://{url_host}:8123/health"]
+    if mode != "wait":
+        expected.append(f"http://{url_host}:8123/v1/models")
+    assert (stub / "urls").read_text().splitlines() == expected

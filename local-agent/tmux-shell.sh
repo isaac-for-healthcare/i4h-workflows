@@ -25,9 +25,16 @@ done
 # Refuse git that discards uncommitted changes, also behind (, { or !, a wrapper such as env,
 # command or sudo, VAR=value, a path to git, or global options such as -C <dir>.
 git_start='(^|[;&|])[[:space:]]*([({!][[:space:]]*)*'
-git_wrap='(((env|command|exec|nohup|time|nice|sudo)([[:space:]]+(-[^[:space:];&|()]*|[A-Za-z_][A-Za-z0-9_]*=[^[:space:];&|()]*))*|[A-Za-z_][A-Za-z0-9_]*=[^[:space:];&|()]*)[[:space:]]+)*'
+git_arg='[^[:space:];&|()]+'
+git_assignment='[A-Za-z_][A-Za-z0-9_]*=[^[:space:];&|()]*'
+git_simple_wrap="(env|command|exec|nohup|time)([[:space:]]+(-[^[:space:];&|()]*|${git_assignment}))*"
+# Consume wrapper option arguments together, so an argument named git is not a command.
+git_nice='nice([[:space:]]+((-n|--adjustment)[[:space:]]+[-+]?[0-9]+|--adjustment=[-+]?[0-9]+|-n[-+]?[0-9]+|-[0-9]+|--))*'
+git_sudo_value='(-[CDghprtuRT]|--(close-from|chdir|group|host|prompt|role|type|user|chroot|command-timeout))'
+git_sudo="sudo([[:space:]]+(${git_sudo_value}[[:space:]]+${git_arg}|-[CDghprtuRT]${git_arg}|--[a-z-]+=${git_arg}|-[ABbEHiknPSsVv]+|--(askpass|background|bell|help|login|non-interactive|preserve-env|preserve-groups|remove-timestamp|reset-timestamp|set-home|shell|stdin|validate|version)|--))*"
+git_wrap="((${git_simple_wrap}|${git_nice}|${git_sudo}|${git_assignment})[[:space:]]+)*"
 git_word='([^[:space:];&|()]*/)?git'
-git_opts='([[:space:]]+(-C|-c|--git-dir|--work-tree|--namespace)[[:space:]]+[^[:space:];&|()]+|[[:space:]]+--[^[:space:];&|()]+|[[:space:]]+-[^[:space:];&|()cC-])*'
+git_opts="([[:space:]]+(-C|-c|--git-dir|--work-tree|--namespace)[[:space:]]+${git_arg}|[[:space:]]+-[cC]${git_arg}|[[:space:]]+--${git_arg}|[[:space:]]+-[^[:space:];&|()cC-])*"
 git_verb='[[:space:]]+((checkout|restore|reset|stash|clean)|switch([[:space:]]+[^[:space:];&|()]+)*[[:space:]]+(-f|--force|--discard-changes))([[:space:];&|)]|$)'
 if printf '%s' "${cmd}" | grep -qiE "${git_start}${git_wrap}${git_word}${git_opts}${git_verb}"; then
     echo "tmux-shell: BLOCKED destructive git. Undo changes with targeted file edits." >&2

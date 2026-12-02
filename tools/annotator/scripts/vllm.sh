@@ -8,6 +8,16 @@ CONTAINER_NAME="${I4H_ANNOTATOR_VLLM_CONTAINER:-i4h-workflows-annotator-vllm}"
 MODEL="${I4H_ANNOTATOR_VLLM_MODEL:-Qwen/Qwen3-VL-8B-Instruct}"
 PORT="${I4H_ANNOTATOR_VLLM_PORT:-8000}"
 HOST="${I4H_ANNOTATOR_VLLM_HOST:-127.0.0.1}"
+api_host="${HOST}"
+case "${api_host}" in
+    0.0.0.0|'*') api_host=127.0.0.1 ;;
+    ::|'[::]') api_host=::1 ;;
+esac
+# URLs need brackets around an IPv6 literal; vLLM's --host takes the bind address.
+if [[ "${api_host}" == *:* && "${api_host}" != \[*\] ]]; then
+    api_host="[${api_host}]"
+fi
+API_URL="http://${api_host}:${PORT}"
 
 usage() {
     echo "usage: $(basename "$0") [start|status|wait|ensure|stop] [gpu-utilization] [max-model-len] [tensor-parallel]"
@@ -39,10 +49,10 @@ if [[ "${MODE}" == "status" ]]; then
         exit 1
     fi
     echo "vLLM container: ${container_info}"
-    http_code="$(curl -s -o /dev/null -w "%{http_code}" "http://localhost:${PORT}/health" 2>/dev/null || true)"
+    http_code="$(curl -s -o /dev/null -w "%{http_code}" "${API_URL}/health" 2>/dev/null || true)"
     if [[ "${http_code}" == "200" ]]; then
         echo "Health endpoint: OK (HTTP ${http_code})"
-        curl -s "http://localhost:${PORT}/v1/models" 2>/dev/null | python3 -m json.tool 2>/dev/null || true
+        curl -s "${API_URL}/v1/models" 2>/dev/null | python3 -m json.tool 2>/dev/null || true
         exit 0
     fi
     echo "Health endpoint: not ready (HTTP ${http_code:-N/A})"
@@ -54,7 +64,7 @@ if [[ "${MODE}" == "wait" ]]; then
     while (( SECONDS < deadline )); do
         container_info="$(docker ps --filter "name=${CONTAINER_NAME}" --format "{{.ID}}\t{{.Status}}\t{{.Names}}" 2>/dev/null || true)"
         if [[ -n "${container_info}" ]]; then
-            http_code="$(curl -s -o /dev/null -w "%{http_code}" "http://localhost:${PORT}/health" 2>/dev/null || true)"
+            http_code="$(curl -s -o /dev/null -w "%{http_code}" "${API_URL}/health" 2>/dev/null || true)"
             if [[ "${http_code}" == "200" ]]; then
                 echo "vLLM ready: ${container_info}"
                 exit 0
