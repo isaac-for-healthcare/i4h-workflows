@@ -51,7 +51,7 @@ An edit request is live-only unless the user explicitly asks to bake, save, or p
 2. Apply one observable operation at a time with `python scripts/live_scene_edit.py ...`. Use `--help` to select `add-known-asset`, `set-transform`, `set-view`, `camera-from-view`, `capture-camera`, `inspect`, `export-scene`, or another supported operation.
 3. Keep scripts, exports, captures, and logs in the run directory printed by `bridge.sh`.
 4. Bake only when explicitly requested, following `i4h-workflow-scene-edit` and validating the resulting source with its tests and a fresh simulator launch.
-5. Stop the managed live session with `./local-agent/bridge.sh stop <scene>`.
+5. When the user says stop or exit, stop the managed live session with `./local-agent/bridge.sh stop <scene>`. Until then, leave the simulator and bridge running when you return control. Baking does not imply stop.
 
 Opening a workflow is not permission to modify it. If the user asks only to open it, start the live session, report readiness, and wait for an explicit edit.
 
