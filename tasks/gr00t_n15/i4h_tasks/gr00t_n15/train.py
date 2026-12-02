@@ -83,6 +83,9 @@ def main(argv: list[str] | None = None) -> int:
         _finetune._validate(cfg, check_datasets=False)
         for field_name in sorted(vars(cfg)):
             print(f"  {field_name} = {getattr(cfg, field_name)!r}")
+        # Say so, or a dry run of a missing dataset looks like a full check.
+        for dataset in args.dataset:
+            print(f"dataset not checked in a dry run: {dataset}")
         return 0
 
     cfg = _finetune.TrainConfig(dataset_path=[resolve_dataset(d) for d in args.dataset], **overrides)
