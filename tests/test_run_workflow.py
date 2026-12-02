@@ -839,9 +839,11 @@ def test_native_navigation_rejects_patient_environment_count_mismatch():
         _plan("endoluminal_navigation", "--envs", "3", "--patient-twin", "first.yaml", "--patient-twin", "second.yaml")
 
 
-def test_nsys_range_runs_arenas_policy_runner_through_the_capture():
-    plain = _plan("surgical_reach_psm", "--rule-based", "--headless")
-    built = _plan("surgical_reach_psm", "--rule-based", "--headless", "--nsys-range")
+def test_nsys_range_runs_arenas_policy_runner_through_the_capture(tmp_path):
+    # Compare identical output paths even if planning crosses a wall-clock second.
+    argv = ["surgical_reach_psm", "--rule-based", "--headless", "--run-dir", str(tmp_path / "run")]
+    plain = _plan(*argv)
+    built = _plan(*argv, "--nsys-range")
     assert plain.command[1:3] == ["-m", "isaaclab_arena.evaluation.policy_runner"]
     assert "I4H_NSYS_WARMUP" not in plain.env
     assert built.command[1:3] == ["-m", "i4h_arena.profiling"]
