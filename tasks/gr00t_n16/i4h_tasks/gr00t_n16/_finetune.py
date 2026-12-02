@@ -154,7 +154,7 @@ def _color_jitter_params(raw: list[str]) -> dict[str, float] | None:
     return {raw[i]: float(raw[i + 1]) for i in range(0, len(raw), 2)}
 
 
-def _build_gr00t_config(cfg: TrainConfig, dataset_path: str):
+def _build_gr00t_config(cfg: TrainConfig):
     from gr00t.configs.base_config import get_default_config
 
     config = get_default_config().load_dict(
@@ -163,7 +163,9 @@ def _build_gr00t_config(cfg: TrainConfig, dataset_path: str):
                 "download_cache": False,
                 "datasets": [
                     {
-                        "dataset_paths": [dataset_path],
+                        # One spec for every dataset: GR00T mixes its paths, weighting each by
+                        # its number of 1024-step shards (rounded up), not by its frame count.
+                        "dataset_paths": list(cfg.dataset_path),
                         "mix_ratio": 1.0,
                         "embodiment_tag": cfg.embodiment_tag.lower(),
                     }
@@ -379,7 +381,7 @@ def run(cfg: TrainConfig) -> None:
         logger.info("  %s = %s", k, v)
 
     check_datasets(cfg)
-    config = _build_gr00t_config(cfg, cfg.dataset_path[0])
+    config = _build_gr00t_config(cfg)
     logger.info("Running GR00T training directly (CUDA_VISIBLE_DEVICES=%s)", os.environ.get("CUDA_VISIBLE_DEVICES"))
     _run_gr00t_training(config)
 

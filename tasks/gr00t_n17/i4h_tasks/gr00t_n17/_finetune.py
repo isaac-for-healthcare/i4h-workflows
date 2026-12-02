@@ -184,6 +184,10 @@ def _build_cmd(cfg: TrainConfig, launch_script: Path, dataset_path: str) -> list
     shim_args = []
     if cfg.video_backend is not None:
         shim_args.append(f"--video-backend={cfg.video_backend}")
+    # launch_finetune.py takes one --dataset_path; the shim puts every dataset in
+    # the dataset spec it builds from it.
+    if len(cfg.dataset_path) > 1:
+        shim_args.extend(f"--dataset-path={path}" for path in cfg.dataset_path)
     cmd = [
         sys.executable,
         "-m",
@@ -255,7 +259,8 @@ def run(cfg: TrainConfig) -> int:
     for k, v in vars(cfg).items():
         logger.info("  %s = %s", k, v)
     logger.info("decoding camera videos with %s", cfg.video_backend)
-    check_video_codecs(cfg.dataset_path[0], cfg.video_backend)
+    for dataset_path in cfg.dataset_path:
+        check_video_codecs(dataset_path, cfg.video_backend)
 
     cmd = _build_cmd(cfg, launch_script, cfg.dataset_path[0])
     logger.info("Running: %s", " ".join(cmd))
