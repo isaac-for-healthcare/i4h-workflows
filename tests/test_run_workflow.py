@@ -231,6 +231,57 @@ def test_retired_options_say_what_replaces_them(option: str) -> None:
         _plan("surgical_reach_psm", option, "x")
 
 
+def test_a_negative_episode_step_cap_is_refused_but_zero_and_the_budget_are_kept(capsys) -> None:
+    with pytest.raises(run_workflow.UsageError, match="--episode-steps must be 0 .* not -1"):
+        _plan("surgical_reach_psm", "--rule-based", "--episode-steps", "-1")
+    assert run_workflow.main(["surgical_reach_psm", "--rule-based", "--dry-run", "--episode-steps", "-1"]) == 2
+    assert capsys.readouterr().err.startswith("run.sh: --episode-steps")
+    for steps in ("0", "150"):
+        command = _plan("surgical_reach_psm", "--rule-based", "--episode-steps", steps).command
+        assert command[command.index("--episode_steps") + 1] == steps
+
+
+@pytest.mark.parametrize(
+    "argv,message",
+    [
+        (["--rule-based", "--run-dir", ""], "--run-dir needs a path"),
+        (["--rule-based", "--run-dir="], "--run-dir needs a path"),
+        (["--policy", "--checkpoint", ""], "--checkpoint needs a path"),
+        (["--policy", "--policy-endpoint", ""], "HOST:PORT"),
+        (["--policy", "--policy-endpoint", "192.168.1.50"], "HOST:PORT"),
+        (["--policy", "--policy-endpoint", "thor:abc"], "HOST:PORT"),
+        (["--policy", "--policy-endpoint", "thor:0"], "HOST:PORT"),
+        (["--policy", "--policy-endpoint", "thor:65536"], "HOST:PORT"),
+    ],
+)
+def test_empty_paths_and_endpoints_without_a_port_are_refused(argv: list[str], message: str) -> None:
+    with pytest.raises(run_workflow.UsageError, match=message):
+        _plan("scissor_pick_and_place", *argv)
+
+
+def test_a_policy_endpoint_with_a_port_still_connects() -> None:
+    for endpoint, host in ((":5555", "localhost"), ("thor:5555", "thor")):
+        command = _plan("scissor_pick_and_place", "--policy", "--policy-endpoint", endpoint).command
+        assert command[command.index("--remote_host") + 1] == host
+        assert command[command.index("--remote_port") + 1] == "5555"
+
+
+@pytest.mark.parametrize("value", ["newtn", "bullet"])
+def test_an_unknown_physics_preset_is_refused_before_launch(value: str, capsys) -> None:
+    with pytest.raises(SystemExit) as raised:
+        _plan("surgical_reach_psm", "--rule-based", "--presets", value)
+    assert raised.value.code == 2
+    assert "invalid choice" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("value", ["slangg", ""])
+def test_an_unknown_fluoroscopy_backend_is_refused_before_launch(value: str) -> None:
+    with pytest.raises(run_workflow.UsageError, match="--fluoro-backend takes synthetic or slang"):
+        _plan("endoluminal_navigation", "--mode", "demo", "--fluoro-backend", value)
+    command = _plan("endoluminal_navigation", "--mode", "demo", "--fluoro-backend", "slang").command
+    assert command[command.index("--fluoro_backend") + 1] == "slang"
+
+
 @pytest.mark.parametrize("name", ["spread_tablecloth_g1", "spread_tablecloth_h2", "g1_tablecloth"])
 def test_a_one_environment_scene_refuses_more_environments_before_launch(name: str) -> None:
     """docs/workflows/tablecloth.md: one environment per session; the scene manifest says max_envs: 1."""

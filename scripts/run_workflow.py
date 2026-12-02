@@ -185,7 +185,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--port", type=int)
     parser.add_argument("--seed", type=int)
     parser.add_argument("--device")
-    parser.add_argument("--presets")
+    parser.add_argument("--presets", choices=("physx", "newton"))
     parser.add_argument("--no-cameras", action="store_true")
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--patient-twin", action="append")
@@ -279,6 +279,17 @@ def plan(argv: list[str]) -> Plan:
         if name in RETIRED:
             raise UsageError(f"{name} is no longer supported: {RETIRED[name]}")
     args = _parser().parse_args(argv)
+    if args.episode_steps is not None and args.episode_steps < 0:
+        raise UsageError(f"--episode-steps must be 0 (the scene default) or a positive cap, not {args.episode_steps}")
+    for option, value in (("--run-dir", args.run_dir), ("--checkpoint", args.checkpoint)):
+        if value == "":
+            raise UsageError(f"{option} needs a path")
+    if args.policy_endpoint is not None:
+        _, separator, endpoint_port = args.policy_endpoint.rpartition(":")
+        if not (separator and endpoint_port.isascii() and endpoint_port.isdigit() and 0 < int(endpoint_port) < 65536):
+            raise UsageError(f"--policy-endpoint takes HOST:PORT, not {args.policy_endpoint!r}")
+    if args.fluoro_backend not in (None, "synthetic", "slang"):
+        raise UsageError(f"--fluoro-backend takes synthetic or slang, not {args.fluoro_backend!r}")
     if args.patient_twin is not None:
         if len(args.patient_twin) > 1 and len(args.patient_twin) != (args.num_envs or 1):
             raise UsageError("--patient-twin must be given once or once per environment")
