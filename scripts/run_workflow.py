@@ -21,6 +21,7 @@ reaches another session's simulator or server.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
 import json
 import os
@@ -113,10 +114,19 @@ class Workflow:
         return [*self.modes, *(mode for mode in BUILTIN_MODES if mode not in self.modes)]
 
 
+def _display(path: Path) -> Path:
+    return path.relative_to(ROOT) if path.is_relative_to(ROOT) else path
+
+
 def _yaml(path: Path) -> Any:
     import yaml  # noqa: PLC0415 - stop.sh runs without the common environment
 
-    return yaml.safe_load(path.read_text())
+    try:
+        return yaml.safe_load(path.read_text())
+    except yaml.YAMLError as error:
+        mark = getattr(error, "problem_mark", None)
+        line = f" at line {mark.line + 1}" if mark is not None else ""
+        raise UsageError(f"{_display(path)}: invalid YAML{line}") from error
 
 
 def _scene_manifest(scene: str) -> dict[str, Any] | None:
@@ -126,8 +136,17 @@ def _scene_manifest(scene: str) -> dict[str, Any] | None:
 
 def load_workflows(root: Path = WORKFLOWS) -> dict[str, Workflow]:
     workflows: dict[str, Workflow] = {}
+    declared: dict[str, Path] = {}
     for path in sorted(root.glob("*/*.yaml")):
+        # Workflow ids are unique across specialties: run.sh finds a workflow by its id alone.
+        if path.stem in declared:
+            raise UsageError(
+                f"workflow id {path.stem!r} is declared twice: {_display(declared[path.stem])}, {_display(path)}"
+            )
+        declared[path.stem] = path
         raw = _yaml(path) or {}
+        if not isinstance(raw, dict) or "scene" not in raw:
+            raise UsageError(f"{_display(path)}: declares no scene")
         workflows[path.stem] = Workflow(
             name=path.stem,
             scene=str(raw["scene"]),
@@ -188,7 +207,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--port", type=int)
     parser.add_argument("--seed", type=int)
     parser.add_argument("--device")
-    parser.add_argument("--presets")
+    parser.add_argument("--presets", choices=("physx", "newton"))
     parser.add_argument("--no-cameras", action="store_true")
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--patient-twin", action="append")
@@ -230,6 +249,8 @@ class Plan:
     patient_twin: Path | None = None
     catheter_backend: str | None = None
     automatic_port: bool = False
+    #: Variables only the policy server is started with, on top of ``env``.
+    server_env: dict[str, str] = field(default_factory=dict)
 
 
 def _caller_path(path: str) -> Path:
@@ -288,6 +309,17 @@ def plan(argv: list[str]) -> Plan:
         if name in RETIRED:
             raise UsageError(f"{name} is no longer supported: {RETIRED[name]}")
     args = _parser().parse_args(argv)
+    if args.episode_steps is not None and args.episode_steps < 0:
+        raise UsageError(f"--episode-steps must be 0 (the scene default) or a positive cap, not {args.episode_steps}")
+    for option, value in (("--run-dir", args.run_dir), ("--checkpoint", args.checkpoint)):
+        if value == "":
+            raise UsageError(f"{option} needs a path")
+    if args.policy_endpoint is not None:
+        _, separator, endpoint_port = args.policy_endpoint.rpartition(":")
+        if not (separator and endpoint_port.isascii() and endpoint_port.isdigit() and 0 < int(endpoint_port) < 65536):
+            raise UsageError(f"--policy-endpoint takes HOST:PORT, not {args.policy_endpoint!r}")
+    if args.fluoro_backend not in (None, "synthetic", "slang"):
+        raise UsageError(f"--fluoro-backend takes synthetic or slang, not {args.fluoro_backend!r}")
     if args.patient_twin is not None:
         if len(args.patient_twin) > 1 and len(args.patient_twin) != (args.num_envs or 1):
             raise UsageError("--patient-twin must be given once or once per environment")
@@ -458,6 +490,7 @@ def plan(argv: list[str]) -> Plan:
         )
 
     server = None
+    server_env: dict[str, str] = {}
     port = None
     policy_args = [str(arg) for arg in spec.get("args", [])]
     if mode in ("idle", "live"):
@@ -485,10 +518,15 @@ def plan(argv: list[str]) -> Plan:
         else:
             port = args.port if args.port is not None else default_port
             server = [str(ROOT / "tasks" / stack / ".venv" / "bin" / "python"), "-m", f"i4h_tasks.{stack}.serve", task]
-            server += ["--port", str(port)]
+            # Only this run's client connects, from this host; i4h-policy serves other hosts.
+            server += ["--host", "127.0.0.1", "--port", str(port)]
             if checkpoint is not None:
                 server += [checkpoint_option, str(checkpoint)]
             policy_args += ["--remote_port", str(port)]
+            if stack == "openpi_pi0":
+                # PI0 is JAX; without a pin it claims every visible GPU and leaves nothing
+                # for the Isaac process it is supposed to be serving.
+                server_env["CUDA_VISIBLE_DEVICES"] = os.environ.get("CUDA_VISIBLE_DEVICES") or "0"
     elif checkpoint is not None:
         option = spec.get("checkpoint_arg")
         if not option:
@@ -546,6 +584,7 @@ def plan(argv: list[str]) -> Plan:
         patient_twin=_patient_paths(args.patient_twin)[0] if args.patient_twin else None,
         catheter_backend=catheter_backend,
         automatic_port=args.port is None,
+        server_env=server_env,
     )
 
 
@@ -617,7 +656,8 @@ def show(plan: Plan) -> None:
         print(f"# {note}")
     if plan.server:
         print(f"# policy server ({plan.workflow.name} {plan.mode}), started first and stopped after:")
-        print(_quote(plan.server))
+        server_env = " ".join(f"{key}={shlex.quote(value)}" for key, value in plan.server_env.items())
+        print(f"{server_env + ' ' if server_env else ''}{_quote(plan.server)}")
     print(f"# {plan.workflow.name} [{plan.mode}] as {plan.workflow.environment_class} ({plan.workflow.scene}):")
     print(f"{env + ' ' if env else ''}{_quote(native_command(plan))}")
 
@@ -916,6 +956,17 @@ def run(plan: Plan) -> int:
         raise UsageError(f"missing Arena environment: {plan.command[0]}; run ./setup.sh")
     if plan.mode in ("teleop", "replay") and not Path(plan.command[1]).is_file():
         raise UsageError(f"missing pinned Isaac Lab tool: {plan.command[1]}; run ./setup.sh")
+    if plan.server and not Path(plan.server[0]).is_file():
+        raise UsageError(
+            f"missing policy environment: {plan.server[0]}; run ./setup.sh "
+            "(in Docker, serve the policy with i4h-policy and pass --policy-endpoint)"
+        )
+    if plan.server or plan.mode == "live":
+        timeout = os.environ.get("I4H_SERVER_TIMEOUT_S", "3600")
+        try:
+            float(timeout)
+        except ValueError:
+            raise UsageError(f"I4H_SERVER_TIMEOUT_S must be a number of seconds, not {timeout!r}") from None
     _reserve_run_directory(plan)
     _write_recording_metadata(plan)
     print(f"==> run dir {plan.run_dir}", flush=True)
@@ -939,6 +990,7 @@ def run(plan: Plan) -> int:
 
     server = tool = None
     lease = None
+    interrupted = False
     try:
         if plan.server:
             lease = reserve_port(plan.port, automatic=plan.automatic_port)
@@ -949,7 +1001,12 @@ def run(plan: Plan) -> int:
             print(f"==> policy server on port {plan.port}; log {log}", flush=True)
             with log.open("w") as handle:
                 server = subprocess.Popen(
-                    plan.server, cwd=ROOT, env=env, stdout=handle, stderr=subprocess.STDOUT, start_new_session=True
+                    plan.server,
+                    cwd=ROOT,
+                    env={**env, **plan.server_env},
+                    stdout=handle,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
                 )
             remember(server)
             _wait_for_port(plan.port, server, log)
@@ -963,6 +1020,7 @@ def run(plan: Plan) -> int:
             print("==> live listener ready on port 8226 (ownership verified)", flush=True)
         returncode = tool.wait()
     except KeyboardInterrupt:
+        interrupted = True
         returncode = 130
     except RuntimeError as error:
         print(f"!! {error}", file=sys.stderr)
@@ -971,6 +1029,9 @@ def run(plan: Plan) -> int:
         # A second Ctrl+C or stop must not cut the cleanup short and leave a server behind.
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        if interrupted:
+            with contextlib.suppress(OSError):
+                print("!! interrupted; stopping what this run started", file=sys.stderr, flush=True)
         for process in (tool, server):
             if process is not None:
                 _stop_group(process.pid, process=process)
@@ -1071,10 +1132,12 @@ Options:
   --seed N  --device NAME  --presets physx|newton
   --no-cameras              run without the scene's cameras
   --headless                run without the viewport
+  --envs N                  environments in the session (default 1)
   --patient-twin PATH       patient-twin manifest for the endoluminal scenes
   --catheter-backend NAME   {backend_help()}
   --fluoro-backend NAME     synthetic or slang fluoroscopy
   --fluoro-device DEVICE    auto, cuda or vulkan (patient default: auto)
+  --vessel-contrast         the contrast-filled vessel follows the deformable vessel (patient twins)
   --hu-to-mu PRESET         interventional or linear HU-to-attenuation preset for patient twins
   --cloudxr-env PATH        start CloudXR with this environment file for XR teleop
   --nsys-range              open an Nsight capture range over steady-state steps, for

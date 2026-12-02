@@ -184,6 +184,44 @@ def test_isolated_n16_service_keeps_its_original_arena(tmp_path: Path) -> None:
     assert "IsaacLab-Arena-67f5b19 fetch" not in git_log
 
 
+def _setup_pins() -> dict[str, set[str]]:
+    """Repository URL without ``.git`` -> every commit ``setup.sh`` checks out from it by default."""
+    text = THIRD_PARTY_SETUP.read_text(encoding="utf-8")
+    values = {}
+    for name, value in re.findall(r'^(\w+)="([^"]*)"$', text, re.MULTILINE):
+        default = re.fullmatch(r"\$\{\w+:-(.*)\}", value)
+        values[name] = default.group(1) if default else value
+
+    def url(token: str) -> str:
+        return (values[token[2:-1]] if token.startswith("${") else token).removesuffix(".git")
+
+    pins: dict[str, set[str]] = {}
+    # "<dir>|<url>|<ref>" checkout specs, then sparse checkouts, which take the same three arguments.
+    for token, ref in re.findall(r'\|(\$\{\w+\}|https://github\.com/[^|"]+)\|\$\{(\w+)\}"', text):
+        pins.setdefault(url(token), set()).add(values[ref])
+    sparse = r'checkout_sparse_ref \\\s+"\$\{\w+\}" \\\s+"(\$\{\w+\}|https://github\.com/[^"]+)" \\\s+"\$\{(\w+)\}"'
+    for token, ref in re.findall(sparse, text):
+        pins.setdefault(url(token), set()).add(values[ref])
+    return pins
+
+
+def test_notice_links_name_the_pinned_commits() -> None:
+    # A licence link pinned to a commit must name the commit setup.sh checks out, so a pin bump
+    # also updates NOTICE.txt; links to a branch such as blob/main are not compared.
+    pins = _setup_pins()
+    notice = (ROOT / "NOTICE.txt").read_text(encoding="utf-8")
+    links: dict[str, set[str]] = {}
+    for repo, sha in re.findall(r"(https://github\.com/[^/\s]+/[^/\s]+)/blob/([0-9a-f]{40})/", notice):
+        links.setdefault(repo, set()).add(sha)
+    assert links
+    stale = [
+        f"{repo}: NOTICE.txt links {sorted(shas)}, setup.sh pins {sorted(pins.get(repo, ()))}"
+        for repo, shas in links.items()
+        if shas != pins.get(repo)
+    ]
+    assert not stale, "\n".join(stale)
+
+
 def _git(*args: str, cwd: Path) -> str:
     return subprocess.run(
         ["git", *args], cwd=cwd, env=GIT_ENV, capture_output=True, text=True, check=True
@@ -304,9 +342,26 @@ def test_single_component_targets_check_out_exactly_their_repository(
 
 
 def test_retired_internal_checkouts_are_named_for_removal(tmp_path: Path) -> None:
-    retired = ("i4h-sensor-simulation-internal", "i4h-digital-twin-internal")
+    retired = ("i4h-physics-simulation-internal", "i4h-sensor-simulation-internal", "i4h-digital-twin-internal")
     result, _ = _run_setup(tmp_path, "", retired=retired)
     assert result.returncode == 0, result.stderr
     for name in retired:
         assert f"third_party/{name} is no longer used" in result.stderr
         assert f"rm -rf third_party/{name}" in result.stderr
+
+
+def test_readme_removes_every_retired_checkout() -> None:
+    # README's upgrade command must remove every *-internal copy setup.sh reports as no longer used.
+    loop = re.search(r"^for retired in (.+); do$", THIRD_PARTY_SETUP.read_text(encoding="utf-8"), re.MULTILINE)
+    assert loop, f"no retired-checkout loop in {THIRD_PARTY_SETUP}"
+    command = next(
+        (
+            line
+            for line in (ROOT / "README.md").read_text(encoding="utf-8").splitlines()
+            if line.startswith("rm -rf third_party/") and "-internal" in line
+        ),
+        None,
+    )
+    assert command, "README.md has no command that removes the retired *-internal checkouts"
+    removed = sorted(word for word in command.split() if word.startswith("third_party/"))
+    assert removed == sorted(f"third_party/{name}" for name in loop.group(1).split())

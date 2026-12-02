@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import keyword
 import re
 import subprocess
 from pathlib import Path
@@ -30,6 +31,8 @@ SPECIALTIES = (
 def _identifier(value: str) -> str:
     if not IDENTIFIER.fullmatch(value):
         raise argparse.ArgumentTypeError("use a lowercase snake_case identifier")
+    if keyword.iskeyword(value):
+        raise argparse.ArgumentTypeError(f"{value!r} is a Python keyword; it cannot name the scene's modules")
     return value
 
 
@@ -72,8 +75,8 @@ class ConfigAsset(Asset):
     def get_object_cfg(self) -> tuple[str, Any]:
         return self.name, self._cfg
 
-    def get_event_cfg(self) -> tuple[str, None]:
-        return self.name, None
+    def get_event_cfgs(self) -> list[tuple[str, Any]]:
+        return []
 
 
 @configclass
@@ -109,7 +112,7 @@ from i4h_arena.scenes.base import Scene
 
 
 class {class_name}Scene(Scene):
-    name = {scene_id!r}
+    name = "{scene_id}"
 
     def register_assets(self) -> None:
         import i4h_arena.assets.{scene_id}  # noqa: F401
@@ -173,7 +176,7 @@ from i4h_common.manifest import load_scene_spec
 
 
 def test_scene_contract() -> None:
-    manifest = Path(__file__).parents[1] / "arena" / "i4h_arena" / "scenes" / "manifest" / {f"{scene_id}.yaml"!r}
+    manifest = Path(__file__).parents[1] / "arena" / "i4h_arena" / "scenes" / "manifest" / "{scene_id}.yaml"
     spec = load_scene_spec(manifest)
     assert spec.impl == "i4h_arena.scenes.{scene_id}:{_class_name(scene_id)}Scene"
     assert spec.max_steps > 0
@@ -210,12 +213,17 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _validate(root: Path, scene_id: str) -> None:
+def _validation_pythons(root: Path) -> tuple[Path, Path]:
     common_python = root / "common" / ".venv" / "bin" / "python"
     arena_python = root / "arena" / ".venv" / "bin" / "python"
     for python in (common_python, arena_python):
         if not python.is_file():
             raise SystemExit(f"cannot validate without {python}; run ./setup.sh first")
+    return common_python, arena_python
+
+
+def _validate(root: Path, scene_id: str) -> None:
+    common_python, arena_python = _validation_pythons(root)
     commands = (
         ("contract test", [common_python, "-m", "pytest", root / "tests" / f"test_{scene_id}_contract.py", "-q"]),
         ("scene tests", [arena_python, "-m", "pytest", root / "arena" / "tests" / "test_scene.py", "-q"]),
@@ -271,6 +279,8 @@ def main() -> int:
     if collisions:
         joined = "\n".join(f"  {path}" for path in collisions)
         raise SystemExit(f"refusing to overwrite existing files:\n{joined}")
+    if args.validate:
+        _validation_pythons(root)
     for path, content in files.items():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")

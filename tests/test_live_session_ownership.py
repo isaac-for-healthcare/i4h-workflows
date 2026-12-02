@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Direct and bridge live launches share a lease, using CPU Kit/client fixtures."""
 
+import importlib.util
 import os
 import shutil
 import signal
@@ -26,6 +27,7 @@ def checkout(tmp_path):
         "scripts",
         "local-agent",
         "common/i4h_common",
+        "rl/i4h_rl",
         "third_party/IsaacSim-fixture/skills/isaac-sim-remote/scripts",
     ):
         (tmp_path / directory).mkdir(parents=True)
@@ -36,6 +38,8 @@ def checkout(tmp_path):
         (ROOT / "local-agent/bridge.sh").read_text().replace("PORT=8226", f"PORT={port}")
     )
     shutil.copy2(ROOT / "common/i4h_common/port_lease.py", tmp_path / "common/i4h_common/port_lease.py")
+    # run() loads the ARM OpenMP setup from here on aarch64, as for a real launch.
+    shutil.copy2(ROOT / "rl/i4h_rl/runtime.py", tmp_path / "rl/i4h_rl/runtime.py")
     (tmp_path / "kit.py").write_text(
         "import socket,sys,time; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); "
         f's.bind(("127.0.0.1",{port})); s.listen(); print("kit ready",flush=True); time.sleep(60)'
@@ -62,6 +66,17 @@ def bridge(checkout, *args):
     return subprocess.run(
         ["bash", str(root / "local-agent/bridge.sh"), *args], env=env, capture_output=True, text=True, timeout=30
     )
+
+
+def test_checkout_has_what_run_loads_on_aarch64(checkout, monkeypatch):
+    """NVBug 7173562: on aarch64, run() loads rl/i4h_rl/runtime.py before Kit starts, so the checkout needs it."""
+    root, _, _ = checkout
+    spec = importlib.util.spec_from_file_location("fixture_run_workflow", root / "scripts/run_workflow.py")
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, module)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(module.platform, "machine", lambda: "aarch64")
+    assert "glibc.rtld.optional_static_tls" in module._arena_env({})["GLIBC_TUNABLES"]
 
 
 def test_bridge_direct_exclusion_and_restart(checkout):
@@ -91,6 +106,21 @@ def test_bridge_direct_exclusion_and_restart(checkout):
         assert bridge(checkout, "start", "restart").returncode == 0
     finally:
         assert bridge(checkout, "stop", "restart").returncode == 0
+
+
+def test_bridge_queries_the_pinned_client_beside_a_stale_checkout(checkout):
+    root, _, _ = checkout
+    # A checkout set up at an older pin keeps that IsaacSim-* too; this one sorts first and fails.
+    stale = root / "third_party/IsaacSim-045ca8b/skills/isaac-sim-remote/scripts/isaacsim_send.py"
+    stale.parent.mkdir(parents=True)
+    stale.write_text("raise SystemExit(1)\n")
+    (root / "third_party/setup.sh").write_text('ISAACSIM_SKILLS_DIR="IsaacSim-fixture"\n')
+    try:
+        start = bridge(checkout, "start", "pinned")
+        assert start.returncode == 0, start.stderr
+        assert "READY" in start.stdout
+    finally:
+        assert bridge(checkout, "stop", "pinned").returncode == 0
 
 
 def test_bridge_never_queries_foreign_listener(checkout):

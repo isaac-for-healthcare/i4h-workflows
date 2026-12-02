@@ -63,8 +63,47 @@ def test_a_declaration_names_what_exists(name: str) -> None:
             assert f"class {cls}(" in source.read_text(), f"{name} {mode}: no {policy}"
         if "server" in spec:
             assert spec["server"]["task"] in _served_tasks(spec["server"]["stack"]), f"{name} {mode}"
+            serve = ROOT / "tasks" / spec["server"]["stack"] / "i4h_tasks" / spec["server"]["stack"] / "serve.py"
+            assert '"--host"' in serve.read_text(), f"{name} {mode}: run.sh binds the server with --host"
         for device in spec.get("devices", []):
             assert f'"{device}"' in scene_sources, f"{name}: no scene declares teleop device {device!r}"
+
+
+def _declare(root: Path, specialty: str, name: str, text: str) -> Path:
+    path = root / specialty / f"{name}.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+@pytest.mark.parametrize(
+    "text,message",
+    [
+        ("scene: [\n", r"broken\.yaml: invalid YAML at line \d+$"),
+        ("description: x\n", r"broken\.yaml: declares no scene$"),
+        ("- a\n", r"broken\.yaml: declares no scene$"),
+    ],
+)
+def test_a_malformed_declaration_is_named_not_a_traceback(tmp_path, text: str, message: str) -> None:
+    declared = _declare(tmp_path, "laparoscopic-robotics", "broken", text)
+    with pytest.raises(run_workflow.UsageError, match=message) as raised:
+        run_workflow.load_workflows(tmp_path)
+    assert str(raised.value).startswith(str(declared))
+
+
+@pytest.mark.parametrize("second", ["scene: soarm_scissors\n", "scene: [\n"])
+def test_a_workflow_id_declared_twice_names_both_files(tmp_path, second: str) -> None:
+    """run.sh finds a workflow by its id alone, so a second declaration must not silently replace the first."""
+    first = _declare(tmp_path, "laparoscopic-robotics", "same", "scene: psm_reach\n")
+    other = _declare(tmp_path, "ultrasound-robotics", "same", second)
+    with pytest.raises(run_workflow.UsageError) as raised:
+        run_workflow.load_workflows(tmp_path)
+    assert str(raised.value) == f"workflow id 'same' is declared twice: {first}, {other}"
+
+
+def test_every_shipped_workflow_id_is_unique() -> None:
+    ids = [path.stem for path in run_workflow.WORKFLOWS.glob("*/*.yaml")]
+    assert sorted(ids) == sorted(set(ids))
 
 
 @pytest.mark.parametrize("name", sorted(WORKFLOWS))
@@ -90,6 +129,9 @@ def test_every_mode_composes_a_command(name: str, tmp_path) -> None:
         elif spec.get("checkpoint") == "required":
             argv += ["--checkpoint", "/tmp/checkpoint"]
         built = _plan(*argv)
+        if built.server:
+            # A server run.sh starts for its own run serves only this host's loopback.
+            assert built.server[built.server.index("--host") + 1] == "127.0.0.1", f"{name} {mode}"
         assert f"i4h_arena.environments:{workflow.environment_class}" in built.command
         assert built.mode == mode
 
@@ -100,6 +142,8 @@ def test_a_served_policy_starts_its_stack_and_points_the_client_at_it() -> None:
         "-m",
         "i4h_tasks.gr00t_n15.serve",
         "scissor_pick_and_place",
+        "--host",
+        "127.0.0.1",
         "--port",
         "6123",
         "--model-path",
@@ -117,6 +161,23 @@ def test_an_external_endpoint_starts_no_server() -> None:
     command = built.command
     assert command[command.index("--remote_host") + 1] == "thor"
     assert command[command.index("--remote_port") + 1] == "8000"
+
+
+def test_the_pi0_server_is_held_to_one_gpu(monkeypatch, capsys) -> None:
+    """PI0 is JAX, which claims every visible GPU: its server gets GPU 0 unless the caller picks one."""
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    built = _plan("ultrasound_liver_scan", "--policy")
+    assert built.server_env == {"CUDA_VISIBLE_DEVICES": "0"}
+    assert "CUDA_VISIBLE_DEVICES" not in built.env
+    run_workflow.show(built)
+    assert f"CUDA_VISIBLE_DEVICES=0 {run_workflow._quote(built.server)}" in capsys.readouterr().out.splitlines()
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2")
+    assert _plan("ultrasound_liver_scan", "--policy").server_env == {"CUDA_VISIBLE_DEVICES": "2"}
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+    assert _plan("ultrasound_liver_scan", "--policy").server_env == {"CUDA_VISIBLE_DEVICES": "0"}
+    # GR00T servers, and a server run.sh does not start, keep the caller's environment.
+    assert _plan("scissor_pick_and_place", "--policy").server_env == {}
+    assert _plan("ultrasound_liver_scan", "--policy", "--policy-endpoint", "thor:8000").server_env == {}
 
 
 def test_recording_paths_follow_the_caller(tmp_path, monkeypatch) -> None:
@@ -207,6 +268,63 @@ def test_a_bare_scene_takes_only_what_all_its_workflows_agree_on(monkeypatch) ->
 def test_retired_options_say_what_replaces_them(option: str) -> None:
     with pytest.raises(run_workflow.UsageError, match="no longer supported"):
         _plan("surgical_reach_psm", option, "x")
+
+
+def test_a_negative_episode_step_cap_is_refused_but_zero_and_the_budget_are_kept(capsys) -> None:
+    with pytest.raises(run_workflow.UsageError, match="--episode-steps must be 0 .* not -1"):
+        _plan("surgical_reach_psm", "--rule-based", "--episode-steps", "-1")
+    assert run_workflow.main(["surgical_reach_psm", "--rule-based", "--dry-run", "--episode-steps", "-1"]) == 2
+    assert capsys.readouterr().err.startswith("run.sh: --episode-steps")
+    for steps in ("0", "150"):
+        command = _plan("surgical_reach_psm", "--rule-based", "--episode-steps", steps).command
+        assert command[command.index("--episode_steps") + 1] == steps
+
+
+@pytest.mark.parametrize(
+    "argv,message",
+    [
+        (["--rule-based", "--run-dir", ""], "--run-dir needs a path"),
+        (["--rule-based", "--run-dir="], "--run-dir needs a path"),
+        (["--policy", "--checkpoint", ""], "--checkpoint needs a path"),
+        (["--policy", "--policy-endpoint", ""], "HOST:PORT"),
+        (["--policy", "--policy-endpoint", "192.168.1.50"], "HOST:PORT"),
+        (["--policy", "--policy-endpoint", "thor:abc"], "HOST:PORT"),
+        (["--policy", "--policy-endpoint", "thor:0"], "HOST:PORT"),
+        (["--policy", "--policy-endpoint", "thor:65536"], "HOST:PORT"),
+    ],
+)
+def test_empty_paths_and_endpoints_without_a_port_are_refused(argv: list[str], message: str) -> None:
+    with pytest.raises(run_workflow.UsageError, match=message):
+        _plan("scissor_pick_and_place", *argv)
+
+
+def test_a_policy_endpoint_with_a_port_still_connects() -> None:
+    for endpoint, host in ((":5555", "localhost"), ("thor:5555", "thor")):
+        command = _plan("scissor_pick_and_place", "--policy", "--policy-endpoint", endpoint).command
+        assert command[command.index("--remote_host") + 1] == host
+        assert command[command.index("--remote_port") + 1] == "5555"
+
+
+@pytest.mark.parametrize("value", ["newtn", "bullet"])
+def test_an_unknown_physics_preset_is_refused_before_launch(value: str, capsys) -> None:
+    with pytest.raises(SystemExit) as raised:
+        _plan("surgical_reach_psm", "--rule-based", "--presets", value)
+    assert raised.value.code == 2
+    assert "invalid choice" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("value", ["slangg", ""])
+def test_an_unknown_fluoroscopy_backend_is_refused_before_launch(value: str) -> None:
+    with pytest.raises(run_workflow.UsageError, match="--fluoro-backend takes synthetic or slang"):
+        _plan("endoluminal_navigation", "--mode", "demo", "--fluoro-backend", value)
+    command = _plan("endoluminal_navigation", "--mode", "demo", "--fluoro-backend", "slang").command
+    assert command[command.index("--fluoro_backend") + 1] == "slang"
+
+
+def test_usage_lists_every_option_the_parser_accepts() -> None:
+    for action in run_workflow._parser()._actions:
+        if action.option_strings:
+            assert f" {action.option_strings[0]} " in run_workflow.USAGE, action.option_strings[0]
 
 
 @pytest.mark.parametrize("name", ["spread_tablecloth_g1", "spread_tablecloth_h2", "g1_tablecloth"])
@@ -767,9 +885,11 @@ def test_native_navigation_rejects_patient_environment_count_mismatch():
         _plan("endoluminal_navigation", "--envs", "3", "--patient-twin", "first.yaml", "--patient-twin", "second.yaml")
 
 
-def test_nsys_range_runs_arenas_policy_runner_through_the_capture():
-    plain = _plan("surgical_reach_psm", "--rule-based", "--headless")
-    built = _plan("surgical_reach_psm", "--rule-based", "--headless", "--nsys-range")
+def test_nsys_range_runs_arenas_policy_runner_through_the_capture(tmp_path):
+    # Compare identical output paths even if planning crosses a wall-clock second.
+    argv = ["surgical_reach_psm", "--rule-based", "--headless", "--run-dir", str(tmp_path / "run")]
+    plain = _plan(*argv)
+    built = _plan(*argv, "--nsys-range")
     assert plain.command[1:3] == ["-m", "isaaclab_arena.evaluation.policy_runner"]
     assert "I4H_NSYS_WARMUP" not in plain.env
     assert built.command[1:3] == ["-m", "i4h_arena.profiling"]

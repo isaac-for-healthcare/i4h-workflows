@@ -23,7 +23,12 @@ from typing import Any
 
 import numpy as np
 
-from i4h_tasks.openpi_pi0.runtime import configure_xla, cuda_compute_capability
+from i4h_tasks.openpi_pi0.runtime import (
+    configure_memory,
+    configure_xla,
+    cuda_compute_capability,
+    cuda_device_integrated,
+)
 
 logger = logging.getLogger("i4h_tasks.openpi_pi0.serve")
 
@@ -52,6 +57,7 @@ def load_policy(model: dict[str, Any], checkpoint: str | None = None) -> Any:
     """The manifest's checkpoint, or a locally trained ``checkpoint`` with its own statistics."""
     asset_id = checkpoint_asset_id(checkpoint) if checkpoint else None
     configure_xla(cuda_compute_capability())
+    configure_memory(cuda_device_integrated())
     from openpi.policies import policy_config
 
     from i4h_tasks.openpi_pi0.ultrasound.config import get_config

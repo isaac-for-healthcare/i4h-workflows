@@ -163,6 +163,14 @@ G1_WBC_ACTION_NAMES = (
 
 def _column_names(config, kind: str, width: int) -> list[str]:
     """Return truthful column labels for the tensor actually recorded."""
+    if kind == "action":
+        # A robot can record several controllers with distinct action widths.
+        layouts = getattr(config, "extra", {}).get("action_names_by_width", {})
+        names = layouts.get(width)
+        if names is not None:
+            if len(names) != width:
+                raise ValueError(f"{config.name}: action_names_by_width[{width}] must contain {width} names")
+            return list(names)
     declared = list(getattr(config, f"{kind}_names"))
     if len(declared) == width:
         return declared
@@ -212,7 +220,9 @@ def _to_policy_joint_coordinates(values: np.ndarray, config) -> np.ndarray:
 
 #: GR00T video keys for G1 cameras whose policy-facing name differs from the
 #: recorded one. The N1.6 G1 checkpoints call the head camera ``ego_view``.
-G1_VIDEO_KEYS = {"head": "ego_view"}
+#: Native Arena recordings name it after the G1 observation term ``robot_head_cam``;
+#: recordings from the pre-v0.10 i4h runtime named it ``head``.
+G1_VIDEO_KEYS = {"head": "ego_view", "robot_head_cam": "ego_view"}
 
 
 def _write_g1_wbc_modality(target: Path, *, cameras: tuple[str, ...]) -> Path:

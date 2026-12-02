@@ -43,6 +43,13 @@ Options:
   --headless             record and replay without the interactive viewport
                          (checkpoint validation always runs headless)
   -h, --help
+
+Environment:
+  RECORD_EPISODES        policy episodes to record (default 3)
+  MIMIC_EPISODES         mimic variants generated from the successful recordings (default 3)
+  FINETUNE_STEPS         fine-tuning steps (default 500)
+  FINETUNE_BATCH_SIZE    fine-tuning batch size (default 32)
+  VALIDATE_EPISODES      episodes that validate the fine-tuned checkpoint (default 3)
 EOF
 }
 

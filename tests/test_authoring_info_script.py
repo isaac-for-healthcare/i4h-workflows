@@ -3,9 +3,13 @@
 
 from __future__ import annotations
 
+import ast
 import importlib.util
+import io
 import json
+import keyword
 import sys
+import tokenize
 from pathlib import Path
 from types import ModuleType
 
@@ -113,6 +117,23 @@ def test_blank_creator_contract_remains_valid_after_incremental_authoring() -> N
     assert "assert spec.objects == ()" not in source
 
 
+def test_blank_creator_writes_double_quoted_strings_as_ruff_formats_them() -> None:
+    module = _load_script("create_blank_environment.py")
+    sources = [
+        module._asset_source("future_room"),
+        module._scene_source("future_room"),
+        module._contract_test("future_room"),
+    ]
+
+    strings = []
+    for source in sources:
+        tokens = tokenize.generate_tokens(io.StringIO(source).readline)
+        strings += [token.string for token in tokens if token.type == tokenize.STRING]
+    assert [string for string in strings if string.lstrip("bfruBFRU").startswith("'")] == []
+    assert 'name = "future_room"' in sources[1]
+    assert '/ "manifest" / "future_room.yaml"' in sources[2]
+
+
 def test_blank_creator_rejects_an_existing_scene(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     module = _load_script("create_blank_environment.py")
     existing = tmp_path / "arena" / "i4h_arena" / "scenes" / "manifest" / "future_room.yaml"
@@ -142,6 +163,77 @@ def test_blank_creator_rejects_a_workflow_id_of_any_specialty(tmp_path: Path, mo
         module.main()
 
     assert not (tmp_path / "workflows" / "hospital-automation-robotics").exists()
+
+
+@pytest.mark.parametrize("scene_id", [name for name in keyword.kwlist if name.islower()])
+def test_blank_creator_refuses_a_python_keyword_before_writing(
+    scene_id: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    module = _load_script("create_blank_environment.py")
+    (tmp_path / "arena" / "i4h_arena" / "scenes" / "manifest").mkdir(parents=True)
+    monkeypatch.setattr(module, "_repo_root", lambda: tmp_path)
+    monkeypatch.setattr(sys, "argv", [*BLANK, scene_id, "--specialty", "laparoscopic-robotics"])
+
+    with pytest.raises(SystemExit) as raised:
+        module.main()
+
+    assert raised.value.code == 2
+    assert "keyword" in capsys.readouterr().err
+    assert [path for path in tmp_path.rglob("*") if path.is_file()] == []
+
+
+@pytest.mark.parametrize("scene_id", ["match", "case", "type"])
+def test_blank_creator_accepts_soft_keywords(scene_id: str) -> None:
+    module = _load_script("create_blank_environment.py")
+
+    assert module._identifier(scene_id) == scene_id
+
+
+def test_blank_creator_checks_validation_environments_before_writing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = _load_script("create_blank_environment.py")
+    (tmp_path / "arena" / "i4h_arena" / "scenes" / "manifest").mkdir(parents=True)
+    monkeypatch.setattr(module, "_repo_root", lambda: tmp_path)
+    monkeypatch.setattr(
+        sys, "argv", [*BLANK, "future_room", "--specialty", "hospital-automation-robotics", "--validate"]
+    )
+
+    with pytest.raises(
+        SystemExit, match=r"cannot validate without .*/common/\.venv/bin/python; run \./setup\.sh first"
+    ):
+        module.main()
+
+    assert [path for path in tmp_path.rglob("*") if path.is_file()] == []
+
+
+def test_blank_creator_validates_after_writing_when_environments_exist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = _load_script("create_blank_environment.py")
+    (tmp_path / "arena" / "i4h_arena" / "scenes" / "manifest").mkdir(parents=True)
+    pythons = [tmp_path / project / ".venv" / "bin" / "python" for project in ("common", "arena")]
+    for python in pythons:
+        python.parent.mkdir(parents=True)
+        python.touch()
+    commands = []
+    monkeypatch.setattr(module.subprocess, "run", lambda command, **kwargs: commands.append(command))
+    monkeypatch.setattr(module, "_repo_root", lambda: tmp_path)
+    monkeypatch.setattr(
+        sys, "argv", [*BLANK, "future_room", "--specialty", "hospital-automation-robotics", "--validate"]
+    )
+
+    assert module.main() == 0
+
+    created = {path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob("*") if path.is_file()}
+    assert created - {python.relative_to(tmp_path).as_posix() for python in pythons} == {
+        "arena/i4h_arena/assets/future_room.py",
+        "arena/i4h_arena/scenes/future_room.py",
+        "arena/i4h_arena/scenes/manifest/future_room.yaml",
+        "workflows/hospital-automation-robotics/future_room.yaml",
+        "tests/test_future_room_contract.py",
+    }
+    assert [command[0] for command in commands] == [str(pythons[0]), str(pythons[1]), str(pythons[0])]
 
 
 def test_blank_creator_needs_a_specialty(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
@@ -184,3 +276,20 @@ def test_blank_creator_declares_the_workflow_so_run_sh_lists_it(
     assert workflow.scene == "future_room"
     assert workflow.specialty == "hospital-automation-robotics"
     assert workflow.mode_names() == ["idle", "live", "replay"]
+
+
+def _config_asset_methods(source: str) -> set[str]:
+    classes = [node for node in ast.parse(source).body if isinstance(node, ast.ClassDef)]
+    config_asset = next(node for node in classes if node.name == "ConfigAsset")
+    return {node.name for node in config_asset.body if isinstance(node, ast.FunctionDef)}
+
+
+def test_blank_creator_config_asset_keeps_the_arena_asset_contract() -> None:
+    module = _load_script("create_blank_environment.py")
+    shipped = Path(__file__).parents[1] / "arena" / "i4h_arena" / "assets" / "config_asset.py"
+
+    generated = _config_asset_methods(module._asset_source("future_room"))
+
+    # Arena's Scene.get_events_cfg calls get_event_cfgs() on every asset while it builds the env.
+    assert "get_event_cfgs" in generated
+    assert generated == _config_asset_methods(shipped.read_text(encoding="utf-8"))

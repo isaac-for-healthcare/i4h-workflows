@@ -41,6 +41,50 @@ def test_run_preserves_explicit_gpu_selection(monkeypatch) -> None:
     assert _finetune.os.environ["CUDA_VISIBLE_DEVICES"] == "1"
 
 
+def _dict_given_to_gr00t(monkeypatch, tmp_path: Path, dataset_path: list[str]) -> dict:
+    """Run the trainer up to GR00T's training loop; return what it gave GR00T's config loader."""
+    loaded = []
+
+    def load_dict(data: dict) -> SimpleNamespace:
+        loaded.append(data)
+        return SimpleNamespace(model=SimpleNamespace(), training=SimpleNamespace(), data=SimpleNamespace())
+
+    stubs = {
+        "gr00t": ModuleType("gr00t"),
+        "gr00t.configs": ModuleType("gr00t.configs"),
+        "gr00t.configs.base_config": SimpleNamespace(get_default_config=lambda: SimpleNamespace(load_dict=load_dict)),
+    }
+    for name, module in stubs.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    monkeypatch.setattr(_finetune, "_available_gpus", lambda: 1)
+    (tmp_path / "gr00t").mkdir()
+    monkeypatch.setattr(_finetune, "_groot_root", lambda: tmp_path)
+    monkeypatch.setattr(_finetune, "check_datasets", lambda _cfg: None)
+    trained = []
+    monkeypatch.setattr(_finetune, "_run_gr00t_training", trained.append)
+
+    _finetune.run(_finetune.TrainConfig(dataset_path=dataset_path))
+
+    assert len(trained) == 1
+    (data,) = loaded
+    return data
+
+
+def _one_dataset_spec(dataset_paths: list[str]) -> dict:
+    spec = {"dataset_paths": dataset_paths, "mix_ratio": 1.0, "embodiment_tag": "new_embodiment"}
+    return {"data": {"download_cache": False, "datasets": [spec]}}
+
+
+def test_one_dataset_reaches_gr00t_as_before(monkeypatch, tmp_path) -> None:
+    assert _dict_given_to_gr00t(monkeypatch, tmp_path, ["a"]) == _one_dataset_spec(["a"])
+
+
+def test_every_dataset_reaches_the_gr00t_config(monkeypatch, tmp_path) -> None:
+    """NVBug 7035861: --dataset A B trained on A alone; GR00T mixes the paths of one spec."""
+    assert _dict_given_to_gr00t(monkeypatch, tmp_path, ["a", "b"]) == _one_dataset_spec(["a", "b"])
+
+
 def test_train_uses_task_modality_config(monkeypatch, tmp_path, capsys) -> None:
     monkeypatch.setattr("i4h_common.training.resolve_dataset", lambda path: path)
     monkeypatch.setattr(

@@ -138,6 +138,16 @@ def test_the_dry_run_refuses_an_av1_dataset_for_decord(tmp_path: Path) -> None:
         main(["--task", TASK_ID, "--dataset", str(dataset), "--video-backend", "decord", "--dry-run"])
 
 
+def test_the_dry_run_checks_every_dataset_not_only_the_first(tmp_path: Path) -> None:
+    """NVBug 7035861: an AV1 second dataset passed the dry run."""
+    from i4h_tasks.gr00t_n17.train import main
+
+    h264 = _dataset_with_video(tmp_path / "h264", "libx264")
+    av1 = _dataset_with_video(tmp_path / "av1", "libsvtav1")
+    with pytest.raises(SystemExit, match=r"av1.*encoded as av1"):
+        main(["--task", TASK_ID, "--dataset", str(h264), str(av1), "--video-backend", "decord", "--dry-run"])
+
+
 def test_the_backend_reaches_the_shim_ahead_of_the_launch_script() -> None:
     script = Path("/groot/gr00t/experiment/launch_finetune.py")
     cmd = _finetune._build_cmd(_finetune.TrainConfig(dataset_path=["d"], video_backend="decord"), script, "d")

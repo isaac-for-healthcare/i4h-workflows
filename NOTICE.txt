@@ -61,10 +61,6 @@ Orbit Surgical (https://github.com/orbit-surgical/orbit-surgical)
 2024, The ORBIT-Surgical Project Developers.
 Licensed under BSD-3-Clause (https://github.com/orbit-surgical/orbit-surgical/blob/main/LICENCE)
 
-Orbit-Surgical (https://github.com/orbit-surgical/orbit-surgical)
-2024-2025, The ORBIT-Surgical Project Developers.
-Licensed under BSD-3-Clause (https://github.com/orbit-surgical/orbit-surgical/blob/main/LICENCE)
-
 parametrized (parameterized · PyPI)
 2010 David
 Licensed under BSD License (https://github.com/wolever/parameterized/blob/master/LICENSE.txt)
@@ -114,14 +110,17 @@ matplotlib (https://pypi.org/project/matplotlib/)
 Licensed under Python Software Foundation License (https://github.com/matplotlib/matplotlib/blob/main/LICENSE/LICENSE)
 
 Isaac Lab (https://github.com/isaac-sim/IsaacLab)
-Copyright (c) 2022-2025, The Isaac Lab Project Developers.
-Licensed under BSD-3-Clause (https://github.com/isaac-sim/IsaacLab/blob/ffff603eafc6b74264a5261cc0183d6a65390d78/LICENSE)
+Copyright (c) 2022-2026, The Isaac Lab Project Developers.
+Licensed under BSD-3-Clause (https://github.com/isaac-sim/IsaacLab/blob/39394453ceaac256349ad822e675a93485373667/LICENSE)
 
 Isaac Lab Arena (https://github.com/isaac-sim/IsaacLab-Arena)
-Licensed under Apache 2.0 (https://github.com/isaac-sim/IsaacLab-Arena/blob/0a1b8c2345691c2f225b4a01b96dbe4d0aeb221c/LICENSE.md)
+Licensed under Apache 2.0 (https://github.com/isaac-sim/IsaacLab-Arena/blob/67f5b19fd604859fecbe1aa91a6361b815e80f5c/LICENSE.md)
+
+Isaac Lab Arena, GR00T N1.6 policy service (https://github.com/isaac-sim/IsaacLab-Arena)
+Licensed under Apache 2.0 (https://github.com/isaac-sim/IsaacLab-Arena/blob/c7edf3a9d5d8276565208f72422f8f8a0806d6cf/LICENSE.md)
 
 Isaac Sim (https://github.com/isaac-sim/IsaacSim)
-Repository software licensed under Apache 2.0 (https://github.com/isaac-sim/IsaacSim/blob/045ca8b59622b99a408092124377c66346e8d9c2/LICENSE)
+Repository software licensed under Apache 2.0 (https://github.com/isaac-sim/IsaacSim/blob/74a9356b20250dd60337d90b4b4d913c9454d32b/LICENSE)
 Additional NVIDIA components required to build or use it are under https://www.nvidia.com/en-us/agreements/enterprise-software/isaac-sim-additional-software-and-materials-license/
 
 leisaac (https://github.com/LightwheelAI/leisaac)
@@ -141,11 +140,11 @@ Licensed under Apache 2.0 (https://github.com/RLinf/RLinf/blob/a4b6abe205d7942f4
 
 i4h-physics-simulation (https://github.com/isaac-for-healthcare/i4h-physics-simulation)
 Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
-Licensed under Apache 2.0 (https://github.com/isaac-for-healthcare/i4h-physics-simulation/blob/827dc426888b614d4e75d4cd309e66f1ae9ce753/LICENSE)
+Licensed under Apache 2.0 (https://github.com/isaac-for-healthcare/i4h-physics-simulation/blob/a472bc21d38819add78244fa284f12e7f93a1a95/LICENSE)
 
 i4h-sensor-simulation (https://github.com/isaac-for-healthcare/i4h-sensor-simulation)
-Licensed under Apache 2.0 (https://github.com/isaac-for-healthcare/i4h-sensor-simulation/blob/5d6ba8547a4c6e25af7eaf551f6a34371ccd6350/LICENSE)
+Licensed under Apache 2.0 (https://github.com/isaac-for-healthcare/i4h-sensor-simulation/blob/ccf0843180ce430ee8a0b3550e230abe5c991969/LICENSE)
 
 i4h-digital-twin (https://github.com/isaac-for-healthcare/i4h-digital-twin)
 Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
-Licensed under Apache 2.0 (https://github.com/isaac-for-healthcare/i4h-digital-twin/blob/6b6470cff156ba15b573ae1b4b44c3a77654b8b3/LICENSE)
+Licensed under Apache 2.0 (https://github.com/isaac-for-healthcare/i4h-digital-twin/blob/a1670716bd0db565eb1baeae4bccd100e94bdafd/LICENSE)

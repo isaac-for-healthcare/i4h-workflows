@@ -383,12 +383,14 @@ def _stop_process_group(process):
 
 def _execute(stage: Stage, env: dict[str, str], log: Path, exit_grace: float) -> tuple[int, bool]:
     """Run one stage; end a stuck Kit shutdown once this run's complete outputs exist."""
-    started = time.time()
 
     def written() -> bool:
         return all(path.is_file() and path.stat().st_mtime >= started for path in stage.outputs)
 
     with log.open("w") as stream:
+        # The file system stamps this log and the outputs from one clock, which can lag time.time() by a
+        # tick or more; compare outputs with the log as created, before the stage writes to it.
+        started = os.fstat(stream.fileno()).st_mtime
         process = subprocess.Popen(
             stage.command, cwd=ROOT, env=env, stdout=stream, stderr=subprocess.STDOUT, start_new_session=True
         )

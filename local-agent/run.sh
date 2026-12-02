@@ -203,7 +203,7 @@ start_server() {
     launch_args=(
         python3 -m sglang.launch_server
         --model-path "${I4H_AGENT_MODEL}"
-        --host 0.0.0.0
+        --host "${I4H_AGENT_HOST}"
         --port "${I4H_AGENT_PORT}"
         --served-model-name "${served_name}"
         --dtype auto

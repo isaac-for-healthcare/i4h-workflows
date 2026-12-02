@@ -53,6 +53,7 @@ Workflows are organized by clinical robotics specialty. Each specialty page list
 | ![Dual PSM reach scene](docs/workflows/images/thumbnail-surgical_reach_dual_psm.webp) | [`surgical_reach_dual_psm`](docs/workflows/laparoscopic-robotics.md) | Reach two targets with two arms. | dual dVRK PSM | — | ✓ |
 | ![PSM reach scene](docs/workflows/images/thumbnail-surgical_reach_psm.webp) | [`surgical_reach_psm`](docs/workflows/laparoscopic-robotics.md) | Reach a target with one PSM arm. | dVRK PSM | — | ✓ |
 | ![STAR reach scene](docs/workflows/images/thumbnail-surgical_reach_star.webp) | [`surgical_reach_star`](docs/workflows/laparoscopic-robotics.md) | Reach a target with a STAR arm. | STAR | — | ✓ |
+| | [`liver_reach_retract`](docs/workflows/liver_reach_retract.md) | Reach, acquire, retract, hold and release a pinned liver patch. | Virtual grasper | RL training required | ✓ |
 
 ### [Ultrasound Robotics](docs/workflows/ultrasound-robotics.md)
 
@@ -65,8 +66,9 @@ Workflows are organized by clinical robotics specialty. Each specialty page list
 
 | Preview | Workflow | Purpose | Robot | Policy readiness | Rule-based |
 | --- | --- | --- | --- | --- | --- |
-| ![Fluoroscopy scene](docs/workflows/images/thumbnail-fluoroscopy_catheter_navigation.webp) | [`endoluminal_navigation`](docs/workflows/endoluminal-robotics.md) | Navigate a catheter with live fluoroscopy. | Numerical catheter (legacy selectable) + orbital C-arm | — | — |
-| ![Fluoroscopy scene](docs/workflows/images/thumbnail-fluoroscopy_catheter_navigation.webp) | [`endoluminal_navigation_arm`](docs/workflows/endoluminal-robotics.md) | Navigate a catheter carried on a Franka Panda flange with live fluoroscopy. | Franka Panda + legacy catheter (numerical opt-in with patient twin) + orbital C-arm | GR00T N1.7 training required | — |
+| ![Fluoroscopy scene](docs/workflows/images/thumbnail-fluoroscopy_catheter_navigation.webp) | [`endoluminal_navigation`](docs/workflows/endoluminal-robotics.md) | Navigate a catheter with live fluoroscopy. | XPBD catheter + orbital C-arm | GR00T N1.7 training required | — |
+| ![Fluoroscopy scene](docs/workflows/images/thumbnail-fluoroscopy_catheter_navigation.webp) | [`endoluminal_navigation_arm`](docs/workflows/endoluminal-robotics.md) | Navigate a catheter carried on a Franka Panda flange with live fluoroscopy. | Franka Panda + XPBD catheter + orbital C-arm | GR00T N1.7 training required | — |
+| | [`endoluminal_aorta_fluoroscopy`](docs/workflows/endoluminal-robotics.md#static-numerical-aorta) | Exercise the numerical static-aorta catheter under fixed fluoroscopy. | Numerical Sim catheter + fixed fluoroscopy detector | — | — |
 
 ### [Hospital Automation Robotics](docs/workflows/hospital-automation-robotics.md)
 
@@ -230,10 +232,10 @@ Use this interface when running, debugging, scripting, or integrating the workfl
 
 This is the command-line equivalent of asking an AI agent to set up the repository. Arena installs stock `warp-lang==1.17.0` from the package index; no locally patched wheel is required. The upstream captured-HashGrid issue is tracked as [Warp #2426](https://github.com/NVIDIA/warp/issues/2426); see [the known-issue notes](TROUBLESHOOTING.md#warp-hashgrid-queries-return-incorrect-results-after-cuda-graph-replay).
 
-Sensor simulation and the patient digital twin are now checked out as `third_party/i4h-sensor-simulation` and `third_party/i4h-digital-twin`. An older checkout still has `*-internal` copies that nothing reads any more; setup names them, and you can remove them:
+Physics simulation, sensor simulation and the patient digital twin are now checked out as `third_party/i4h-physics-simulation`, `third_party/i4h-sensor-simulation` and `third_party/i4h-digital-twin`. An older checkout still has `*-internal` copies that nothing reads any more; setup names them, and you can remove them:
 
 ```bash
-rm -rf third_party/i4h-sensor-simulation-internal third_party/i4h-digital-twin-internal && ./setup.sh
+rm -rf third_party/i4h-physics-simulation-internal third_party/i4h-sensor-simulation-internal third_party/i4h-digital-twin-internal && ./setup.sh
 ```
 
 Container builds, DGX Spark, Jetson AGX Thor, and sibling vLLM usage are documented in the [Docker guide](docker/README.md). On `aarch64` hosts, apply the OpenMP preload Isaac Sim and torch need before launching anything that runs Isaac Sim:
@@ -312,7 +314,7 @@ arena/.venv/bin/python scripts/live_scene_edit.py export-scene \
   --output-path "$RUN_DIR/live_scene.json"
 
 arena/.venv/bin/python scripts/authoring_info.py snapshot \
-  my_workflow "$RUN_DIR/live_scene.json"
+  my_workflow "$RUN_DIR/live_scene.json" > "$RUN_DIR/authoring_info.json"
 
 ./local-agent/bridge.sh stop my_workflow
 ```
@@ -369,12 +371,14 @@ After the dry run succeeds, repeat the training command without `--dry-run`. Eva
 
 ```bash
 ./train.sh rl <workflow> \
-  --eval --checkpoint <checkpoint-or-run> --episodes 20
+  --eval --checkpoint <checkpoint> --episodes 20
 
 ./train.sh rl export <workflow> \
-  --checkpoint <checkpoint-or-run> \
+  --checkpoint <checkpoint> \
   --output-dir <export-directory>
 ```
+
+The checkpoint depends on the trainer. RSL-RL (`ultrasound_probe_reach`, `liver_reach_retract`) takes the `model_final.pt` (or a `model_<N>.pt`) that its training run wrote. RLinf (`assemble_trocar`, `endoluminal_navigation`, `endoluminal_navigation_arm`) takes the run directory (its `checkpoint.json`), a native checkpoint directory, or `full_weights.pt`.
 
 Then evaluate the checkpoint with `./run.sh <workflow> --policy --checkpoint <path>`: an RSL-RL checkpoint runs with Arena's `rsl_rl` policy (see [Ultrasound Robotics](docs/workflows/ultrasound-robotics.md#rl-training)), and an exported GR00T checkpoint behind its stack's server with the matching Arena client policy (see [Assemble trocar RL post-training](docs/workflows/hospital-automation-robotics.md#assemble-trocar-rl-post-training), which also documents the two-GPU runtime). `ultrasound_probe_reach` demonstrates RSL-RL PPO training from scratch; `assemble_trocar` demonstrates RLinf post-training from a GR00T checkpoint.
 

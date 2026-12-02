@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -94,6 +95,39 @@ def test_column_names_fall_back_to_positions() -> None:
     assert _column_names(config, "state", 3) == ["state_0", "state_1", "state_2"]
 
 
+def test_star_descriptor_names_its_ee_pose_action(caplog) -> None:
+    """star_reach records the 7-D absolute IK tool-tip pose, not joint positions (NVBug 7035866)."""
+    with caplog.at_level(logging.WARNING, logger="i4h_tools.dataset"):
+        names = _column_names(get_robot_config("star"), "action", 7)
+
+    assert names == ["ee.x", "ee.y", "ee.z", "ee.qx", "ee.qy", "ee.qz", "ee.qw"]
+    assert "positional names" not in caplog.text
+
+
+def test_star_joint_recordings_keep_their_joint_labels(caplog) -> None:
+    with caplog.at_level(logging.WARNING, logger="i4h_tools.dataset"):
+        config = get_robot_config("star")
+        names = _column_names(config, "action", 8)
+
+    expected = [*(f"star_joint_{i}.pos" for i in range(1, 8)), "endo360_joint_1.pos"]
+    assert names == expected
+    assert _column_names(config, "state", 8) == expected
+    assert "positional names" not in caplog.text
+
+
+def test_action_width_labels_must_match_the_recorded_width() -> None:
+    config = SimpleNamespace(name="arm", extra={"action_names_by_width": {2: ["only_one"]}})
+    with pytest.raises(ValueError, match=r"action_names_by_width\[2\] must contain 2 names"):
+        _column_names(config, "action", 2)
+
+
+def test_unknown_star_action_width_keeps_the_positional_fallback(caplog) -> None:
+    with caplog.at_level(logging.WARNING, logger="i4h_tools.dataset"):
+        names = _column_names(get_robot_config("star"), "action", 6)
+    assert names == [f"action_{i}" for i in range(6)]
+    assert "positional names" in caplog.text
+
+
 def test_g1_wbc_policy_actions_lift_teleop_contract() -> None:
     actions = np.zeros((2, 23), dtype=np.float32)
     actions[:, 16:23] = np.array([0.3, -0.1, 0.2, 0.75, 0.01, 0.02, 0.03], dtype=np.float32)
@@ -152,6 +186,15 @@ def test_g1_modality_keeps_a_recorded_room_camera(tmp_path) -> None:
         "ego_view": {"original_key": "observation.images.head"},
         "room": {"original_key": "observation.images.room"},
     }
+
+
+def test_g1_modality_names_the_arena_head_camera_ego_view(tmp_path) -> None:
+    """Arena-native G1 recordings name the head camera robot_head_cam; N1.6 asks for ego_view (NVBug 7176540)."""
+    (tmp_path / "meta").mkdir()
+
+    video = json.loads(_write_g1_wbc_modality(tmp_path, cameras=("robot_head_cam",)).read_text())["video"]
+
+    assert video == {"ego_view": {"original_key": "observation.images.robot_head_cam"}}
 
 
 def test_g1_modality_without_cameras_has_no_video(tmp_path) -> None:

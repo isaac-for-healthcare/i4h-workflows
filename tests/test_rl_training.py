@@ -6,8 +6,10 @@ from __future__ import annotations
 
 import json
 import os
+import pickle
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -121,6 +123,95 @@ def test_sim_bridge_round_trips_nested_tensor_payloads() -> None:
     torch.testing.assert_close(restored["policy"]["image"], payload["policy"]["image"])
     torch.testing.assert_close(restored["policy"]["state"], payload["policy"]["state"])
     torch.testing.assert_close(restored["done"], payload["done"])
+
+
+def test_sim_bridge_transports_arena_progress_state() -> None:
+    """Arena's step info carries its task progress as dataclasses (NVBug 7177341).
+
+    The simulator server could not convert them, so the first RLinf rollout step failed with
+    ``TypeError: cannot transport simulator value of type ProgressState``.
+    """
+
+    # Shaped like IsaacLab-Arena's progress-tracking dataclasses.
+    @dataclass
+    class CompletionCriteriaState:
+        completed_sequences: int
+        total_sequences: int
+        score: float
+        is_complete: bool
+        active_predicates: dict
+
+    @dataclass
+    class ProgressState:
+        criteria_by_name: dict
+        overall_score: float
+        all_complete: bool
+
+    @dataclass
+    class PredicateEvent:
+        env_idx: int
+        step: int
+        criteria_name: str
+        sequence_name: str
+        predicate_index: int
+        predicate_name: str
+        score_delta: float
+
+    @dataclass(frozen=True)
+    class TrackedEventOccurrence:
+        env_idx: int
+        name: str
+        step: int
+
+    criteria = CompletionCriteriaState(1, 2, 0.5, False, {"grasp": None, "insert": "trocar_inserted"})
+    info = {
+        "progress_tracking": {
+            "states": [ProgressState({"success": criteria}, 0.5, False)],
+            "events": [[PredicateEvent(0, 3, "success", "grasp", 0, "trocar_grasped", 0.5)]],
+            "tracked_events": [[TrackedEventOccurrence(0, "drop", 2)]],
+            "tracked_event_names": ["drop"],
+        },
+        "time_outs": np.zeros(1, dtype=bool),
+    }
+    step = ({"policy": np.ones((1, 3), dtype=np.float32)}, np.zeros(1), np.zeros(1, bool), np.zeros(1, bool), info)
+
+    # The server's connection pickles what to_numpy_tree returns.
+    observation, _, _, _, transported = pickle.loads(pickle.dumps(to_numpy_tree(step)))
+
+    np.testing.assert_array_equal(observation["policy"], np.ones((1, 3), dtype=np.float32))
+    np.testing.assert_array_equal(transported["time_outs"], np.zeros(1, dtype=bool))
+    assert transported["progress_tracking"] == {
+        "states": [
+            {
+                "criteria_by_name": {
+                    "success": {
+                        "completed_sequences": 1,
+                        "total_sequences": 2,
+                        "score": 0.5,
+                        "is_complete": False,
+                        "active_predicates": {"grasp": None, "insert": "trocar_inserted"},
+                    }
+                },
+                "overall_score": 0.5,
+                "all_complete": False,
+            }
+        ],
+        "events": [
+            [
+                {
+                    "env_idx": 0,
+                    "step": 3,
+                    "criteria_name": "success",
+                    "sequence_name": "grasp",
+                    "predicate_index": 0,
+                    "predicate_name": "trocar_grasped",
+                    "score_delta": 0.5,
+                }
+            ]
+        ],
+        "tracked_events": [[{"env_idx": 0, "name": "drop", "step": 2}]],
+        "tracked_event_names": ["drop"],
+    }
 
 
 def test_sim_bridge_close_is_idempotent_when_server_has_exited() -> None:
@@ -589,6 +680,54 @@ def test_rl_export_rejects_silently_ignored_operation_flags(tmp_path: Path) -> N
 
     assert result.returncode != 0
     assert "export does not accept --dry-run" in result.stderr
+
+
+def test_rsl_rl_eval_and_export_point_a_run_directory_at_model_final(tmp_path: Path) -> None:
+    """RSL-RL loads one .pt checkpoint file; its run directory was reported as missing (NVBug 7048341)."""
+    from argparse import Namespace
+
+    from i4h_rl.backends import rsl_rl
+    from i4h_rl.cli import _parser
+
+    profile = load_profile("ultrasound_probe_reach")
+    run_dir = (tmp_path / "run").resolve()
+    (run_dir / "trainer").mkdir(parents=True)
+    (run_dir / "trainer" / "model_1.pt").touch()
+    (run_dir / "model_final.pt").touch()
+    missing = run_dir / "missing.pt"
+
+    def evaluate(path: Path) -> None:
+        args = Namespace(only_eval=True, episodes=2, rl_model_path=str(path))
+        rsl_rl.launch(args, profile, ROOT, num_envs=2, epochs=1, overrides=())
+
+    def export(path: Path) -> None:
+        args = Namespace(train_config=None, rl_model_path=str(path), output_dir=str(tmp_path / "export"))
+        rsl_rl.export(args, profile, ROOT)
+
+    def failure(run, path: Path) -> str:
+        with pytest.raises(SystemExit) as stopped:
+            run(path)
+        return stopped.value.code
+
+    for run in (evaluate, export):
+        assert failure(run, run_dir) == (
+            f"RSL-RL takes a checkpoint file, not a directory: {run_dir}; pass {run_dir / 'model_final.pt'}"
+        )
+        # A directory without model_final.pt, such as the trainer's own folder, gets no file named for it.
+        assert failure(run, run_dir / "trainer") == (
+            f"RSL-RL takes a checkpoint file, not a directory: {run_dir / 'trainer'}; "
+            "pass one of its .pt checkpoint files"
+        )
+    assert failure(evaluate, missing) == f"checkpoint does not exist: {missing}"
+    assert failure(export, missing) == f"RSL-RL checkpoint does not exist: {missing}"
+    assert not (tmp_path / "export").exists()
+
+    usage = subprocess.run([str(ROOT / "train.sh"), "--help"], text=True, capture_output=True, check=True).stdout
+    checkpoint_help = " ".join(usage.partition("--checkpoint PATH")[2].partition("--rl-model-path")[0].split())
+    cli_help = _parser()._option_string_actions["--checkpoint"].help
+    for text in (checkpoint_help, cli_help):
+        assert "RSL-RL takes a .pt checkpoint file such as <run dir>/model_final.pt" in text
+        assert "RLinf a run directory (checkpoint.json), a native checkpoint directory or full_weights.pt" in text
 
 
 def test_rlinf_actor_checkpoint_is_resolved_for_export(tmp_path: Path) -> None:

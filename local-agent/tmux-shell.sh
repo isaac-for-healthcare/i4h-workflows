@@ -22,7 +22,21 @@ done
 
 [[ -z "${cmd}" ]] && exec /usr/bin/env bash -l
 
-if printf '%s' "${cmd}" | grep -qiE '(^|[;&|])[[:space:]]*git[[:space:]]+(checkout|restore|reset|stash|clean)([[:space:]]|$)'; then
+# Refuse git that discards uncommitted changes, also behind (, { or !, a wrapper such as env,
+# command or sudo, VAR=value, a path to git, or global options such as -C <dir>.
+git_start='(^|[;&|])[[:space:]]*([({!][[:space:]]*)*'
+git_arg='[^[:space:];&|()]+'
+git_assignment='[A-Za-z_][A-Za-z0-9_]*=[^[:space:];&|()]*'
+git_simple_wrap="(env|command|exec|nohup|time)([[:space:]]+(-[^[:space:];&|()]*|${git_assignment}))*"
+# Consume wrapper option arguments together, so an argument named git is not a command.
+git_nice='nice([[:space:]]+((-n|--adjustment)[[:space:]]+[-+]?[0-9]+|--adjustment=[-+]?[0-9]+|-n[-+]?[0-9]+|-[0-9]+|--))*'
+git_sudo_value='(-[CDghprtuRT]|--(close-from|chdir|group|host|prompt|role|type|user|chroot|command-timeout))'
+git_sudo="sudo([[:space:]]+(${git_sudo_value}[[:space:]]+${git_arg}|-[CDghprtuRT]${git_arg}|--[a-z-]+=${git_arg}|-[ABbEHiknPSsVv]+|--(askpass|background|bell|help|login|non-interactive|preserve-env|preserve-groups|remove-timestamp|reset-timestamp|set-home|shell|stdin|validate|version)|--))*"
+git_wrap="((${git_simple_wrap}|${git_nice}|${git_sudo}|${git_assignment})[[:space:]]+)*"
+git_word='([^[:space:];&|()]*/)?git'
+git_opts="([[:space:]]+(-C|-c|--git-dir|--work-tree|--namespace)[[:space:]]+${git_arg}|[[:space:]]+-[cC]${git_arg}|[[:space:]]+--${git_arg}|[[:space:]]+-[^[:space:];&|()cC-])*"
+git_verb='[[:space:]]+((checkout|restore|reset|stash|clean)|switch([[:space:]]+[^[:space:];&|()]+)*[[:space:]]+(-f|--force|--discard-changes))([[:space:];&|)]|$)'
+if printf '%s' "${cmd}" | grep -qiE "${git_start}${git_wrap}${git_word}${git_opts}${git_verb}"; then
     echo "tmux-shell: BLOCKED destructive git. Undo changes with targeted file edits." >&2
     exit 1
 fi
@@ -58,7 +72,11 @@ if ! tmux has-session -t "=${SESSION}" 2>/dev/null; then
     for variable in I4H_LOCAL_AGENT I4H_WORKFLOWS REPO_ROOT I4H_AGENT_BASE_URL I4H_AGENT_VL_BASE_URL I4H_AGENT_VL_MODEL I4H_AGENT_VL_API_KEY CUDA_VISIBLE_DEVICES CUDA_DEVICE_ORDER DISPLAY XAUTHORITY PATH; do
         [[ -n "${!variable:-}" ]] && printf 'export %s=%q\n' "${variable}" "${!variable}" >> "${env_file}"
     done
-    tmux new-session -d -s "${SESSION}" -x 220 -y 50 -c "${I4H_TMUX_CWD:-$PWD}" 'bash --noprofile --norc'
+    # The pane's shell starts from an empty environment, so the env file is all
+    # that reaches it: a tmux server copies the environment of whoever started it
+    # (this agent, or a user shell that holds other keys) into every pane.
+    tmux new-session -d -s "${SESSION}" -x 220 -y 50 -c "${I4H_TMUX_CWD:-$PWD}" \
+        'exec env -i HOME="$HOME" USER="$USER" LOGNAME="$LOGNAME" SHELL="$SHELL" TERM="$TERM" LANG="${LANG:-C.UTF-8}" bash --noprofile --norc'
     tmux send-keys -t "=${SESSION}:" 'set +x; export PS1="" PROMPT_COMMAND="" HISTFILE=/dev/null' Enter
     tmux send-keys -t "=${SESSION}:" "source $(printf '%q' "${env_file}"); rm -f $(printf '%q' "${env_file}")" Enter
     sleep 0.3

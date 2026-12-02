@@ -61,10 +61,10 @@ other mistakes are reported roughly 40 seconds in rather than at once:
   `--presets newton`, `--enable_cameras` and `--viz kit`, go before it; the environment's
   own, such as `--episode_steps` or `--patient_twin`, after it. `run.sh` passes options
   after `--` on after the scene name.
-- **A missing recording.** `./run.sh <workflow> --replay` names a file that is not there.
 
 A policy mode whose task names no published checkpoint stops at once instead and asks for
-`--checkpoint`, as do an RSL-RL checkpoint without `params/agent.yaml` beside it and a
+`--checkpoint`, as do an RSL-RL checkpoint without `params/agent.yaml` beside it, a `--replay`
+recording that is not there, and a
 `--presets` backend the workflow's scene cannot run on. A policy server that exits while loading stops the run; its log is
 `server.log` in the run directory.
 

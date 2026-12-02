@@ -144,6 +144,18 @@ def test_failed_stage_records_summary_and_stops(tmp_path, monkeypatch):
     assert summary["evaluation"] == {"bc": None, "ppo": None}
 
 
+def _bounded_sleep(limit=100):
+    """A no-op ``time.sleep`` that fails the test instead of letting a stage loop spin forever."""
+    calls = []
+
+    def sleep(seconds):
+        calls.append(seconds)
+        if len(calls) > limit:
+            pytest.fail("the stage loop never ended")
+
+    return sleep
+
+
 def test_stuck_shutdown_after_complete_outputs_is_ended_and_recorded(tmp_path, monkeypatch):
     stage = driver.Stage("snapshots-8", "settle", ["sim"], [tmp_path / "settled_8.npz"], outputs_before_shutdown=True)
     process = None
@@ -154,12 +166,38 @@ def test_stuck_shutdown_after_complete_outputs_is_ended_and_recorded(tmp_path, m
         return process
 
     monkeypatch.setattr(driver.subprocess, "Popen", fake_popen)
-    monkeypatch.setattr(driver.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(driver.time, "sleep", _bounded_sleep())
     clock = iter(range(0, 10_000, 50))
     monkeypatch.setattr(driver.time, "monotonic", lambda: next(clock))
     assert driver._execute(stage, {}, tmp_path / "stage.log", exit_grace=120) == (0, True)
     assert process.signals == ["TERM"]
     assert "ending shutdown" in (tmp_path / "stage.log").read_text()
+
+
+def test_outputs_stamped_by_a_lagging_file_clock_end_a_stuck_shutdown(tmp_path, monkeypatch):
+    """NVBug 7173559: the file system stamps files from a clock that can lag time.time() by a tick."""
+    output = tmp_path / "settled_8.npz"
+    stage = driver.Stage("snapshots-8", "settle", ["sim"], [output], outputs_before_shutdown=True)
+    process = None
+
+    def fake_popen(command, stdout, **kwargs):
+        nonlocal process
+        process = _Process(None, write=output)
+        # The output lands in the same file-clock tick as the stage log: as new as the log counts as written.
+        tick = os.fstat(stdout.fileno()).st_mtime_ns
+        os.utime(output, ns=(tick, tick))
+        return process
+
+    # Read time.time() 4 ms ahead of the file clock, as a coarse-timestamp kernel can, so that comparing
+    # outputs with time.time() instead of the log fails here on any kernel.
+    real_time = time.time
+    monkeypatch.setattr(driver.time, "time", lambda: real_time() + 0.004)
+    monkeypatch.setattr(driver.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(driver.time, "sleep", _bounded_sleep())
+    clock = iter(range(0, 10_000, 50))
+    monkeypatch.setattr(driver.time, "monotonic", lambda: next(clock))
+    assert driver._execute(stage, {}, tmp_path / "stage.log", exit_grace=120) == (0, True)
+    assert process.signals == ["TERM"]
 
 
 def test_stage_without_early_outputs_is_never_ended(tmp_path, monkeypatch):

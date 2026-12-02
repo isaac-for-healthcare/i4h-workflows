@@ -185,6 +185,51 @@ def test_concurrent_launch_cannot_claim_reserved_session(tmp_path):
         first.communicate(timeout=10)
 
 
+@pytest.mark.parametrize("server", ["started_by_adapter", "started_by_user_with_keys"])
+def test_agent_shell_gets_only_the_allowlisted_environment(tmp_path, server):
+    """A tmux server copies its starter's environment into every pane (NVBug 7048362).
+
+    Neither the coding-model key and other variables of the adapter's caller nor those
+    of the shell that started an existing server may reach the agent shell.
+    """
+    subprocess.run(["tmux", "kill-server"], capture_output=True)
+    canaries = {"I4H_AGENT_API_KEY": "canary-coding-key", "HF_TOKEN": "canary-hf-token"}
+    if server == "started_by_user_with_keys":
+        subprocess.run(
+            ["tmux", "new-session", "-d", "-s", "user", "sleep 120"],
+            env=dict(os.environ, **canaries, USER_ONLY_SECRET="canary-user-secret"),
+            check=True,
+        )
+    session = f"i4h-env-{uuid.uuid4().hex}"
+    env = dict(
+        os.environ,
+        **canaries,
+        I4H_TMUX_SESSION=session,
+        I4H_AGENT_REPO_ROOT=str(tmp_path),
+        I4H_TMUX_CWD=str(tmp_path),
+        I4H_AGENT_VL_API_KEY="canary-vision-key",
+    )
+    command = (
+        'printf "%s|%s|%s|%s\\n" "${I4H_AGENT_API_KEY-unset}" "${HF_TOKEN-unset}" '
+        '"${USER_ONLY_SECRET-unset}" "${I4H_AGENT_VL_API_KEY-unset}"; '
+        "env | grep -c canary; command -v tmux >/dev/null && echo path-ok"
+    )
+    try:
+        result = subprocess.run(
+            [str(ROOT / "local-agent/tmux-shell.sh"), "-c", command],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert result.returncode == 0, result.stderr
+        lines = result.stdout.split()
+        # Only the allowlisted vision key arrives; PATH comes from the allowlist too.
+        assert lines == ["unset|unset|unset|canary-vision-key", "1", "path-ok"]
+    finally:
+        subprocess.run(["tmux", "kill-session", "-t", session], capture_output=True)
+
+
 def test_tmux_server_started_by_agent_does_not_keep_reservation(tmp_path):
     # The agent's first shell starts the tmux server, which must not inherit the lock.
     subprocess.run(["tmux", "kill-server"], capture_output=True)
@@ -222,3 +267,86 @@ def test_tmux_server_started_by_agent_does_not_keep_reservation(tmp_path):
     assert any(name.startswith("keeper-") for name in sessions)
     second = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=30)
     assert second.returncode == 0, second.stdout + second.stderr
+
+
+def _repo_with_edit(tmp_path: Path) -> Path:
+    """A repository with an uncommitted README edit and a second branch at the same commit."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*argv: str) -> None:
+        subprocess.run(
+            ["git", "-c", "user.email=t@t", "-c", "user.name=t", *argv], cwd=repo, check=True, capture_output=True
+        )
+
+    git("init", "-q", "-b", "main")
+    (repo / "README.md").write_text("base\n")
+    git("add", "README.md")
+    git("commit", "-q", "-m", "readme")
+    git("branch", "other")
+    (repo / "README.md").write_text("base\nqa-edit\n")
+    return repo
+
+
+def _run_in_adapter(repo: Path, command: str) -> subprocess.CompletedProcess:
+    session = f"i4h-git-{uuid.uuid4().hex}"
+    env = dict(os.environ, I4H_TMUX_SESSION=session, I4H_AGENT_REPO_ROOT=str(repo), I4H_TMUX_CWD=str(repo))
+    try:
+        return subprocess.run(
+            [str(ROOT / "local-agent/tmux-shell.sh"), "-c", command],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    finally:
+        subprocess.run(["tmux", "kill-session", "-t", f"={session}"], capture_output=True)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git -C . reset --hard",
+        "env git checkout -- README.md",
+        "(git stash)",
+        "/usr/bin/git reset --hard",
+        "git switch -f other",
+        "command git restore README.md",
+    ],
+)
+def test_disguised_destructive_git_is_blocked(tmp_path, command):
+    # NVBug 7035695: wrappers, paths, subshells and global options do not get past the guard.
+    repo = _repo_with_edit(tmp_path)
+    result = _run_in_adapter(repo, command)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "BLOCKED destructive git" in result.stderr
+    assert "qa-edit" in (repo / "README.md").read_text()
+    assert subprocess.run(["git", "stash", "list"], cwd=repo, capture_output=True, text=True).stdout == ""
+
+
+@pytest.mark.parametrize(
+    "command", ["git status --short", "git -C . log --oneline -1", "git switch other", 'echo "git reset --hard"']
+)
+def test_non_destructive_git_still_runs(tmp_path, command):
+    repo = _repo_with_edit(tmp_path)
+    result = _run_in_adapter(repo, command)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "qa-edit" in (repo / "README.md").read_text()
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat > notes.md <<'EOF'\n- git checkout main to switch\nNever run `git reset --hard` here.\nEOF\n"
+        "wc -l < notes.md",
+        'echo "(git stash) is blocked"',
+        'echo "Careful! git reset --hard loses work"',
+        "git -C reset status || true",
+    ],
+)
+def test_git_text_that_runs_today_still_runs(tmp_path, command):
+    # Only command starts count: git in quoted text, a markdown bullet or a -C directory still runs.
+    repo = _repo_with_edit(tmp_path)
+    result = _run_in_adapter(repo, command)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "BLOCKED" not in result.stderr

@@ -1,6 +1,6 @@
 # Laparoscopic Robotics Workflows
 
-These workflows use dVRK PSM or STAR robots for laparoscopic manipulation and instrument positioning.
+These workflows use dVRK PSM or STAR robots, or a virtual grasper on a Numerical Sim liver, for laparoscopic manipulation and instrument positioning.
 
 ## Workflows
 
@@ -14,8 +14,9 @@ Each workflow is an [IsaacLab-Arena](https://github.com/isaac-sim/IsaacLab-Arena
 | `surgical_lift_block` | A dVRK PSM grasps and lifts a peg-transfer block. | `PsmBlock`, `psm_block` | `lift.CartesianLiftPolicy` |
 | `surgical_lift_needle` | A dVRK PSM grasps and lifts a suture needle. | `PsmNeedle`, `psm_needle` | `lift.CartesianLiftPolicy` |
 | `surgical_lift_needle_organs` | A dVRK PSM lifts a suture needle from an organ bed. | `PsmNeedleOrgans`, `psm_needle_organs` | `lift.CartesianLiftPolicy --position_tolerance 0.07` |
+| `liver_reach_retract` | A virtual grasper reaches, acquires, retracts, holds and releases a pinned liver patch ([guide](liver_reach_retract.md)). | `LiverReachRetract`, `liver_reach_retract` | `liver.LiverReferencePolicy` |
 
-An episode succeeds when every tool tip is within its radius of the sampled target (1 cm, STAR 3 cm) or when the object is lifted above its success height, and ends then or at its 5 s time-out.
+A reach or lift episode succeeds when every tool tip is within its radius of the sampled target (1 cm, STAR 3 cm) or when the object is lifted above its success height, and ends then or at its 5 s time-out. A `liver_reach_retract` episode succeeds on the full reach, acquire, retract, hold and release cycle within its 20 s deadline; see its [guide](liver_reach_retract.md).
 
 ## Demonstrations
 
@@ -56,7 +57,7 @@ Run from the repository root with `./run.sh`, which runs the rule-based policy u
 ./run.sh surgical_reach_psm --rule-based --episodes 3 --record runs/psm_reach/demos.hdf5
 ```
 
-Swap in the other workflow names from the table. Common additions:
+Swap in the other workflow names from the table; `liver_reach_retract` first needs the offline snapshots its [guide](liver_reach_retract.md#setup-and-offline-snapshots) prepares. Common additions:
 
 - `--headless` runs without the viewport; `--seed N` fixes the randomization; `--presets newton` runs on Newton.
 - Without a mode, `./run.sh surgical_reach_psm` holds the arm still to look at a scene.

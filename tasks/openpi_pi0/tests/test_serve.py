@@ -4,10 +4,12 @@
 
 from __future__ import annotations
 
+import logging
+
 import numpy as np
 import pytest
 
-from i4h_tasks.openpi_pi0 import serve
+from i4h_tasks.openpi_pi0 import runtime, serve
 
 MODEL = {"repo": "nvidia/Liver_Scan_Pi0_Cosmos_Rel", "repo_id": "i4h/sim_liver_scan", "config": "robotic_ultrasound"}
 
@@ -37,6 +39,120 @@ def test_an_explicit_triton_gemm_setting_wins(monkeypatch) -> None:
     serve.configure_xla((10, 3))
 
     assert serve.os.environ["XLA_FLAGS"] == "--xla_gpu_enable_triton_gemm=true"
+
+
+ALLOCATOR_VARIABLES = (
+    "XLA_PYTHON_CLIENT_PREALLOCATE",
+    "XLA_PYTHON_CLIENT_MEM_FRACTION",
+    "XLA_CLIENT_MEM_FRACTION",
+    "XLA_PYTHON_CLIENT_ALLOCATOR",
+)
+
+
+@pytest.fixture
+def no_allocator_settings(monkeypatch):
+    """Clear JAX's allocator variables so that whatever the code under test sets is undone afterwards.
+
+    ``delenv`` alone records nothing to undo for an absent variable, so ``setenv`` comes first.
+    """
+    for name in ALLOCATOR_VARIABLES:
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+
+
+class FakeLibcuda:
+    """The driver calls ``cuda_device_integrated`` makes, answering for one device 0."""
+
+    def __init__(self, integrated: int, *, init_error: int = 0, attribute_error: int = 0) -> None:
+        self.integrated = integrated
+        self.init_error = init_error
+        self.attribute_error = attribute_error
+        self.attributes: list[int] = []
+
+    def cuInit(self, _flags) -> int:
+        return self.init_error
+
+    def cuDeviceGet(self, device, ordinal) -> int:
+        device._obj.value = ordinal
+        return 0
+
+    def cuDeviceGetAttribute(self, value, attribute, device) -> int:
+        self.attributes.append(attribute)
+        if self.attribute_error:
+            return self.attribute_error
+        value._obj.value = self.integrated
+        return 0
+
+
+@pytest.mark.parametrize("integrated,expected", [(1, True), (0, False)])
+def test_the_driver_says_whether_device_0_shares_the_hosts_memory(monkeypatch, integrated, expected) -> None:
+    libcuda = FakeLibcuda(integrated)
+    monkeypatch.setattr(runtime.ctypes, "CDLL", lambda _name: libcuda)
+
+    assert serve.cuda_device_integrated() is expected
+    assert libcuda.attributes == [18]  # CU_DEVICE_ATTRIBUTE_INTEGRATED
+
+
+@pytest.mark.parametrize("libcuda", [None, FakeLibcuda(1, init_error=100), FakeLibcuda(1, attribute_error=1)])
+def test_without_a_driver_answer_the_gpu_is_unknown(monkeypatch, libcuda) -> None:
+    def load(_name):
+        if libcuda is None:
+            raise OSError("libcuda.so.1: cannot open shared object file")
+        return libcuda
+
+    monkeypatch.setattr(runtime.ctypes, "CDLL", load)
+
+    assert serve.cuda_device_integrated() is None
+
+
+def test_an_integrated_gpu_allocates_on_demand(no_allocator_settings, caplog) -> None:
+    """GB10 shares the host's memory; JAX's 75% reservation left Isaac Sim 4-12 GB of it (NVBug 7074718)."""
+    caplog.set_level(logging.INFO, logger=runtime.logger.name)
+
+    serve.configure_memory(True)
+
+    assert serve.os.environ["XLA_PYTHON_CLIENT_PREALLOCATE"] == "false"
+    assert caplog.messages == [
+        "the GPU shares the host's memory; JAX allocates on demand instead of reserving 75% of it"
+    ]
+
+
+@pytest.mark.parametrize("integrated", [False, None])
+def test_a_discrete_or_unknown_gpu_keeps_the_jax_default(no_allocator_settings, caplog, integrated) -> None:
+    caplog.set_level(logging.INFO, logger=runtime.logger.name)
+
+    serve.configure_memory(integrated)
+
+    assert not any(name in serve.os.environ for name in ALLOCATOR_VARIABLES)
+    assert caplog.messages == []
+
+
+@pytest.mark.parametrize(
+    "name,value",
+    [
+        ("XLA_PYTHON_CLIENT_PREALLOCATE", "true"),
+        ("XLA_PYTHON_CLIENT_MEM_FRACTION", "0.3"),
+        ("XLA_CLIENT_MEM_FRACTION", "0.3"),
+        ("XLA_PYTHON_CLIENT_ALLOCATOR", "platform"),
+    ],
+)
+def test_an_explicit_allocator_setting_wins(no_allocator_settings, monkeypatch, name, value) -> None:
+    monkeypatch.setenv(name, value)
+
+    serve.configure_memory(True)
+
+    assert {other: serve.os.environ[other] for other in ALLOCATOR_VARIABLES if other in serve.os.environ} == {
+        name: value
+    }
+
+
+def test_an_empty_allocator_variable_is_no_setting(no_allocator_settings, monkeypatch) -> None:
+    """JAX reads an empty XLA_PYTHON_CLIENT_PREALLOCATE as unset, and so reserves 75% of the memory."""
+    monkeypatch.setenv("XLA_PYTHON_CLIENT_PREALLOCATE", "")
+
+    serve.configure_memory(True)
+
+    assert serve.os.environ["XLA_PYTHON_CLIENT_PREALLOCATE"] == "false"
 
 
 def test_the_warm_up_sends_what_the_arena_client_sends() -> None:
@@ -74,13 +190,15 @@ def test_checkpoint_identity_uses_saved_asset_without_training_dataset(tmp_path)
 
 
 @pytest.mark.parametrize("entry", ["train", "serve"])
-def test_xla_is_configured_before_the_first_openpi_import(monkeypatch, tmp_path, entry):
+def test_xla_is_configured_before_the_first_openpi_import(monkeypatch, tmp_path, entry, no_allocator_settings):
     import builtins
 
     from i4h_tasks.openpi_pi0 import train
 
     module = train if entry == "train" else serve
     monkeypatch.setattr(module, "cuda_compute_capability", lambda: (10, 3))
+    if entry == "serve":
+        monkeypatch.setattr(serve, "cuda_device_integrated", lambda: True)
     monkeypatch.setenv("XLA_FLAGS", "--xla_dump_to=/tmp/rc5")
     original = builtins.__import__
 
@@ -90,6 +208,8 @@ def test_xla_is_configured_before_the_first_openpi_import(monkeypatch, tmp_path,
     def guarded(name, *args, **kwargs):
         if name == "openpi" or name.startswith("openpi."):
             assert serve.os.environ["XLA_FLAGS"] == ("--xla_dump_to=/tmp/rc5 --xla_gpu_enable_triton_gemm=false")
+            # The server allocates on demand on an integrated GPU; training is unchanged.
+            assert serve.os.environ.get("XLA_PYTHON_CLIENT_PREALLOCATE") == ("false" if entry == "serve" else None)
             raise ReachedOpenPi
         return original(name, *args, **kwargs)
 
@@ -129,6 +249,7 @@ def test_loading_resolves_real_openpi_normalization_without_dataset(monkeypatch,
         return object()
 
     monkeypatch.setattr(policy_config, "create_trained_policy", create)
+    monkeypatch.setattr(serve, "cuda_device_integrated", lambda: False)
     model = {"repo": str(tmp_path), "repo_id": "manifest/pretrained"}
     serve.load_policy(model, str(tmp_path) if override else None)
     assert len(seen) == 1

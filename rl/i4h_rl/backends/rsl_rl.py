@@ -180,6 +180,17 @@ def validate_launch(args: argparse.Namespace, _profile: RLProfile, _workflows_ro
         raise SystemExit("RSL-RL evaluation does not accept --set overrides")
 
 
+def _require_checkpoint_file(checkpoint: Path, missing: str) -> None:
+    """RSL-RL loads one ``.pt`` checkpoint file; name the file to pass when given a run directory."""
+    if checkpoint.is_file():
+        return
+    if not checkpoint.is_dir():
+        raise SystemExit(f"{missing}: {checkpoint}")
+    final = checkpoint / "model_final.pt"
+    hint = f"pass {final}" if final.is_file() else "pass one of its .pt checkpoint files"
+    raise SystemExit(f"RSL-RL takes a checkpoint file, not a directory: {checkpoint}; {hint}")
+
+
 def launch(
     args: argparse.Namespace,
     profile: RLProfile,
@@ -199,8 +210,7 @@ def launch(
     checkpoint: Path | None = None
     if args.rl_model_path:
         checkpoint = resolve_input_path(workflows_root, args.rl_model_path)
-        if not checkpoint.is_file():
-            raise SystemExit(f"checkpoint does not exist: {checkpoint}")
+        _require_checkpoint_file(checkpoint, "checkpoint does not exist")
     runtime = _runtime_python(workflows_root, args.runtime_python)
     env = _runtime_env(workflows_root, profile)
     _preflight(runtime, env)
@@ -322,8 +332,7 @@ def export(args: argparse.Namespace, profile: RLProfile, workflows_root: Path) -
         raise SystemExit("--train-config is only valid when exporting an RLinf checkpoint")
     patient_twin = getattr(args, "resolved_patient_twin", None)
     checkpoint = resolve_input_path(workflows_root, args.rl_model_path)
-    if not checkpoint.is_file():
-        raise SystemExit(f"RSL-RL checkpoint does not exist: {checkpoint}")
+    _require_checkpoint_file(checkpoint, "RSL-RL checkpoint does not exist")
     output = resolve_output_path(workflows_root, args.output_dir)
     runtime = _runtime_python(workflows_root, args.runtime_python)
     env = _runtime_env(workflows_root, profile)
