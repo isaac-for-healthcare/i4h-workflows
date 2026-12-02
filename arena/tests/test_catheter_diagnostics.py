@@ -184,3 +184,44 @@ def test_batch_diagnostics_copy_the_positions_once_per_frame():
 
     assert len(copies) == 1
     assert [values["tip_world_m"].tolist() for values in measured] == [[1, 0, 0], [2, 1, 0], [3, 2, 0]]
+
+
+def test_legacy_fallback_records_each_anatomys_own_handle_report(monkeypatch):
+    import warp as wp
+
+    from i4h_arena.medical import newton_catheter_physics as physics
+    from i4h_arena.medical.newton_catheter_physics import CatheterEnvAnatomy, CatheterRodHandle, CatheterRodSpec
+
+    anatomies = tuple(
+        CatheterEnvAnatomy(
+            patient_twin_manifest=f"patient{i}.yaml",
+            origin_world_m=(0.0, float(i), 0.0),
+            track_direction_world=(1.0, 0.0, 0.0),
+            length_m=0.04 * (i + 1),
+            initial_path_world_m=((0.0, float(i), 0.0), (0.08, float(i), 0.0)),
+            lumen_radii_m=(0.008 / (i + 1),) * 2,
+        )
+        for i in range(2)
+    )
+    handle = CatheterRodHandle(CatheterRodSpec(num_envs=2, num_segments=4, env_anatomies=anatomies, device="cpu"))
+    # Distinct live wall radii as well as distinct reference anatomy and segment length.
+    handle._vessel = SimpleNamespace(
+        nodes_per_env=2,
+        edges_per_env=1,
+        edge_counts=[1, 1],
+        edges=wp.array([[0, 1], [2, 3]], dtype=wp.vec2i, device="cpu"),
+        positions_per_env=np.array([[[0.0, 0.0, 0.0], [0.08, 0.0, 0.0]], [[0.0, 1.0, 0.0], [0.08, 1.0, 0.0]]]),
+        radii=wp.array([0.007, 0.007, 0.003, 0.003], dtype=wp.float32, device="cpu"),
+        open_roots=[-1, -1],
+        open_root_neighbors=[-1, -1],
+    )
+    monkeypatch.setattr(physics, "active_handle", lambda: handle)
+    points = _straight_rod(2)
+    points[1] = points[0] + [0.0, 1.005, 0.0]
+    provider = CatheterEpisodeDiagnostics(_Catheter(points))
+    measured = provider.diagnostics_batch(2)
+    for i, values in enumerate(measured):
+        expected = handle.report_containment(points[i], i)
+        for field in RECORDED_CONTAINMENT_FIELDS:
+            assert values[field] == pytest.approx(expected[field]), (i, field)
+    assert measured[0]["live_samples_outside"] != measured[1]["live_samples_outside"]

@@ -166,6 +166,8 @@ def resolve(name: str) -> Workflow:
 
 
 def _parser() -> argparse.ArgumentParser:
+    from i4h_common.catheter_backend import BACKENDS, backend_help
+
     parser = argparse.ArgumentParser(prog="run.sh", add_help=False)
     parser.add_argument("workflow")
     modes = parser.add_mutually_exclusive_group()
@@ -194,9 +196,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--vessel-contrast", action="store_true")
     parser.add_argument(
         "--catheter-backend",
-        choices=("numerical", "legacy"),
-        help="navigation catheter solver (default: numerical, legacy for endoluminal_navigation_arm, "
-        "or the recording's own on replay)",
+        choices=BACKENDS,
+        help=backend_help(),
     )
     parser.add_argument("--fluoro-backend")
     parser.add_argument("--fluoro-device", choices=("auto", "cuda", "vulkan"))
@@ -275,6 +276,8 @@ def _rsl_rl_checkpoint(path: Path) -> Path:
 
 
 def plan(argv: list[str]) -> Plan:
+    from i4h_common.catheter_backend import DEFAULT_BACKENDS
+
     if "--" in argv:
         split = argv.index("--")
         argv, extra = argv[:split], argv[split + 1 :]
@@ -313,7 +316,7 @@ def plan(argv: list[str]) -> Plan:
         )
 
     catheter_backend = None
-    if workflow.scene in ("endoluminal_navigation", "endoluminal_navigation_arm"):
+    if workflow.scene in DEFAULT_BACKENDS:
         from i4h_common.catheter_backend import resolve_backend
 
         try:
@@ -344,7 +347,13 @@ def plan(argv: list[str]) -> Plan:
                     catheter_backend == "numerical"
                     and installed_numerical_revision() != provenance["numerical_sim_revision"]
                 ):
-                    raise ValueError("recorded Numerical Sim revision differs from the installed source")
+                    raise ValueError(
+                        f"recorded Numerical Sim revision {provenance['numerical_sim_revision']} differs from "
+                        "installed "
+                        f"{installed_numerical_revision()}; restore third_party/i4h-physics-simulation "
+                        "to the recorded revision "
+                        "and its matching Workflows checkout, then replay with the recorded numerical backend"
+                    )
         except ValueError as error:
             raise UsageError(str(error)) from error
     elif args.catheter_backend is not None:
@@ -362,7 +371,16 @@ def plan(argv: list[str]) -> Plan:
     if catheter_backend == "numerical" and len(_patient_paths(args.patient_twin)) > 1:
         raise UsageError(
             "the numerical catheter solver needs one patient twin shared by every environment; "
-            "pass --catheter-backend legacy for a patient per environment"
+            + (
+                "replay with the recording's original shared --patient-twin; omit extra patient overrides"
+                if mode == "replay"
+                else "pass --catheter-backend legacy for a patient per environment"
+            )
+        )
+    if workflow.scene == "endoluminal_navigation_arm" and catheter_backend == "numerical" and not args.patient_twin:
+        raise UsageError(
+            "Numerical mounted-arm navigation requires --patient-twin; "
+            "use --catheter-backend legacy for the procedural scene"
         )
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     run_dir = _caller_path(args.run_dir) if args.run_dir else ROOT / "runs" / workflow.name / stamp
@@ -410,7 +428,7 @@ def plan(argv: list[str]) -> Plan:
     if args.hu_to_mu:
         environment += ["--hu_to_mu", args.hu_to_mu]
 
-    if workflow.scene in ("endoluminal_navigation", "endoluminal_navigation_arm"):
+    if workflow.scene in DEFAULT_BACKENDS:
         fluoro_device = args.fluoro_device
         if mode == "replay" and fluoro_device is None:
             fluoro_device = provenance.get("fluoro_device", "vulkan")
@@ -807,11 +825,12 @@ def _write_recording_metadata(plan: Plan) -> None:
 
         twin_hashes = [hashlib.sha256(path.read_bytes()).hexdigest() for path in twins]
         existing = _json(metadata) if metadata.exists() else {}
+        for key in ("patient_twins", "patient_twin_sha256s"):
+            if existing.get(key) is None:
+                existing.pop(key, None)
         if (
-            existing.get("patient_twins", [existing.get("patient_twin")] if existing.get("patient_twin") else [])
-            != twin_paths
-            and metadata.exists()
-        ):
+            existing.get("patient_twins", [existing["patient_twin"]] if existing.get("patient_twin") else [])
+        ) != twin_paths and metadata.exists():
             raise UsageError(f"{metadata}: conflicting patient_twins anatomy provenance")
         if existing.get("patient_twin_sha256s", twin_hashes) != twin_hashes:
             raise UsageError(f"{metadata}: conflicting patient twin hashes")
@@ -832,19 +851,32 @@ def _write_recording_metadata(plan: Plan) -> None:
             }
             for key, value in provenance.items():
                 if key in existing and existing[key] != value:
-                    raise UsageError(f"{metadata}: conflicting {key} provenance")
+                    raise UsageError(
+                        f"{metadata}: conflicting {key} provenance (recorded {existing[key]!r}, requested {value!r}); "
+                        f"use --catheter-backend {existing.get('catheter_backend', 'legacy')} "
+                        "with the matching checkout, "
+                        "or choose a new --run-dir and --record file"
+                    )
         if plan.record.is_file() and plan.catheter_backend is not None:
             from i4h_common.catheter_backend import recording_provenance
 
             native = recording_provenance(plan.record)
             if "catheter_backend" not in native and plan.catheter_backend == "numerical":
-                raise UsageError("cannot record numerical navigation over a metadata-less recording")
+                raise UsageError(
+                    "recorded solver is legacy (metadata-less recording), requested numerical; "
+                    "append with --catheter-backend legacy or select a new --record file and --run-dir"
+                )
             anatomy = {"patient_twin": patient, "patient_twin_sha256": patient_hash}
             if len(twins) > 1:
                 anatomy.update(patient_twins=twin_paths, patient_twin_sha256s=twin_hashes)
             for key, value in {**provenance, **anatomy}.items():
                 if key in native and native[key] != value:
-                    raise UsageError(f"{plan.record}: conflicting {key} provenance")
+                    raise UsageError(
+                        f"{plan.record}: conflicting {key} provenance (recorded {native[key]!r}, requested {value!r}); "
+                        f"use --catheter-backend {native.get('catheter_backend', 'legacy')} "
+                        "with the matching checkout, "
+                        "or choose a new --record file and --run-dir"
+                    )
         payload = {
             **existing,
             **provenance,
@@ -990,7 +1022,7 @@ def main(argv: list[str]) -> int:
     try:
         if not argv or argv[0] in ("-h", "--help"):
             print(__doc__.split("\n\n")[0])
-            print(USAGE)
+            print(usage())
             return 0 if argv else 1
         if argv[0] in RETIRED_COMMANDS:
             raise UsageError(f"{argv[0]} is no longer supported: {RETIRED_COMMANDS[argv[0]]}")
@@ -1040,8 +1072,7 @@ Options:
   --no-cameras              run without the scene's cameras
   --headless                run without the viewport
   --patient-twin PATH       patient-twin manifest for the endoluminal scenes
-  --catheter-backend NAME   numerical or legacy (fresh default: numerical, legacy for endoluminal_navigation_arm;
-                            replay uses recording)
+  --catheter-backend NAME   {backend_help()}
   --fluoro-backend NAME     synthetic or slang fluoroscopy
   --fluoro-device DEVICE    auto, cuda or vulkan (patient default: auto)
   --hu-to-mu PRESET         interventional or linear HU-to-attenuation preset for patient twins
@@ -1052,6 +1083,12 @@ Options:
   --dry-run                 print the commands instead of running them
   -- ARGS                   passed on after the environment name
 """
+
+
+def usage():
+    from i4h_common.catheter_backend import backend_help
+
+    return USAGE.replace("{backend_help()}", backend_help())
 
 
 if __name__ == "__main__":

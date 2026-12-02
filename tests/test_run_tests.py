@@ -32,6 +32,7 @@ def test_gpu_smoke_workflows() -> None:
         ("ultrasound_liver_scan", "rule-based"),
         ("scissor_pick_and_place", "rule-based"),
         ("endoluminal_navigation", "demo"),
+        ("endoluminal_navigation", "demo"),
     ]
 
 

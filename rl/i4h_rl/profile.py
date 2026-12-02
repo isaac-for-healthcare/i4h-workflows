@@ -188,6 +188,12 @@ class RLProfile:
         if catheter_backend is not None and catheter_backend not in CATHETER_BACKENDS:
             raise ProfileError(f"{path}: simulation.catheter_backend must be one of {', '.join(CATHETER_BACKENDS)}")
 
+        navigation_scene = need("scene", str) in ("endoluminal_navigation", "endoluminal_navigation_arm")
+        if navigation_scene and catheter_backend is None:
+            raise ProfileError(f"{path}: navigation profiles require explicit simulation.catheter_backend")
+        if not navigation_scene and catheter_backend is not None:
+            raise ProfileError(f"{path}: simulation.catheter_backend applies only to navigation scenes")
+
         resources_raw = raw.get("resources")
         resources = None
         if resources_raw is not None:

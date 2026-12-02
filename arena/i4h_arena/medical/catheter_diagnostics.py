@@ -81,7 +81,7 @@ class CatheterEpisodeDiagnostics:
             target = self._target_world_m[env_index] if self._target_world_m.ndim == 2 else self._target_world_m
             values["tip_target_distance_m"] = float(np.linalg.norm(points[-1] - target))
         report = getattr(self._catheter, "report_containment", None)
-        values.update(report(points, env_index) if report is not None else self._containment(points))
+        values.update(report(points, env_index) if report is not None else self._containment(points, env_index))
         return values
 
     def _host_positions(self) -> np.ndarray | None:
@@ -94,8 +94,8 @@ class CatheterEpisodeDiagnostics:
     def _points_world_m(array: np.ndarray | None, env_index: int = 0) -> np.ndarray | None:
         if array is None:
             return None
-        # The asset stores ``(num_envs, num_points, 3)``. Env 0 only, matching
-        # the recorder, because the HDF5 schema is one trajectory per demo --
+        # The asset stores ``(num_envs, num_points, 3)``. Select the episode
+        # world because the HDF5 schema is one trajectory per demo --
         # flattening the batch instead would splice every environment's rod into
         # one polyline and put the tip and the bend measurements somewhere
         # between them.
@@ -105,7 +105,7 @@ class CatheterEpisodeDiagnostics:
         return points if len(points) >= 2 else None
 
     @staticmethod
-    def _containment(points: np.ndarray) -> Mapping[str, float]:
+    def _containment(points: np.ndarray, env_index: int = 0) -> Mapping[str, float]:
         """Containment, chord and bend fields, or ``{}`` without a centerline.
 
         Routed through the installed rod handle rather than recomputed so the
@@ -118,7 +118,7 @@ class CatheterEpisodeDiagnostics:
         handle = active_handle()
         if handle is None:
             return {}
-        report = handle.report_containment(points)
+        report = handle.report_containment(points, env_index)
         if report is None:
             return {}
         return {name: float(report[name]) for name in RECORDED_CONTAINMENT_FIELDS if name in report}

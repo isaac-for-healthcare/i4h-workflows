@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import logging
-import math
 import os
 import time
 from dataclasses import dataclass
@@ -15,14 +14,6 @@ import numpy as np
 
 if TYPE_CHECKING:
     from .patient_twin import PatientTwin
-
-#: Named C-arm views as ``(label, key, orbit radians)``, shared by the panel buttons and the keyboard.
-PROJECTION_PRESETS = (
-    ("1 AP", "1", 0.0),
-    ("2 LAO-45", "2", math.radians(45.0)),
-    ("3 Lateral", "3", math.radians(90.0)),
-    ("4 RAO-30", "4", math.radians(-30.0)),
-)
 
 
 def _numpy(value: Any) -> np.ndarray:

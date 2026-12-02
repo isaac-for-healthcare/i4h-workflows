@@ -820,3 +820,30 @@ def test_n15_profiles_keep_their_own_gr00t_source():
     entries = _runtime_env(REPO, trocar)["PYTHONPATH"].split(os.pathsep)
     assert any(entry.endswith("Isaac-GR00T-1.5") for entry in entries)
     assert not any("Isaac-GR00T-1.7" in entry for entry in entries)
+
+
+@pytest.mark.parametrize(
+    "scene,backend,message",
+    [
+        ("endoluminal_navigation", None, "require explicit"),
+        ("ultrasound_probe_reach", "legacy", "applies only"),
+    ],
+)
+def test_profile_validates_solver_applicability(tmp_path, scene, backend, message):
+    from i4h_rl.profile import ProfileError
+
+    raw = yaml.safe_load(PROFILE_PATH.read_text())
+    raw["trainer_config"] = str(CONFIG_PATH.resolve())
+    raw["scene"] = scene
+    raw["simulation"]["catheter_backend"] = backend
+    path = tmp_path / PROFILE_PATH.name
+    path.write_text(yaml.safe_dump(raw))
+    with pytest.raises(ProfileError, match=message):
+        RLProfile.load(path)
+
+
+def test_profile_show_names_the_solver():
+    from i4h_rl.cli import _render
+
+    text = _render(RLProfile.load(PROFILE_PATH), num_envs=1, epochs=1)
+    assert "catheter backend: legacy" in text

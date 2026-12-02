@@ -25,10 +25,18 @@ import torch
 from isaaclab.devices.device_base import DeviceBase, DeviceCfg
 from isaaclab.utils import configclass
 
-from i4h_arena.medical.carm import PROJECTION_PRESETS
 from i4h_arena.ui import live
 
 logger = logging.getLogger("i4h_arena.devices.catheter")
+
+#: Named C-arm views as ``(label, key, orbit radians)``, shared by the panel buttons and the keyboard.
+PROJECTION_PRESETS = (
+    ("1 AP", "1", 0.0),
+    ("2 LAO-45", "2", math.radians(45.0)),
+    ("3 Lateral", "3", math.radians(90.0)),
+    ("4 RAO-30", "4", math.radians(-30.0)),
+)
+
 
 # Keys whose command lasts as long as they are held.
 MOTION_KEYS = frozenset({"W", "S", "A", "D", "Q", "E", "Z", "C"})

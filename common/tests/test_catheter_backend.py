@@ -16,8 +16,8 @@ def recording(tmp_path, native):
 
 
 def test_a_fresh_run_defaults_to_the_numerical_solver():
-    assert resolve_backend() == "numerical"
-    assert resolve_backend("legacy") == "legacy"
+    assert resolve_backend(scene="endoluminal_navigation") == "numerical"
+    assert resolve_backend("legacy", scene="endoluminal_navigation") == "legacy"
 
 
 def test_the_mounted_arm_defaults_to_the_legacy_solver():
@@ -31,17 +31,17 @@ def test_replay_selects_backend_and_rejects_explicit_mismatch(tmp_path, backend)
         tmp_path,
         dict(catheter_backend=backend, numerical_sim_revision="abc", continuation_schema_version=CONTINUATION_SCHEMA),
     )
-    assert resolve_backend(recording=path) == backend
+    assert resolve_backend(recording=path, scene="endoluminal_navigation") == backend
     with pytest.raises(ValueError, match="differs"):
-        resolve_backend("legacy" if backend == "numerical" else "numerical", path)
+        resolve_backend("legacy" if backend == "numerical" else "numerical", path, scene="endoluminal_navigation")
 
 
 def test_old_recording_requires_explicit_legacy(tmp_path):
     path = recording(tmp_path, {})
     for requested in (None, "numerical"):
         with pytest.raises(ValueError, match="explicit"):
-            resolve_backend(requested, path)
-    assert resolve_backend("legacy", path) == "legacy"
+            resolve_backend(requested, path, scene="endoluminal_navigation")
+    assert resolve_backend("legacy", path, scene="endoluminal_navigation") == "legacy"
 
 
 def test_conflicting_sidecar_is_rejected(tmp_path):
@@ -49,3 +49,18 @@ def test_conflicting_sidecar_is_rejected(tmp_path):
     (tmp_path / "run.json").write_text(json.dumps({"catheter_backend": "legacy"}))
     with pytest.raises(ValueError, match="conflicting"):
         recording_provenance(path)
+
+
+@pytest.mark.parametrize("requested", [None, "legacy", "numerical"])
+def test_invalid_scene_rejected_even_for_explicit_backend_or_replay(tmp_path, requested):
+    for path in (None, recording(tmp_path, {"catheter_backend": "legacy"})):
+        with pytest.raises(ValueError, match="unknown navigation scene"):
+            resolve_backend(requested, path, scene="not_a_scene")
+
+
+def test_null_optional_patient_lists_are_absent(tmp_path):
+    path = recording(
+        tmp_path, dict(patient_twins=None, patient_twin_sha256s=None, patient_twin="twin", patient_twin_sha256="abc")
+    )
+    (tmp_path / "run.json").write_text(json.dumps(dict(patient_twin="twin", patient_twin_sha256="abc")))
+    assert recording_provenance(path) == dict(patient_twin="twin", patient_twin_sha256="abc")

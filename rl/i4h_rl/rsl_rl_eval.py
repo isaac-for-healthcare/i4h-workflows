@@ -14,6 +14,8 @@ import traceback
 from importlib import metadata
 from pathlib import Path
 
+from i4h_rl.profile import CATHETER_BACKENDS
+
 
 def _parser() -> argparse.ArgumentParser:
     from isaaclab.app import AppLauncher
@@ -37,7 +39,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--fluoro-backend", default=None)
     parser.add_argument("--fluoro-device", default=None)
-    parser.add_argument("--catheter-backend", dest="catheter_backend", choices=("numerical", "legacy"), default=None)
+    parser.add_argument("--catheter-backend", dest="catheter_backend", choices=CATHETER_BACKENDS, default=None)
     parser.add_argument(
         "--hu-to-mu",
         choices=("interventional", "linear"),

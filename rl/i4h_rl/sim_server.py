@@ -12,6 +12,7 @@ from multiprocessing.connection import Listener
 from pathlib import Path
 
 from i4h_rl.artifacts import scene_patient_twin
+from i4h_rl.profile import CATHETER_BACKENDS
 from i4h_rl.sim_bridge import bridge_authkey, to_numpy_tree
 
 
@@ -28,7 +29,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--patient-twin", action="append", default=None)
     parser.add_argument("--fluoro-backend", choices=("synthetic", "slang"), default=None)
     parser.add_argument("--fluoro-device", choices=("cuda", "vulkan"), default="vulkan")
-    parser.add_argument("--catheter-backend", choices=("numerical", "legacy"), default=None)
+    parser.add_argument("--catheter-backend", choices=CATHETER_BACKENDS, default=None)
     parser.add_argument(
         "--hu-to-mu",
         choices=("interventional", "linear"),

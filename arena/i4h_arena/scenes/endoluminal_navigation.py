@@ -48,14 +48,16 @@ class EndoluminalNavigationScene(Scene):
 
     @classmethod
     def add_cli_args(cls, parser: Any) -> None:
+        from i4h_common.catheter_backend import BACKENDS, DEFAULT_BACKENDS
+
         parser.add_argument("--fluoro_device", choices=("cuda", "vulkan"), default=None)
         parser.add_argument("--vessel_contrast", action="store_true", default=False)
         parser.add_argument(
             "--catheter_backend",
-            choices=("numerical", "legacy"),
+            choices=BACKENDS,
             default=None,
-            help="Catheter and vessel solver (default: numerical, legacy for the mounted arm; "
-            "legacy for a patient per environment).",
+            help=f"Catheter and vessel solver (default: {DEFAULT_BACKENDS[cls.name]}; "
+            "numerical arm requires --patient_twin; use legacy for per-environment anatomy).",
         )
         parser.add_argument(
             "--patient_twin",
@@ -248,7 +250,7 @@ class EndoluminalNavigationScene(Scene):
         }
 
     def sensor_view_projection_presets(self) -> dict[str, tuple[tuple[str, str, float], ...]]:
-        from i4h_arena.medical.carm import PROJECTION_PRESETS
+        from i4h_arena.devices.catheter import PROJECTION_PRESETS
 
         return {"fluoroscopy": PROJECTION_PRESETS}
 
