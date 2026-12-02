@@ -34,7 +34,7 @@ ISAACSIM_SKILLS_DIR="IsaacSim-74a9356"
 # contact and camera integration. Sensor simulation reads and writes the native scan bundle format (#72, in main
 # since d7d3f29); the twin's own pyproject pins an older xray_simulator (d7d3f29). Override *_REF to test another
 # revision (I4H_DIGITAL_TWIN_REF=main tracks the twin's main branch) and *_URL to build against a local checkout.
-I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-a472bc21d38819add78244fa284f12e7f93a1a95}"
+I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-812d2d0f2dca2f8483628eab47d1b33210596bda}"
 I4H_PHYSICS_SIM_DIR="i4h-physics-simulation"
 I4H_SENSOR_SIM_REF="${I4H_SENSOR_SIM_REF:-ccf0843180ce430ee8a0b3550e230abe5c991969}"
 I4H_SENSOR_SIM_DIR="i4h-sensor-simulation"
