@@ -24,6 +24,17 @@ def test_parser_accepts_gpu_suite() -> None:
     assert run_tests._parser().parse_args(["--suite", "gpu"]).suite == "gpu"
 
 
+def test_help_states_defaults_and_refused_suites(monkeypatch) -> None:
+    parser = run_tests._parser()
+    helps = {action.option_strings[0]: action.help for action in parser._actions if action.option_strings}
+    assert "(default: ci = light, tools and rl;" in helps["--suite"]
+    assert "(default: 1200;" in helps["--timeout"] and "2 x TIMEOUT + 30" in helps["--timeout"]
+    assert "(not valid with --suite gpu or dependency-pins)" in helps["--coverage"]
+    monkeypatch.setenv("COLUMNS", "1000")  # no wrapping, so each help prints on one line
+    shown = parser.format_help()
+    assert all(helps[option] in shown for option in ("--suite", "--timeout", "--coverage"))
+
+
 def test_gpu_smoke_workflows() -> None:
     assert [(smoke.workflow, smoke.mode) for smoke in run_tests.GPU_SMOKES] == [
         ("surgical_reach_psm", "rule-based"),

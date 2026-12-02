@@ -1072,10 +1072,12 @@ Options:
   --seed N  --device NAME  --presets physx|newton
   --no-cameras              run without the scene's cameras
   --headless                run without the viewport
+  --envs N                  environments in the session (default 1)
   --patient-twin PATH       patient-twin manifest for the endoluminal scenes
   --catheter-backend NAME   numerical or legacy (fresh default: legacy; replay uses recording)
   --fluoro-backend NAME     synthetic or slang fluoroscopy
   --fluoro-device DEVICE    auto, cuda or vulkan (patient default: auto)
+  --vessel-contrast         the contrast-filled vessel follows the deformable vessel (patient twins)
   --hu-to-mu PRESET         interventional or linear HU-to-attenuation preset for patient twins
   --cloudxr-env PATH        start CloudXR with this environment file for XR teleop
   --dry-run                 print the commands instead of running them

@@ -319,6 +319,12 @@ def test_an_unknown_fluoroscopy_backend_is_refused_before_launch(value: str) -> 
     assert command[command.index("--fluoro_backend") + 1] == "slang"
 
 
+def test_usage_lists_every_option_the_parser_accepts() -> None:
+    for action in run_workflow._parser()._actions:
+        if action.option_strings:
+            assert f" {action.option_strings[0]} " in run_workflow.USAGE, action.option_strings[0]
+
+
 @pytest.mark.parametrize("name", ["spread_tablecloth_g1", "spread_tablecloth_h2", "g1_tablecloth"])
 def test_a_one_environment_scene_refuses_more_environments_before_launch(name: str) -> None:
     """docs/workflows/tablecloth.md: one environment per session; the scene manifest says max_envs: 1."""

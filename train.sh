@@ -22,6 +22,8 @@ RL options:
   --dry-run             resolve and validate without starting Isaac Sim
   --eval                evaluate instead of updating the policy
   --num-envs N          vectorized environments (profile default otherwise)
+  --patient-twin PATH   patient-twin manifest the endoluminal profiles require; give it once to share one
+                        patient, or once per environment, in order, to train across several patients
   --epochs N            maximum PPO epochs (profile default otherwise)
   --episodes N          RSL-RL evaluation episodes (default: 20)
   --run-dir PATH        logs and checkpoints directory (relative to the current directory)

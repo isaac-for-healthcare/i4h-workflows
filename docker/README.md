@@ -86,7 +86,7 @@ The container sees every GPU on the host, whatever `CUDA_VISIBLE_DEVICES` the ho
 | Container command | Use it for |
 | --- | --- |
 | `./run.sh <workflow> ...` | Running a workflow with Arena's policy runner or Isaac Lab's recording and replay tools; `./run.sh list` and `./run.sh show` list workflows and print their commands |
-| `i4h-policy <stack>/<task> [serve options]` | Serving one policy checkpoint with its stack's server, including on Jetson AGX Thor |
+| `i4h-policy <stack>/<task> [serve options]` | Serving one policy checkpoint with its stack's server, including on Jetson AGX Thor; `i4h-workflows-policy` is another name for it |
 | `i4h-annotator ...` | Visual validation against an OpenAI-compatible VLM service |
 | `bash` | Interactive work inside the image |
 

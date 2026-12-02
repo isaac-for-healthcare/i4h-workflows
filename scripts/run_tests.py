@@ -141,13 +141,20 @@ def _parser() -> argparse.ArgumentParser:
         "--suite",
         choices=("ci", "all", "gpu", "dependency-pins", *SUITES),
         default="ci",
-        help="test group to run (gpu runs recorded simulator smokes and dependency-pin checks)",
+        help="test group to run (default: ci = light, tools and rl; gpu runs recorded simulator smokes and "
+        "dependency-pin checks)",
     )
-    parser.add_argument("--timeout", type=int, default=1200, help="timeout for each pytest command")
+    parser.add_argument(
+        "--timeout",
+        type=int,
+        default=1200,
+        help="seconds allowed for each pytest command, coverage step and GPU smoke "
+        "(default: 1200; the dependency-pin check gets 2 x TIMEOUT + 30)",
+    )
     parser.add_argument(
         "--coverage",
         action="store_true",
-        help="collect CPU-suite coverage and write coverage.xml (not valid with --suite gpu)",
+        help="collect CPU-suite coverage and write coverage.xml (not valid with --suite gpu or dependency-pins)",
     )
     parser.add_argument("--verify-recording", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--episode-results", type=Path, nargs="+", help=argparse.SUPPRESS)

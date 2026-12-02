@@ -21,13 +21,13 @@ usage() {
     echo "  I4H_ANNOTATOR_VLLM_MODEL=${MODEL}"
     echo "  I4H_ANNOTATOR_VLLM_PORT=${PORT}"
     echo "  I4H_ANNOTATOR_VLLM_WAIT_TIMEOUT=${I4H_ANNOTATOR_VLLM_WAIT_TIMEOUT:-900}  (seconds that wait/ensure allow for the server to answer)"
-    exit 1
+    exit "${1:-1}"
 }
 
 MODE="${1:-start}"
 
 if [[ "${MODE}" == "-h" || "${MODE}" == "--help" ]]; then
-    usage
+    usage 0
 fi
 
 if [[ "${MODE}" == "status" ]]; then
