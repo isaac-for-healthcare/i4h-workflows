@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import keyword
 import sys
+import tokenize
 from pathlib import Path
 from types import ModuleType
 
@@ -112,6 +114,23 @@ def test_blank_creator_contract_remains_valid_after_incremental_authoring() -> N
     assert 'if spec.embodiment == "none":' in source
     assert "assert spec.cameras == ()" not in source
     assert "assert spec.objects == ()" not in source
+
+
+def test_blank_creator_writes_double_quoted_strings_as_ruff_formats_them() -> None:
+    module = _load_script("create_blank_environment.py")
+    sources = [
+        module._asset_source("future_room"),
+        module._scene_source("future_room"),
+        module._contract_test("future_room"),
+    ]
+
+    strings = []
+    for source in sources:
+        tokens = tokenize.generate_tokens(io.StringIO(source).readline)
+        strings += [token.string for token in tokens if token.type == tokenize.STRING]
+    assert [string for string in strings if string.lstrip("bfruBFRU").startswith("'")] == []
+    assert 'name = "future_room"' in sources[1]
+    assert '/ "manifest" / "future_room.yaml"' in sources[2]
 
 
 def test_blank_creator_rejects_an_existing_scene(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

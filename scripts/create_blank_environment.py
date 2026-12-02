@@ -112,7 +112,7 @@ from i4h_arena.scenes.base import Scene
 
 
 class {class_name}Scene(Scene):
-    name = {scene_id!r}
+    name = "{scene_id}"
 
     def register_assets(self) -> None:
         import i4h_arena.assets.{scene_id}  # noqa: F401
@@ -176,7 +176,7 @@ from i4h_common.manifest import load_scene_spec
 
 
 def test_scene_contract() -> None:
-    manifest = Path(__file__).parents[1] / "arena" / "i4h_arena" / "scenes" / "manifest" / {f"{scene_id}.yaml"!r}
+    manifest = Path(__file__).parents[1] / "arena" / "i4h_arena" / "scenes" / "manifest" / "{scene_id}.yaml"
     spec = load_scene_spec(manifest)
     assert spec.impl == "i4h_arena.scenes.{scene_id}:{_class_name(scene_id)}Scene"
     assert spec.max_steps > 0
