@@ -184,6 +184,44 @@ def test_isolated_n16_service_keeps_its_original_arena(tmp_path: Path) -> None:
     assert "IsaacLab-Arena-67f5b19 fetch" not in git_log
 
 
+def _setup_pins() -> dict[str, set[str]]:
+    """Repository URL without ``.git`` -> every commit ``setup.sh`` checks out from it by default."""
+    text = THIRD_PARTY_SETUP.read_text(encoding="utf-8")
+    values = {}
+    for name, value in re.findall(r'^(\w+)="([^"]*)"$', text, re.MULTILINE):
+        default = re.fullmatch(r"\$\{\w+:-(.*)\}", value)
+        values[name] = default.group(1) if default else value
+
+    def url(token: str) -> str:
+        return (values[token[2:-1]] if token.startswith("${") else token).removesuffix(".git")
+
+    pins: dict[str, set[str]] = {}
+    # "<dir>|<url>|<ref>" checkout specs, then sparse checkouts, which take the same three arguments.
+    for token, ref in re.findall(r'\|(\$\{\w+\}|https://github\.com/[^|"]+)\|\$\{(\w+)\}"', text):
+        pins.setdefault(url(token), set()).add(values[ref])
+    sparse = r'checkout_sparse_ref \\\s+"\$\{\w+\}" \\\s+"(\$\{\w+\}|https://github\.com/[^"]+)" \\\s+"\$\{(\w+)\}"'
+    for token, ref in re.findall(sparse, text):
+        pins.setdefault(url(token), set()).add(values[ref])
+    return pins
+
+
+def test_notice_links_name_the_pinned_commits() -> None:
+    # A licence link pinned to a commit must name the commit setup.sh checks out, so a pin bump
+    # also updates NOTICE.txt; links to a branch such as blob/main are not compared.
+    pins = _setup_pins()
+    notice = (ROOT / "NOTICE.txt").read_text(encoding="utf-8")
+    links: dict[str, set[str]] = {}
+    for repo, sha in re.findall(r"(https://github\.com/[^/\s]+/[^/\s]+)/blob/([0-9a-f]{40})/", notice):
+        links.setdefault(repo, set()).add(sha)
+    assert links
+    stale = [
+        f"{repo}: NOTICE.txt links {sorted(shas)}, setup.sh pins {sorted(pins.get(repo, ()))}"
+        for repo, shas in links.items()
+        if shas != pins.get(repo)
+    ]
+    assert not stale, "\n".join(stale)
+
+
 def _git(*args: str, cwd: Path) -> str:
     return subprocess.run(
         ["git", *args], cwd=cwd, env=GIT_ENV, capture_output=True, text=True, check=True
