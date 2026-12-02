@@ -7,7 +7,9 @@ checkpoint needs its own data config and inference preprocessing, and the scisso
 checkpoint names cameras its stock data config does not. This module builds each policy
 and serves it on GR00T's ZMQ protocol. Requests and replies carry torch
 tensors rather than numpy arrays, because the simulator's numpy 2 pickles do not load
-under this environment's numpy 1; the bridge converts at the boundary.
+under this environment's numpy 1; the bridge converts at the boundary. Requests are
+loaded with torch's weights-only unpickler, so they can hold tensors, strings, numbers,
+None and plain containers but no code.
 
     tasks/gr00t_n15/.venv/bin/python -m i4h_tasks.gr00t_n15.serve assemble_trocar --port 5555
 """
@@ -15,6 +17,7 @@ under this environment's numpy 1; the bridge converts at the boundary.
 from __future__ import annotations
 
 import argparse
+import io
 import logging
 from typing import Any
 
@@ -40,6 +43,19 @@ class TensorBridge:
 
     def get_modality_config(self) -> dict[str, Any]:
         return self._policy.get_modality_config()
+
+
+def restrict_requests() -> None:
+    """Load every request with torch's weights-only unpickler.
+
+    GR00T 1.5's ``TorchSerializer.from_bytes`` unpickles each request with
+    ``weights_only=False`` before it reads the endpoint, so a crafted request could run
+    code as the user who started the server. The server looks the serializer up for
+    every request, so replacing it here covers them all; replies are written as before.
+    """
+    from gr00t.eval import service
+
+    service.TorchSerializer.from_bytes = staticmethod(lambda data: torch.load(io.BytesIO(data), weights_only=True))
 
 
 def load(task: str, model_path: str | None, *, device: str) -> Any:
@@ -91,6 +107,7 @@ def main(argv: list[str] | None = None) -> int:
     from gr00t.eval.robot import RobotInferenceServer
 
     policy = load(args.task, args.model_path, device=args.device)
+    restrict_requests()
     RobotInferenceServer(TensorBridge(policy), host=args.host, port=args.port).run()
     return 0
 
