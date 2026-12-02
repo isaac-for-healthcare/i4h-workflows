@@ -837,3 +837,45 @@ def test_native_navigation_passes_one_patient_per_environment(tmp_path):
 def test_native_navigation_rejects_patient_environment_count_mismatch():
     with pytest.raises(run_workflow.UsageError, match="once per environment"):
         _plan("endoluminal_navigation", "--envs", "3", "--patient-twin", "first.yaml", "--patient-twin", "second.yaml")
+
+
+def test_nsys_range_runs_arenas_policy_runner_through_the_capture():
+    plain = _plan("surgical_reach_psm", "--rule-based", "--headless")
+    built = _plan("surgical_reach_psm", "--rule-based", "--headless", "--nsys-range")
+    assert plain.command[1:3] == ["-m", "isaaclab_arena.evaluation.policy_runner"]
+    assert "I4H_NSYS_WARMUP" not in plain.env
+    assert built.command[1:3] == ["-m", "i4h_arena.profiling"]
+    assert built.command[3:] == plain.command[3:]
+    assert built.env["I4H_NSYS_WARMUP"] == str(run_workflow.NSYS_WARMUP_STEPS)
+    warm = _plan("surgical_reach_psm", "--rule-based", "--nsys-range", "--nsys-warmup=50")
+    assert warm.env["I4H_NSYS_WARMUP"] == "50"
+
+
+def test_nsys_warmup_matches_the_capture_default():
+    source = (ROOT / "arena" / "i4h_arena" / "profiling.py").read_text()
+    assert f"DEFAULT_WARMUP_STEPS = {run_workflow.NSYS_WARMUP_STEPS}\n" in source
+    assert f"(default {run_workflow.NSYS_WARMUP_STEPS})" in run_workflow.USAGE
+
+
+@pytest.mark.parametrize(
+    "argv,message",
+    [
+        (["--rule-based", "--nsys-warmup", "5"], "only with --nsys-range"),
+        (["--rule-based", "--nsys-range", "--nsys-warmup=-1"], "cannot be negative"),
+    ],
+)
+def test_nsys_options_are_rejected_where_they_cannot_apply(argv, message):
+    with pytest.raises(run_workflow.UsageError, match=message):
+        _plan("surgical_reach_psm", *argv)
+
+
+def test_nsys_range_cannot_profile_teleoperation():
+    with pytest.raises(run_workflow.UsageError, match="record_demos.py"):
+        _plan("scissor_pick_and_place", "--teleop", "--nsys-range")
+
+
+def test_nsys_range_cannot_profile_a_replay(tmp_path):
+    recording = tmp_path / "demos.hdf5"
+    recording.write_bytes(b"")
+    with pytest.raises(run_workflow.UsageError, match="replay_demos.py"):
+        _plan("surgical_reach_psm", "--replay", str(recording), "--nsys-range")

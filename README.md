@@ -407,6 +407,25 @@ The runner streams progress to the terminal and prints the exact per-run `workfl
 
 VLM filtering grades each episode against the `annotate` block of the scene manifest (`arena/i4h_arena/scenes/manifest/<scene>.yaml`), which names the visible success criterion, the cameras to show, and whether to judge the final state or the motion; a scene without one is graded on its policy task's prompt. Fine-tuning needs no Weights & Biases account: PI0 logs there only with `--wandb` or `train.wandb: true` in its task manifest, and GR00T N1.5 logs to TensorBoard, and GR00T N1.6 and N1.7 print the training loss to the console without writing TensorBoard events.
 
+## Profile a Workflow
+
+With an AI agent, through the [`i4h-workflow-profile`](skills/i4h-workflow-profile/SKILL.md) skill:
+
+```text
+Profile surgical_reach_psm in rule-based mode with Nsight and tell me where the step time goes.
+```
+
+From the command line, with [Nsight Systems](https://developer.nvidia.com/nsight-systems) 2024.5 or newer:
+
+```bash
+RUN_DIR="$PWD/runs/surgical_reach_psm/$(date +%Y%m%d_%H%M%S)"
+mkdir -p "$RUN_DIR"
+nsys profile --output "$RUN_DIR/profile" --trace=cuda,nvtx --capture-range=cudaProfilerApi \
+  ./run.sh surgical_reach_psm --rule-based --headless --episodes 1 --run-dir "$RUN_DIR" --nsys-range
+```
+
+`--nsys-range` opens the capture after `--nsys-warmup` steps (default 20), so the report holds only warm steps. Each step's policy inference is marked as `tick`, its environment step as `env.step`, and Isaac Lab's recorder inside that step as `record`. Teleop and replay run Isaac Lab's own tools and cannot be captured this way. The skill's [analysis reference](skills/i4h-workflow-profile/references/nsys-analysis.md) turns the report into a per-step cost table.
+
 ## Further Documentation
 
 - See the [troubleshooting guide](TROUBLESHOOTING.md) for setup, policy-backend, determinism, and Docker failures.

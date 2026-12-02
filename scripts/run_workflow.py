@@ -60,6 +60,8 @@ LIVE_KIT_ARGS = (
 )
 #: Long enough that a live or idle session never resets under an edit.
 UNBOUNDED_STEPS = "1000000000"
+#: i4h_arena.profiling.DEFAULT_WARMUP_STEPS, which this launcher cannot import.
+NSYS_WARMUP_STEPS = 20
 
 #: Options of the earlier launcher whose behaviour Arena does not have, and what to do instead.
 RETIRED = {
@@ -214,6 +216,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--fluoro-device", choices=("auto", "cuda", "vulkan"))
     parser.add_argument("--hu-to-mu", choices=("interventional", "linear"))
     parser.add_argument("--cloudxr-env")
+    parser.add_argument("--nsys-range", action="store_true")
+    parser.add_argument("--nsys-warmup", type=int, metavar="N")
     parser.add_argument("--dry-run", action="store_true")
     return parser
 
@@ -325,6 +329,15 @@ def plan(argv: list[str]) -> Plan:
     spec = workflow.modes.get(mode, {})
     if mode == "replay" and not _caller_path(args.replay).is_file():
         raise UsageError(f"no recording at {_caller_path(args.replay)}")
+    if args.nsys_warmup is not None and not args.nsys_range:
+        raise UsageError("--nsys-warmup applies only with --nsys-range")
+    if args.nsys_warmup is not None and args.nsys_warmup < 0:
+        raise UsageError(f"--nsys-warmup cannot be negative, got {args.nsys_warmup}")
+    if args.nsys_range and mode in ("teleop", "replay"):
+        raise UsageError(
+            f"--nsys-range captures Arena's policy runner, and {mode} runs Isaac Lab's "
+            f"{'record_demos.py' if mode == 'teleop' else 'replay_demos.py'}; profile a policy or rule-based mode"
+        )
 
     catheter_backend = None
     if workflow.scene in ("endoluminal_navigation", "endoluminal_navigation_arm"):
@@ -493,7 +506,12 @@ def plan(argv: list[str]) -> Plan:
         policy_args += [str(option), str(checkpoint)]
 
     output_dir = run_dir / "outputs"
-    command = [str(ARENA_PYTHON), "-m", "isaaclab_arena.evaluation.policy_runner", "--policy_type", policy]
+    runner = "isaaclab_arena.evaluation.policy_runner"
+    if args.nsys_range:
+        runner = "i4h_arena.profiling"
+        env["I4H_NSYS_WARMUP"] = str(args.nsys_warmup if args.nsys_warmup is not None else NSYS_WARMUP_STEPS)
+        notes.append("--nsys-range opens a capture only under nsys profile --capture-range=cudaProfilerApi")
+    command = [str(ARENA_PYTHON), "-m", runner, "--policy_type", policy]
     command += policy_args
     if mode in ("idle", "live"):
         command += ["--num_steps", UNBOUNDED_STEPS]
@@ -1080,6 +1098,9 @@ Options:
   --vessel-contrast         the contrast-filled vessel follows the deformable vessel (patient twins)
   --hu-to-mu PRESET         interventional or linear HU-to-attenuation preset for patient twins
   --cloudxr-env PATH        start CloudXR with this environment file for XR teleop
+  --nsys-range              open an Nsight capture range over steady-state steps, for
+                            nsys profile --capture-range=cudaProfilerApi (not teleop or replay)
+  --nsys-warmup N           steps to skip before that capture opens (default 20)
   --dry-run                 print the commands instead of running them
   -- ARGS                   passed on after the environment name
 """
