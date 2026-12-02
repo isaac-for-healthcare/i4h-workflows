@@ -62,6 +62,10 @@ simulation:
   # A batching renderer hands CUDA frames over as GPU tensors; Vulkan reads every
   # frame back through the host. Needs the CUDA Toolkit's NVRTC on the host.
   fluoro_device: cuda
+  # Only the legacy rod gives each environment its own patient (a repeated
+  # --patient-twin). Validate a checkpoint on the same solver, with
+  # `run.sh ... --catheter-backend legacy`.
+  catheter_backend: legacy
 resources:
   # Separate devices by default, as every other profile gets implicitly. The
   # GR00T/RLinf and Isaac Sim processes are isolated and each sees its selected

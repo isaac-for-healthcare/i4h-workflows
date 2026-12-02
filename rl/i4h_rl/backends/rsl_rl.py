@@ -156,6 +156,8 @@ def _evaluation_command(
     ]
     if profile.adapter_module:
         command.extend(("--adapter-module", profile.adapter_module))
+    if profile.simulation.catheter_backend is not None:
+        command.extend(("--catheter-backend", profile.simulation.catheter_backend))
     for twin in patient_twins:
         command.extend(("--patient-twin", str(twin)))
     if export_policy is not None:
@@ -233,6 +235,8 @@ def launch(
         metadata["patient_twin"] = str(patient_twin)
     if per_env_patients:
         metadata["patient_twins"] = [str(twin) for twin in patient_twins]
+    if profile.simulation.catheter_backend is not None:
+        metadata["catheter_backend"] = profile.simulation.catheter_backend
     if args.only_eval:
         metadata.update({"checkpoint": str(checkpoint), "episodes": args.episodes})
     else:
@@ -291,6 +295,8 @@ def launch(
     ]
     if checkpoint is not None:
         command.extend(("--checkpoint", str(checkpoint), "--resume_optimizer_state"))
+    if profile.simulation.catheter_backend is not None:
+        command.extend(("--catheter-backend", profile.simulation.catheter_backend))
     for twin in patient_twins:
         command.extend(("--patient-twin", str(twin)))
     if args.video:
@@ -369,6 +375,8 @@ def export(args: argparse.Namespace, profile: RLProfile, workflows_root: Path) -
     }
     if patient_twin is not None:
         manifest["patient_twin"] = str(patient_twin)
+    if profile.simulation.catheter_backend is not None:
+        manifest["catheter_backend"] = profile.simulation.catheter_backend
     write_json(output / "policy.json", manifest)
     print(f"export complete: {policy}")
     return 0

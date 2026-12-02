@@ -61,6 +61,7 @@ def _render(profile: RLProfile, *, num_envs: int, epochs: int) -> str:
         (
             f"workflow: {profile.workflow}",
             f"scene: {profile.scene}",
+            f"catheter backend: {profile.simulation.catheter_backend or 'not applicable'}",
             f"trainer: {profile.trainer} ({profile.algorithm})",
             f"adapter: {profile.adapter_module or 'none'}",
             f"train task: {profile.train_task_id}",

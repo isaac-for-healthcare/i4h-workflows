@@ -17,6 +17,8 @@ from xray_simulator.config import DisplaySettings
 from xray_simulator.display import calibrate_display
 from xray_simulator.vessel import VesselContrast, VesselState, subtract
 
+from i4h_arena.profiling import phase as nvtx_range
+
 from .carm import CArmState
 from .catheter import CatheterState
 from .centerline import ordered_centerline_path
@@ -471,6 +473,11 @@ class SlangFluoroscopyRenderer:
             state.update(self._cinematic.continuation_arrays(num_envs))
         return state
 
+    def forget_history(self, env_mask: np.ndarray) -> None:
+        """Drop the cine persistence of the environments an episode reset selects."""
+        if self._cinematic is not None:
+            self._cinematic.forget(torch.as_tensor(env_mask, dtype=torch.bool, device=self._device))
+
     def sync_display_state(self):
         """Expose env 0's restored settings to the operator panel."""
         if self._display_states is not None:
@@ -488,19 +495,38 @@ class SlangFluoroscopyRenderer:
         self.sync_display_state()
 
     def _map_display(self, transmission, boosted, env_mask):
-        self.continuation_arrays(len(transmission))
-        plain, contrast, gamma = [], [], []
-        for world in range(len(transmission)):
-            self._load_display(self._decode_display(self._display_states[world]))
-            if not self._display_calibrated and (env_mask is None or bool(env_mask[world])):
+        """Map each world through its own display settings, one batch per distinct setting.
+
+        Worlds normally share one fitted window, so this is one ``display_frames`` call per
+        stream rather than one per world, and the mask is read to the host once.
+        """
+        num_envs = len(transmission)
+        self.continuation_arrays(num_envs)
+        selected = (
+            np.ones(num_envs, dtype=bool) if env_mask is None else torch.as_tensor(env_mask).cpu().numpy().astype(bool)
+        )
+        states = [self._decode_display(row) for row in self._display_states]
+        for world in np.flatnonzero(selected):
+            if not states[world]["calibrated"]:
+                self._load_display(states[world])
                 self._calibrate_display(transmission[world].cpu().numpy())
-            plain.append(display_frames(transmission[world : world + 1], self._display))
-            contrast.append(display_frames(boosted[world : world + 1], self._display))
-            gamma.append(self._dsa_gamma)
-            if env_mask is None or bool(env_mask[world]):
                 self._store_display(world)
+                states[world] = self._decode_display(self._display_states[world])
+        worlds_by_display: dict[DisplaySettings, list[int]] = {}
+        for world, state in enumerate(states):
+            worlds_by_display.setdefault(state["display"], []).append(world)
+        plain = torch.empty(transmission.shape, dtype=torch.float32, device=transmission.device)
+        contrast = torch.empty(boosted.shape, dtype=torch.float32, device=boosted.device)
+        for settings, worlds in worlds_by_display.items():
+            if len(worlds) == num_envs:
+                plain, contrast = display_frames(transmission, settings), display_frames(boosted, settings)
+                break
+            rows = torch.as_tensor(worlds, device=transmission.device)
+            plain[rows] = display_frames(transmission[rows], settings)
+            contrast[rows] = display_frames(boosted[rows], settings)
         self.sync_display_state()
-        return torch.cat(plain), torch.cat(contrast), torch.tensor(gamma, device=self._device)[:, None, None]
+        gamma = torch.tensor([state["gamma"] for state in states], device=self._device)
+        return plain, contrast, gamma[:, None, None]
 
     def render(
         self,
@@ -531,48 +557,58 @@ class SlangFluoroscopyRenderer:
         projections = [self._projection_for(carm, env_index) for env_index in range(num_envs)]
         # Carved anatomy with no contrast and no instrument: exactly the mask frame a DSA run
         # acquires before injecting, held here rather than recorded because it is deterministic.
-        mask_transmission = self._render_volume(self._renderer, projections)
+        with nvtx_range("fluoroscopy.drr"):
+            mask_transmission = self._render_volume(self._renderer, projections)
         transmission = mask_transmission
-        vessel_transmission = self._vessel_transmission(vessel, projections, num_envs=num_envs)
+        with nvtx_range("fluoroscopy.vessel"):
+            vessel_transmission = self._vessel_transmission(vessel, projections, num_envs=num_envs)
         if vessel_transmission is not None:
             transmission = transmission * vessel_transmission
-        catheter_transmission = self._catheter_transmission(catheter, projections)
+        with nvtx_range("fluoroscopy.catheter"):
+            catheter_transmission = self._catheter_transmission(catheter, projections)
         if catheter_transmission is not None:
             transmission = transmission * catheter_transmission
         boosted_transmission = transmission
         vessel_alpha = None
-        if self._vessel is not None and self._dsa:
-            dsa_image, vessel_alpha = self._subtracted(transmission, mask_transmission, vessel_transmission)
-        elif self._dsa_renderer is not None:
-            boosted_transmission = self._render_volume(self._dsa_renderer, projections)
-            if catheter_transmission is not None:
-                boosted_transmission = boosted_transmission * catheter_transmission
-            vessel_signal = (transmission - boosted_transmission).clamp(min=0.0)
-            scale = percentile(vessel_signal, 99.5)[:, None, None]
-            # A frame with no vessel in view gets no tint rather than amplified noise.
-            vessel_alpha = torch.where(
-                scale > 1e-8, (vessel_signal / scale.clamp(min=1e-8)).clamp(0.0, 0.82), torch.zeros_like(vessel_signal)
-            )
+        with nvtx_range("fluoroscopy.dsa"):
+            if self._vessel is not None and self._dsa:
+                dsa_image, vessel_alpha = self._subtracted(transmission, mask_transmission, vessel_transmission)
+            elif self._dsa_renderer is not None:
+                boosted_transmission = self._render_volume(self._dsa_renderer, projections)
+                if catheter_transmission is not None:
+                    boosted_transmission = boosted_transmission * catheter_transmission
+                vessel_signal = (transmission - boosted_transmission).clamp(min=0.0)
+                scale = percentile(vessel_signal, 99.5)[:, None, None]
+                # A frame with no vessel in view gets no tint rather than amplified noise.
+                vessel_alpha = torch.where(
+                    scale > 1e-8,
+                    (vessel_signal / scale.clamp(min=1e-8)).clamp(0.0, 0.82),
+                    torch.zeros_like(vessel_signal),
+                )
 
-        drr_image, mapped_dsa_image, dsa_gamma = self._map_display(transmission, boosted_transmission, env_mask)
+        with nvtx_range("fluoroscopy.display"):
+            drr_image, mapped_dsa_image, dsa_gamma = self._map_display(transmission, boosted_transmission, env_mask)
         if self._vessel is None or not self._dsa:
             dsa_image = mapped_dsa_image
         grayscale = torch.round(255.0 * drr_image).clamp(0.0, 255.0)
         dsa_grayscale = torch.round(255.0 * dsa_image).clamp(0.0, 255.0)
         if self._cinematic is not None:
-            grayscale = self._cinematic(grayscale, key="drr", env_mask=env_mask)
-            dsa_grayscale = self._cinematic(dsa_grayscale, key="dsa", env_mask=env_mask)
+            with nvtx_range("fluoroscopy.cine"):
+                grayscale = self._cinematic(grayscale, key="drr", env_mask=env_mask)
+                dsa_grayscale = self._cinematic(dsa_grayscale, key="dsa", env_mask=env_mask)
         dsa_grayscale = torch.round(255.0 * (dsa_grayscale / 255.0).pow(dsa_gamma))
         rgb = grayscale.to(torch.uint8)[..., None].expand(-1, -1, -1, 3).contiguous()
         dsa_rgb = dsa_grayscale.to(torch.uint8)[..., None].expand(-1, -1, -1, 3).contiguous()
         guidance = vessel_overlay(rgb, vessel_alpha) if vessel_alpha is not None else rgb.clone()
         dsa_guidance = dsa_rgb.clone()
-        rgb, guidance, dsa_rgb, dsa_guidance = self._draw_catheter_overlays(
-            catheter,
-            projections,
-            annotate=self._catheter_attenuation is None,
-            frames=(rgb, guidance, dsa_rgb, dsa_guidance),
-        )
+        # The one host round trip per frame: the overlays are drawn with PIL.
+        with nvtx_range("fluoroscopy.overlays"):
+            rgb, guidance, dsa_rgb, dsa_guidance = self._draw_catheter_overlays(
+                catheter,
+                projections,
+                annotate=self._catheter_attenuation is None,
+                frames=(rgb, guidance, dsa_rgb, dsa_guidance),
+            )
         return {
             "rgb": rgb,
             "guidance": guidance,

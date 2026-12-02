@@ -1292,6 +1292,39 @@ def test_renderer_continuation_reproduces_next_frame_and_preserves_peers(tmp_pat
         np.testing.assert_array_equal(value[0], expected[key][5])
 
 
+def test_display_mapping_matches_each_worlds_own_settings(tmp_path, monkeypatch):
+    import torch
+
+    from i4h_arena.medical.fluoroscopy_display import display_frames
+
+    _ramp_renderer_class(monkeypatch)
+    patient = _patient_volume(tmp_path)
+    renderer = _renderer_with(patient, _carm(patient))
+    transmission = torch.stack(
+        (
+            torch.linspace(0.15, 0.45, 4096).reshape(64, 64),
+            torch.linspace(0.15, 0.45, 4096).reshape(64, 64).flip([0, 1]),
+            torch.linspace(0.3, 0.7, 4096).reshape(64, 64),
+        )
+    )
+    boosted = 0.9 * transmission
+
+    renderer._map_display(transmission, boosted, torch.tensor([True, True, False]))
+    states = [renderer._decode_display(row) for row in renderer.continuation_arrays(3)["display"]]
+    assert [state["calibrated"] for state in states] == [True, True, False]
+    assert states[0]["display"] == states[1]["display"]
+
+    plain, contrast, gamma = renderer._map_display(transmission, boosted, torch.tensor([True, True, False]))
+    for world, state in enumerate(states):
+        torch.testing.assert_close(
+            plain[world : world + 1], display_frames(transmission[world : world + 1], state["display"])
+        )
+        torch.testing.assert_close(
+            contrast[world : world + 1], display_frames(boosted[world : world + 1], state["display"])
+        )
+        assert float(gamma[world]) == pytest.approx(state["gamma"])
+
+
 def test_display_controls_preserve_each_worlds_fitted_window(tmp_path, monkeypatch):
     import torch
 
@@ -1329,3 +1362,66 @@ def test_display_controls_preserve_each_worlds_fitted_window(tmp_path, monkeypat
     for world, state in enumerate(states()):
         assert state["calibrated"]
         assert state["base"] == initial[world]["base"]
+
+
+@pytest.mark.parametrize("selection", ["ids", "mask"])
+def test_sensor_selected_reset_forgets_real_shared_renderer_history(tmp_path, monkeypatch, selection):
+    import torch
+    import warp as wp
+
+    from i4h_arena.sensors.fluoroscopy import FluoroscopySensor
+
+    _ramp_renderer_class(monkeypatch)
+    patient = _patient_volume(tmp_path)
+    renderer = _renderer_with(patient, _carm(patient), visual_style="cinematic", catheter_device="cpu")
+    renderer.render(CatheterState.empty(3))
+    arrays = renderer.continuation_arrays(3)
+    before = {k: (v.cpu().numpy() if isinstance(v, torch.Tensor) else v).copy() for k, v in arrays.items()}
+    sensor = object.__new__(FluoroscopySensor)
+    sensor._num_envs = 3
+    sensor._device = "cpu"
+    sensor._renderer = renderer
+    sensor._patient_renderers = []
+    sensor.display_revision = np.array([2, 4, 6])
+    sensor._ALL_ENV_MASK = wp.array([True] * 3, dtype=wp.bool, device="cpu")
+    sensor._reset_mask = wp.zeros(3, dtype=wp.bool, device="cpu")
+    sensor._reset_mask_torch = wp.to_torch(sensor._reset_mask)
+    sensor._is_outdated = wp.zeros(3, dtype=wp.bool, device="cpu")
+    sensor._create_timing_buffers()
+    sensor._initialize_handle = None
+    sensor._invalidate_initialize_handle = None
+    sensor._prim_deletion_handle = None
+    sensor._debug_vis_handle = None
+    if selection == "ids":
+        sensor.reset(torch.tensor([1], dtype=torch.int32))
+    else:
+        sensor.reset(env_mask=wp.array([False, True, False], dtype=wp.bool, device="cpu"))
+    # Inspect before another frame: history is invalid only for the selected world.
+    after = renderer.continuation_arrays(3)
+    flags = [k for k in after if "valid" in k]
+    assert flags
+    for k in flags:
+        assert bool(after[k][0]) and not bool(after[k][1]) and bool(after[k][2])
+    for k, v in after.items():
+        value = v.cpu().numpy() if isinstance(v, torch.Tensor) else v
+        np.testing.assert_array_equal(value[[0, 2]], before[k][[0, 2]])
+    assert sensor.display_revision.tolist() == [2, 5, 6]
+
+
+def test_display_group_all_worlds_fast_path_keeps_distinct_frames(tmp_path, monkeypatch):
+    import torch
+
+    from i4h_arena.medical.fluoroscopy_display import display_frames
+
+    _ramp_renderer_class(monkeypatch)
+    patient = _patient_volume(tmp_path)
+    renderer = _renderer_with(patient, _carm(patient))
+    ramp = torch.linspace(0.2, 0.8, 4096).reshape(64, 64)
+    transmission = torch.stack((ramp, torch.flip(ramp, [0, 1]), torch.flip(ramp, [0])))
+    plain, boosted, _ = renderer._map_display(transmission, 0.9 * transmission, None)
+    states = [renderer._decode_display(row) for row in renderer.continuation_arrays(3)["display"]]
+    assert states[0]["display"] == states[1]["display"] == states[2]["display"]
+    for i, state in enumerate(states):
+        torch.testing.assert_close(plain[i : i + 1], display_frames(transmission[i : i + 1], state["display"]))
+        torch.testing.assert_close(boosted[i : i + 1], display_frames(0.9 * transmission[i : i + 1], state["display"]))
+    assert not torch.equal(plain[0], plain[1])

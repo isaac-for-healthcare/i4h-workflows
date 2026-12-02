@@ -69,7 +69,7 @@ RUN_DIR="$PWD/runs/<workflow>/$(date +%Y%m%d_%H%M%S)"
 mkdir -p "$RUN_DIR"
 nsys profile --output "$RUN_DIR/profile" --force-overwrite=true \
   --trace=cuda,nvtx --sample=none --cpuctxsw=none \
-  --capture-range=cudaProfilerApi \
+  --capture-range=cudaProfilerApi --capture-range-end=stop \
   ./run.sh <workflow> --<mode> --episodes 1 \
   --run-dir "$RUN_DIR" --nsys-range --nsys-warmup=50
 ```

@@ -3,7 +3,7 @@
 
 description: Navigate a catheter and movable C-arm with a live fluoroscopy view.
 scene: endoluminal_navigation
-# The catheter is a Newton rod.
+# Numerical catheter by default; --catheter-backend legacy selects the older rod.
 presets: [newton]
 modes:
   # The sweeps show the scene and check the fluoroscopy image; they do not navigate to

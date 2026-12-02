@@ -3,6 +3,7 @@
 """CPU regression for Kit event fallback after keyboard polling is unavailable."""
 
 import ast
+import logging
 import sys
 import time
 from pathlib import Path
@@ -24,9 +25,9 @@ def test_release_clears_fallback_motion_immediately(monkeypatch, key):
     ]
     types = SimpleNamespace(KEY_PRESS=1, KEY_REPEAT=2, KEY_RELEASE=3)
     monkeypatch.setitem(sys.modules, "carb", SimpleNamespace(input=SimpleNamespace(KeyboardEventType=types)))
-    namespace = {"time": time, "MOTION_KEYS": frozenset("WSADQEZC")}
+    namespace = {"time": time, "logger": logging.getLogger("test"), "MOTION_KEYS": frozenset("WSADQEZC")}
     exec(compile(ast.Module(body=methods, type_ignores=[]), str(source), "exec"), namespace)
-    device = SimpleNamespace(_key_log=False, _buttons={}, _held_since={}, cfg=SimpleNamespace(key_hold_ttl_s=0.5))
+    device = SimpleNamespace(_buttons={}, _held_since={}, cfg=SimpleNamespace(key_hold_ttl_s=0.5))
     callback, active = namespace["_on_keyboard_event"], namespace["_active"]
     event = SimpleNamespace(input=key, type=types.KEY_PRESS)
     callback(device, event)
