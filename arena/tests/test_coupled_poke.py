@@ -29,3 +29,15 @@ def test_poke_dispatches_shared_controller_with_five_second_budget(suffix, scene
     assert manifest["max_steps"] / manifest["control_hz"] == 5
     assert manifest["dof"] == 3
     assert manifest["cameras"] == ["room"]
+
+
+@pytest.mark.parametrize("scene_name", ["coupled_poke", "coupled_poke_chole"])
+def test_physx_is_rejected_before_loading_robot_or_tissue(scene_name):
+    from argparse import Namespace
+
+    from i4h_arena.scenes.base import load_scene
+
+    args = Namespace(presets="physx")
+    scene = load_scene(scene_name, args, register_assets=False)
+    with pytest.raises(ValueError, match="requires Newton"):
+        scene.configure_args(args)
