@@ -236,7 +236,7 @@ def test_the_arm_goes_to_the_introducer_instead_of_holding_where_it_spawned() ->
     text = source()
 
     assert "_aim_at_the_introducer" in text
-    assert "root_pos - approach * (_SHEATH_LENGTH_M + _HAND_TO_GRIP_M)" in text
+    assert "introducer_hand_pose(root_pos, tangent, self._approach_axis(flange_quat))" in text
 
 
 def test_the_hand_stays_outside_the_patient() -> None:

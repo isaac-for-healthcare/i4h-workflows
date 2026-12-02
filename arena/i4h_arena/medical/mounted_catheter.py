@@ -81,7 +81,8 @@ def align_mounted_arm(env, env_ids):
         scratch = model.state()
         original = binding.state.joint_q.numpy().copy()
         home = robot.data.default_joint_pos.torch[0, joint_ids].cpu().numpy()
-        offset = wp.transform(wp.vec3(*env.cfg.navigation_rod_spec.drive_mount_local), wp.quat_identity())
+        mount = env.cfg.sim.physics.solver_cfg.mounts["catheter"]["offset"]
+        offset = wp.transform(wp.vec3(*mount[0]), wp.quat(*mount[1]))
         desired = np.r_[control.track_start.numpy()[0], control.base_orientation.numpy()[0]]
 
         def forward(q):

@@ -99,7 +99,8 @@ def configuration_identity(env):
     # override. It does not change the continuation layout or the torch RNG device.
     # Keep every image-formation setting and the complete source/anatomy hash checked.
     sensor_settings.pop("slang_device_type", None)
-    settings = json.dumps(sensor_settings, sort_keys=True, default=str).encode()
+    solver = getattr(getattr(getattr(getattr(env.cfg, "sim", None), "physics", None), "solver_cfg", None), "mounts", {})
+    settings = json.dumps({"sensor": sensor_settings, "mounts": solver}, sort_keys=True, default=str).encode()
     digest = hashlib.sha256(_source_identity(env).tobytes() + settings).hexdigest()
     return np.frombuffer(f"numerical:{CONTINUATION_SCHEMA}:{digest}".encode(), np.uint8).copy()
 
@@ -247,7 +248,11 @@ def validate(env, bundle, env_ids=None):
     expected = np.repeat(configuration_identity(env)[None], len(ids), axis=0)
     actual = np.asarray(bundle["identity"])
     if actual.dtype != expected.dtype or actual.shape != expected.shape or actual.tobytes() != expected.tobytes():
-        raise ValueError("navigation continuation backend/schema/source/configuration/anatomy mismatch")
+        raise ValueError(
+            "navigation continuation backend/schema/source/configuration/anatomy mismatch: requested numerical replay "
+            "must use the recording's numerical backend, original anatomy and matching Workflows/Numerical Sim checkout; "
+            "restore the recorded revisions and configuration before replaying"
+        )
     env.i4h.validate_continuation(bundle["numerical"], ids)
     destinations = host_arrays(env)
     if set(destinations) | {"progress_events"} != set(bundle["host"]):

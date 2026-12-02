@@ -16,7 +16,21 @@ from i4h_arena.embodiments.catheter import CatheterEmbodiment
 from i4h_arena.embodiments.franka_catheter import ArmDrivenCatheterAction, FrankaCatheterEmbodiment
 from i4h_arena.medical.newton_catheter_physics import rod_solver_cfg
 from i4h_arena.medical.numerical_catheter import NumericalCatheterAssetCfg
-from i4h_arena.medical.nvtx import nvtx_range
+
+
+def introducer_mount_offset(rod):
+    """Full hand-to-authored-root transform, shared by coupling and reset FK."""
+    import torch
+    import warp as wp
+
+    from i4h_arena.embodiments.franka_catheter import introducer_hand_pose
+
+    points = torch.tensor(rod["startup_positions"], dtype=torch.float32)
+    hand_pos, hand_quat = introducer_hand_pose(points[:1], points[1:2] - points[:1])
+    hand = wp.transform(wp.vec3(*hand_pos[0].tolist()), wp.quat(*hand_quat[0].tolist()))
+    root = wp.transform(wp.vec3(*points[0].tolist()), wp.quat(*rod["startup_frames"][0]))
+    offset = wp.transform_inverse(hand) * root
+    return tuple(offset.p), tuple(offset.q)
 
 
 def add_lumen(scene, name, points, edges, radii, endpoints_locked=True):
@@ -229,8 +243,7 @@ class NumericalNavigationEnv(I4hHostMixin, IsaacLabArenaManagerBasedRLEnv):
 
     def step(self, action):
         self.extras.pop("navigation_terminal", None)
-        with nvtx_range("navigation.step"):
-            return super().step(action)
+        return super().step(action)
 
     def capture_complete_state(self, env_ids=None):
         from i4h_arena.medical.navigation_continuation import capture
@@ -246,7 +259,11 @@ class NumericalNavigationEnv(I4hHostMixin, IsaacLabArenaManagerBasedRLEnv):
         from i4h_arena.medical.navigation_continuation import numpy_bundle, validate
 
         if "navigation" not in state:
-            raise ValueError("numerical navigation replay requires initial_state/navigation")
+            raise ValueError(
+                "requested numerical replay requires initial_state/navigation, which this recording lacks; "
+                "replay older legacy recordings with --catheter-backend legacy "
+                "(--catheter_backend legacy with direct replay_demos.py); numerical recordings need their matching checkout"
+            )
         bundle = numpy_bundle(state["navigation"])
         validate(self, bundle, env_ids)
         host = {key: value for key, value in state.items() if key != "navigation"}
@@ -325,7 +342,7 @@ class NumericalCatheterEmbodiment(CatheterEmbodiment):
             component.cfg.mounts = {
                 "catheter": {
                     "body": self.rod_spec.drive_body_name,
-                    "offset": (self.rod_spec.drive_mount_local, (0.0, 0.0, 0.0, 1.0)),
+                    "offset": introducer_mount_offset(component.cfg.assets["catheter"]),
                 }
             }
             component.cfg.coupling_mode = "two_way"
@@ -347,6 +364,10 @@ class NumericalFrankaCatheterEmbodiment(NumericalCatheterEmbodiment, FrankaCathe
     """The arm controller over Numerical Sim's shared-model mount coupling."""
 
     def __init__(self, **kwargs):
+        if not kwargs.get("patient_twin_manifest"):
+            raise ValueError(
+                "Numerical mounted-arm navigation requires --patient-twin; use --catheter-backend legacy for the procedural scene"
+            )
         super().__init__(**kwargs)
         self.rod_spec.contact_coupling_iterations = 8
         self.action_config.catheter.class_type = NumericalArmDrivenCatheterAction
