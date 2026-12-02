@@ -21,6 +21,7 @@ reaches another session's simulator or server.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
 import json
 import os
@@ -889,6 +890,7 @@ def run(plan: Plan) -> int:
 
     server = tool = None
     lease = None
+    interrupted = False
     try:
         if plan.server:
             lease = reserve_port(plan.port, automatic=plan.automatic_port)
@@ -918,6 +920,7 @@ def run(plan: Plan) -> int:
             print("==> live listener ready on port 8226 (ownership verified)", flush=True)
         returncode = tool.wait()
     except KeyboardInterrupt:
+        interrupted = True
         returncode = 130
     except RuntimeError as error:
         print(f"!! {error}", file=sys.stderr)
@@ -926,6 +929,9 @@ def run(plan: Plan) -> int:
         # A second Ctrl+C or stop must not cut the cleanup short and leave a server behind.
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        if interrupted:
+            with contextlib.suppress(OSError):
+                print("!! interrupted; stopping what this run started", file=sys.stderr, flush=True)
         for process in (tool, server):
             if process is not None:
                 _stop_group(process.pid, process=process)
