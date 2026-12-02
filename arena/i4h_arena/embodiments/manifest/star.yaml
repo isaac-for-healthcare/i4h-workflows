@@ -20,15 +20,27 @@ joint_names:
 - star_joint_6
 - star_joint_7
 - endo360_joint_1
-# star_reach's ee_pose action: the absolute IK tool-tip pose (x, y, z, qx, qy, qz, qw).
+# joint_position and keyboard recordings retain the articulation's eight joint labels.
 action_names:
-- ee.x
-- ee.y
-- ee.z
-- ee.qx
-- ee.qy
-- ee.qz
-- ee.qw
+- star_joint_1.pos
+- star_joint_2.pos
+- star_joint_3.pos
+- star_joint_4.pos
+- star_joint_5.pos
+- star_joint_6.pos
+- star_joint_7.pos
+- endo360_joint_1.pos
+# STAR's seven-value action is unambiguously the absolute IK tool-tip pose.
+# Alternate layouts are keyed by recorded action width, not the scene's default controller.
+action_names_by_width:
+  7:
+  - ee.x
+  - ee.y
+  - ee.z
+  - ee.qx
+  - ee.qy
+  - ee.qz
+  - ee.qw
 state_names:
 - star_joint_1.pos
 - star_joint_2.pos

@@ -163,6 +163,14 @@ G1_WBC_ACTION_NAMES = (
 
 def _column_names(config, kind: str, width: int) -> list[str]:
     """Return truthful column labels for the tensor actually recorded."""
+    if kind == "action":
+        # A robot can record several controllers with distinct action widths.
+        layouts = getattr(config, "extra", {}).get("action_names_by_width", {})
+        names = layouts.get(width)
+        if names is not None:
+            if len(names) != width:
+                raise ValueError(f"{config.name}: action_names_by_width[{width}] must contain {width} names")
+            return list(names)
     declared = list(getattr(config, f"{kind}_names"))
     if len(declared) == width:
         return declared

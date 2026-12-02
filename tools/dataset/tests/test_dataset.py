@@ -104,6 +104,30 @@ def test_star_descriptor_names_its_ee_pose_action(caplog) -> None:
     assert "positional names" not in caplog.text
 
 
+def test_star_joint_recordings_keep_their_joint_labels(caplog) -> None:
+    with caplog.at_level(logging.WARNING, logger="i4h_tools.dataset"):
+        config = get_robot_config("star")
+        names = _column_names(config, "action", 8)
+
+    expected = [*(f"star_joint_{i}.pos" for i in range(1, 8)), "endo360_joint_1.pos"]
+    assert names == expected
+    assert _column_names(config, "state", 8) == expected
+    assert "positional names" not in caplog.text
+
+
+def test_action_width_labels_must_match_the_recorded_width() -> None:
+    config = SimpleNamespace(name="arm", extra={"action_names_by_width": {2: ["only_one"]}})
+    with pytest.raises(ValueError, match=r"action_names_by_width\[2\] must contain 2 names"):
+        _column_names(config, "action", 2)
+
+
+def test_unknown_star_action_width_keeps_the_positional_fallback(caplog) -> None:
+    with caplog.at_level(logging.WARNING, logger="i4h_tools.dataset"):
+        names = _column_names(get_robot_config("star"), "action", 6)
+    assert names == [f"action_{i}" for i in range(6)]
+    assert "positional names" in caplog.text
+
+
 def test_g1_wbc_policy_actions_lift_teleop_contract() -> None:
     actions = np.zeros((2, 23), dtype=np.float32)
     actions[:, 16:23] = np.array([0.3, -0.1, 0.2, 0.75, 0.01, 0.02, 0.03], dtype=np.float32)
