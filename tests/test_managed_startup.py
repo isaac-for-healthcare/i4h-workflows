@@ -60,6 +60,8 @@ def fixture_plan(tmp_path, monkeypatch):
     monkeypatch.setattr(launcher, "_decline_telemetry", lambda: None)
     monkeypatch.setattr(launcher, "_summary", lambda _plan: None)
     marker = tmp_path / "simulator-started"
+    # The launcher checks that the policy environment exists before anything starts; CI has none.
+    plan.server[0] = sys.executable
     plan.command = [
         sys.executable,
         "-c",
@@ -77,6 +79,24 @@ def test_explicit_collision_never_starts_simulator(tmp_path, monkeypatch):
         sock.listen()
         plan.port = sock.getsockname()[1]
         assert launcher.run(plan) == 1
+    assert not marker.exists()
+
+
+def test_a_missing_policy_environment_is_named_before_the_run_directory(tmp_path, monkeypatch):
+    plan, marker = fixture_plan(tmp_path, monkeypatch)
+    plan.server[0] = str(tmp_path / "tasks/gr00t_n15/.venv/bin/python")
+    with pytest.raises(launcher.UsageError, match="missing policy environment: .*; run ./setup.sh"):
+        launcher.run(plan)
+    assert not plan.run_dir.exists()
+    assert not marker.exists()
+
+
+def test_a_non_numeric_server_timeout_is_refused_before_anything_starts(tmp_path, monkeypatch):
+    plan, marker = fixture_plan(tmp_path, monkeypatch)
+    monkeypatch.setenv("I4H_SERVER_TIMEOUT_S", "abc")
+    with pytest.raises(launcher.UsageError, match="I4H_SERVER_TIMEOUT_S must be a number of seconds, not 'abc'"):
+        launcher.run(plan)
+    assert not plan.run_dir.exists()
     assert not marker.exists()
 
 

@@ -69,6 +69,28 @@ def test_a_declaration_names_what_exists(name: str) -> None:
             assert f'"{device}"' in scene_sources, f"{name}: no scene declares teleop device {device!r}"
 
 
+def _declare(root: Path, specialty: str, name: str, text: str) -> Path:
+    path = root / specialty / f"{name}.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+@pytest.mark.parametrize(
+    "text,message",
+    [
+        ("scene: [\n", r"broken\.yaml: invalid YAML at line \d+$"),
+        ("description: x\n", r"broken\.yaml: declares no scene$"),
+        ("- a\n", r"broken\.yaml: declares no scene$"),
+    ],
+)
+def test_a_malformed_declaration_is_named_not_a_traceback(tmp_path, text: str, message: str) -> None:
+    declared = _declare(tmp_path, "laparoscopic-robotics", "broken", text)
+    with pytest.raises(run_workflow.UsageError, match=message) as raised:
+        run_workflow.load_workflows(tmp_path)
+    assert str(raised.value).startswith(str(declared))
+
+
 @pytest.mark.parametrize("name", sorted(WORKFLOWS))
 def test_every_mode_composes_a_command(name: str, tmp_path) -> None:
     workflow = WORKFLOWS[name]

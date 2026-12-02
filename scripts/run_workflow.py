@@ -112,10 +112,19 @@ class Workflow:
         return [*self.modes, *(mode for mode in BUILTIN_MODES if mode not in self.modes)]
 
 
+def _display(path: Path) -> Path:
+    return path.relative_to(ROOT) if path.is_relative_to(ROOT) else path
+
+
 def _yaml(path: Path) -> Any:
     import yaml  # noqa: PLC0415 - stop.sh runs without the common environment
 
-    return yaml.safe_load(path.read_text())
+    try:
+        return yaml.safe_load(path.read_text())
+    except yaml.YAMLError as error:
+        mark = getattr(error, "problem_mark", None)
+        line = f" at line {mark.line + 1}" if mark is not None else ""
+        raise UsageError(f"{_display(path)}: invalid YAML{line}") from error
 
 
 def _scene_manifest(scene: str) -> dict[str, Any] | None:
@@ -127,6 +136,8 @@ def load_workflows(root: Path = WORKFLOWS) -> dict[str, Workflow]:
     workflows: dict[str, Workflow] = {}
     for path in sorted(root.glob("*/*.yaml")):
         raw = _yaml(path) or {}
+        if not isinstance(raw, dict) or "scene" not in raw:
+            raise UsageError(f"{_display(path)}: declares no scene")
         workflows[path.stem] = Workflow(
             name=path.stem,
             scene=str(raw["scene"]),
@@ -878,6 +889,17 @@ def run(plan: Plan) -> int:
         raise UsageError(f"missing Arena environment: {plan.command[0]}; run ./setup.sh")
     if plan.mode in ("teleop", "replay") and not Path(plan.command[1]).is_file():
         raise UsageError(f"missing pinned Isaac Lab tool: {plan.command[1]}; run ./setup.sh")
+    if plan.server and not Path(plan.server[0]).is_file():
+        raise UsageError(
+            f"missing policy environment: {plan.server[0]}; run ./setup.sh "
+            "(in Docker, serve the policy with i4h-policy and pass --policy-endpoint)"
+        )
+    if plan.server or plan.mode == "live":
+        timeout = os.environ.get("I4H_SERVER_TIMEOUT_S", "3600")
+        try:
+            float(timeout)
+        except ValueError:
+            raise UsageError(f"I4H_SERVER_TIMEOUT_S must be a number of seconds, not {timeout!r}") from None
     _reserve_run_directory(plan)
     _write_recording_metadata(plan)
     print(f"==> run dir {plan.run_dir}", flush=True)
