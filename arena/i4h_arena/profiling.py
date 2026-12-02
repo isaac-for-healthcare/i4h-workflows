@@ -9,10 +9,12 @@ workflow is asking about. ``run.sh --nsys-range`` instead launches IsaacLab-Aren
 policy runner through this module, which brackets the rollout's steps with
 ``cudaProfilerStart``/``cudaProfilerStop`` so that
 
-    nsys profile --capture-range=cudaProfilerApi ./run.sh <workflow> --nsys-range
+    nsys profile --capture-range=cudaProfilerApi --capture-range-end=stop \
+        ./run.sh <workflow> --nsys-range
 
 records only the steps after warmup, and ``--nsys-warmup`` chooses how many
-steps warmup is.
+steps warmup is. ``--capture-range-end=stop`` lets the run finish after the
+capture closes; nsys's default ends the application in ``cudaProfilerStop``.
 
 The phase ranges exist because the per-step cost has to be *attributed* to be
 actionable. A catheter environment steps an XPBD rod against a deformable

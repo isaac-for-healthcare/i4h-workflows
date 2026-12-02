@@ -729,6 +729,7 @@ def test_nsys_range_runs_arenas_policy_runner_through_the_capture():
     assert built.command[1:3] == ["-m", "i4h_arena.profiling"]
     assert built.command[3:] == plain.command[3:]
     assert built.env["I4H_NSYS_WARMUP"] == str(run_workflow.NSYS_WARMUP_STEPS)
+    assert any("--capture-range-end=stop" in note for note in built.notes)
     warm = _plan("surgical_reach_psm", "--rule-based", "--nsys-range", "--nsys-warmup=50")
     assert warm.env["I4H_NSYS_WARMUP"] == "50"
 

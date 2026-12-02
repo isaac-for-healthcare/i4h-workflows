@@ -69,12 +69,12 @@ RUN_DIR="$PWD/runs/<workflow>/$(date +%Y%m%d_%H%M%S)"
 mkdir -p "$RUN_DIR"
 nsys profile --output "$RUN_DIR/profile" --force-overwrite=true \
   --trace=cuda,nvtx --sample=none --cpuctxsw=none \
-  --capture-range=cudaProfilerApi \
+  --capture-range=cudaProfilerApi --capture-range-end=stop \
   ./run.sh <workflow> --<mode> --episodes 1 \
   --run-dir "$RUN_DIR" --nsys-range --nsys-warmup=50
 ```
 
-The default warmup is 20 steps. Raise it when the first policy requests or the first sensor renders are still slow after that. Use the `--nsys-warmup=N` form so the value stays attached to the flag. Require `$RUN_DIR/profile.nsys-rep` and the `[i4h] nsys capture range opened` line in the run's output. Add `osrt` to `--trace` only when a CPU-bound phase needs OS-runtime evidence, because it enlarges the report.
+The default warmup is 20 steps. Raise it when the first policy requests or the first sensor renders are still slow after that. Use the `--nsys-warmup=N` form so the value stays attached to the flag. Require `$RUN_DIR/profile.nsys-rep` and the `[i4h] nsys capture range opened` and `[i4h] nsys capture range closed` lines in the run's output. `--capture-range-end=stop` keeps the run alive after the capture closes; without it nsys stops the application at `cudaProfilerStop`, before Arena writes its evaluation report. Add `osrt` to `--trace` only when a CPU-bound phase needs OS-runtime evidence, because it enlarges the report.
 
 ## Summarize
 
@@ -126,6 +126,7 @@ Then run the same command without `nsys` and `--nsys-range` through `i4h-workflo
 - **`--nsys-range needs a CUDA device`:** the simulator has no CUDA device; select one with `--device`.
 - **`--nsys-range captures Arena's policy runner`:** teleop and replay cannot be captured; profile a policy or rule-based mode.
 - **The whole run is captured:** `--capture-range=cudaProfilerApi` is missing from the `nsys` command.
+- **`KeyboardInterrupt` in `cudaProfilerStop`, no `capture range closed` line or no evaluation report:** `--capture-range-end=stop` is missing, so nsys stopped the application when the capture closed.
 - **A report too large to open:** lower the episode count or `--episode-steps` instead of dropping traces.
 
 ## Prerequisites

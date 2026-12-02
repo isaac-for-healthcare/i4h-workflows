@@ -472,7 +472,10 @@ def plan(argv: list[str]) -> Plan:
     if args.nsys_range:
         runner = "i4h_arena.profiling"
         env["I4H_NSYS_WARMUP"] = str(args.nsys_warmup if args.nsys_warmup is not None else NSYS_WARMUP_STEPS)
-        notes.append("--nsys-range opens a capture only under nsys profile --capture-range=cudaProfilerApi")
+        notes.append(
+            "--nsys-range opens a capture only under nsys profile --capture-range=cudaProfilerApi"
+            " --capture-range-end=stop"
+        )
     command = [str(ARENA_PYTHON), "-m", runner, "--policy_type", policy]
     command += policy_args
     if mode in ("idle", "live"):
@@ -1036,7 +1039,8 @@ Options:
   --hu-to-mu PRESET         interventional or linear HU-to-attenuation preset for patient twins
   --cloudxr-env PATH        start CloudXR with this environment file for XR teleop
   --nsys-range              open an Nsight capture range over steady-state steps, for
-                            nsys profile --capture-range=cudaProfilerApi (not teleop or replay)
+                            nsys profile --capture-range=cudaProfilerApi --capture-range-end=stop
+                            (not teleop or replay)
   --nsys-warmup N           steps to skip before that capture opens (default 20)
   --dry-run                 print the commands instead of running them
   -- ARGS                   passed on after the environment name
