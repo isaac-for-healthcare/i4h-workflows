@@ -91,6 +91,21 @@ def test_a_malformed_declaration_is_named_not_a_traceback(tmp_path, text: str, m
     assert str(raised.value).startswith(str(declared))
 
 
+@pytest.mark.parametrize("second", ["scene: soarm_scissors\n", "scene: [\n"])
+def test_a_workflow_id_declared_twice_names_both_files(tmp_path, second: str) -> None:
+    """run.sh finds a workflow by its id alone, so a second declaration must not silently replace the first."""
+    first = _declare(tmp_path, "laparoscopic-robotics", "same", "scene: psm_reach\n")
+    other = _declare(tmp_path, "ultrasound-robotics", "same", second)
+    with pytest.raises(run_workflow.UsageError) as raised:
+        run_workflow.load_workflows(tmp_path)
+    assert str(raised.value) == f"workflow id 'same' is declared twice: {first}, {other}"
+
+
+def test_every_shipped_workflow_id_is_unique() -> None:
+    ids = [path.stem for path in run_workflow.WORKFLOWS.glob("*/*.yaml")]
+    assert sorted(ids) == sorted(set(ids))
+
+
 @pytest.mark.parametrize("name", sorted(WORKFLOWS))
 def test_every_mode_composes_a_command(name: str, tmp_path) -> None:
     workflow = WORKFLOWS[name]

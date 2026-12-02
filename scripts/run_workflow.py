@@ -134,7 +134,14 @@ def _scene_manifest(scene: str) -> dict[str, Any] | None:
 
 def load_workflows(root: Path = WORKFLOWS) -> dict[str, Workflow]:
     workflows: dict[str, Workflow] = {}
+    declared: dict[str, Path] = {}
     for path in sorted(root.glob("*/*.yaml")):
+        # Workflow ids are unique across specialties: run.sh finds a workflow by its id alone.
+        if path.stem in declared:
+            raise UsageError(
+                f"workflow id {path.stem!r} is declared twice: {_display(declared[path.stem])}, {_display(path)}"
+            )
+        declared[path.stem] = path
         raw = _yaml(path) or {}
         if not isinstance(raw, dict) or "scene" not in raw:
             raise UsageError(f"{_display(path)}: declares no scene")
