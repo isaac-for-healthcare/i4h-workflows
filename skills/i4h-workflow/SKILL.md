@@ -97,6 +97,7 @@ Do not describe the retired i4h runtime (Workflow modules, TaskGraphs, the Engin
 | Fine-tune a manifest-backed policy task | `i4h-workflow-finetune` |
 | RL post-train a supported policy in simulation | `i4h-workflow-train-rl` |
 | Run policy or rule-based rollouts | `i4h-workflow-validate` |
+| Profile step time with Nsight Systems and optimize it | `i4h-workflow-profile` |
 | Run the maintained complete pipeline | `i4h-workflow-e2e` |
 
 For `Stop all`, do not load a stage skill. From the repository root, stop the runs this agent started: interrupt a foreground run with Ctrl+C and stop a background one with `./stop.sh <workflow>`, which stops its simulator and policy server. Stop each live scene session that has a `<scene>.pid` file in `.run/local-agent-bridge/` with `./local-agent/bridge.sh stop <scene>`, and anything else this agent started by its recorded PID. Never stop processes by tool or module name, because other sessions run the same tools. Report what was stopped.
