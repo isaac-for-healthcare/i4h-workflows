@@ -122,6 +122,7 @@ class WorkflowSmoke:
     workflow: str
     mode: str
     scored: bool = True
+    args: tuple[str, ...] = ()
 
 
 GPU_SMOKES = (
@@ -132,6 +133,7 @@ GPU_SMOKES = (
     WorkflowSmoke("ultrasound_liver_scan", "rule-based"),
     WorkflowSmoke("scissor_pick_and_place", "rule-based"),
     WorkflowSmoke("endoluminal_navigation", "demo", scored=False),
+    WorkflowSmoke("endoluminal_navigation", "demo", scored=False, args=("--catheter-backend", "legacy")),
 )
 
 
@@ -242,6 +244,7 @@ def _run_workflow_smoke(smoke: WorkflowSmoke, timeout: int) -> bool:
         str(run_dir),
         "--record",
         str(run_dir / GPU_RECORDING),
+        *smoke.args,
     ]
     print("    " + " ".join(argv), flush=True)
     process = subprocess.Popen(argv, cwd=ROOT)

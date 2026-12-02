@@ -277,6 +277,23 @@ FRANKA_PANDA_CATHETER_CFG = ArticulationCfg(
 )
 
 
+def introducer_hand_pose(root, tangent, fallback=None):
+    """Legacy 11 cm sheath and 45 degree introducer pose, in world XYZW coordinates."""
+    wire = torch.nn.functional.normalize(tangent, dim=-1, eps=1e-9)
+    if fallback is not None:
+        wire = torch.where(wire.norm(dim=-1, keepdim=True) > 0.5, wire, fallback)
+    up = torch.tensor([0.0, 0.0, 1.0], device=wire.device, dtype=wire.dtype).expand_as(wire)
+    right = torch.tensor([1.0, 0.0, 0.0], device=wire.device, dtype=wire.dtype).expand_as(wire)
+    feed = torch.nn.functional.normalize(
+        wire * math.cos(_INTRODUCER_TILT_RAD) - up * math.sin(_INTRODUCER_TILT_RAD), dim=-1, eps=1e-9
+    )
+    across = torch.linalg.cross(up, feed)
+    across = torch.where(across.norm(dim=-1, keepdim=True) > 1e-6, across, torch.linalg.cross(right, feed))
+    across = torch.nn.functional.normalize(across, dim=-1, eps=1e-9)
+    rotation = torch.stack((across, torch.linalg.cross(feed, across), feed), dim=-1)
+    return root - feed * (_SHEATH_LENGTH_M + _HAND_TO_GRIP_M), math_utils.quat_from_matrix(rotation)
+
+
 def make_franka_panda_catheter_cfg() -> ArticulationCfg:
     """Return a copy of the catheter-carrying Franka Panda articulation config."""
     return FRANKA_PANDA_CATHETER_CFG.copy()
@@ -586,54 +603,13 @@ class ArmDrivenCatheterAction(ActionTerm):
         the patient twin moves the access site. Computed for every environment
         and taken only by those without a target yet.
         """
-        wire = torch.nn.functional.normalize(tangent, dim=-1, eps=1e-9)
-        # A rod whose first segment is degenerate reports no heading. Keeping
-        # the hand's current axis is the only answer that is not invented.
-        wire = torch.where(wire.norm(dim=-1, keepdim=True) > 0.5, wire, self._approach_axis(flange_quat))
-        approach = self._tilted_out_of(wire)
-
-        self._approach.latch(
-            flange_pos,
-            flange_quat,
-            root_pos - approach * (_SHEATH_LENGTH_M + _HAND_TO_GRIP_M),
-            self._hand_quat_facing(approach),
-        )
-
-    def _tilted_out_of(self, wire: torch.Tensor) -> torch.Tensor:
-        """Raise the drive unit's axis off the wire by the puncture angle.
-
-        The tilt is taken in the vertical plane through the wire, so the drive
-        comes down onto the site from above and along the vessel rather than
-        across it. Its bore still meets the wire at the entry: only the hand
-        is angled, and the grip lands on the access site either way.
-        """
-        up = self._up.expand_as(wire)
-        tilted = wire * math.cos(_INTRODUCER_TILT_RAD) - up * math.sin(_INTRODUCER_TILT_RAD)
-        return torch.nn.functional.normalize(tilted, dim=-1, eps=1e-9)
+        position, orientation = introducer_hand_pose(root_pos, tangent, self._approach_axis(flange_quat))
+        self._approach.latch(flange_pos, flange_quat, position, orientation)
 
     def _approach_axis(self, hand_quat: torch.Tensor) -> torch.Tensor:
         """The hand's own ``+z``, which is the direction it reaches along."""
         local = torch.tensor([0.0, 0.0, 1.0], device=self.device).expand(hand_quat.shape[0], 3)
         return math_utils.quat_apply(hand_quat, local)
-
-    def _hand_quat_facing(self, feed: torch.Tensor) -> torch.Tensor:
-        """A hand orientation whose approach axis lies along ``feed``.
-
-        One degree of freedom is left over, since spinning the hand about its
-        own approach axis still points it down the wire. It is spent laying the
-        fingers' travel axis horizontal, so the hand closes across the wire the
-        way an operator's fingers would rather than over and under it.
-        """
-        up = self._up.expand_as(feed)
-        across = torch.linalg.cross(up, feed)
-        # Degenerate only for a vertical wire, where "horizontal" picks out no
-        # particular direction and any perpendicular will do.
-        fallback = torch.linalg.cross(self._right.expand_as(feed), feed)
-        across = torch.where(across.norm(dim=-1, keepdim=True) > 1e-6, across, fallback)
-        across = torch.nn.functional.normalize(across, dim=-1, eps=1e-9)
-
-        rotation = torch.stack((across, torch.linalg.cross(feed, across), feed), dim=-1)
-        return math_utils.quat_from_matrix(rotation)
 
     def _hold_the_grip(self) -> None:
         """Command the fingers onto the drive unit's barrel."""

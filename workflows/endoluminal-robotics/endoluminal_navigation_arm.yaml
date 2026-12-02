@@ -3,7 +3,7 @@
 
 description: The same catheter navigation with the drive carried on a Franka Panda flange.
 scene: endoluminal_navigation_arm
-# The catheter is a Newton rod.
+# Legacy catheter by default; numerical is opt-in and requires --patient-twin.
 presets: [newton]
 modes:
   # The sweep does not navigate to the target; the scene's arrival term does not judge it.

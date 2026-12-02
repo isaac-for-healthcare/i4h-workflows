@@ -23,7 +23,7 @@ kernel was launched from. The rollout's ``policy.get_action`` is ranged as
 step as ``record``.
 
 Arena's runner is left unchanged: :func:`main` replaces its ``rollout_policy``
-before running it, so a run without ``--nsys-range`` never imports this module.
+before running it. Shared domain phases remain disabled unless that profiled rollout activates them.
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ import importlib
 import os
 import runpy
 from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, Callable, Iterator
 
 #: Steps skipped before the capture opens. Twenty is the same default the
@@ -51,12 +52,27 @@ ROLLOUT = "isaaclab_arena.evaluation.rollout"
 RECORDER_HOOKS = ("record_pre_step", "record_post_step", "record_pre_reset", "record_post_reset")
 
 
+_PHASES_ENABLED = ContextVar("i4h_profiling_phases", default=False)
+
+
 @contextmanager
-def phase(name: str, *, enabled: bool = True) -> Iterator[None]:
+def phases_enabled(enabled=True):
+    """Scope shared phase instrumentation to an explicitly profiled rollout."""
+    token = _PHASES_ENABLED.set(enabled)
+    try:
+        yield
+    finally:
+        _PHASES_ENABLED.reset(token)
+
+
+@contextmanager
+def phase(name: str, *, enabled: bool | None = None) -> Iterator[None]:
     """Mark ``name`` as an NVTX range for the duration of the block.
 
     Disabled, this is a bare yield that costs neither a CUDA call nor an import.
     """
+    if enabled is None:
+        enabled = _PHASES_ENABLED.get()
     if not enabled:
         yield
         return
@@ -158,11 +174,11 @@ def instrument(env: Any, policy: Any, capture: CaptureRange) -> None:
 
     def ranged_get_action(*args, **kwargs):
         capture.open_if_warm()
-        with phase("tick"):
+        with phase("tick", enabled=capture.enabled):
             return get_action(*args, **kwargs)
 
     def ranged_step(*args, **kwargs):
-        with phase("env.step"):
+        with phase("env.step", enabled=capture.enabled):
             result = step(*args, **kwargs)
         # Counted after the step returns, so a failed step is not warmup.
         capture.step()
@@ -174,13 +190,13 @@ def instrument(env: Any, policy: Any, capture: CaptureRange) -> None:
     for name in RECORDER_HOOKS:
         hook = getattr(recorder, name, None)
         if hook is not None:
-            setattr(recorder, name, _ranged("record", hook))
+            setattr(recorder, name, _ranged("record", hook, enabled=capture.enabled))
 
 
-def _ranged(name: str, function: Callable) -> Callable:
+def _ranged(name: str, function: Callable, *, enabled: bool) -> Callable:
     @functools.wraps(function)
     def ranged(*args, **kwargs):
-        with phase(name):
+        with phase(name, enabled=enabled):
             return function(*args, **kwargs)
 
     return ranged
@@ -194,7 +210,8 @@ def captured(rollout_policy: Callable, warmup_steps: int) -> Callable:
         capture = CaptureRange(enabled=True, warmup_steps=warmup_steps)
         instrument(env, policy, capture)
         try:
-            return rollout_policy(env, policy, num_steps, num_episodes)
+            with phases_enabled():
+                return rollout_policy(env, policy, num_steps, num_episodes)
         finally:
             # Before Arena closes the environment, so teardown is not reported as stepping cost.
             capture.close()
@@ -210,4 +227,8 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    # -m executes this file as __main__. Domain modules import the canonical
+    # package name, so use that same module's phase state for the rollout too.
+    from i4h_arena.profiling import main as profile_main
+
+    profile_main()

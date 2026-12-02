@@ -282,6 +282,31 @@ def test_synthetic_fluoroscopy_ignores_distinct_patients():
     assert sensor._data.output["attenuation"].abs().sum() > 0
 
 
+def test_reset_clears_cine_history_in_each_patients_own_rows(monkeypatch):
+    fluoroscopy = pytest.importorskip("i4h_arena.sensors.fluoroscopy", reason="needs Isaac Lab")
+
+    class Renderer:
+        def __init__(self):
+            self.forgotten = []
+
+        def forget_history(self, env_mask):
+            self.forgotten.append(env_mask.tolist())
+
+    monkeypatch.setattr(fluoroscopy.SensorBase, "reset", lambda self, env_ids=None, env_mask=None: None)
+    sensor = object.__new__(fluoroscopy.FluoroscopySensor)
+    sensor._clear_callbacks = lambda: None
+    sensor._num_envs = 3
+    sensor.display_revision = np.zeros(3, dtype=np.int64)
+    sensor._patient_renderers = [Renderer(), Renderer()]
+    sensor._group_env_ids = (np.array([0, 2]), np.array([1]))
+    sensor._renderer = sensor._patient_renderers[0]
+
+    sensor.reset(env_ids=torch.tensor([2]))
+
+    assert [renderer.forgotten for renderer in sensor._patient_renderers] == [[[False, True]], [[False]]]
+    assert sensor.display_revision.tolist() == [0, 0, 1]
+
+
 def test_patient_without_an_anatomy_mesh_shows_none(tmp_path, monkeypatch):
     pytest.importorskip("pxr", reason="needs USD")
     assets = pytest.importorskip("i4h_arena.assets.fluoroscopy_catheter_navigation", reason="needs Isaac Lab")

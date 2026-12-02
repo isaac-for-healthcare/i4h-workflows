@@ -1,0 +1,53 @@
+# Profiling Catheter Navigation with Nsight Systems
+
+Use the shared `--nsys-range` profiler for either navigation solver. See [Endoluminal Robotics](endoluminal-robotics.md) for workflow setup and [the profiling skill](../../skills/i4h-workflow-profile/SKILL.md) for report analysis.
+
+## Capture warm steps
+
+```bash
+RUN_DIR=runs/endoluminal_navigation/$(date +%Y%m%d_%H%M%S)
+mkdir -p "$RUN_DIR"
+nsys profile --trace=cuda,nvtx,osrt \
+  --capture-range=cudaProfilerApi --capture-range-end=stop \
+  --output="$RUN_DIR/navigation" \
+  ./run.sh endoluminal_navigation --mode demo --headless \
+    --patient-twin /absolute/path/to/patient_twin.yaml \
+    --fluoro-backend slang --fluoro-device cuda \
+    --nsys-range --nsys-warmup 20 --run-dir "$RUN_DIR"
+```
+
+The capture opens after 20 completed control steps, excluding startup and first-use compilation, and closes when the rollout finishes. Increase warmup if compilation remains in the capture. `--capture-range-end=stop` stops collection while allowing the workflow to finish and write its results. Teleoperation and replay use different runners and do not support `--nsys-range`.
+
+Add `--record` to include observation/frame export overhead. Rod diagnostics already run on every policy-runner step, even without `--record`, because that term remains in the recorder. Add `--envs 16` for a matched scaling comparison; numerical shares one twin across the batch. Add `--catheter-backend legacy` for the older solver. The mounted-arm workflow defaults to legacy; numerical requires both `--catheter-backend numerical` and `--patient-twin`.
+
+## Shared phase ranges
+
+Ranges are opt-in through `--nsys-range`, including the domain phases below. Ordinary runs make no NVTX calls.
+
+| Range | Work |
+|---|---|
+| `tick` | Policy action calculation |
+| `env.step` | Environment step, including physics and observations |
+| `record` | Recorder hooks inside stepping and resets |
+| `catheter.control` | Actual routed or mounted rod drive writes, on either solver |
+| `fluoroscopy.update` | Selected environments' fluoroscopy update |
+| `fluoroscopy.inputs` | Catheter, C-arm and vessel input preparation |
+| `fluoroscopy.drr` | Slang patient projection |
+| `fluoroscopy.vessel` | Contrast-filled lumen |
+| `fluoroscopy.catheter` | Catheter attenuation |
+| `fluoroscopy.dsa` | Subtraction |
+| `fluoroscopy.display` | Per-world display mapping |
+| `fluoroscopy.cine` | Blur, persistence, noise and vignette |
+| `fluoroscopy.overlays` | Host guidance overlays and image transfers |
+| `catheter.diagnostics` | Rod measurements on every policy-runner step, including runs without `--record` |
+
+Physics kernels appear in `env.step` outside the sensor and recorder phases. CPU NVTX durations measure host submission and waiting, not completed GPU execution; CUDA operations are generally asynchronous. Compare the CUDA kernel and memory-transfer rows with the launch ranges before attributing cost. CPU work need not synchronize, while device-to-host copies and scalar reads may wait for queued work.
+
+CUDA fluoroscopy avoids the Vulkan projection's host transfer, but provider inputs, guidance overlays, and diagnostics can still copy data. Overlay rendering includes full-frame host transfers; diagnostics use one batched position copy per measurement and additional containment reads. Neither is a blanket statement that the entire step has only one host round trip. A long host range may include both its own work and waiting for earlier kernels.
+
+```bash
+nsys stats --report nvtx_sum,nvtx_gpu_proj_sum,cuda_gpu_kern_sum:nvtx-name \
+  --format csv --output "$RUN_DIR/navigation" "$RUN_DIR/navigation.nsys-rep"
+```
+
+Divide phase totals by completed captured `env.step` instances for per-control-step costs. Rendering need not happen every step. Compare matched solver, patient, environment count, warmup, recording, and rendering settings. Keep reports in the run directory.

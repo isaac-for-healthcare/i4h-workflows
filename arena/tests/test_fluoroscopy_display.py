@@ -122,6 +122,24 @@ def test_cinematic_persistence_is_kept_per_environment_and_per_stream() -> None:
     assert float(after[1].mean()) < 5.0
 
 
+def test_a_reset_environment_starts_without_the_last_episodes_afterglow(monkeypatch) -> None:
+    monkeypatch.setattr(torch, "randn", lambda shape, **kwargs: torch.zeros(shape, dtype=kwargs.get("dtype")))
+    style = CinematicStyle(height=48, width=48, device=torch.device("cpu"))
+    bright = torch.full((2, 48, 48), 255.0)
+    dark = torch.zeros((2, 48, 48))
+    history = style.continuation_arrays(2)["valid_drr"]
+    style(bright, key="drr")
+
+    style.forget(torch.tensor([True, False]))
+    assert history.tolist() == [False, True]
+    after = style(dark, key="drr")
+
+    # Cleared in place: continuation saves and restores these same tensors.
+    assert history.tolist() == [True, True]
+    assert float(after[0].max()) == 0.0
+    assert float(after[1].mean()) > 100.0
+
+
 def test_cinematic_noise_is_seeded() -> None:
     frames = torch.full((1, 48, 48), 128.0)
 

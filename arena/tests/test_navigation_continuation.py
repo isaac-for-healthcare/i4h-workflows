@@ -86,7 +86,9 @@ def test_host_caches_are_flushed_before_selected_numerical_restore(monkeypatch):
 
 def test_changed_sensor_configuration_is_checked_after_source_hash_is_cached(monkeypatch):
     settings = {"backend": "slang", "dsa_gamma": 1.0}
-    env = SimpleNamespace(scene={"fluoroscopy": SimpleNamespace(cfg=SimpleNamespace(to_dict=lambda: settings))})
+    env = SimpleNamespace(
+        cfg=SimpleNamespace(), scene={"fluoroscopy": SimpleNamespace(cfg=SimpleNamespace(to_dict=lambda: settings))}
+    )
     monkeypatch.setattr(continuation, "_source_identity", lambda env: np.array([1, 2, 3], np.uint8))
     initial = continuation.configuration_identity(env)
     settings["dsa_gamma"] = 1.5
@@ -97,7 +99,9 @@ def test_changed_sensor_configuration_is_checked_after_source_hash_is_cached(mon
 
 def test_renderer_execution_device_can_be_overridden_without_ignoring_image_settings(monkeypatch):
     settings = {"backend": "slang", "slang_device_type": "cuda", "dsa_gamma": 1.0}
-    env = SimpleNamespace(scene={"fluoroscopy": SimpleNamespace(cfg=SimpleNamespace(to_dict=lambda: settings))})
+    env = SimpleNamespace(
+        cfg=SimpleNamespace(), scene={"fluoroscopy": SimpleNamespace(cfg=SimpleNamespace(to_dict=lambda: settings))}
+    )
     monkeypatch.setattr(continuation, "_source_identity", lambda env: np.array([1, 2, 3], np.uint8))
     initial = continuation.configuration_identity(env)
     assert settings["slang_device_type"] == "cuda"
@@ -108,3 +112,19 @@ def test_renderer_execution_device_can_be_overridden_without_ignoring_image_sett
     settings["dsa_gamma"] = 1.0
     monkeypatch.setattr(continuation, "_source_identity", lambda env: np.array([1, 2, 4], np.uint8))
     assert not np.array_equal(initial, continuation.configuration_identity(env))
+
+
+def test_full_mount_transform_is_part_of_configuration_identity(monkeypatch):
+    offset = [[0.0, 0.0, 0.2134], [0.0, 0.0, 0.0, 1.0]]
+    solver = SimpleNamespace(mounts={"catheter": {"body": "panda_hand", "offset": offset}})
+    env = SimpleNamespace(
+        cfg=SimpleNamespace(sim=SimpleNamespace(physics=SimpleNamespace(solver_cfg=solver))),
+        scene={"fluoroscopy": SimpleNamespace(cfg=SimpleNamespace(to_dict=lambda: {}))},
+    )
+    monkeypatch.setattr(continuation, "_source_identity", lambda env: np.array([1, 2, 3], np.uint8))
+    original = continuation.configuration_identity(env)
+    offset[0][2] += 0.01
+    assert not np.array_equal(original, continuation.configuration_identity(env))
+    offset[0][2] -= 0.01
+    offset[1][:] = [0.1, 0.0, 0.0, np.sqrt(0.99)]
+    assert not np.array_equal(original, continuation.configuration_identity(env))

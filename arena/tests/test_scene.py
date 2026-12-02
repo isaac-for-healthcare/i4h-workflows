@@ -76,3 +76,16 @@ def test_only_the_g1_loco_manipulation_scenes_rebuild_physx_per_episode() -> Non
 
     assert Scene.fresh_physics_per_episode is False
     assert opted_in == {"g1_cart", "g1_tray"}
+
+
+@pytest.mark.parametrize(
+    "name,expected", [("endoluminal_navigation", "numerical"), ("endoluminal_navigation_arm", "legacy")]
+)
+def test_direct_scene_uses_its_own_backend_default_and_help(name, expected):
+    import argparse
+
+    scene = load_scene(name, SimpleNamespace(), register_assets=False)
+    assert scene._catheter_backend == expected
+    parser = argparse.ArgumentParser()
+    scene.add_cli_args(parser)
+    assert f"default: {expected}" in parser.format_help()

@@ -564,6 +564,43 @@ def test_the_simulator_accepts_every_scene_argument_the_twin_needs():
     assert scene_args.fluoro_backend is None
     assert scene_args.fluoro_device == "vulkan"
     assert scene_args.hu_to_mu is None
+    assert scene_args.catheter_backend is None
+
+
+@pytest.mark.parametrize("path", [PROFILE_PATH, ARM_PROFILE_PATH])
+def test_both_catheter_profiles_name_the_solver_they_train_on(path):
+    """Armless navigation defaults to numerical, so RL explicitly names its legacy training solver."""
+    assert RLProfile.load(path).simulation.catheter_backend == "legacy"
+
+
+def test_every_rl_launcher_passes_the_profiles_solver():
+    from i4h_rl.backends.rlinf import _simulation_args
+    from i4h_rl.backends.rsl_rl import _evaluation_command
+    from i4h_rl.sim_server import _parser, _scene_args
+
+    profile = RLProfile.load(PROFILE_PATH)
+    simulator = _simulation_args(profile.simulation)
+    assert simulator[simulator.index("--catheter-backend") + 1] == "legacy"
+    evaluation = _evaluation_command(
+        Path("python"), profile, Path("model.pt"), episodes=1, num_envs=1, output=Path("out.json")
+    )
+    assert evaluation[evaluation.index("--catheter-backend") + 1] == "legacy"
+    required = ["--scene", "endoluminal_navigation", "--socket", "/tmp/s", "--ready-file", "/tmp/r"]
+    sizes = ["--num-envs", "1", "--max-episode-steps", "8", "--env-spacing", "2.0", "--presets", "physx"]
+    args = _parser().parse_args([*required, *sizes, *simulator])
+    assert _scene_args(args).catheter_backend == "legacy"
+
+
+def test_a_profile_naming_an_unknown_solver_is_refused(tmp_path):
+    from i4h_rl.profile import ProfileError
+
+    raw = yaml.safe_load(PROFILE_PATH.read_text())
+    raw["trainer_config"] = str(CONFIG_PATH.resolve())
+    raw["simulation"]["catheter_backend"] = "xpbd"
+    path = tmp_path / PROFILE_PATH.name
+    path.write_text(yaml.safe_dump(raw))
+    with pytest.raises(ProfileError, match="simulation.catheter_backend must be one of numerical, legacy"):
+        RLProfile.load(path)
 
 
 def test_a_twinless_simulator_still_carries_the_scene_attributes():
@@ -783,3 +820,30 @@ def test_n15_profiles_keep_their_own_gr00t_source():
     entries = _runtime_env(REPO, trocar)["PYTHONPATH"].split(os.pathsep)
     assert any(entry.endswith("Isaac-GR00T-1.5") for entry in entries)
     assert not any("Isaac-GR00T-1.7" in entry for entry in entries)
+
+
+@pytest.mark.parametrize(
+    "scene,backend,message",
+    [
+        ("endoluminal_navigation", None, "require explicit"),
+        ("ultrasound_probe_reach", "legacy", "applies only"),
+    ],
+)
+def test_profile_validates_solver_applicability(tmp_path, scene, backend, message):
+    from i4h_rl.profile import ProfileError
+
+    raw = yaml.safe_load(PROFILE_PATH.read_text())
+    raw["trainer_config"] = str(CONFIG_PATH.resolve())
+    raw["scene"] = scene
+    raw["simulation"]["catheter_backend"] = backend
+    path = tmp_path / PROFILE_PATH.name
+    path.write_text(yaml.safe_dump(raw))
+    with pytest.raises(ProfileError, match=message):
+        RLProfile.load(path)
+
+
+def test_profile_show_names_the_solver():
+    from i4h_rl.cli import _render
+
+    text = _render(RLProfile.load(PROFILE_PATH), num_envs=1, epochs=1)
+    assert "catheter backend: legacy" in text

@@ -30,27 +30,55 @@ def recording_provenance(path):
             native = json.loads(handle["data"].attrs.get("env_args", "{}"))
     sidecar = path.parent / "run.json"
     external = json.loads(sidecar.read_text()) if sidecar.is_file() else {}
+    # Optional per-environment lists were emitted as null by older single-twin writers.
+    for metadata in (native, external):
+        for key in ("patient_twins", "patient_twin_sha256s"):
+            if metadata.get(key) is None:
+                metadata.pop(key, None)
     for key in PROVENANCE_KEYS:
         if key in native and key in external and native[key] != external[key]:
             raise ValueError(f"conflicting recording provenance: {key}")
     return {key: native.get(key, external.get(key)) for key in PROVENANCE_KEYS if key in native or key in external}
 
 
-def resolve_backend(requested=None, recording=None):
-    if requested not in (None, "numerical", "legacy"):
+#: The solver a fresh run of each navigation scene gets without ``--catheter-backend``. The mounted
+#: arm keeps the legacy default pending navigation-policy qualification of the numerical mount.
+#: The numerical arm requires a shared patient twin and an explicit override. Its full mount
+#: follows the legacy 11 cm sheath and 45 degree introducer pose, holding that hand pose after reset.
+DEFAULT_BACKENDS = {"endoluminal_navigation": "numerical", "endoluminal_navigation_arm": "legacy"}
+
+
+BACKENDS = ("numerical", "legacy")
+
+
+def backend_help():
+    defaults = "; ".join(f"{scene}: {backend}" for scene, backend in DEFAULT_BACKENDS.items())
+    return f"Catheter solver (fresh defaults: {defaults}; replay uses the recorded solver)."
+
+
+def resolve_backend(requested=None, recording=None, *, scene):
+    if scene not in DEFAULT_BACKENDS:
+        raise ValueError(f"unknown navigation scene {scene!r}; expected one of {', '.join(DEFAULT_BACKENDS)}")
+    if requested is not None and requested not in BACKENDS:
         raise ValueError(f"unknown catheter backend {requested!r}")
     if recording is None:
-        return requested or "legacy"
+        return requested or DEFAULT_BACKENDS[scene]
     metadata = recording_provenance(recording)
     recorded = metadata.get("catheter_backend")
     if recorded is None:
         if requested != "legacy":
-            raise ValueError("recording has no catheter backend metadata; pass explicit --catheter-backend legacy")
+            raise ValueError(
+                "recording has no catheter backend metadata (recorded solver: legacy); pass explicit "
+                "--catheter-backend legacy to replay this older dataset"
+            )
         return "legacy"
-    if recorded not in ("numerical", "legacy"):
+    if recorded not in BACKENDS:
         raise ValueError(f"unknown recorded catheter backend {recorded!r}")
     if requested is not None and requested != recorded:
-        raise ValueError(f"requested catheter backend {requested} differs from recording backend {recorded}")
+        raise ValueError(
+            f"requested catheter backend {requested} differs from recording backend {recorded}; "
+            f"replay with --catheter-backend {recorded} (or omit the override)"
+        )
     if recorded == "numerical" and (
         metadata.get("continuation_schema_version") != CONTINUATION_SCHEMA or not metadata.get("numerical_sim_revision")
     ):

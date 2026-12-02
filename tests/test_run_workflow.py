@@ -145,7 +145,9 @@ def test_teleop_records_with_isaac_labs_tool() -> None:
 @pytest.mark.parametrize("backend", ["legacy", "numerical"])
 def test_navigation_teleop_preserves_registered_physics_buffers(workflow, backend) -> None:
     """A hard recorder reset rebuilds the rod while its sensor still reads the old range."""
-    command = _plan(workflow, "--teleop", "--catheter-backend", backend).command
+    command = _plan(
+        workflow, "--teleop", "--catheter-backend", backend, "--patient-twin", "/tmp/patient_twin.yaml"
+    ).command
 
     assert "--no-reset_sim_buffer_each_episode" in command
     assert "--reset_sim_buffer_each_episode" not in command
@@ -549,6 +551,47 @@ def test_backend_is_forwarded_through_every_navigation_mode(workflow, tmp_path):
         assert built.command[offset + 1] == "legacy"
 
 
+@pytest.mark.parametrize(
+    "workflow,expected", [("endoluminal_navigation", "numerical"), ("endoluminal_navigation_arm", "legacy")]
+)
+def test_each_navigation_workflow_runs_on_its_own_default_solver(workflow, expected):
+    for mode in ("demo", "teleop"):
+        built = _plan(workflow, "--teleop") if mode == "teleop" else _plan(workflow, "--mode", mode)
+        assert built.catheter_backend == expected
+        assert built.command[built.command.index("--catheter_backend") + 1] == expected
+
+
+def test_the_mounted_arm_still_runs_numerical_when_asked():
+    built = _plan(
+        "endoluminal_navigation_arm",
+        "--mode",
+        "demo",
+        "--catheter-backend",
+        "numerical",
+        "--patient-twin",
+        "/tmp/patient_twin.yaml",
+    )
+    assert built.catheter_backend == "numerical"
+
+
+def test_usage_names_each_workflows_default_solver():
+    from i4h_common.catheter_backend import DEFAULT_BACKENDS
+
+    line = run_workflow.usage()
+    for scene, backend in DEFAULT_BACKENDS.items():
+        assert f"{scene}: {backend}" in line
+
+
+def test_a_patient_per_environment_needs_the_legacy_solver(tmp_path):
+    twins = [str(tmp_path / f"twin_{index}.yaml") for index in range(2)]
+    per_env = ["--num-envs", "2", "--patient-twin", twins[0], "--patient-twin", twins[1]]
+
+    with pytest.raises(run_workflow.UsageError, match="--catheter-backend legacy"):
+        _plan("endoluminal_navigation", "--mode", "demo", *per_env)
+    built = _plan("endoluminal_navigation", "--mode", "demo", "--catheter-backend", "legacy", *per_env)
+    assert built.catheter_backend == "legacy"
+
+
 def test_recording_conflict_is_rejected_before_publishing_sidecar(tmp_path, monkeypatch):
     import h5py
 
@@ -628,7 +671,8 @@ def test_legacy_recording_metadata_needs_no_numerical_installation(tmp_path, mon
 
 @pytest.mark.parametrize("name", [name for name, workflow in WORKFLOWS.items() if "teleop" in workflow.modes])
 @pytest.mark.parametrize("capture", [None, "", "explicit.hdf5"])
-def test_all_teleop_workflows_capture_only_when_requested(name, capture, tmp_path):
+def test_all_teleop_workflows_capture_only_when_requested(name, capture, tmp_path, monkeypatch):
+    monkeypatch.setattr(run_workflow, "installed_numerical_revision", lambda: "candidate")
     argv = [name, "--teleop", "--run-dir", str(tmp_path)]
     if capture is not None:
         argv += ["--record"] + ([str(tmp_path / capture)] if capture else [])
@@ -693,6 +737,8 @@ def test_native_navigation_passes_one_patient_per_environment(tmp_path):
     second.write_text("second")
     plan = _plan(
         "endoluminal_navigation",
+        "--catheter-backend",
+        "legacy",
         "--envs",
         "2",
         "--patient-twin",
@@ -761,3 +807,101 @@ def test_nsys_range_cannot_profile_a_replay(tmp_path):
     recording.write_bytes(b"")
     with pytest.raises(run_workflow.UsageError, match="replay_demos.py"):
         _plan("surgical_reach_psm", "--replay", str(recording), "--nsys-range")
+
+
+def test_numerical_mounted_arm_requires_a_twin_before_launch():
+    with pytest.raises(run_workflow.UsageError, match="requires --patient-twin.*legacy"):
+        _plan("endoluminal_navigation_arm", "--mode", "demo", "--catheter-backend", "numerical")
+
+
+def test_replay_accepts_null_optional_hash_lists_but_rejects_changed_anatomy(tmp_path, monkeypatch):
+    import hashlib
+
+    import h5py
+
+    twin = tmp_path / "patient.yaml"
+    twin.write_text("patient")
+    record = tmp_path / "demos.hdf5"
+    with h5py.File(record, "w") as f:
+        f.create_group("data").attrs["env_args"] = json.dumps(
+            dict(
+                catheter_backend="numerical",
+                numerical_sim_revision="recorded",
+                continuation_schema_version=1,
+                patient_twin=str(twin),
+                patient_twin_sha256=hashlib.sha256(twin.read_bytes()).hexdigest(),
+                patient_twins=None,
+                patient_twin_sha256s=None,
+            )
+        )
+    monkeypatch.setattr(run_workflow, "installed_numerical_revision", lambda: "recorded")
+    assert _plan("endoluminal_navigation", "--replay", str(record)).catheter_backend == "numerical"
+    twin.write_text("changed")
+    with pytest.raises(run_workflow.UsageError, match="patient anatomy differs"):
+        _plan("endoluminal_navigation", "--replay", str(record))
+
+
+def test_replay_revision_error_names_both_and_matching_checkout(tmp_path, monkeypatch):
+    import h5py
+
+    record = tmp_path / "demos.hdf5"
+    with h5py.File(record, "w") as f:
+        f.create_group("data").attrs["env_args"] = json.dumps(
+            dict(catheter_backend="numerical", numerical_sim_revision="recorded123", continuation_schema_version=1)
+        )
+    monkeypatch.setattr(run_workflow, "installed_numerical_revision", lambda: "installed456")
+    with pytest.raises(
+        run_workflow.UsageError, match="recorded123.*installed456.*restore.*matching Workflows"
+    ) as error:
+        _plan("endoluminal_navigation", "--replay", str(record))
+    assert "--catheter-backend legacy" not in str(error.value)
+
+
+@pytest.mark.parametrize("native", [False, True])
+def test_append_solver_conflict_names_both_solvers_and_remedies(tmp_path, monkeypatch, native):
+    import h5py
+
+    monkeypatch.setattr(run_workflow, "installed_numerical_revision", lambda: "current")
+    path = tmp_path / "demos.hdf5"
+    if native:
+        with h5py.File(path, "w") as f:
+            f.create_group("data").attrs["env_args"] = json.dumps({"catheter_backend": "legacy"})
+    else:
+        (tmp_path / "run.json").write_text(json.dumps(dict(catheter_backend="legacy", patient_twin=None)))
+    plan = _plan(
+        "endoluminal_navigation",
+        "--mode",
+        "demo",
+        "--catheter-backend",
+        "numerical",
+        "--record",
+        str(path),
+        "--run-dir",
+        str(tmp_path),
+    )
+    with pytest.raises(run_workflow.UsageError) as error:
+        run_workflow._write_recording_metadata(plan)
+    message = str(error.value)
+    for value in ("legacy", "numerical", "--catheter-backend legacy", "--record", "--run-dir"):
+        assert value in message
+
+
+def test_replay_does_not_ignore_an_explicit_empty_hash_list(tmp_path, monkeypatch):
+    import hashlib
+
+    import h5py
+
+    twin = tmp_path / "patient.yaml"
+    twin.write_text("patient")
+    path = tmp_path / "demos.hdf5"
+    with h5py.File(path, "w") as f:
+        f.create_group("data").attrs["env_args"] = json.dumps(
+            dict(
+                catheter_backend="legacy",
+                patient_twin=str(twin),
+                patient_twin_sha256=hashlib.sha256(twin.read_bytes()).hexdigest(),
+                patient_twin_sha256s=[],
+            )
+        )
+    with pytest.raises(run_workflow.UsageError, match="patient anatomy differs"):
+        _plan("endoluminal_navigation", "--replay", str(path))
