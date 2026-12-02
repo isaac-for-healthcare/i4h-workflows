@@ -232,10 +232,10 @@ Use this interface when running, debugging, scripting, or integrating the workfl
 
 This is the command-line equivalent of asking an AI agent to set up the repository. Arena installs stock `warp-lang==1.17.0` from the package index; no locally patched wheel is required. The upstream captured-HashGrid issue is tracked as [Warp #2426](https://github.com/NVIDIA/warp/issues/2426); see [the known-issue notes](TROUBLESHOOTING.md#warp-hashgrid-queries-return-incorrect-results-after-cuda-graph-replay).
 
-Sensor simulation and the patient digital twin are now checked out as `third_party/i4h-sensor-simulation` and `third_party/i4h-digital-twin`. An older checkout still has `*-internal` copies that nothing reads any more; setup names them, and you can remove them:
+Physics simulation, sensor simulation and the patient digital twin are now checked out as `third_party/i4h-physics-simulation`, `third_party/i4h-sensor-simulation` and `third_party/i4h-digital-twin`. An older checkout still has `*-internal` copies that nothing reads any more; setup names them, and you can remove them:
 
 ```bash
-rm -rf third_party/i4h-sensor-simulation-internal third_party/i4h-digital-twin-internal && ./setup.sh
+rm -rf third_party/i4h-physics-simulation-internal third_party/i4h-sensor-simulation-internal third_party/i4h-digital-twin-internal && ./setup.sh
 ```
 
 Container builds, DGX Spark, Jetson AGX Thor, and sibling vLLM usage are documented in the [Docker guide](docker/README.md). On `aarch64` hosts, apply the OpenMP preload Isaac Sim and torch need before launching anything that runs Isaac Sim:

@@ -342,9 +342,26 @@ def test_single_component_targets_check_out_exactly_their_repository(
 
 
 def test_retired_internal_checkouts_are_named_for_removal(tmp_path: Path) -> None:
-    retired = ("i4h-sensor-simulation-internal", "i4h-digital-twin-internal")
+    retired = ("i4h-physics-simulation-internal", "i4h-sensor-simulation-internal", "i4h-digital-twin-internal")
     result, _ = _run_setup(tmp_path, "", retired=retired)
     assert result.returncode == 0, result.stderr
     for name in retired:
         assert f"third_party/{name} is no longer used" in result.stderr
         assert f"rm -rf third_party/{name}" in result.stderr
+
+
+def test_readme_removes_every_retired_checkout() -> None:
+    # README's upgrade command must remove every *-internal copy setup.sh reports as no longer used.
+    loop = re.search(r"^for retired in (.+); do$", THIRD_PARTY_SETUP.read_text(encoding="utf-8"), re.MULTILINE)
+    assert loop, f"no retired-checkout loop in {THIRD_PARTY_SETUP}"
+    command = next(
+        (
+            line
+            for line in (ROOT / "README.md").read_text(encoding="utf-8").splitlines()
+            if line.startswith("rm -rf third_party/") and "-internal" in line
+        ),
+        None,
+    )
+    assert command, "README.md has no command that removes the retired *-internal checkouts"
+    removed = sorted(word for word in command.split() if word.startswith("third_party/"))
+    assert removed == sorted(f"third_party/{name}" for name in loop.group(1).split())
