@@ -3,12 +3,14 @@
 """``local-agent/run.sh start`` stops waiting when the model container dies (NVBug 7048351).
 
 ``docker`` and ``curl`` are stubs: ``docker inspect`` answers from a list of states, one
-per call (the last one repeats), and ``curl`` answers the health URL with a fixed code.
+per call (the last one repeats), ``docker run`` records its arguments, and ``curl``
+answers the health URL with a fixed code.
 """
 
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import subprocess
 import time
@@ -30,6 +32,7 @@ case "$1" in
     sed -n "$((n + 1))p" "$STUB/states"
     ;;
   logs) echo "torch.OutOfMemoryError: CUDA out of memory" ;;
+  run) printf '%s\n' "$@" > "$STUB/run_args" ;;
   *) : ;;
 esac
 """
@@ -100,6 +103,23 @@ def test_start_reports_ready_from_the_health_url(tmp_path) -> None:
 
     assert result.returncode == 0, result.stderr
     assert "model ready at" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("extra_env", "host"),
+    [({}, "127.0.0.1"), ({"I4H_AGENT_HOST": "0.0.0.0"}, "0.0.0.0")],
+    ids=["default", "I4H_AGENT_HOST"],
+)
+def test_the_model_server_listens_on_loopback_unless_asked(tmp_path, extra_env, host) -> None:
+    # NVBug 7028930: the container shares the host's network, so --host is the host's own bind address.
+    result, _ = _start(tmp_path, ["running 0"], health="200", extra_env=extra_env)
+
+    assert result.returncode == 0, result.stderr
+    run_args = (tmp_path / "stub" / "run_args").read_text().splitlines()
+    assert "--network=host" in run_args
+    launch = shlex.split(run_args[-1])
+    assert "sglang.launch_server" in launch
+    assert launch[launch.index("--host") + 1] == host
 
 
 def test_start_still_times_out_when_the_container_stays_up(tmp_path) -> None:

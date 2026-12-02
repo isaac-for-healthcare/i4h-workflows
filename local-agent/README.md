@@ -39,6 +39,8 @@ I4H_AGENT_PROFILE=nemotron-3.5-lightning-nvfp4 ./local-agent/run.sh start
 
 Run `./local-agent/run.sh` without arguments to see server-management commands.
 
+The model server listens on `127.0.0.1:8001` (`I4H_AGENT_PORT`) and takes no API key. `I4H_AGENT_HOST=0.0.0.0` serves the model and SGLang's admin endpoints to every host that can reach the port; if you bind one specific address, set `I4H_AGENT_BASE_URL` to match. A server that is already running, or that Docker restarts, keeps its old address until `./local-agent/run.sh stop` and `./local-agent/run.sh start`.
+
 Agent shell commands share one tmux-backed session, so working-directory changes and exported variables remain available to later commands in the same agent workflow.
 
 ## Remote (NVIDIA-hosted) models
