@@ -7,6 +7,7 @@ IMAGE_NAME="${I4H_ANNOTATOR_VLLM_IMAGE:-nvcr.io/nvidia/vllm:26.03.post1-py3}"
 CONTAINER_NAME="${I4H_ANNOTATOR_VLLM_CONTAINER:-i4h-workflows-annotator-vllm}"
 MODEL="${I4H_ANNOTATOR_VLLM_MODEL:-Qwen/Qwen3-VL-8B-Instruct}"
 PORT="${I4H_ANNOTATOR_VLLM_PORT:-8000}"
+HOST="${I4H_ANNOTATOR_VLLM_HOST:-127.0.0.1}"
 
 usage() {
     echo "usage: $(basename "$0") [start|status|wait|ensure|stop] [gpu-utilization] [max-model-len] [tensor-parallel]"
@@ -20,6 +21,7 @@ usage() {
     echo "  I4H_ANNOTATOR_VLLM_IMAGE=${IMAGE_NAME}"
     echo "  I4H_ANNOTATOR_VLLM_MODEL=${MODEL}"
     echo "  I4H_ANNOTATOR_VLLM_PORT=${PORT}"
+    echo "  I4H_ANNOTATOR_VLLM_HOST=${HOST}  (address vLLM listens on; 0.0.0.0 serves other hosts too, with no API key)"
     echo "  I4H_ANNOTATOR_VLLM_WAIT_TIMEOUT=${I4H_ANNOTATOR_VLLM_WAIT_TIMEOUT:-900}  (seconds that wait/ensure allow for the server to answer)"
     exit "${1:-1}"
 }
@@ -124,6 +126,7 @@ fi
 
 cmd=(
     vllm serve "${MODEL}"
+    --host "${HOST}"
     --port "${PORT}"
     --dtype auto
     --gpu-memory-utilization "${gpu_utilization}"
