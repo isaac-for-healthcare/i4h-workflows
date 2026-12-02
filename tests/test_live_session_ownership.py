@@ -93,6 +93,21 @@ def test_bridge_direct_exclusion_and_restart(checkout):
         assert bridge(checkout, "stop", "restart").returncode == 0
 
 
+def test_bridge_queries_the_pinned_client_beside_a_stale_checkout(checkout):
+    root, _, _ = checkout
+    # A checkout set up at an older pin keeps that IsaacSim-* too; this one sorts first and fails.
+    stale = root / "third_party/IsaacSim-045ca8b/skills/isaac-sim-remote/scripts/isaacsim_send.py"
+    stale.parent.mkdir(parents=True)
+    stale.write_text("raise SystemExit(1)\n")
+    (root / "third_party/setup.sh").write_text('ISAACSIM_SKILLS_DIR="IsaacSim-fixture"\n')
+    try:
+        start = bridge(checkout, "start", "pinned")
+        assert start.returncode == 0, start.stderr
+        assert "READY" in start.stdout
+    finally:
+        assert bridge(checkout, "stop", "pinned").returncode == 0
+
+
 def test_bridge_never_queries_foreign_listener(checkout):
     root, port, _ = checkout
     with socket.socket() as sock:

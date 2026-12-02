@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import importlib.util
+import re
 from pathlib import Path
 from types import ModuleType
 
@@ -18,6 +19,57 @@ def _load_script() -> ModuleType:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+REMOTE_CLIENT = Path("skills/isaac-sim-remote/scripts/isaacsim_send.py")
+
+
+def _remote_clients(root: Path, *checkouts: str) -> dict[str, Path]:
+    clients = {checkout: root / "third_party" / checkout / REMOTE_CLIENT for checkout in checkouts}
+    for client in clients.values():
+        client.parent.mkdir(parents=True)
+        client.touch()
+    return clients
+
+
+def test_remote_client_is_the_checkout_setup_sh_pins_beside_a_stale_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = _load_script()
+    # A checkout set up at v0.9.0 and again after the repin keeps both Isaac Sim checkouts.
+    clients = _remote_clients(tmp_path, "IsaacSim-045ca8b", "IsaacSim-74a9356")
+    (tmp_path / "third_party" / "setup.sh").write_text('ISAACSIM_SKILLS_DIR="IsaacSim-74a9356"\n', encoding="utf-8")
+    monkeypatch.setattr(module, "WORKFLOWS_ROOT", tmp_path)
+
+    assert module._remote_client() == clients["IsaacSim-74a9356"]
+
+
+def test_remote_client_reads_the_pin_from_third_party_setup_sh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    module = _load_script()
+    setup = (Path(__file__).parents[1] / "third_party" / "setup.sh").read_text(encoding="utf-8")
+    pinned = re.search(r'^ISAACSIM_SKILLS_DIR="(IsaacSim-[0-9a-f]+)"$', setup, re.MULTILINE)
+    assert pinned, "live_scene_edit.py and bridge.sh read the literal ISAACSIM_SKILLS_DIR line of setup.sh"
+    clients = _remote_clients(tmp_path, "IsaacSim-045ca8b", pinned.group(1))
+    (tmp_path / "third_party" / "setup.sh").write_text(setup, encoding="utf-8")
+    monkeypatch.setattr(module, "WORKFLOWS_ROOT", tmp_path)
+
+    assert module._remote_client() == clients[pinned.group(1)]
+
+
+def test_remote_client_without_the_pinned_checkout_keeps_the_single_match_rule(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = _load_script()
+    clients = _remote_clients(tmp_path, "IsaacSim-fixture")
+    monkeypatch.setattr(module, "WORKFLOWS_ROOT", tmp_path)
+
+    assert module._remote_client() == clients["IsaacSim-fixture"]
+
+    _remote_clients(tmp_path, "IsaacSim-045ca8b")
+    (tmp_path / "third_party" / "setup.sh").write_text('ISAACSIM_SKILLS_DIR="IsaacSim-74a9356"\n', encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match=r"expected one pinned Isaac Sim remote client; .*\(found 2\)"):
+        module._remote_client()
 
 
 def test_add_usd_uses_transform_wrapper_and_visible_update() -> None:

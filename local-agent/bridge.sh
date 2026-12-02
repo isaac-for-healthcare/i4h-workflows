@@ -61,8 +61,13 @@ default_run_dir() {
 }
 
 remote() {
-    local client
-    client="$(ls "$ROOT"/third_party/IsaacSim-*/skills/isaac-sim-remote/scripts/isaacsim_send.py 2>/dev/null | head -1)"
+    local client pinned
+    # third_party/setup.sh names the pinned checkout; an upgrade leaves older IsaacSim-* checkouts beside it.
+    pinned="$(sed -n 's/^ISAACSIM_SKILLS_DIR="\([^"/]*\)"$/\1/p' "$ROOT/third_party/setup.sh" 2>/dev/null || true)"
+    client="$ROOT/third_party/$pinned/skills/isaac-sim-remote/scripts/isaacsim_send.py"
+    if [[ -z "$pinned" || ! -f "$client" ]]; then
+        client="$(ls "$ROOT"/third_party/IsaacSim-*/skills/isaac-sim-remote/scripts/isaacsim_send.py 2>/dev/null | head -1)"
+    fi
     [[ -n "$client" ]] || { echo "bridge: no pinned Isaac Sim remote client; run ./setup.sh" >&2; return 1; }
     python3 "$client" --raw --timeout 10 "$1"
 }

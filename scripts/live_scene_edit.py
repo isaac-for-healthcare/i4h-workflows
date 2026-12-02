@@ -61,10 +61,21 @@ def _expected_rotated_size(
     return tuple(sum(abs(relative[row][col]) * size[col] for col in range(3)) for row in range(3))
 
 
+REMOTE_CLIENT = "skills/isaac-sim-remote/scripts/isaacsim_send.py"
+
+
 def _remote_client() -> Path:
-    matches = sorted(
-        (WORKFLOWS_ROOT / "third_party").glob("IsaacSim-*/skills/isaac-sim-remote/scripts/isaacsim_send.py")
+    third_party = WORKFLOWS_ROOT / "third_party"
+    # third_party/setup.sh names the pinned checkout; an upgrade leaves older IsaacSim-* checkouts beside it.
+    setup = third_party / "setup.sh"
+    pinned = (
+        re.search(r'^ISAACSIM_SKILLS_DIR="([^"/]+)"$', setup.read_text(encoding="utf-8"), re.MULTILINE)
+        if setup.is_file()
+        else None
     )
+    if pinned and (third_party / pinned.group(1) / REMOTE_CLIENT).is_file():
+        return third_party / pinned.group(1) / REMOTE_CLIENT
+    matches = sorted(third_party.glob(f"IsaacSim-*/{REMOTE_CLIENT}"))
     if len(matches) != 1:
         raise RuntimeError(
             "expected one pinned Isaac Sim remote client; run setup.sh if the "
