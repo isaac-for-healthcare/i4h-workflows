@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import io
 import json
@@ -275,3 +276,20 @@ def test_blank_creator_declares_the_workflow_so_run_sh_lists_it(
     assert workflow.scene == "future_room"
     assert workflow.specialty == "hospital-automation-robotics"
     assert workflow.mode_names() == ["idle", "live", "replay"]
+
+
+def _config_asset_methods(source: str) -> set[str]:
+    classes = [node for node in ast.parse(source).body if isinstance(node, ast.ClassDef)]
+    config_asset = next(node for node in classes if node.name == "ConfigAsset")
+    return {node.name for node in config_asset.body if isinstance(node, ast.FunctionDef)}
+
+
+def test_blank_creator_config_asset_keeps_the_arena_asset_contract() -> None:
+    module = _load_script("create_blank_environment.py")
+    shipped = Path(__file__).parents[1] / "arena" / "i4h_arena" / "assets" / "config_asset.py"
+
+    generated = _config_asset_methods(module._asset_source("future_room"))
+
+    # Arena's Scene.get_events_cfg calls get_event_cfgs() on every asset while it builds the env.
+    assert "get_event_cfgs" in generated
+    assert generated == _config_asset_methods(shipped.read_text(encoding="utf-8"))
