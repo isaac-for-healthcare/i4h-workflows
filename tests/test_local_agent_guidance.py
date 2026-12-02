@@ -20,3 +20,11 @@ def test_the_live_session_is_stopped_only_when_the_user_says_so() -> None:
     assert stops
     assert all("user says stop or exit" in line for line in stops), stops
     assert "Baking does not imply stop" in live
+
+
+def test_the_agent_is_told_not_to_print_api_keys() -> None:
+    # NVBug 7074720: every agent command can read I4H_AGENT_VL_API_KEY, and the agent echoed it into its session.
+    rules = [line for line in _section("Root layout and commands").splitlines() if "Never print" in line]
+    assert len(rules) == 1, rules
+    assert "API key" in rules[0] and "`I4H_AGENT_VL_API_KEY`" in rules[0]
+    assert '`[ -n "$I4H_AGENT_VL_API_KEY" ]`' in rules[0]
