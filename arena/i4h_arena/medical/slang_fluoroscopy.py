@@ -17,12 +17,13 @@ from xray_simulator.config import DisplaySettings
 from xray_simulator.display import calibrate_display
 from xray_simulator.vessel import VesselContrast, VesselState, subtract
 
+from i4h_arena.profiling import phase as nvtx_range
+
 from .carm import CArmState
 from .catheter import CatheterState
 from .centerline import ordered_centerline_path
 from .fluoroscopy_display import CinematicStyle, display_frames, percentile, vessel_overlay
 from .fluoroscopy_guidance import draw_catheter_guidance
-from .nvtx import nvtx_range
 from .patient_volume import PatientVolume
 from .slang_cuda import DEVICE_FAILURE, cuda_device_error
 from .vessel_motion import VesselMotion

@@ -26,6 +26,7 @@ from isaaclab.sensors import SensorBaseCfg
 from isaaclab.sensors.sensor_base import SensorBase
 from isaaclab.utils.configclass import configclass
 
+from i4h_arena.profiling import phase as nvtx_range
 from i4h_common.types import JointState
 
 from .catheter import CatheterState
@@ -33,7 +34,6 @@ from .catheter_diagnostics import InsertionSample, insertion_report
 from .catheter_drive import quat_to_w_first, quat_to_xyzw
 from .newton_catheter_physics import require_active_handle
 from .newton_providers import NewtonRodCatheterStateProvider
-from .nvtx import nvtx_range
 
 # The narrowest lumen on the routes we drive is about 3 mm in radius. A marker
 # wider than that cannot be drawn inside the vessel at all, so it reads as wall
@@ -295,8 +295,9 @@ class XpbdCatheterAsset(SensorBase):
         # that particle, so nothing but the readout will say it went wrong.
         self._log_insertion()
         self._log_probe()
-        require_active_handle().rod.set_root_pose_gpu(pos, quat_to_xyzw(quat))
-        self._record_spent(command, dt)
+        with nvtx_range("catheter.control"):
+            require_active_handle().rod.set_root_pose_gpu(pos, quat_to_xyzw(quat))
+            self._record_spent(command, dt)
 
     def _log_insertion(self) -> None:
         """Report integrated feed and endpoint progress per simulation second."""

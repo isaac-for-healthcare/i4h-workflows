@@ -18,12 +18,12 @@ from xray_simulator.config import DisplaySettings
 
 from i4h_arena.medical.carm import CArmStateProvider
 from i4h_arena.medical.catheter import CatheterState, CatheterStateProvider, StaticCatheterStateProvider
-from i4h_arena.medical.nvtx import nvtx_range
 from i4h_arena.medical.patient_twin import PatientTwin
 from i4h_arena.medical.patient_volume import PatientVolume
 from i4h_arena.medical.slang_fluoroscopy import SlangFluoroscopyRenderer
 from i4h_arena.medical.synthetic_fluoroscopy import SyntheticFluoroscopyRenderer
 from i4h_arena.medical.vessel_motion import VesselMotion, VesselMotionProvider
+from i4h_arena.profiling import phase as nvtx_range
 
 
 def _take_motion(motion: VesselMotion, env_ids: Any) -> VesselMotion:

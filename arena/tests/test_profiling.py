@@ -260,3 +260,32 @@ def test_main_runs_arenas_policy_runner_with_a_captured_rollout(monkeypatch: pyt
     assert ran == [(profiling.POLICY_RUNNER, "__main__", rollout.rollout_policy)]
     assert rollout.rollout_policy is not _rollout
     assert rollout.rollout_policy.__wrapped__ is _rollout
+
+
+def test_shared_phases_are_opt_in_nested_and_restore_after_failure(events):
+    with phase("disabled"):
+        pass
+    assert events == []
+    with pytest.raises(RuntimeError), profiling.phases_enabled():
+        with phase("catheter.control"):
+            with profiling.phases_enabled(False), phase("disabled"):
+                pass
+            with phase("fluoroscopy.inputs"):
+                raise RuntimeError("test")
+    with phase("disabled"):
+        pass
+    assert events == ["push catheter.control", "push fluoroscopy.inputs", "pop", "pop"]
+
+
+def test_module_entrypoint_uses_canonical_shared_phase_state(monkeypatch):
+    """-m must not instrument from a second __main__ copy of the ContextVar."""
+    import runpy
+
+    calls = []
+    monkeypatch.setattr(profiling, "main", lambda: calls.append(profiling._PHASES_ENABLED))
+    monkeypatch.setattr(
+        profiling.importlib, "import_module", lambda name: pytest.fail("entrypoint used a second module")
+    )
+    with pytest.warns(RuntimeWarning, match="found in sys.modules"):
+        runpy.run_module("i4h_arena.profiling", run_name="__main__")
+    assert calls == [profiling._PHASES_ENABLED]

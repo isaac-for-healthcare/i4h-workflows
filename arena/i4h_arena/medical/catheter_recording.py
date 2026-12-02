@@ -21,7 +21,7 @@ from isaaclab.managers import RecorderTerm, RecorderTermCfg
 from isaaclab.utils import configclass
 
 from i4h_arena.medical.catheter_diagnostics import RECORDED_CONTAINMENT_FIELDS, CatheterEpisodeDiagnostics
-from i4h_arena.medical.nvtx import nvtx_range
+from i4h_arena.profiling import phase as nvtx_range
 
 #: Shortest side the fluoroscopy frame is recorded at. The converter resizes to 256
 #: before training, so recording more is disk spent on pixels it discards.
