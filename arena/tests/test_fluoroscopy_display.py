@@ -131,6 +131,7 @@ def test_a_reset_environment_starts_without_the_last_episodes_afterglow(monkeypa
     style(bright, key="drr")
 
     style.forget(torch.tensor([True, False]))
+    assert history.tolist() == [False, True]
     after = style(dark, key="drr")
 
     # Cleared in place: continuation saves and restores these same tensors.

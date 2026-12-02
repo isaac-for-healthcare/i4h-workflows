@@ -29,7 +29,7 @@ from i4h_arena.ui import live
 
 logger = logging.getLogger("i4h_arena.devices.catheter")
 
-#: Named C-arm views as ``(label, key, orbit radians)``, shared by the panel buttons and the keyboard.
+#: Named C-arm views as ``(label, key, orbit radians)``, shared by the panel combo box and the keyboard.
 PROJECTION_PRESETS = (
     ("1 AP", "1", 0.0),
     ("2 LAO-45", "2", math.radians(45.0)),

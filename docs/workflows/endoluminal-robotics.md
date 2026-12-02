@@ -9,7 +9,7 @@ Workflows for navigation and intervention through luminal anatomy.
 | `endoluminal_navigation` | Navigate a catheter and movable C-arm with a live fluoroscopy view. | IsaacLab-Arena environment `EndoluminalNavigation` (`endoluminal_navigation`): scripted sweep, fluoroscopy check, keyboard teleop, replay, GR00T N1.7 policy ([commands](#run-from-the-command-line)) |
 | `endoluminal_navigation_arm` | The same navigation with the catheter drive carried on a Franka Panda flange. | IsaacLab-Arena environment `EndoluminalNavigationArm` (`endoluminal_navigation_arm`): the same commands |
 
-The two environments drive the same catheter to the same goal and accept the same four velocity channels; the arm holds the drive unit rather than being commanded through it. The arm scene spawns a rigid articulation, so it runs the coupled MJWarp + XPBD solver instead of the rod-only one, which costs throughput.
+The two environments drive the same catheter to the same goal and accept the same four velocity channels; the arm holds the drive unit rather than being commanded through it. Armless navigation defaults to Numerical Sim. The arm scene defaults to the legacy catheter coupled to a rigid articulation through MJWarp; its numerical alternative requires an explicit override and a shared patient twin (see [Catheter solver](#catheter-solver)).
 
 ## Demonstrations
 
@@ -172,6 +172,8 @@ Roll out a finetuned GR00T N1.7 checkpoint against the same goal the demonstrati
   --patient-twin ./data/patient_twins/s0011_aorta/patient_twin.yaml
 ```
 
+For an RL checkpoint, add `--catheter-backend legacy`: RL post-training runs on the legacy solver (see [Catheter solver](#catheter-solver)).
+
 `run.sh` serves the checkpoint with GR00T's inference server (`python -m i4h_tasks.gr00t_n17.serve catheter_navigation`), starts the rollout once the server listens, and stops the server afterwards. The server log is `server.log` in the run directory. To use a server that is already running, pass `--policy-endpoint HOST:PORT` instead of `--checkpoint`.
 
 Swap in `endoluminal_navigation_arm` to roll the same checkpoint out in the arm-borne scene. Both scenes give the policy the same `catheter`, `carm`, `target`, and `route` state and the fluoroscopy image; the arm's seven servo'd joints are additional recorded state that GR00T does not consume. Recordings from either scene train the shared `gr00t_n17/catheter_navigation` task.
@@ -209,7 +211,7 @@ Older checkpoints trained with only `catheter` and `carm` state do not have the 
 
 ### 1. Collect and convert demonstrations
 
-Use a patient twin so recording, goal labels, and reward all refer to the same route. For the intended Franka deployment, collect and validate in `endoluminal_navigation_arm`, which uses the coupled MJWarp + XPBD solver. Its four command channels match the armless scene, but the carrier arm changes the simulated dynamics.
+Use a patient twin so recording, goal labels, and reward all refer to the same route. For current RL post-training, collect demonstrations with `--catheter-backend legacy` and evaluate the IL baseline with that same backend. For the intended Franka deployment, collect and validate in `endoluminal_navigation_arm`, which uses the coupled MJWarp + XPBD solver. Its four command channels match the armless scene, but the carrier arm changes the simulated dynamics.
 
 ```bash
 ./run.sh endoluminal_navigation_arm --teleop --episodes 10 --catheter-backend legacy \
@@ -373,8 +375,6 @@ EVAL_RUN="$(pwd)/runs/endoluminal_navigation_arm/$(date +%Y%m%d_%H%M%S)"
   --episodes 20 --headless --run-dir "$EVAL_RUN" --record "$EVAL_RUN/evaluation.hdf5" \
   --patient-twin /absolute/path/to/patient_twin.yaml
 ```
-
-For an RL checkpoint, add `--catheter-backend legacy`: RL post-training runs on the legacy solver (see [Catheter solver](#catheter-solver)).
 
 The policy runner writes each episode's success and length to `outputs/<timestamp>/episode_results_rank0.jsonl` under `$EVAL_RUN`, and `run.sh` prints how many succeeded.
 

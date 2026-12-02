@@ -31,6 +31,7 @@ Evidence is retained locally under `runs/endoluminal_navigation_arm/20261202_rev
 
 - Light suite: 676 passed.
 - Affected Arena and RL tests: 444 passed, two skipped. Additional catheter regression suite: 450 passed, one skipped. Final changed-path checks: 273 passed. These suites overlap; counts are not additive.
+- Final exact-comment audit: 116 affected tests passed, one skipped. The original validation skill example now explicitly selects legacy; the armless rollout carries the RL note. Tests also assert cine validity immediately after forgetting, the real action inheritance, cart-first reset ordering, and known scene names in selection errors.
 - Dataset component environment: 51 passed. An initial run in the Arena environment lacked LeRobot; the dataset environment resolved that setup error.
 - Production schema-2, two-world visible Lab check: maximum authored startup-node error 2.013 micrometres (existing tolerance 10 micrometres); numerical hand position error against legacy target 0.238 micrometres; orientation quaternion dot magnitude approximately one.
 - Zero-input hold after Play: maximum arm-joint drift 2.772 microradians; root movement 3.678 micrometres. Feed moved the root 4.801 mm; rotation advanced 0.160 rad and bend 0.120 rad. Repeated reset restored the rod; selected int32 reset preserved the peer's rod, joints and coupling loads exactly. Selected continuation restore also preserved the peer exactly. Cart/table gap was 159 mm, above the 10 mm minimum.

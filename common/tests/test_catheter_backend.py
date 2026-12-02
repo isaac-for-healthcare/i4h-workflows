@@ -54,8 +54,10 @@ def test_conflicting_sidecar_is_rejected(tmp_path):
 @pytest.mark.parametrize("requested", [None, "legacy", "numerical"])
 def test_invalid_scene_rejected_even_for_explicit_backend_or_replay(tmp_path, requested):
     for path in (None, recording(tmp_path, {"catheter_backend": "legacy"})):
-        with pytest.raises(ValueError, match="unknown navigation scene"):
+        with pytest.raises(ValueError, match="unknown navigation scene") as error:
             resolve_backend(requested, path, scene="not_a_scene")
+        assert "endoluminal_navigation_arm" in str(error.value)
+        assert "endoluminal_navigation" in str(error.value)
 
 
 def test_null_optional_patient_lists_are_absent(tmp_path):

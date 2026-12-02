@@ -115,15 +115,7 @@ Served policy, for example GR00T N1.5 on `scissor_pick_and_place`:
 
 For “300 timesteps,” pass `--episode-steps 300`. It replaces the manifest's `max_steps`, so use it only to lower the budget; never raise the validated budget. If the request exceeds `max_steps`, say so and stop. Remote inference waits do not consume simulation steps.
 
-For the current catheter RL post-training profiles, demonstrations, the IL baseline and checkpoint evaluation must all use legacy. The armless scene defaults to numerical, so make the override explicit:
-
-```bash
-./run.sh endoluminal_navigation --mode policy_n17 --catheter-backend legacy \
-  --patient-twin /absolute/path/to/patient_twin.yaml \
-  --checkpoint /absolute/path/to/exported_checkpoint --episodes 1 --run-dir "$RUN_DIR"
-```
-
-Use the same solver and embodiment as the training data. Solver consistency is currently a manual requirement; automated checkpoint provenance enforcement is tracked separately.
+For the current catheter RL post-training profiles, demonstrations, the IL baseline and checkpoint evaluation must all use legacy. The armless scene defaults to numerical, so pass `--catheter-backend legacy` explicitly. Use the same solver and embodiment as the training data. Solver consistency is currently a manual requirement; automated checkpoint provenance enforcement is tracked separately.
 
 ### Supplied-checkpoint preflight
 
@@ -132,7 +124,8 @@ Resolve the supplied checkpoint to an existing absolute path and pass it with `-
 `run.sh` hands the checkpoint to the stack's server (`--model-path` for GR00T, `--checkpoint` for PI0) and starts the simulator only after the server has loaded it, so a checkpoint that fails to load stops the run before the simulator starts. For example, the `endoluminal_navigation` N1.7 mode, whose task names no published checkpoint:
 
 ```bash
-./run.sh endoluminal_navigation --mode policy_n17 --checkpoint /absolute/path/to/checkpoint \
+./run.sh endoluminal_navigation --mode policy_n17 --catheter-backend legacy \
+  --checkpoint /absolute/path/to/checkpoint \
   --patient-twin /absolute/path/to/patient_twin.yaml --episodes <N> --run-dir "$RUN_DIR" --record "$RUN_DIR/verify.hdf5"
 ```
 

@@ -106,6 +106,9 @@ def test_real_numerical_embodiment_and_reset_hook(write_patient_bundle, monkeypa
             np.full(4, 10.0),
         ),
     )
+    from i4h_arena.embodiments.franka_catheter import ArmDrivenCatheterAction
+
+    assert issubclass(NumericalArmDrivenCatheterAction, ArmDrivenCatheterAction)
     embodiment = NumericalFrankaCatheterEmbodiment(patient_twin_manifest=str(twin))
     assert embodiment.action_config.catheter.class_type is NumericalArmDrivenCatheterAction
     assert embodiment.rod_spec.contact_coupling_iterations == 8
@@ -210,6 +213,7 @@ def test_reset_uses_real_newton_fk_full_mount_and_preserves_peer(monkeypatch, si
     robot.set_joint_position_target_index = lambda **kwargs: calls.append("targets")
 
     def placed(env, ids, values):
+        calls.append("carts")
         carts.append(values)
 
     monkeypatch.setattr(franka_catheter, "place_arm_carts", placed)
@@ -237,7 +241,7 @@ def test_reset_uses_real_newton_fk_full_mount_and_preserves_peer(monkeypatch, si
     peer = positions[0].clone()
     peer_root = root[0].clone()
     align_mounted_arm(env, ids)
-    assert calls == ["root", "joints", "velocity", "targets", "forward", "rod", "history"]
+    assert calls == ["carts", "root", "joints", "velocity", "targets", "forward", "rod", "history"]
     torch.testing.assert_close(positions[0], peer)
     torch.testing.assert_close(root[0], peer_root)
     assert abs(float(root[1, 1])) >= 0.71 - 1e-6

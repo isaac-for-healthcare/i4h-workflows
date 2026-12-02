@@ -58,7 +58,7 @@ def backend_help():
 
 def resolve_backend(requested=None, recording=None, *, scene):
     if scene not in DEFAULT_BACKENDS:
-        raise ValueError(f"unknown navigation scene {scene!r}")
+        raise ValueError(f"unknown navigation scene {scene!r}; expected one of {', '.join(DEFAULT_BACKENDS)}")
     if requested is not None and requested not in BACKENDS:
         raise ValueError(f"unknown catheter backend {requested!r}")
     if recording is None:

@@ -569,7 +569,7 @@ def test_the_simulator_accepts_every_scene_argument_the_twin_needs():
 
 @pytest.mark.parametrize("path", [PROFILE_PATH, ARM_PROFILE_PATH])
 def test_both_catheter_profiles_name_the_solver_they_train_on(path):
-    """``run.sh`` defaults to the numerical solver, so RL has to say it trains on the legacy rod."""
+    """Armless navigation defaults to numerical, so RL explicitly names its legacy training solver."""
     assert RLProfile.load(path).simulation.catheter_backend == "legacy"
 
 
