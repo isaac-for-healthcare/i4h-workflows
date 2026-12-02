@@ -61,10 +61,6 @@ Orbit Surgical (https://github.com/orbit-surgical/orbit-surgical)
 2024, The ORBIT-Surgical Project Developers.
 Licensed under BSD-3-Clause (https://github.com/orbit-surgical/orbit-surgical/blob/main/LICENCE)
 
-Orbit-Surgical (https://github.com/orbit-surgical/orbit-surgical)
-2024-2025, The ORBIT-Surgical Project Developers.
-Licensed under BSD-3-Clause (https://github.com/orbit-surgical/orbit-surgical/blob/main/LICENCE)
-
 parametrized (parameterized · PyPI)
 2010 David
 Licensed under BSD License (https://github.com/wolever/parameterized/blob/master/LICENSE.txt)
