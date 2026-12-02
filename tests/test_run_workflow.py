@@ -126,6 +126,23 @@ def test_an_external_endpoint_starts_no_server() -> None:
     assert command[command.index("--remote_port") + 1] == "8000"
 
 
+def test_the_pi0_server_is_held_to_one_gpu(monkeypatch, capsys) -> None:
+    """PI0 is JAX, which claims every visible GPU: its server gets GPU 0 unless the caller picks one."""
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    built = _plan("ultrasound_liver_scan", "--policy")
+    assert built.server_env == {"CUDA_VISIBLE_DEVICES": "0"}
+    assert "CUDA_VISIBLE_DEVICES" not in built.env
+    run_workflow.show(built)
+    assert f"CUDA_VISIBLE_DEVICES=0 {run_workflow._quote(built.server)}" in capsys.readouterr().out.splitlines()
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2")
+    assert _plan("ultrasound_liver_scan", "--policy").server_env == {"CUDA_VISIBLE_DEVICES": "2"}
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+    assert _plan("ultrasound_liver_scan", "--policy").server_env == {"CUDA_VISIBLE_DEVICES": "0"}
+    # GR00T servers, and a server run.sh does not start, keep the caller's environment.
+    assert _plan("scissor_pick_and_place", "--policy").server_env == {}
+    assert _plan("ultrasound_liver_scan", "--policy", "--policy-endpoint", "thor:8000").server_env == {}
+
+
 def test_recording_paths_follow_the_caller(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("I4H_CALLER_CWD", str(tmp_path))
     built = _plan("surgical_reach_psm", "--rule-based", "--record", "out/verify.hdf5", "--headless")

@@ -122,6 +122,29 @@ def test_automatic_port_updates_server_and_client_together(tmp_path, monkeypatch
         pass
 
 
+def test_only_the_pi0_server_is_held_to_one_gpu(tmp_path, monkeypatch):
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    plan = launcher.plan(["ultrasound_liver_scan", "--policy", "--port", "6123", "--run-dir", str(tmp_path / "run")])
+    monkeypatch.setattr(launcher, "_decline_telemetry", lambda: None)
+    monkeypatch.setattr(launcher, "_summary", lambda _plan: None)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        plan.port = sock.getsockname()[1]
+    seen = {"server": tmp_path / "server-gpus", "simulator": tmp_path / "simulator-gpus"}
+    report = (
+        "import os,sys; from pathlib import Path; "
+        "Path(sys.argv[1]).write_text(os.environ.get('CUDA_VISIBLE_DEVICES', '<unset>'))"
+    )
+    listen = (
+        "; import socket,time; s=socket.socket(); s.bind(('127.0.0.1',int(sys.argv[-1]))); s.listen(); time.sleep(30)"
+    )
+    plan.server = [sys.executable, "-c", report + listen, str(seen["server"]), "--port", str(plan.port)]
+    plan.command = [sys.executable, "-c", report, str(seen["simulator"]), "--remote_port", str(plan.port)]
+    assert launcher.run(plan) == 0
+    assert seen["server"].read_text() == "0"
+    assert seen["simulator"].read_text() == "<unset>"
+
+
 def test_exited_server_reports_its_bounded_startup_error(tmp_path):
     log = tmp_path / "server.log"
     with log.open("w") as stream:

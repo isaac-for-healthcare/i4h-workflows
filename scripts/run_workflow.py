@@ -220,6 +220,8 @@ class Plan:
     patient_twin: Path | None = None
     catheter_backend: str | None = None
     automatic_port: bool = False
+    #: Variables only the policy server is started with, on top of ``env``.
+    server_env: dict[str, str] = field(default_factory=dict)
 
 
 def _caller_path(path: str) -> Path:
@@ -417,6 +419,7 @@ def plan(argv: list[str]) -> Plan:
         )
 
     server = None
+    server_env: dict[str, str] = {}
     port = None
     policy_args = [str(arg) for arg in spec.get("args", [])]
     if mode in ("idle", "live"):
@@ -449,6 +452,10 @@ def plan(argv: list[str]) -> Plan:
             if checkpoint is not None:
                 server += [checkpoint_option, str(checkpoint)]
             policy_args += ["--remote_port", str(port)]
+            if stack == "openpi_pi0":
+                # PI0 is JAX; without a pin it claims every visible GPU and leaves nothing
+                # for the Isaac process it is supposed to be serving.
+                server_env["CUDA_VISIBLE_DEVICES"] = os.environ.get("CUDA_VISIBLE_DEVICES") or "0"
     elif checkpoint is not None:
         option = spec.get("checkpoint_arg")
         if not option:
@@ -501,6 +508,7 @@ def plan(argv: list[str]) -> Plan:
         patient_twin=_patient_paths(args.patient_twin)[0] if args.patient_twin else None,
         catheter_backend=catheter_backend,
         automatic_port=args.port is None,
+        server_env=server_env,
     )
 
 
@@ -572,7 +580,8 @@ def show(plan: Plan) -> None:
         print(f"# {note}")
     if plan.server:
         print(f"# policy server ({plan.workflow.name} {plan.mode}), started first and stopped after:")
-        print(_quote(plan.server))
+        server_env = " ".join(f"{key}={shlex.quote(value)}" for key, value in plan.server_env.items())
+        print(f"{server_env + ' ' if server_env else ''}{_quote(plan.server)}")
     print(f"# {plan.workflow.name} [{plan.mode}] as {plan.workflow.environment_class} ({plan.workflow.scene}):")
     print(f"{env + ' ' if env else ''}{_quote(native_command(plan))}")
 
@@ -890,7 +899,12 @@ def run(plan: Plan) -> int:
             print(f"==> policy server on port {plan.port}; log {log}", flush=True)
             with log.open("w") as handle:
                 server = subprocess.Popen(
-                    plan.server, cwd=ROOT, env=env, stdout=handle, stderr=subprocess.STDOUT, start_new_session=True
+                    plan.server,
+                    cwd=ROOT,
+                    env={**env, **plan.server_env},
+                    stdout=handle,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
                 )
             remember(server)
             _wait_for_port(plan.port, server, log)
