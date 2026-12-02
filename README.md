@@ -369,12 +369,14 @@ After the dry run succeeds, repeat the training command without `--dry-run`. Eva
 
 ```bash
 ./train.sh rl <workflow> \
-  --eval --checkpoint <checkpoint-or-run> --episodes 20
+  --eval --checkpoint <checkpoint> --episodes 20
 
 ./train.sh rl export <workflow> \
-  --checkpoint <checkpoint-or-run> \
+  --checkpoint <checkpoint> \
   --output-dir <export-directory>
 ```
+
+The checkpoint depends on the trainer. RSL-RL (`ultrasound_probe_reach`, `liver_reach_retract`) takes the `model_final.pt` (or a `model_<N>.pt`) that its training run wrote. RLinf (`assemble_trocar`, `endoluminal_navigation`, `endoluminal_navigation_arm`) takes the run directory (its `checkpoint.json`), a native checkpoint directory, or `full_weights.pt`.
 
 Then evaluate the checkpoint with `./run.sh <workflow> --policy --checkpoint <path>`: an RSL-RL checkpoint runs with Arena's `rsl_rl` policy (see [Ultrasound Robotics](docs/workflows/ultrasound-robotics.md#rl-training)), and an exported GR00T checkpoint behind its stack's server with the matching Arena client policy (see [Assemble trocar RL post-training](docs/workflows/hospital-automation-robotics.md#assemble-trocar-rl-post-training), which also documents the two-GPU runtime). `ultrasound_probe_reach` demonstrates RSL-RL PPO training from scratch; `assemble_trocar` demonstrates RLinf post-training from a GR00T checkpoint.
 

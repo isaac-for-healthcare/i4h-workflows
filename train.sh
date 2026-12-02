@@ -28,7 +28,9 @@ RL options:
   --episodes N          RSL-RL evaluation episodes (default: 20)
   --run-dir PATH        logs and checkpoints directory (relative to the current directory)
   --resume-dir PATH     resume a supported trainer run
-  --checkpoint PATH     native trainer checkpoint or run bundle for evaluation/export
+  --checkpoint PATH     native trainer checkpoint for evaluation/export: RSL-RL takes a .pt checkpoint
+                        file such as <run dir>/model_final.pt; RLinf a run directory (checkpoint.json),
+                        a native checkpoint directory or full_weights.pt
   --rl-model-path PATH  backward-compatible alias for --checkpoint
   --output-dir PATH     exported policy/checkpoint destination
   --train-config PATH   resolved RLinf config.yaml for checkpoint export

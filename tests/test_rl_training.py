@@ -682,6 +682,54 @@ def test_rl_export_rejects_silently_ignored_operation_flags(tmp_path: Path) -> N
     assert "export does not accept --dry-run" in result.stderr
 
 
+def test_rsl_rl_eval_and_export_point_a_run_directory_at_model_final(tmp_path: Path) -> None:
+    """RSL-RL loads one .pt checkpoint file; its run directory was reported as missing (NVBug 7048341)."""
+    from argparse import Namespace
+
+    from i4h_rl.backends import rsl_rl
+    from i4h_rl.cli import _parser
+
+    profile = load_profile("ultrasound_probe_reach")
+    run_dir = (tmp_path / "run").resolve()
+    (run_dir / "trainer").mkdir(parents=True)
+    (run_dir / "trainer" / "model_1.pt").touch()
+    (run_dir / "model_final.pt").touch()
+    missing = run_dir / "missing.pt"
+
+    def evaluate(path: Path) -> None:
+        args = Namespace(only_eval=True, episodes=2, rl_model_path=str(path))
+        rsl_rl.launch(args, profile, ROOT, num_envs=2, epochs=1, overrides=())
+
+    def export(path: Path) -> None:
+        args = Namespace(train_config=None, rl_model_path=str(path), output_dir=str(tmp_path / "export"))
+        rsl_rl.export(args, profile, ROOT)
+
+    def failure(run, path: Path) -> str:
+        with pytest.raises(SystemExit) as stopped:
+            run(path)
+        return stopped.value.code
+
+    for run in (evaluate, export):
+        assert failure(run, run_dir) == (
+            f"RSL-RL takes a checkpoint file, not a directory: {run_dir}; pass {run_dir / 'model_final.pt'}"
+        )
+        # A directory without model_final.pt, such as the trainer's own folder, gets no file named for it.
+        assert failure(run, run_dir / "trainer") == (
+            f"RSL-RL takes a checkpoint file, not a directory: {run_dir / 'trainer'}; "
+            "pass one of its .pt checkpoint files"
+        )
+    assert failure(evaluate, missing) == f"checkpoint does not exist: {missing}"
+    assert failure(export, missing) == f"RSL-RL checkpoint does not exist: {missing}"
+    assert not (tmp_path / "export").exists()
+
+    usage = subprocess.run([str(ROOT / "train.sh"), "--help"], text=True, capture_output=True, check=True).stdout
+    checkpoint_help = " ".join(usage.partition("--checkpoint PATH")[2].partition("--rl-model-path")[0].split())
+    cli_help = _parser()._option_string_actions["--checkpoint"].help
+    for text in (checkpoint_help, cli_help):
+        assert "RSL-RL takes a .pt checkpoint file such as <run dir>/model_final.pt" in text
+        assert "RLinf a run directory (checkpoint.json), a native checkpoint directory or full_weights.pt" in text
+
+
 def test_rlinf_actor_checkpoint_is_resolved_for_export(tmp_path: Path) -> None:
     actor_weights = tmp_path / "checkpoint/actor/model_state_dict/full_weights.pt"
     actor_weights.parent.mkdir(parents=True)

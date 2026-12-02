@@ -24,7 +24,9 @@ def _parser() -> argparse.ArgumentParser:
         "--checkpoint",
         "--rl-model-path",
         dest="rl_model_path",
-        help="native trainer checkpoint for evaluation, export, or supported training resume",
+        help="native trainer checkpoint for evaluation, export, or supported training resume: RSL-RL takes a "
+        ".pt checkpoint file such as <run dir>/model_final.pt; RLinf a run directory (checkpoint.json), a native "
+        "checkpoint directory or full_weights.pt",
     )
     parser.add_argument("--output-dir", help="exported policy/checkpoint destination")
     parser.add_argument("--train-config", help="resolved RLinf config.yaml used to create a checkpoint")
