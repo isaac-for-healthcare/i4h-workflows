@@ -54,3 +54,44 @@ def configure_xla(capability: tuple[int, int] | None) -> None:
         "compute capability %s.%s is newer than the pinned XLA targets; disabling its Triton GEMM fusions",
         *capability,
     )
+
+
+#: ``CU_DEVICE_ATTRIBUTE_INTEGRATED``: the GPU has no memory of its own and allocates the
+#: host's, as DGX Spark's GB10 and Jetson do.
+CU_DEVICE_ATTRIBUTE_INTEGRATED = 18
+#: JAX's allocator settings; a user who set any of them has chosen how JAX allocates.
+XLA_ALLOCATOR_VARIABLES = (
+    "XLA_PYTHON_CLIENT_PREALLOCATE",
+    "XLA_PYTHON_CLIENT_MEM_FRACTION",
+    "XLA_CLIENT_MEM_FRACTION",
+    "XLA_PYTHON_CLIENT_ALLOCATOR",
+)
+
+
+def cuda_device_integrated() -> bool | None:
+    """Whether CUDA device 0 shares the host's memory, asked of the driver without starting JAX."""
+    try:
+        cuda = ctypes.CDLL("libcuda.so.1")
+    except OSError:
+        return None
+    device, integrated = ctypes.c_int(), ctypes.c_int()
+    if cuda.cuInit(0) or cuda.cuDeviceGet(ctypes.byref(device), 0):
+        return None
+    if cuda.cuDeviceGetAttribute(ctypes.byref(integrated), CU_DEVICE_ATTRIBUTE_INTEGRATED, device):
+        return None
+    return bool(integrated.value)
+
+
+def configure_memory(integrated: bool | None) -> None:
+    """Allocate on demand on a GPU that shares the host's memory (NVBug 7074718).
+
+    JAX reserves 75% of the GPU's memory when its backend starts. On an integrated GPU
+    that is 75% of the host's memory, which the simulator started next also needs.
+    Must run before JAX creates its GPU backend. An allocator variable already set
+    in the environment is left alone; JAX reads an empty PREALLOCATE or MEM_FRACTION
+    variable as unset (an empty ALLOCATOR makes it raise).
+    """
+    if not integrated or any(os.environ.get(name) for name in XLA_ALLOCATOR_VARIABLES):
+        return
+    os.environ["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"
+    logger.info("the GPU shares the host's memory; JAX allocates on demand instead of reserving 75% of it")
