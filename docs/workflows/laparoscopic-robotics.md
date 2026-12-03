@@ -59,7 +59,7 @@ Run from the repository root with `./run.sh`, which runs the rule-based policy u
 
 Swap in the other workflow names from the table; `liver_reach_retract` first needs the offline snapshots its [guide](liver_reach_retract.md#setup-and-offline-snapshots) prepares. Common additions:
 
-- `--headless` runs without the viewport; `--seed N` fixes the randomization; `--presets newton` runs on Newton.
+- `--headless` runs without the viewport; `--seed N` fixes the randomization; `--presets newton` runs on Newton. The run logs `[i4h] physics backend: newton`, and a recording's `run.json` and HDF5 `env_args` (and the run's `metrics/` files) store it as `physics_preset` and `physics_backend`.
 - Without a mode, `./run.sh surgical_reach_psm` holds the arm still to look at a scene.
 - `./run.sh show surgical_reach_psm --rule-based` prints the policy-runner command instead of running it.
 - Each run writes per-episode results to `outputs/<time>/episode_results_rank0.jsonl` in its run directory, `runs/<workflow>/<time>/` unless `--run-dir` names one, and prints how many episodes succeeded. Recordings use the Isaac Lab dataset format and keep every episode with its `success` flag.

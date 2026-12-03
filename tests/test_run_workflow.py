@@ -1402,3 +1402,46 @@ def test_without_nvidia_smi_nothing_is_added(monkeypatch) -> None:
     monkeypatch.setattr(run_workflow.subprocess, "run", missing)
     assert run_workflow._gpu_compute_capabilities() == []
     assert run_workflow._needs_dl_denoiser_off() is False
+
+
+@pytest.mark.parametrize(
+    "argv,expected",
+    [
+        (["surgical_lift_block", "--rule-based", "--presets", "newton", "--record", "{tmp}/d.hdf5"], "newton"),
+        (["surgical_lift_block", "--rule-based", "--record", "{tmp}/d.hdf5"], None),
+        # The workflow's declared default is what run.sh passes to Arena as --presets.
+        (["liver_reach_retract", "--rule-based", "--record", "{tmp}/d.hdf5"], "newton"),
+        (["scissor_pick_and_place", "--teleop", "--run-dir", "{tmp}", "--record"], None),
+        (["spread_tablecloth_g1", "--teleop", "--run-dir", "{tmp}", "--record"], "newton"),
+    ],
+)
+def test_recording_metadata_records_the_physics_preset(argv, expected, tmp_path):
+    built = _plan(*[arg.format(tmp=tmp_path) for arg in argv])
+    run_workflow._reserve_run_directory(built)
+    run_workflow._write_recording_metadata(built)
+    metadata = json.loads((built.record.parent / "run.json").read_text())
+    assert "physics_preset" in metadata
+    assert metadata["physics_preset"] == expected
+
+
+def test_recording_metadata_drops_a_stale_physics_backend(tmp_path):
+    (tmp_path / "run.json").write_text(json.dumps({"physics_backend": "physx", "physics_preset": "physx"}))
+    built = _plan("surgical_lift_block", "--rule-based", "--presets", "newton", "--record", str(tmp_path / "d.hdf5"))
+    run_workflow._write_recording_metadata(built)
+    metadata = json.loads((tmp_path / "run.json").read_text())
+    # The simulator writes the backend it builds this run with; a previous run's must not stand in for it.
+    assert "physics_backend" not in metadata
+    assert metadata["physics_preset"] == "newton"
+
+
+def test_every_recording_child_gets_the_metadata_path(tmp_path):
+    recorded = _plan("surgical_lift_block", "--rule-based", "--record", str(tmp_path / "d.hdf5"))
+    env = run_workflow._child_env(recorded)
+    assert env["I4H_RECORDING_METADATA"] == str(recorded.record.parent / "run.json")
+    assert env["I4H_RUN_DIR"] == str(recorded.run_dir)
+
+    unrecorded = _plan("surgical_lift_block", "--rule-based")
+    assert "I4H_RECORDING_METADATA" not in run_workflow._child_env(unrecorded)
+
+    navigation = _plan("endoluminal_navigation", "--mode", "demo", "--record", str(tmp_path / "nav.hdf5"))
+    assert run_workflow._child_env(navigation)["I4H_RECORDING_METADATA"] == str(tmp_path / "run.json")

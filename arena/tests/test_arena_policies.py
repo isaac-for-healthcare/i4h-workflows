@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import math
 from types import SimpleNamespace
 
@@ -177,7 +178,9 @@ def test_environment_times_out_after_the_validated_step_budget(monkeypatch, epis
     assert math.ceil(env_cfg.episode_length_s / step_dt) == expected
 
 
-def _configured_env_cfg(monkeypatch, **flags) -> SimpleNamespace:
+def _configured_env_cfg(
+    monkeypatch, *, physics=None, demo_recorder_config="arena demo recorder", camera_obs=None, **flags
+) -> SimpleNamespace:
     scene = SimpleNamespace(
         spec=SimpleNamespace(max_steps=150),
         arena_environment=lambda: SimpleNamespace(env_cfg_callback=lambda cfg: cfg),
@@ -186,15 +189,15 @@ def _configured_env_cfg(monkeypatch, **flags) -> SimpleNamespace:
     monkeypatch.setattr(environments, "load_scene", lambda _name, _args: scene)
     arena_env = environments.SoarmScissors().get_env(argparse.Namespace(**flags))
     env_cfg = SimpleNamespace(
-        sim=SimpleNamespace(dt=1 / 60),
+        sim=SimpleNamespace(dt=1 / 60, physics=physics),
         decimation=1,
         episode_length_s=5.0,
         num_rerenders_on_reset=0,
         recorders=SimpleNamespace(
             record_pre_step_actions="actions", record_pre_step_flat_policy_observations="observations"
         ),
-        observations=SimpleNamespace(policy="policy"),
-        demo_recorder_config="arena demo recorder",
+        observations=SimpleNamespace(policy="policy", camera_obs=camera_obs),
+        demo_recorder_config=demo_recorder_config,
     )
     return arena_env.env_cfg_callback(env_cfg)
 
@@ -287,3 +290,81 @@ def test_metrics_and_simulator_logs_follow_the_reserved_run_directory(monkeypatc
     assert evaluation.recorders.record_pre_step_flat_policy_observations is None
     dataset = _configured_env_cfg(monkeypatch, recorder_dataset_export_dir_path="/explicit/recording")
     assert not hasattr(dataset.recorders, "dataset_export_dir_path")
+
+
+class NewtonCfg:
+    """Stands in for isaaclab_newton's physics class, which the backend check matches by name."""
+
+
+class SolverCfg:
+    """A physics class the backend check does not know."""
+
+
+def test_a_recording_run_records_the_physics_it_was_built_with(monkeypatch, tmp_path, capsys):
+    from isaaclab_arena.utils.physics_backend import PhysicsBackend
+
+    sidecar = tmp_path / "run.json"
+    sidecar.write_text(json.dumps({"physics_preset": "newton"}))
+    monkeypatch.setenv("I4H_RECORDING_METADATA", str(sidecar))
+    env_cfg = _configured_env_cfg(
+        monkeypatch, physics=NewtonCfg(), presets=PhysicsBackend.NEWTON, recorder_dataset_export_dir_path="runs/x"
+    )
+
+    assert json.loads(sidecar.read_text()) == {"physics_preset": "newton", "physics_backend": "newton"}
+    term = env_cfg.recorders.record_physics_backend
+    assert (term.preset, term.backend) == ("newton", "newton")
+    assert type(term.preset) is str
+    # record_demos.py records with the copy, which carries the term too.
+    assert env_cfg.demo_recorder_config.record_physics_backend.backend == "newton"
+    assert "[i4h] physics backend: newton" in capsys.readouterr().out
+
+
+def test_an_unrecorded_run_keeps_the_physics_term_for_its_metrics(monkeypatch):
+    monkeypatch.delenv("I4H_RECORDING_METADATA", raising=False)
+    env_cfg = _configured_env_cfg(monkeypatch, physics=NewtonCfg())
+    assert env_cfg.recorders.record_pre_step_flat_policy_observations is None
+    assert env_cfg.recorders.record_physics_backend.preset is None
+    assert env_cfg.recorders.record_physics_backend.backend == "newton"
+
+
+def test_arena_camera_demo_recorder_gets_the_physics_term(monkeypatch):
+    monkeypatch.delenv("I4H_RECORDING_METADATA", raising=False)
+    # The fixture's string stands for a config this callback cannot extend; it is left alone.
+    untouched = _configured_env_cfg(monkeypatch, physics=NewtonCfg(), camera_obs="cameras")
+    assert untouched.demo_recorder_config == "arena demo recorder"
+
+    demo = SimpleNamespace(dataset_export_dir_path="/tmp/demos")
+    env_cfg = _configured_env_cfg(monkeypatch, physics=NewtonCfg(), camera_obs="cameras", demo_recorder_config=demo)
+    assert env_cfg.demo_recorder_config is demo
+    assert demo.record_physics_backend.backend == "newton"
+
+
+@pytest.mark.parametrize("sidecar", [None, "missing"])
+def test_a_run_without_launcher_metadata_writes_none(monkeypatch, tmp_path, sidecar):
+    if sidecar is None:
+        monkeypatch.delenv("I4H_RECORDING_METADATA", raising=False)
+    else:
+        monkeypatch.setenv("I4H_RECORDING_METADATA", str(tmp_path / sidecar / "run.json"))
+    env_cfg = _configured_env_cfg(monkeypatch, physics=NewtonCfg())
+    assert env_cfg.recorders.record_physics_backend.backend == "newton"
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_an_unknown_physics_class_is_named_in_the_log(monkeypatch, capsys):
+    monkeypatch.delenv("I4H_RECORDING_METADATA", raising=False)
+    env_cfg = _configured_env_cfg(monkeypatch, physics=SolverCfg())
+    assert env_cfg.recorders.record_physics_backend.backend is None
+    assert "[i4h] physics backend: unknown (SolverCfg)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("damage", ["invalid", "unwritable"])
+def test_unwritable_run_metadata_warns_and_still_builds(monkeypatch, tmp_path, capsys, damage):
+    sidecar = tmp_path / "run.json"
+    sidecar.write_text("{" if damage == "invalid" else "{}")
+    if damage == "unwritable":
+        # The lock file cannot be created beside it.
+        (tmp_path / ".run-metadata.lock").mkdir()
+    monkeypatch.setenv("I4H_RECORDING_METADATA", str(sidecar))
+    env_cfg = _configured_env_cfg(monkeypatch, physics=NewtonCfg())
+    assert env_cfg.recorders.record_physics_backend.backend == "newton"
+    assert "[i4h] warning: could not record the physics backend in" in capsys.readouterr().out

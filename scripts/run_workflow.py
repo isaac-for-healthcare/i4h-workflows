@@ -261,6 +261,8 @@ class Plan:
     automatic_port: bool = False
     #: Variables only the policy server is started with, on top of ``env``.
     server_env: dict[str, str] = field(default_factory=dict)
+    #: The ``--presets`` value Arena is started with, the workflow's default included; None for the scene's.
+    presets: str | None = None
 
 
 def _caller_path(path: str) -> Path:
@@ -547,6 +549,7 @@ def plan(argv: list[str]) -> Plan:
             patient_twins=_patient_paths(args.patient_twin),
             patient_twin=_patient_paths(args.patient_twin)[0] if args.patient_twin else None,
             catheter_backend=catheter_backend,
+            presets=presets,
         )
 
     server = None
@@ -643,6 +646,7 @@ def plan(argv: list[str]) -> Plan:
         catheter_backend=catheter_backend,
         automatic_port=args.port is None,
         server_env=server_env,
+        presets=presets,
     )
 
 
@@ -983,6 +987,10 @@ def _write_recording_metadata(plan: Plan) -> None:
 
         twin_hashes = [hashlib.sha256(path.read_bytes()).hexdigest() for path in twins]
         existing = _json(metadata) if metadata.exists() else {}
+        # physics_backend is written by the simulator once it builds the environment
+        # (i4h_arena.physics_provenance); a run.json without it means the run never got that
+        # far, not the scene default.
+        existing.pop("physics_backend", None)
         for key in ("patient_twins", "patient_twin_sha256s"):
             if existing.get(key) is None:
                 existing.pop(key, None)
@@ -1044,6 +1052,7 @@ def _write_recording_metadata(plan: Plan) -> None:
             "patient_twin_sha256": patient_hash,
             "recording": str(plan.record),
             "run_dir": str(plan.run_dir),
+            "physics_preset": plan.presets,
         }
         if len(twins) > 1:
             payload["patient_twins"] = twin_paths
@@ -1059,6 +1068,16 @@ def _write_recording_metadata(plan: Plan) -> None:
                 temporary.unlink(missing_ok=True)
                 raise
         temporary.replace(metadata)
+
+
+def _child_env(plan: Plan) -> dict[str, str]:
+    """The environment the simulator child starts with. A recording's child is told where its
+    ``run.json`` is, so it can add what only the built environment knows (the fluoroscopy
+    device, the physics backend)."""
+    env = _arena_env({**plan.env, "I4H_RUN_DIR": str(plan.run_dir)})
+    if plan.record is not None:
+        env["I4H_RECORDING_METADATA"] = str(plan.record.parent / "run.json")
+    return env
 
 
 def run(plan: Plan) -> int:
@@ -1094,10 +1113,8 @@ def run(plan: Plan) -> int:
         plan.record.parent.mkdir(parents=True, exist_ok=True)
         print(f"==> recording {plan.record}", flush=True)
     _decline_telemetry()
-    env = _arena_env({**plan.env, "I4H_RUN_DIR": str(plan.run_dir)})
+    env = _child_env(plan)
     command = native_command(plan)
-    if "I4H_FLUORO_DEVICE_REQUEST" in plan.env and plan.record is not None:
-        env["I4H_RECORDING_METADATA"] = str(plan.record.parent / "run.json")
     PID_DIR.mkdir(parents=True, exist_ok=True)
     pid_file = PID_DIR / f"{plan.workflow.name}.{os.getpid()}"
     pids: list[PidRecord] = []
