@@ -13,9 +13,10 @@ to the tool an Isaac Lab or IsaacLab-Arena user would run:
 - ``teleop``: Isaac Lab's ``record_demos.py``;
 - ``replay``: Isaac Lab's ``replay_demos.py``.
 
-``run.sh show`` prints those commands without running them. Every process a run
-starts is recorded under ``.run/pids.d/``, which ``stop.sh`` reads, so a stop never
-reaches another session's simulator or server.
+``run.sh show`` prints those commands without running them. Every process run.sh,
+train.sh and the e2e visualizer start is recorded under ``.run/pids.d/`` with its start
+time. ``stop.sh`` stops only entries whose process is still the one recorded, so a reused
+PID or another session's simulator is never signalled.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ import importlib.util
 import json
 import os
 import platform
+import re
 import shlex
 import signal
 import subprocess
@@ -819,6 +821,66 @@ def _group_running(pgid: int) -> bool:
     return False
 
 
+def _start_time(pid: int) -> str | None:
+    """When ``pid`` started, in clock ticks since boot (``/proc/<pid>/stat`` field 22).
+    It stays the same across exec and changes when the PID is given to another process."""
+    stat = _stat(pid)
+    return stat[19] if stat and len(stat) > 19 else None
+
+
+def _is_ours(pid: int, start: str | None) -> bool:
+    """Whether ``pid`` is still the process recorded with start time ``start``."""
+    return start is not None and _start_time(pid) == start
+
+
+def _group_is_ours(pgid: int, start: str | None) -> bool:
+    """Whether group ``pgid`` is still the one recorded: its leader exists, alive or a
+    zombie, with the recorded start time."""
+    return _is_ours(pgid, start)
+
+
+def _valid_name(name: str) -> bool:
+    return re.fullmatch(r"[A-Za-z0-9_-]+", name) is not None
+
+
+#: One pid file per launcher, ``<name>.<pid>``, with one record per line:
+#: ``launcher <pid> <start time>`` (none for a visualizer) and ``group <pgid> <start time>``.
+#: A file of bare PIDs, one per line, was written before start times were recorded.
+PidRecord = tuple[int, str | None]
+
+
+def _write_pid_file(path: Path, launcher: PidRecord | None, groups: list[PidRecord]) -> None:
+    """Publish ``path`` whole: written beside it under ``.tmp/``, which stop.sh never reads,
+    then renamed into place."""
+    lines = [f"launcher {launcher[0]} {launcher[1]}"] if launcher else []
+    lines += [f"group {pid} {start}" for pid, start in groups]
+    temporary = path.parent / ".tmp" / path.name
+    temporary.parent.mkdir(parents=True, exist_ok=True)
+    temporary.write_text("".join(f"{line}\n" for line in lines))
+    os.replace(temporary, path)
+
+
+def _read_pid_file(path: Path) -> tuple[PidRecord | None, list[PidRecord], bool]:
+    """(launcher, groups, legacy). Raises ValueError for a line it cannot read."""
+    lines = path.read_text().split("\n")
+    lines = [line.strip() for line in lines if line.strip()]
+    if lines and all(line.isdigit() for line in lines):
+        suffix = path.name.rpartition(".")[2]
+        return ((int(suffix), None) if suffix.isdigit() else None), [(int(line), None) for line in lines], True
+    launcher = None
+    groups: list[PidRecord] = []
+    for line in lines:
+        fields = line.split()
+        if len(fields) != 3 or fields[0] not in ("launcher", "group") or not fields[1].isdigit():
+            raise ValueError(f"{path.name}: unreadable record {line!r}")
+        record = (int(fields[1]), None if fields[2] == "None" else fields[2])
+        if fields[0] == "launcher":
+            launcher = record
+        else:
+            groups.append(record)
+    return launcher, groups, False
+
+
 def _summary(plan: Plan) -> str | None:
     if plan.output_dir is None:
         return None
@@ -1038,11 +1100,13 @@ def run(plan: Plan) -> int:
         env["I4H_RECORDING_METADATA"] = str(plan.record.parent / "run.json")
     PID_DIR.mkdir(parents=True, exist_ok=True)
     pid_file = PID_DIR / f"{plan.workflow.name}.{os.getpid()}"
-    pids: list[int] = []
+    pids: list[PidRecord] = []
+    me = (os.getpid(), _start_time(os.getpid()))
 
     def remember(process: subprocess.Popen) -> None:
-        pids.append(process.pid)
-        pid_file.write_text("".join(f"{pid}\n" for pid in pids))
+        # Read now: the child cannot be reaped, and its PID reused, before it is waited for.
+        pids.append((process.pid, _start_time(process.pid)))
+        _write_pid_file(pid_file, me, pids)
 
     server = tool = None
     lease = None
@@ -1102,28 +1166,157 @@ def run(plan: Plan) -> int:
 
 
 def stop(target: str) -> int:
-    """Stop the runs this checkout's run.sh started: all, or one workflow's."""
-    stopped = 0
+    """Stop what this checkout's run.sh, train.sh and e2e visualizer started: all, or one name's.
+
+    An entry is stopped only while its process is still the one recorded, by PID and start
+    time; a PID the kernel has since given to another process is reported and left alone.
+    """
+    stopped = skipped = 0
     for pid_file in sorted(PID_DIR.glob("*.*")) if PID_DIR.is_dir() else []:
-        name, _, launcher = pid_file.name.rpartition(".")
+        if pid_file.name.startswith(".") or not pid_file.is_file():
+            continue  # .tmp/ holds pid files being written; stray dotfiles are not ours
+        name, _, _ = pid_file.name.rpartition(".")
         if target != "all" and name != target:
             continue
-        groups = [int(line) for line in pid_file.read_text().split()]
+        try:
+            launcher, groups, legacy = _read_pid_file(pid_file)
+        except (OSError, ValueError):
+            print(f"removing unreadable pid file {pid_file.name}")
+            pid_file.unlink(missing_ok=True)
+            continue
+        if legacy:
+            # Without a start time nothing says these PIDs are still the ones recorded.
+            alive = [pid for pid, _ in ([launcher] if launcher else []) + groups if _running(pid)]
+            if alive:
+                print(
+                    f"{pid_file.name} predates start-time tracking; not stopping pid(s) {' '.join(map(str, alive))}."
+                    " If they are this checkout's run, stop it with: kill -TERM <launcher pid>, or kill them by hand"
+                )
+                skipped += len(alive)
+            pid_file.unlink(missing_ok=True)
+            continue
+        ours = []
+        for pgid, start in groups:
+            if _group_is_ours(pgid, start):
+                ours.append((pgid, start))
+            elif _group_running(pgid):
+                print(
+                    f"skipping process group {pgid} (from {pid_file.name}): "
+                    "it is no longer the process this checkout started"
+                )
+                skipped += 1
         # The launcher stops what it started, as on Ctrl+C, and reports the episodes so far.
         # Whatever is left after it exits, or if it is gone, is stopped here.
-        try:
-            os.kill(int(launcher), signal.SIGTERM)
+        if launcher and _is_ours(*launcher):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(launcher[0], signal.SIGTERM)
             deadline = time.monotonic() + 60
-            while time.monotonic() < deadline and _running(int(launcher)):
+            while time.monotonic() < deadline and _running(launcher[0]):
                 time.sleep(0.5)
-        except (ProcessLookupError, ValueError):
-            pass
-        for pid in reversed(groups):
-            _stop_group(pid, grace_s=10.0)
-        stopped += len(groups)
+        elif launcher and _running(launcher[0]):
+            print(
+                f"skipping pid {launcher[0]} (from {pid_file.name}): it is no longer the process this checkout started"
+            )
+            skipped += 1
+        for pgid, start in reversed(ours):
+            # Checked again: the launcher may have taken up to a minute to exit.
+            if _group_is_ours(pgid, start):
+                _stop_group(pgid, grace_s=10.0)
+            elif _group_running(pgid):
+                print(
+                    f"skipping process group {pgid}: its leader exited or was replaced; "
+                    "stop its processes by hand if they are yours"
+                )
+        stopped += len(ours)
         pid_file.unlink(missing_ok=True)
     print(f"stopped {stopped} process group(s)")
+    if skipped:
+        entries = "entry that no longer belongs" if skipped == 1 else "entries that no longer belong"
+        print(f"skipped {skipped} stale {entries} to this checkout")
     return 0
+
+
+#: Grace after SIGINT x5 (10 s) before SIGKILL: SIGTERM then waits this long, so a tracked
+#: trainer is down by about 25 s. Callers such as scripts/liver_rl_minimal.py SIGKILL our
+#: group 30 s after their SIGTERM.
+TRACK_GRACE_S = 15.0
+
+
+def tracked(name: str, command: list[str]) -> int:
+    """Run ``command`` in its own session, recorded under ``.run/pids.d/`` as ``name``, as
+    run.sh runs its tools: Ctrl+C, SIGTERM (stop.sh) or SIGHUP stops its whole group."""
+    if not _valid_name(name):
+        raise UsageError(f"track: invalid name {name!r} (letters, digits, '_' and '-')")
+    if not command:
+        raise UsageError("track: no command given")
+    signal.signal(signal.SIGTERM, _interrupt)
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    # A dropped SSH session stops the trainer as before; nohup keeps it running as before.
+    if signal.getsignal(signal.SIGHUP) is not signal.SIG_IGN:
+        signal.signal(signal.SIGHUP, _interrupt)
+    PID_DIR.mkdir(parents=True, exist_ok=True)
+    pid_file = PID_DIR / f"{name}.{os.getpid()}"
+    child = None
+    interrupted = False
+    try:
+        child = subprocess.Popen(command, start_new_session=True)
+        _write_pid_file(pid_file, (os.getpid(), _start_time(os.getpid())), [(child.pid, _start_time(child.pid))])
+        returncode = child.wait()
+    except KeyboardInterrupt:
+        interrupted = True
+        returncode = 130
+    except FileNotFoundError as error:
+        print(f"train.sh: {error}", file=sys.stderr)
+        returncode = 127
+    finally:
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, signal.SIG_IGN)
+        if interrupted:
+            with contextlib.suppress(OSError):
+                print("!! interrupted; stopping what this run started", file=sys.stderr, flush=True)
+        if child is not None:
+            _stop_group(child.pid, grace_s=TRACK_GRACE_S, process=child)
+        pid_file.unlink(missing_ok=True)
+    return 128 - returncode if returncode < 0 else returncode
+
+
+def register(name: str, pid: int) -> int:
+    """Record process group ``pid``, started elsewhere (viz.sh), so that stop.sh stops it."""
+    if not _valid_name(name):
+        raise UsageError(f"register: invalid name {name!r} (letters, digits, '_' and '-')")
+    if not _running(pid):
+        print(f"register: pid {pid} is not running", file=sys.stderr)
+        return 1
+    try:
+        leads_group = os.getpgid(pid) == pid
+    except ProcessLookupError:
+        leads_group = False
+    if not leads_group:
+        print(f"register: pid {pid} does not lead its own process group", file=sys.stderr)
+        return 1
+    PID_DIR.mkdir(parents=True, exist_ok=True)
+    _write_pid_file(PID_DIR / f"{name}.{pid}", None, [(pid, _start_time(pid))])
+    return 0
+
+
+def unregister(pid: int) -> int:
+    """Remove the entries ``register`` wrote for ``pid``, once whoever started it stopped it."""
+    for pid_file in PID_DIR.glob(f"*.{pid}") if PID_DIR.is_dir() else []:
+        if pid_file.name.startswith(".") or not pid_file.is_file():
+            continue
+        try:
+            launcher, groups, legacy = _read_pid_file(pid_file)
+        except (OSError, ValueError):
+            continue
+        if not legacy and launcher is None and [group for group, _ in groups] == [pid]:
+            pid_file.unlink(missing_ok=True)
+    return 0
+
+
+def _pid_argument(value: str) -> int:
+    if not value.isdigit():
+        raise UsageError(f"not a pid: {value!r}")
+    return int(value)
 
 
 def list_workflows() -> int:
@@ -1150,6 +1343,19 @@ def main(argv: list[str]) -> int:
             return 0
         if argv[0] == "stop":
             return stop(argv[1] if len(argv) > 1 else "all")
+        # Internal, for train.sh and viz.sh; not in the usage text.
+        if argv[0] == "track":
+            if len(argv) < 4 or argv[2] != "--":
+                raise UsageError("usage: track <name> -- <command...>")
+            return tracked(argv[1], argv[3:])
+        if argv[0] == "register":
+            if len(argv) != 3:
+                raise UsageError("usage: register <name> <pid>")
+            return register(argv[1], _pid_argument(argv[2]))
+        if argv[0] == "unregister":
+            if len(argv) != 2:
+                raise UsageError("usage: unregister <pid>")
+            return unregister(_pid_argument(argv[1]))
         built = plan(argv)
         if "--dry-run" in argv:
             show(built)
@@ -1165,7 +1371,8 @@ USAGE = """
   ./run.sh show <workflow> [options]    print the commands a run would execute
   ./run.sh robot-pd <scene> [options]   inspect and tune joint PD drives
   ./run.sh <workflow> [mode] [options]  run it; <workflow> may also be a bare scene
-  ./stop.sh [all | <workflow>]          stop the runs run.sh started in this checkout
+  ./stop.sh [all | <workflow> | rl-<workflow>]
+                                        stop what run.sh, train.sh and the e2e visualizer started in this checkout
 
 Modes (choose one; without one, --idle):
   --rule-based              the workflow's rule-based controller

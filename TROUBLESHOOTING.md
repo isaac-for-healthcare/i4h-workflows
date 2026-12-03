@@ -179,7 +179,10 @@ applies to Arena.
 ## Processes or GPU memory left behind
 
 Stop a run with Ctrl+C, or a background one with `./stop.sh <workflow>`, which stops the
-simulator and policy server that `run.sh` started and recorded under `.run/pids.d/`. Stop
+simulator and policy server that `run.sh` started and recorded under `.run/pids.d/`. Stop a
+background `./train.sh rl` run with `./stop.sh rl-<workflow>`; `./stop.sh all` also stops
+trainers and the e2e visualizer. `stop.sh` stops only processes that are still the ones this
+checkout recorded, and reports and skips a recorded PID that now belongs to another process. Stop
 anything you started yourself by its process ID; matching on a tool or module name also stops
 other people's runs on a shared machine. Stop a live scene session with `./local-agent/bridge.sh stop <scene>`. To find what is
 holding a GPU, run `nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv`.

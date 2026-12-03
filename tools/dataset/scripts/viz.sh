@@ -5,14 +5,19 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 DATASET_PROJECT="$REPO_ROOT/tools/dataset"
+PYTHON="$REPO_ROOT/common/.venv/bin/python"
+[[ -x "$PYTHON" ]] || PYTHON=python3
 
 usage() {
   cat <<EOF
 Usage:
-  viz.sh [REPO_ID|DATASET_DIR] [--port N] [--host H] [--episodes "0 2 5"] [--state-dir DIR]
+  viz.sh [REPO_ID|DATASET_DIR] [--port N] [--host H] [--episodes "0 2 5"] [--state-dir DIR] [--track NAME]
   viz.sh --stop [--port N] [--state-dir DIR]
 
 Serves a LeRobot dataset with lerobot's HTML visualizer.
+
+  --track NAME   also record the server under .run/pids.d as NAME, so ./stop.sh NAME
+                 and ./stop.sh all stop it
 EOF
 }
 
@@ -22,6 +27,7 @@ PORT=""
 HOST="127.0.0.1"
 EPISODES=""
 STATE_DIR="${LEROBOT_VIZ_STATE_DIR:-}"
+TRACK=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -33,6 +39,8 @@ while [[ $# -gt 0 ]]; do
     --episodes=*) EPISODES="${1#*=}"; shift ;;
     --state-dir) STATE_DIR="$2"; shift 2 ;;
     --state-dir=*) STATE_DIR="${1#*=}"; shift ;;
+    --track) TRACK="$2"; shift 2 ;;
+    --track=*) TRACK="${1#*=}"; shift ;;
     --stop) MODE=stop; shift ;;
     -h|--help) usage; exit 0 ;;
     -*)
@@ -51,6 +59,11 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ -n "$TRACK" && ! "$TRACK" =~ ^[A-Za-z0-9_-]+$ ]]; then
+  echo "[lerobot-viz] --track takes a name of letters, digits, '_' and '-': $TRACK" >&2
+  exit 2
+fi
+
 resolve_state_dir() {
   if [[ -n "$STATE_DIR" ]]; then
     mkdir -p "$STATE_DIR"
@@ -66,6 +79,15 @@ resolve_state_dir() {
   fi
 }
 
+# Whether PID is still the visualizer this script started on PORT, not a process that was
+# given the PID after it exited.
+viz_pid_matches() {
+  local pid="$1" port="$2" cmd
+  [[ "$pid" =~ ^[0-9]+$ && -r /proc/$pid/cmdline ]] || return 1
+  cmd=" $(tr '\0' ' ' </proc/"$pid"/cmdline 2>/dev/null) "
+  [[ $cmd == *visualize_dataset_html* && $cmd == *" --port $port "* ]]
+}
+
 stop_viz() {
   local port="${PORT:-9090}"
   local pid_file="$STATE_DIR/lerobot-viz.$port.pid"
@@ -77,7 +99,7 @@ stop_viz() {
 
   local pid
   pid="$(<"$pid_file")"
-  if kill -0 "$pid" 2>/dev/null; then
+  if viz_pid_matches "$pid" "$port"; then
     kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
     for _ in $(seq 1 10); do
       kill -0 "$pid" 2>/dev/null || break
@@ -85,6 +107,7 @@ stop_viz() {
     done
     kill -0 "$pid" 2>/dev/null && kill -KILL -- "-$pid" 2>/dev/null || true
     echo "[lerobot-viz] stopped pid $pid (port $port)"
+    "$PYTHON" "$REPO_ROOT/scripts/run_workflow.py" unregister "$pid" >/dev/null 2>&1 || true
   else
     echo "[lerobot-viz] removing stale pid file $pid_file"
   fi
@@ -170,7 +193,7 @@ start_viz() {
   local pid_file="$STATE_DIR/lerobot-viz.$PORT.pid"
   local log_file="$STATE_DIR/lerobot-viz.$PORT.log"
   local output_dir="$STATE_DIR/lerobot-viz.$PORT"
-  if [[ -f "$pid_file" ]] && kill -0 "$(<"$pid_file")" 2>/dev/null; then
+  if [[ -f "$pid_file" ]] && viz_pid_matches "$(<"$pid_file")" "$PORT"; then
     echo "[lerobot-viz] already running on port $PORT (pid $(<"$pid_file"))" >&2
     exit 1
   fi
@@ -189,7 +212,9 @@ start_viz() {
   [[ -n "$EPISODES" ]] && cmd+=(--episodes $EPISODES)
 
   echo "[lerobot-viz] starting: (cd $DATASET_PROJECT && ${cmd[*]})"
+  local own_session=0
   if command -v setsid >/dev/null 2>&1; then
+    own_session=1
     setsid bash -c 'cd "$1" && shift; exec "$@"' lerobot-viz "$DATASET_PROJECT" "${cmd[@]}" > "$log_file" 2>&1 &
   else
     (cd "$DATASET_PROJECT" && "${cmd[@]}") > "$log_file" 2>&1 &
@@ -213,6 +238,16 @@ start_viz() {
     sleep 1
   done
 
+  # Recorded once the server is up, by when setsid has made it its own group's leader.
+  local tracked=""
+  if [[ -n "$TRACK" ]]; then
+    if [[ "$own_session" -eq 1 ]] && "$PYTHON" "$REPO_ROOT/scripts/run_workflow.py" register "$TRACK" "$pid"; then
+      tracked="  $REPO_ROOT/stop.sh $TRACK"
+    else
+      echo "[lerobot-viz] warning: could not record the server for ./stop.sh; stop it with viz.sh --stop" >&2
+    fi
+  fi
+
   cat <<EOF
 [lerobot-viz] running
   URL:       $url
@@ -225,6 +260,7 @@ start_viz() {
 Stop with:
   $REPO_ROOT/tools/dataset/scripts/viz.sh --stop --port $PORT --state-dir "$STATE_DIR"
 EOF
+  [[ -z "$tracked" ]] || echo "$tracked"
 }
 
 resolve_state_dir

@@ -68,7 +68,7 @@ STATE_DIR=/absolute/path/to/run/viz-state
 tools/dataset/scripts/viz.sh "$DATASET_DIR" --state-dir "$STATE_DIR"
 ```
 
-The script selects a free local port in 9090-9099 (`--port N` chooses one), serves only the listed episodes with `--episodes "0 2 5"`, waits for HTTP readiness, and prints the URL, PID, state files, log, and exact stop command. Keep it running only while the user wants access. Stop it with that printed `viz.sh --stop --port <port> --state-dir <dir>` command, which stops the recorded PID; never stop it by process or tool name.
+The script selects a free local port in 9090-9099 (`--port N` chooses one), serves only the listed episodes with `--episodes "0 2 5"`, waits for HTTP readiness, and prints the URL, PID, state files, log, and exact stop command. Keep it running only while the user wants access. Stop it with that printed `viz.sh --stop --port <port> --state-dir <dir>` command, which stops the recorded PID and refuses to kill one that is no longer that port's visualizer; never stop it by process or tool name. `--track NAME` also records the server for `./stop.sh NAME` and `./stop.sh all`, as the e2e driver does with the workflow's name.
 
 ## Verify visually
 
