@@ -116,7 +116,7 @@ def test_a_workflow_smoke_records_one_headless_episode_through_run_sh(tmp_path, 
 
 
 def test_only_the_policy_smoke_scores_several_episodes() -> None:
-    """A rule-based controller succeeds every time; the GR00T checkpoint about half the time."""
+    """A rule-based controller succeeds every time; the GR00T checkpoint about three times in four."""
     trocar = _smoke("assemble_trocar")
 
     assert (trocar.episodes, trocar.min_successes) == (6, 1)
