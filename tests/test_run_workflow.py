@@ -244,7 +244,7 @@ def test_without_a_mode_the_scene_opens_and_holds() -> None:
 def test_a_bare_scene_can_be_viewed_but_not_controlled() -> None:
     built = _plan("psm_reach", "--live")
     assert built.command[built.command.index("--policy_type") + 1] == run_workflow.HOLD_POLICY
-    assert "--kit_args" in built.command
+    assert any(arg.startswith("--kit_args=") for arg in built.command)
     with pytest.raises(run_workflow.UsageError, match="no mode 'rule-based'"):
         _plan("psm_reach", "--rule-based")
 
@@ -1031,3 +1031,59 @@ def test_replay_does_not_ignore_an_explicit_empty_hash_list(tmp_path, monkeypatc
         )
     with pytest.raises(run_workflow.UsageError, match="patient anatomy differs"):
         _plan("endoluminal_navigation", "--replay", str(path))
+
+
+def _kit_args(command: list[str]) -> list[str]:
+    return [arg.split("=", 1)[1] for arg in command if arg.startswith("--kit_args=")] + [
+        command[i + 1] for i, arg in enumerate(command) if arg == "--kit_args"
+    ]
+
+
+@pytest.mark.parametrize("caps", [["10.3"], ["10.0", "10.0"], ["8.9", "10.3"]])
+@pytest.mark.parametrize(
+    "argv", [("ultrasound_liver_scan", "--headless"), ("ultrasound_liver_scan", "--teleop", "--episodes", "1")]
+)
+def test_the_dl_denoiser_is_off_at_launch_on_gpus_that_cannot_create_it(monkeypatch, caps, argv) -> None:
+    # NVBug 7176728: on compute 10.x (B200, GB300) DLSS Ray Reconstruction fails and every frame is black.
+    monkeypatch.setattr(run_workflow, "_gpu_compute_capabilities", lambda: caps)
+    assert _kit_args(_plan(*argv).command) == [run_workflow.DL_DENOISER_OFF]
+
+
+@pytest.mark.parametrize("caps", [[], ["8.9"], ["9.0"], ["12.0"], ["12.1"]])
+def test_other_gpus_launch_kit_as_before(monkeypatch, caps) -> None:
+    monkeypatch.setattr(run_workflow, "_gpu_compute_capabilities", lambda: caps)
+    assert _kit_args(_plan("ultrasound_liver_scan", "--headless").command) == []
+
+
+def test_kit_settings_go_in_one_kit_args_with_the_callers_last(monkeypatch) -> None:
+    # Isaac Lab's AppLauncher keeps only the last --kit_args: a second one would drop the others.
+    monkeypatch.setattr(run_workflow, "_gpu_compute_capabilities", lambda: ["10.3"])
+    caller = "--/rtx-transient/dldenoiser/enabled=true"
+    for passthrough in (["--kit_args", caller], [f"--kit_args={caller}"]):
+        command = _plan("psm_reach", "--live", "--", *passthrough).command
+        assert _kit_args(command) == [" ".join([run_workflow.DL_DENOISER_OFF, run_workflow.LIVE_KIT_ARGS, caller])]
+        assert f"--kit_args={caller}" not in command
+
+
+@pytest.mark.parametrize("argv", [("ultrasound_liver_scan", "--headless"), ("psm_reach", "--live")])
+def test_the_kit_settings_reach_an_argparse_launcher_intact(monkeypatch, argv) -> None:
+    # Isaac Lab's AppLauncher reads --kit_args with argparse, which takes a separate value
+    # starting with "--" for another option and stops: the setting must travel as one argument.
+    import argparse
+
+    monkeypatch.setattr(run_workflow, "_gpu_compute_capabilities", lambda: ["10.3"])
+    command = _plan(*argv).command
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--kit_args", type=str, default="")
+    parsed, _ = parser.parse_known_args(command)
+    assert parsed.kit_args.split(" ")[0] == run_workflow.DL_DENOISER_OFF
+    assert _kit_args(command) == [parsed.kit_args]
+
+
+def test_without_nvidia_smi_nothing_is_added(monkeypatch) -> None:
+    def missing(*args, **kwargs):
+        raise FileNotFoundError("nvidia-smi")
+
+    monkeypatch.setattr(run_workflow.subprocess, "run", missing)
+    assert run_workflow._gpu_compute_capabilities() == []
+    assert run_workflow._needs_dl_denoiser_off() is False
