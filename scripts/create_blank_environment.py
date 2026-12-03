@@ -176,9 +176,11 @@ from i4h_common.manifest import load_scene_spec
 
 
 def test_scene_contract() -> None:
-    manifest = Path(__file__).parents[1] / "arena" / "i4h_arena" / "scenes" / "manifest" / "{scene_id}.yaml"
-    spec = load_scene_spec(manifest)
-    assert spec.impl == "i4h_arena.scenes.{scene_id}:{_class_name(scene_id)}Scene"
+    manifests = Path(__file__).parents[1] / "arena" / "i4h_arena" / "scenes" / "manifest"
+    spec = load_scene_spec(manifests / "{scene_id}.yaml")
+    module, _, scene_class = spec.impl.partition(":")
+    assert module == "i4h_arena.scenes.{scene_id}"
+    assert scene_class == "{_class_name(scene_id)}Scene"
     assert spec.max_steps > 0
     assert spec.control_hz > 0.0
     assert spec.dof >= 0
