@@ -29,17 +29,8 @@ action_names:
 - ee.qz
 - ee.qw
 - gripper
-# psm_reach records the seven-value absolute IK tool-tip pose without a gripper.
-# Alternate layouts are keyed by recorded action width, not the scene's default controller.
-action_names_by_width:
-  7:
-  - ee.x
-  - ee.y
-  - ee.z
-  - ee.qx
-  - ee.qy
-  - ee.qz
-  - ee.qw
+# Seven columns can be a reach pose or six lift joint commands plus a gripper.
+# Without controller provenance, keep the converter's positional names and warning.
 state_names:
 - psm_yaw_joint.pos
 - psm_pitch_end_joint.pos
