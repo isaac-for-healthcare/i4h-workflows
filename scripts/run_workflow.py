@@ -58,6 +58,14 @@ LIVE_KIT_ARGS = (
     "--enable isaacsim.code_editor.python_server --enable isaacsim.test.utils "
     "--enable isaacsim.core.rendering_manager"
 )
+#: Isaac Sim starts with its DL denoiser (DLSS Ray Reconstruction) on. NGX cannot create
+#: that feature on compute capability 10.x GPUs (B200, DGX Station GB300) with drivers
+#: before R615 (NVBug 6938872), and every frame's render then fails: the viewport and the
+#: cameras stay black (NVBug 7176728). A scene's ``enable_dl_denoiser`` is applied only once
+#: the environment exists, after the first frames, so the denoiser is switched off at launch.
+DL_DENOISER_OFF = "--/rtx-transient/dldenoiser/enabled=false"
+#: Compute capability majors whose GPUs cannot create the DL denoiser (NVBug 6938872).
+NO_DL_DENOISER_MAJORS = ("10",)
 #: Long enough that a live or idle session never resets under an edit.
 UNBOUNDED_STEPS = "1000000000"
 #: i4h_arena.profiling.DEFAULT_WARMUP_STEPS, which this launcher cannot import.
@@ -296,6 +304,44 @@ def _rsl_rl_checkpoint(path: Path) -> Path:
     )
 
 
+def _gpu_compute_capabilities() -> list[str]:
+    """Compute capability of every GPU ``nvidia-smi`` lists, e.g. ``["10.3"]``; none without it."""
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return [line.strip() for line in out.splitlines() if line.strip()]
+
+
+def _needs_dl_denoiser_off() -> bool:
+    """Whether a GPU here cannot create the DL denoiser. Kit renders on every GPU it sees, so any one counts."""
+    return any(cap.split(".", 1)[0] in NO_DL_DENOISER_MAJORS for cap in _gpu_compute_capabilities())
+
+
+def _take_kit_args(args: list[str]) -> tuple[list[str], list[str]]:
+    """Split ``--kit_args VALUE`` and ``--kit_args=VALUE`` out of ``args``: (the other args, the values)."""
+    rest: list[str] = []
+    values: list[str] = []
+    items = iter(args)
+    for arg in items:
+        if arg == "--kit_args":
+            value = next(items, None)
+            if value is None:
+                raise UsageError("--kit_args needs a value")
+            values.append(value)
+        elif arg.startswith("--kit_args="):
+            values.append(arg.split("=", 1)[1])
+        else:
+            rest.append(arg)
+    return rest, values
+
+
 def plan(argv: list[str]) -> Plan:
     from i4h_common.catheter_backend import DEFAULT_BACKENDS
 
@@ -446,6 +492,17 @@ def plan(argv: list[str]) -> Plan:
     ):
         if value is not None:
             launcher += [option, str(value)]
+    # Isaac Lab's AppLauncher keeps only the last --kit_args, so this run's own Kit
+    # settings and the caller's (after --) go in one, the caller's last so they can override.
+    launcher, kit_args = _take_kit_args(launcher)
+    extra, caller_kit_args = _take_kit_args(extra)
+    if _needs_dl_denoiser_off():
+        kit_args.insert(0, DL_DENOISER_OFF)
+    if mode == "live":
+        kit_args.append(LIVE_KIT_ARGS)
+    kit_args += caller_kit_args
+    if kit_args:
+        launcher += ["--kit_args", " ".join(kit_args)]
     environment = [*workflow.environment_args, *[str(arg) for arg in spec.get("environment_args", [])]]
     if args.episode_steps is not None:
         environment += ["--episode_steps", str(args.episode_steps)]
@@ -496,8 +553,6 @@ def plan(argv: list[str]) -> Plan:
     if mode in ("idle", "live"):
         policy = HOLD_POLICY
         environment += ["--episode_steps", UNBOUNDED_STEPS]
-        if mode == "live":
-            launcher += ["--kit_args", LIVE_KIT_ARGS]
     else:
         policy = str(spec["policy"])
     checkpoint = _caller_path(args.checkpoint) if args.checkpoint else None
