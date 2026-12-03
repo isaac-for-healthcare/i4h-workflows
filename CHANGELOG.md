@@ -21,8 +21,60 @@ Entries describe the repository layout at the time of each release. Links to rem
 - **`i4h-dataset convert --repo-id` is recorded.** The id is stored as `repo_id` in `meta/info.json` and shown by `viz.sh`. A bare name becomes `local/<name>`, ids that are not `<namespace>/<name>` are rejected as a usage error, and conversions without `--repo-id` record the id viz.sh already showed. `viz.sh` serves a dataset directory with `--root` (new `--dry-run`, `root:` line) and no longer creates a `<parent>/local/<name>` symlink or exports `HF_LEROBOT_HOME`. Trainers still locate datasets by path; the converter warns when the id differs from it (NVBug 7067136).
 - **`stop.sh` stops exactly what this checkout started.** Pid files under `.run/pids.d/` now record each process with its start time (`launcher <pid> <start>`, `group <pgid> <start>`), and `stop.sh` skips, with a message, any entry whose PID now belongs to another process; a pid file from before this format is reported with a kill hint, not stopped. `./train.sh rl` runs are recorded as `rl-<workflow>` and stopped by `./stop.sh rl-<workflow>` or `./stop.sh all`; Ctrl+C on a trainer now escalates SIGINT, SIGTERM and SIGKILL as `run.sh` does. The e2e driver's visualizer is recorded under the workflow's name (`viz.sh --track`), and the driver prints its stop command (NVBug 7035709).
 - **No tablecloth USD thread limit.** The tablecloth workflows no longer declare `PXR_WORK_THREAD_LIMIT=1`, which Isaac Sim 6.2 replaces when Kit starts; their guide says why no limit is needed (NVBug 7187297).
+- **Release documentation (NVBug 7035531).**
+  - The README Python badge and Requirements give the per-environment range, 3.11 or 3.12.
+  - This file has the 0.9.0, 0.8.0 and 0.7.1 entries.
+  - TROUBLESHOOTING's CUDA Toolkit note points to the Isaac Sim driver floor.
+  - The Local Agent requirements state each profile's GPU and how DGX hosts are picked.
+  - Isaac Sim 6.2.0 (#292) with driver 595.99.02 or newer (#324) is the current stack.
 - **Documentation moved.** Each specialty's workflows, environments, and commands are in `docs/workflows/<specialty>.md`.
 - **Authoring tools run on their own.** `local-agent/bridge.sh` opens a scene for live editing with `run.sh --live` and its timeline paused, `arena/scripts/robot_pd_tune.py` runs as an Isaac Lab script, and `scripts/create_blank_environment.py <scene> --specialty <specialty>` creates a scene that is an Arena environment by name, with its workflow declaration.
+
+## [0.9.0] - Arm-mounted Endoluminal Navigation, Tablecloth XR, Public Physics
+
+- **Arm-mounted endoluminal navigation.** New `endoluminal_navigation_arm` workflow, which carries the catheter on a Franka Panda flange.
+- **GR00T N1.7 for the endoluminal workflows.** Both endoluminal workflows have a `policy_n17` mode, and RLinf post-trains GR00T N1.7 with PPO.
+- **Tablecloth XR workflows restored.** The G1 and H2 tablecloth XR workflows are back (#243).
+- **Signed skills.** The i4h workflow skills are published as signed artifacts (#240, #246, #247).
+- **Public physics.** Setup fetches the physics simulation from the public repository. Pins: physics `5005619`, sensor simulation `5d6ba85`, digital twin `6b6470c`, asset build `7cf86a1`.
+- **Per-run pid tracking.** Each run records its backends in its own pid file (#277).
+- **CUDA Toolkit troubleshooting.** The CUDA Toolkit needed for CUDA fluoroscopy is documented, and Slang's CUDA device is checked before Kit starts (#263).
+- **QA fixes.** Replay, rule-based, PI0, GR00T N1.7, Newton grasp, DSA and episode-termination fixes (#265, #272, #275, #281-#283).
+- **Stack.** Still Isaac Sim 6.0.1 with driver 580.95.05.
+
+See the [v0.9.0 release notes](https://github.com/isaac-for-healthcare/i4h-workflows/releases/tag/v0.9.0) for the full list of changes.
+
+## [0.8.0] - Unified Workflow Runtime on Isaac Sim 6
+
+- **Runtime rewrite.** One Scene, Task, Workflow and Engine stack replaces the separate per-product workflow trees.
+- **Specialty catalog.** Workflows are grouped as laparoscopic, ultrasound, endoluminal and hospital-automation robotics.
+- **Single entry point.** `./run.sh`, `./setup.sh` and `./train.sh` replace `./i4h` and `workflows/<name>/`.
+- **Stack.** Isaac Sim 6.0.1 with driver 580.95.05 or a compatible production-branch driver.
+- **Local Agent.** The Local Agent runs Nemotron 3.5 Lightning by default.
+
+See the [v0.8.0 release notes](https://github.com/isaac-for-healthcare/i4h-workflows/releases/tag/v0.8.0) for the full list of changes.
+
+### Replaced and Removed Products
+
+| 0.7.1 | 0.8.0 |
+| --- | --- |
+| Agentic surgical environments | Laparoscopic specialty (same workflow IDs) |
+| Agentic ultrasound / scissor / G1 / trocar | Ultrasound and hospital-automation specialties |
+| Rheo loco-manip, trocar, cloth | Hospital-automation workflows; the cloth stack was removed in 0.8.0 and restored as the tablecloth workflows in 0.9.0 |
+| Catheter Navigation / Endoluminal Workflow | `endoluminal_navigation` |
+| Robotic Surgery (standalone Isaac Lab / Holoscan) | Laparoscopic Arena workflows |
+| Robotic Ultrasound (raysim, DDS, Holoscan) | `ultrasound_liver_scan` / `ultrasound_probe_reach` |
+| SO-ARM Starter (sim + Jetson/DGX deploy, DDS) | `scissor_pick_and_place` (simulation only) |
+| Telesurgery (HSB, StreamLift, Holoscan) | Removed |
+| `i4h-catheter-navigation*` skills | Generic workflow skills plus the `endoluminal_navigation` docs |
+
+- The in-repo `tutorials/`, the root `CMakeLists.txt` and Holoscan C++ operators, and the `i4h` CLI package were removed.
+- The catheter CLI modes `preprocess_ct`, `segment_vessels`, `render_drr` and `interactive_viewport` were replaced by `endoluminal_navigation` modes plus `tools/patient_twin`.
+- Scene-edit and policy plumbing follow Arena manifests, not the 0.7 agentic `arena/run.sh` scripts.
+
+## [0.7.1]
+
+- The catheter navigation requirements and Dockerfile reference the public repositories (f815694).
 
 ## [0.7.0] - Endoluminal Workflow, Agentic Surgical Environments, NVSkills Agent Platform, Rheo Deformable Cloth
 

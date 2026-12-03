@@ -4,9 +4,14 @@ Run this repository's root-level i4h workflow skills with a local SGLang model s
 
 ## Requirements
 
-- NVIDIA GPU with Docker GPU support.
-- One 96 GB Blackwell GPU, or one DGX Spark.
-- GPU 0 should stay free if you plan to run Isaac Sim at the same time.
+- NVIDIA GPU with Docker GPU support, or the `nvidia-hosted` profile below, which needs no local GPU.
+- Default local profile `nemotron-3.5-lightning` (Nemotron 3.5 Lightning 30B-A3B BF16):
+  - Needs one Blackwell GPU with 96 GB or more.
+  - SGLang runs on GPU 1 when the host has one, otherwise on GPU 0, and reserves 85% of that GPU for the weights and a 256K-token cache.
+  - On a single-GPU workstation, Isaac Sim cannot share that GPU at the defaults. Use the `nvidia-hosted` profile, or lower `I4H_AGENT_GPU_UTIL` and the context (`I4H_AGENT_MAX_MODEL_LEN`).
+- DGX Spark (GB10) is detected and uses `nemotron-3.5-lightning-dgx-spark-bf16`. `nemotron-3.5-lightning-nvfp4` is the lower-memory option there.
+- DGX Station (GB300) is not detected separately and gets the default profile, which picks GPU index 1 if a second GPU is present. Set `I4H_AGENT_GPU` to the GB300's index.
+- The profiles on this page are the tested local models.
 
 Install the host tools once:
 

@@ -82,8 +82,11 @@ these ways:
 - **Render on Vulkan.** Vulkan does not use NVRTC; it reads each frame back through the
   host, at roughly twice the time per frame.
 - **Install a CUDA Toolkit.** CUDA 12.x or 13.x works if it is no newer than the CUDA version
-  `nvidia-smi` reports: shaders that a newer NVRTC emits are rejected by an older driver. CUDA
-  12.1 with driver 580 and CUDA 13.2 with driver 610 are known to work. Slang looks under
+  `nvidia-smi` reports: shaders that a newer NVRTC emits are rejected by an older driver. For
+  NVRTC, CUDA 12.1 with driver 580 (standalone `xray-simulator` CLI only) and CUDA 13.2 with
+  driver 610 are known to work. Isaac Sim workflows, including endoluminal RL, also need the
+  driver in [Requirements](README.md#requirements) (`595.99.02` or a newer production-branch
+  driver), whatever toolkit you install. Slang looks under
   `CUDA_PATH` and `/usr/local/cuda*` and on the loader path; set `CUDA_PATH` to choose a
   toolkit when several are installed.
 
