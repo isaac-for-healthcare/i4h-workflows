@@ -237,7 +237,7 @@ def test_without_a_mode_the_scene_opens_and_holds() -> None:
 def test_a_bare_scene_can_be_viewed_but_not_controlled() -> None:
     built = _plan("psm_reach", "--live")
     assert built.command[built.command.index("--policy_type") + 1] == run_workflow.HOLD_POLICY
-    assert "--kit_args" in built.command
+    assert any(arg.startswith("--kit_args=") for arg in built.command)
     with pytest.raises(run_workflow.UsageError, match="no mode 'rule-based'"):
         _plan("psm_reach", "--rule-based")
 
@@ -1028,7 +1028,9 @@ def test_replay_does_not_ignore_an_explicit_empty_hash_list(tmp_path, monkeypatc
 
 
 def _kit_args(command: list[str]) -> list[str]:
-    return [command[i + 1] for i, arg in enumerate(command) if arg == "--kit_args"]
+    return [arg.split("=", 1)[1] for arg in command if arg.startswith("--kit_args=")] + [
+        command[i + 1] for i, arg in enumerate(command) if arg == "--kit_args"
+    ]
 
 
 @pytest.mark.parametrize("caps", [["10.3"], ["10.0", "10.0"], ["8.9", "10.3"]])
@@ -1055,6 +1057,21 @@ def test_kit_settings_go_in_one_kit_args_with_the_callers_last(monkeypatch) -> N
         command = _plan("psm_reach", "--live", "--", *passthrough).command
         assert _kit_args(command) == [" ".join([run_workflow.DL_DENOISER_OFF, run_workflow.LIVE_KIT_ARGS, caller])]
         assert f"--kit_args={caller}" not in command
+
+
+@pytest.mark.parametrize("argv", [("ultrasound_liver_scan", "--headless"), ("psm_reach", "--live")])
+def test_the_kit_settings_reach_an_argparse_launcher_intact(monkeypatch, argv) -> None:
+    # Isaac Lab's AppLauncher reads --kit_args with argparse, which takes a separate value
+    # starting with "--" for another option and stops: the setting must travel as one argument.
+    import argparse
+
+    monkeypatch.setattr(run_workflow, "_gpu_compute_capabilities", lambda: ["10.3"])
+    command = _plan(*argv).command
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--kit_args", type=str, default="")
+    parsed, _ = parser.parse_known_args(command)
+    assert parsed.kit_args.split(" ")[0] == run_workflow.DL_DENOISER_OFF
+    assert _kit_args(command) == [parsed.kit_args]
 
 
 def test_without_nvidia_smi_nothing_is_added(monkeypatch) -> None:

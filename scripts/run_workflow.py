@@ -502,7 +502,8 @@ def plan(argv: list[str]) -> Plan:
         kit_args.append(LIVE_KIT_ARGS)
     kit_args += caller_kit_args
     if kit_args:
-        launcher += ["--kit_args", " ".join(kit_args)]
+        # One argument: a separate value that starts with "--" is read by argparse as another option.
+        launcher += ["--kit_args=" + " ".join(kit_args)]
     environment = [*workflow.environment_args, *[str(arg) for arg in spec.get("environment_args", [])]]
     if args.episode_steps is not None:
         environment += ["--episode_steps", str(args.episode_steps)]
