@@ -490,3 +490,160 @@ def test_actions_does_not_call_another_six_wide_controller_an_so101(tmp_path, ca
     output = capsys.readouterr().out
     assert "gripper" not in output and "arm_joints" not in output
     assert "no known layout for action_dim=6" in output
+
+
+# NVBug 7067136: ``i4h-dataset convert --repo-id`` was stored nowhere, and viz.sh labelled
+# every dataset directory local/<dir name>. The tests below import what they need locally so
+# that they merge cleanly with other changes to this file's imports.
+
+
+def _isolated_lerobot_home(monkeypatch, tmp_path) -> Path:
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("HF_LEROBOT_HOME", str(cache))
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    return cache
+
+
+def _info(dataset: Path) -> dict:
+    return json.loads((dataset / "meta" / "info.json").read_text())
+
+
+def test_convert_records_explicit_repo_id_in_info(tmp_path, monkeypatch, caplog) -> None:
+    _isolated_lerobot_home(monkeypatch, tmp_path)
+    target = tmp_path / "conv_repo"
+    with caplog.at_level(logging.INFO, logger="i4h_tools.dataset"):
+        written = convert([_six_wide_recording(tmp_path / "r.hdf5")], target, robot="so101", repo_id="qa/custom")
+
+    info = _info(target)
+    assert written == 1
+    assert info["repo_id"] == "qa/custom"
+    # LeRobot's own keys are intact alongside the recorded id.
+    assert info["fps"] == 30 and info["total_episodes"] == 1 and info["splits"] == {"train": "0:1"}
+    assert set(info["features"]) >= {"observation.state", "action"}
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("qa/custom" in m and f"openpi names it {tmp_path.name}/conv_repo" in m for m in warnings), warnings
+
+
+def test_convert_records_default_repo_id(tmp_path, monkeypatch, caplog) -> None:
+    cache = _isolated_lerobot_home(monkeypatch, tmp_path)
+    recording = _six_wide_recording(tmp_path / "r.hdf5")
+    outside, inside = tmp_path / "local" / "conv_default", cache / "ns" / "ds"
+    with caplog.at_level(logging.INFO, logger="i4h_tools.dataset"):
+        convert([recording], outside, robot="so101")
+        convert([recording], inside, robot="so101")
+
+    # The id viz.sh already showed for each directory, so default users see no change.
+    assert _info(outside)["repo_id"] == "local/conv_default"
+    assert _info(inside)["repo_id"] == "ns/ds"
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_normalize_and_default_repo_id(tmp_path, monkeypatch) -> None:
+    from i4h_tools.dataset.cli import _default_repo_id, _normalize_repo_id
+
+    _isolated_lerobot_home(monkeypatch, tmp_path)
+    assert _normalize_repo_id("foo") == "local/foo"
+    assert _normalize_repo_id("local/x_e2e.v1") == "local/x_e2e.v1"
+    for bad in ("a/b/c", "/x", "a/", "a b/c", "a#b/c", "a/../b", "-a/b", "a--b/c"):
+        with pytest.raises(ValueError, match="--repo-id"):
+            _normalize_repo_id(bad)
+
+    (tmp_path / "w").mkdir()
+    monkeypatch.chdir(tmp_path / "w")
+    assert _default_repo_id(Path("../x")) == "local/x"
+    assert _default_repo_id(Path("/x")) == "local/x"
+    assert _default_repo_id(tmp_path / "My Sets" / "foo") == "local/foo"
+    assert _default_repo_id(tmp_path / "my set") is None
+
+
+def test_convert_rejects_bad_repo_id_before_io(tmp_path, monkeypatch) -> None:
+    _isolated_lerobot_home(monkeypatch, tmp_path)
+    with pytest.raises(ValueError, match="--repo-id"):
+        convert([Path("missing.hdf5")], tmp_path / "out" / "ds", robot="so101", repo_id="a/b/c")
+    assert not (tmp_path / "out").exists()
+
+    # From the CLI it is a usage error, before any recording is looked at.
+    with pytest.raises(SystemExit) as raised:
+        build_parser().parse_args(["convert", "x.hdf5", "out", "--robot", "so101", "--repo-id", "a/b/c"])
+    assert raised.value.code == 2
+
+
+def test_convert_skips_invalid_default_repo_id(tmp_path, monkeypatch) -> None:
+    _isolated_lerobot_home(monkeypatch, tmp_path)
+    target = tmp_path / "my set"
+    assert convert([_six_wide_recording(tmp_path / "r.hdf5")], target, robot="so101") == 1
+    assert "repo_id" not in _info(target)
+
+
+def _viz_dry_run(tmp_path, *args):
+    import os
+    import subprocess
+
+    script = Path(__file__).resolve().parents[1] / "scripts" / "viz.sh"
+    env = {**os.environ, "HF_LEROBOT_HOME": str(tmp_path / "cache"), "LEROBOT_VIZ_STATE_DIR": str(tmp_path / "state")}
+    return subprocess.run(
+        ["bash", str(script), *args, "--dry-run"],
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+def _dataset_dir(path: Path, info: dict) -> Path:
+    (path / "meta").mkdir(parents=True)
+    (path / "meta" / "info.json").write_text(json.dumps(info))
+    return path
+
+
+@pytest.mark.parametrize(
+    ("info", "label"),
+    [
+        ({"repo_id": "qa/custom"}, "qa/custom"),
+        ({}, "local/conv_repo"),  # converted before the fix: today's label
+        ({"repo_id": "a/b/c"}, "local/conv_repo"),  # malformed: today's label
+    ],
+    ids=["stored", "unstored", "malformed"],
+)
+def test_viz_dry_run_shows_the_stored_repo_id(tmp_path, info, label) -> None:
+    dataset = _dataset_dir(tmp_path / "conv_repo", info)
+    result = _viz_dry_run(tmp_path, str(dataset))
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"repo-id:   {label}\n" in result.stdout
+    assert f"root:      {dataset}\n" in result.stdout
+    assert f"--repo-id {label} --root {dataset}" in result.stdout
+    # No <parent>/local/<name> symlink, and nothing started or written.
+    assert not (tmp_path / "local").exists()
+    assert not (tmp_path / "state").exists()
+
+
+def test_viz_dry_run_resolves_a_relative_dataset_dir(tmp_path) -> None:
+    dataset = _dataset_dir(tmp_path / "conv_repo", {"repo_id": "qa/custom"})
+    result = _viz_dry_run(tmp_path, "./conv_repo")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"root:      {dataset}\n" in result.stdout
+
+
+def test_viz_dry_run_keeps_a_typed_repo_id(tmp_path) -> None:
+    dataset = _dataset_dir(tmp_path / "cache" / "local" / "foo", {"repo_id": "qa/other"})
+    result = _viz_dry_run(tmp_path, "local/foo")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "repo-id:   local/foo\n" in result.stdout
+    assert f"root:      {dataset}\n" in result.stdout
+
+
+def test_viz_dry_run_shows_the_stored_id_of_the_newest_cache_dataset(tmp_path) -> None:
+    import os
+
+    older = _dataset_dir(tmp_path / "cache" / "local" / "older", {"repo_id": "qa/older"})
+    newest = _dataset_dir(tmp_path / "cache" / "local" / "newest", {"repo_id": "qa/custom"})
+    os.utime(older / "meta", (1_000_000, 1_000_000))
+    result = _viz_dry_run(tmp_path)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "repo-id:   qa/custom\n" in result.stdout
+    assert f"root:      {newest}\n" in result.stdout

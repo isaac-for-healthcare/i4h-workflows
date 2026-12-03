@@ -78,6 +78,8 @@ uv run --project tools/dataset i4h-dataset convert \
   --task "<instruction>"
 ```
 
+The converter records the repo id as `repo_id` in `meta/info.json`, and `tools/dataset/scripts/viz.sh` shows it. Without `--repo-id` it records the id viz.sh derives from the directory (`local/<name>`). Trainers still find the dataset by its path (openpi names it `<parent>/<name>`), so keep the `.../lerobot/local/<name>` directory paired with `--repo-id local/<name>`. The converter warns when the two differ.
+
 Pass several recordings before the output path to write one dataset with shared normalization statistics; they must come from the same embodiment. Use `--fps` or `--skip-frames` only when the user requests it or source metadata justifies it. Keep the default H.264 video codec for compatibility with GR00T's decord loader; select another `--video-codec` only when the target consumer requires it.
 
 Endoluminal embodiments (`catheter`, `franka_catheter`) append five navigation goal columns derived from each demo's `diagnostics/tip_world_m` and the patient twin's route. The converter resolves the patient from native recording provenance or the adjacent `run.json`. Pass `--patient-twin` with one manifest per recording, in source order, to relocate matching manifests or supply anatomy for older recordings without typed provenance. A conflicting explicit anatomy for a typed recording is rejected. Backend and patient provenance are retained in `meta/source_recordings.json`; this does not change the state/action column layout.
@@ -89,6 +91,7 @@ Conversion writes aggregate `meta/stats.json` for downstream policy loaders. It 
 Require:
 
 - `meta/info.json`
+- `meta/info.json` `repo_id` equals the intended id
 - `meta/stats.json`
 - `meta/modality.json` when the target trainer requires semantic modality slices
 - episode parquet data
