@@ -13,6 +13,8 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+#: The option with the value ``stop`` exactly: ``stop-shutdown`` (nsys's default) is the bug.
+LETS_THE_RUN_FINISH = re.compile(r"--capture-range-end[= ]stop(?![-\w])")
 DOCUMENTS = (
     "README.md",
     "arena/i4h_arena/profiling.py",
@@ -38,6 +40,14 @@ def test_documented_captures_let_the_run_finish() -> None:
         f"{name}: {command.strip()}"
         for name in DOCUMENTS
         for command in _commands((ROOT / name).read_text(encoding="utf-8"))
-        if "--capture-range-end=stop" not in command
+        if not LETS_THE_RUN_FINISH.search(command)
     ]
     assert not missing, "nsys commands without --capture-range-end=stop:\n" + "\n".join(missing)
+
+
+def test_only_the_stop_value_counts() -> None:
+    assert LETS_THE_RUN_FINISH.search("nsys profile --capture-range-end=stop ./run.sh x")
+    assert LETS_THE_RUN_FINISH.search('"... --capture-range-end=stop"')
+    assert not LETS_THE_RUN_FINISH.search("nsys profile --capture-range-end=stop-shutdown ./run.sh x")
+    assert not LETS_THE_RUN_FINISH.search("nsys profile --capture-range-end=stop-shutdown:2 ./run.sh x")
+    assert not LETS_THE_RUN_FINISH.search("nsys profile --capture-range=cudaProfilerApi ./run.sh x")
