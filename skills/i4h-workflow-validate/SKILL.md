@@ -103,7 +103,7 @@ Rule-based, for example `surgical_reach_psm`:
 ./run.sh "$WORKFLOW" --rule-based --episodes <N> --run-dir "$RUN_DIR" --record "$RUN_DIR/verify.hdf5"
 ```
 
-The workflow declaration carries each workflow's policy flags and launcher options, such as `--duration_s 0.01` for `surgical_reach_star`, `--position_tolerance 0.07` for `surgical_lift_needle_organs`, Newton for the endoluminal and tablecloth scenes, and `PXR_WORK_THREAD_LIMIT=1` for tablecloth. For “with Newton physics,” add `--presets newton`; never fall back to PhysX silently. `run.sh` enables cameras when the scene declares them; `--no-cameras` turns them off.
+The workflow declaration carries each workflow's policy flags and launcher options, such as `--duration_s 0.01` for `surgical_reach_star`, `--position_tolerance 0.07` for `surgical_lift_needle_organs`, and Newton for the endoluminal and tablecloth scenes. For “with Newton physics,” add `--presets newton`; never fall back to PhysX silently. `run.sh` enables cameras when the scene declares them; `--no-cameras` turns them off.
 
 Served policy, for example GR00T N1.5 on `scissor_pick_and_place`:
 

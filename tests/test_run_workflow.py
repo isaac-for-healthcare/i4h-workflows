@@ -219,7 +219,14 @@ def test_the_tablecloth_is_teleoperated_through_xr_on_newton() -> None:
     assert "--teleop_device" not in built.command
     assert "--no-auto_launch_cloudxr" in built.command
     assert built.command[built.command.index("--presets") + 1] == "newton"
-    assert built.env["PXR_WORK_THREAD_LIMIT"] == "1"
+
+
+def test_no_workflow_declares_a_usd_thread_limit_that_isaac_sim_replaces() -> None:
+    """docs/workflows/tablecloth.md: Isaac Sim 6.2 sets PXR_WORK_THREAD_LIMIT itself when Kit starts (NVBug 7187297)."""
+    declared = [w.name for w in run_workflow.load_workflows().values() if "PXR_WORK_THREAD_LIMIT" in w.env]
+    assert declared == []
+    for name in ("spread_tablecloth_g1", "spread_tablecloth_h2", "g1_tablecloth", "h2_tablecloth"):
+        assert "PXR_WORK_THREAD_LIMIT" not in _plan(name, "--headless").env
 
 
 def test_launcher_options_go_before_the_environment_and_its_own_after() -> None:
@@ -245,7 +252,6 @@ def test_a_bare_scene_can_be_viewed_but_not_controlled() -> None:
 def test_a_bare_scene_runs_with_the_presets_and_environment_of_its_workflow() -> None:
     built = _plan("g1_tablecloth", "--headless")
     assert built.command[built.command.index("--presets") + 1] == "newton"
-    assert built.env["PXR_WORK_THREAD_LIMIT"] == "1"
     with pytest.raises(run_workflow.UsageError, match="runs only with --presets newton, not physx"):
         _plan("h2_tablecloth", "--presets", "physx")
     assert "--presets" not in _plan("psm_reach").command
