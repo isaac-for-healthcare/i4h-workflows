@@ -123,6 +123,27 @@ is not asked to find it in the last frame. Grade the same file by hand with `--c
 `--judge` and `--task` until the verdicts match what the frames show, then put those values in
 the manifest.
 
+## `PermissionError` under `~/.cache/huggingface` after serving a model
+
+An earlier `tools/annotator/scripts/vllm.sh` or `./local-agent/run.sh start` ran its model
+container as root, so the folders it created in your Hugging Face cache are root-owned and a
+later `from_pretrained`, `hf download` or fine-tune cannot write there. Confirm with:
+
+```bash
+find ~/.cache/huggingface ! -user "$(id -u)" | head
+```
+
+Repair the cache once:
+
+```bash
+sudo chown -R "$(id -u):$(id -g)" ~/.cache/huggingface
+```
+
+Both helpers now run the container as you. While the cache still has paths you cannot write,
+they warn, print this command and fall back to the image's default user (root) so the cached
+model still loads. To keep the old behaviour, set `I4H_ANNOTATOR_VLLM_DOCKER_USER=image` or
+`I4H_AGENT_DOCKER_USER=image`.
+
 ## Isaac Lab's dataset tools rotate a recording's object poses
 
 A recording that does not declare Isaac Lab's dataset `format_version` looks to Isaac Lab

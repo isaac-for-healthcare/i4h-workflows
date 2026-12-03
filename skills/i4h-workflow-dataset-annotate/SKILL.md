@@ -85,6 +85,8 @@ If no caller-provided endpoint/model is available, start the repository's local 
 tools/annotator/scripts/vllm.sh ensure
 ```
 
+If it warns that a cache path is not writable, report the printed `sudo chown` command to the user; do not run sudo yourself.
+
 Record whether this invocation started it. Do not hard-code a model name in the skill; use the CLI/service defaults unless the user supplies one.
 
 ## Dry-run sampling when needed

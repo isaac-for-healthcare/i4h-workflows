@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """``local-agent/run.sh start`` stops waiting when the model container dies (NVBug 7048351).
 
-``docker`` and ``curl`` are stubs: ``docker inspect`` answers from a list of states, one
-per call (the last one repeats), ``docker run`` records its arguments, and ``curl``
-answers the health URL with a fixed code.
+``docker``, ``curl`` and ``id`` are stubs: ``docker inspect`` answers from a list of states, one
+per call (the last one repeats), ``docker run`` records its arguments, ``docker info`` and
+``docker --version`` answer from ``STUB_SECURITY``/``STUB_VERSION``, ``curl`` answers the health
+URL with a fixed code, and ``id`` reports uid ``STUB_UID`` (4242 unless set).
 """
 
 from __future__ import annotations
@@ -33,7 +34,18 @@ case "$1" in
     ;;
   logs) echo "torch.OutOfMemoryError: CUDA out of memory" ;;
   run) printf '%s\n' "$@" > "$STUB/run_args" ;;
+  info) printf '%s\n' "${STUB_SECURITY:-[]}" ;;
+  --version) printf '%s\n' "${STUB_VERSION:-Docker version 27.0.0}" ;;
   *) : ;;
+esac
+"""
+
+# A fixed caller (uid 4242, groups 4242 and 4343) whether CI runs as root or not.
+ID = """#!/bin/sh
+case "$1" in
+  -u|-g) echo "${STUB_UID:-4242}" ;;
+  -G) echo "${STUB_UID:-4242} 4343" ;;
+  *) exit 1 ;;
 esac
 """
 
@@ -46,7 +58,7 @@ def _start(tmp_path: Path, states: list[str], *, health: str = "000", timeout: i
     stub = tmp_path / "stub"
     stub.mkdir()
     (stub / "states").write_text("".join(f"{state}\n" for state in states))
-    for name, body in (("docker", DOCKER), ("curl", CURL)):
+    for name, body in (("docker", DOCKER), ("curl", CURL), ("id", ID)):
         (stub / name).write_text(body)
         (stub / name).chmod(0o755)
     env = {k: v for k, v in os.environ.items() if not k.startswith("I4H_AGENT_")}
@@ -186,3 +198,107 @@ def test_the_agent_config_denies_directories_it_was_not_given(tmp_path) -> None:
     assert external["/data/runs/**"] == "allow" and external["/data/cache/**"] == "allow"
     assert external[f"{tmp_path}/.cache/**"] == "allow"
     assert external[f"{root}/**"] == "allow"
+
+
+# NVBug 7035666: the SGLang container ran as root with the cache mounted under /root, so the
+# model folders it downloaded into the user's Hugging Face cache were root-owned.
+def _run_args(tmp_path: Path, extra_env=None) -> tuple[list[str], str]:
+    result, _ = _start(tmp_path, ["running 0"], health="200", extra_env=extra_env)
+    assert result.returncode == 0, result.stderr
+    return (tmp_path / "stub" / "run_args").read_text().splitlines(), result.stdout + result.stderr
+
+
+def _follows(args: list[str], flag: str, value: str) -> bool:
+    return any(a == flag and b == value for a, b in zip(args, args[1:], strict=False))
+
+
+def _assert_runs_as_caller(args: list[str], cache: Path, uid: str = "4242:4242") -> None:
+    assert _follows(args, "--user", uid), args
+    assert _follows(args, "-v", f"{cache}:/hf-home"), args
+    assert _follows(args, "-e", "HF_HOME=/hf-home") and _follows(args, "-e", "HOME=/tmp"), args
+    assert not any("/root/.cache" in arg for arg in args), args
+
+
+def _assert_old_invocation(args: list[str], cache: Path) -> None:
+    assert "--user" not in args, args
+    assert _follows(args, "-v", f"{cache}:/root/.cache/huggingface"), args
+    assert _follows(args, "-e", "HF_HOME=/root/.cache/huggingface"), args
+    assert "/hf-home" not in " ".join(args), args
+
+
+def test_the_model_server_runs_as_the_caller(tmp_path) -> None:
+    args, _ = _run_args(tmp_path)
+
+    assert (tmp_path / "hf").is_dir()
+    _assert_runs_as_caller(args, tmp_path / "hf")
+    assert _follows(args, "--group-add", "4343"), args
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write any directory")
+def test_an_unwritable_cache_falls_back_to_the_old_invocation(tmp_path) -> None:
+    hub = tmp_path / "hf" / "hub"
+    hub.mkdir(parents=True)
+    hub.chmod(0o555)
+    try:
+        args, output = _run_args(tmp_path)
+    finally:
+        hub.chmod(0o755)
+
+    _assert_old_invocation(args, tmp_path / "hf")
+    assert "not writable" in output
+    assert "sudo chown -R 4242:4242" in output
+
+
+@pytest.mark.parametrize(
+    "extra_env",
+    [
+        {"STUB_UID": "0"},
+        {"STUB_SECURITY": '["name=seccomp,profile=builtin","name=userns"]'},
+        {"STUB_VERSION": "podman version 5.0"},
+    ],
+    ids=["root-caller", "userns-docker", "podman"],
+)
+def test_root_caller_and_mapping_engines_keep_the_image_user(tmp_path, extra_env) -> None:
+    args, _ = _run_args(tmp_path, extra_env)
+
+    _assert_old_invocation(args, tmp_path / "hf")
+
+
+@pytest.mark.parametrize(("setting", "user"), [("image", None), ("1000:1000", "1000:1000")], ids=["image", "uid-gid"])
+def test_docker_user_override(tmp_path, setting, user) -> None:
+    args, _ = _run_args(tmp_path, {"I4H_AGENT_DOCKER_USER": setting})
+
+    if user is None:
+        _assert_old_invocation(args, tmp_path / "hf")
+    else:
+        _assert_runs_as_caller(args, tmp_path / "hf", uid=user)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write any directory")
+@pytest.mark.parametrize(
+    ("files", "as_caller"),
+    [
+        (("model.safetensors", "config.json", "tokenizer.json"), True),  # served offline: nothing to write
+        (("config.json", "tokenizer.json"), False),  # the download resumes into the root-owned folder
+    ],
+    ids=["complete", "incomplete"],
+)
+def test_a_root_owned_model_folder_forces_root_only_when_the_server_downloads(tmp_path, files, as_caller) -> None:
+    # The spark-0065 state: the cache and hub/ are the user's, the model folder is not writable.
+    _snapshot(tmp_path, *files)
+    model = tmp_path / "hf" / "hub" / "models--org--model"
+    dirs = [model, *(d for d in model.rglob("*") if d.is_dir())]
+    for d in dirs:
+        d.chmod(0o555)
+    try:
+        args, output = _run_args(tmp_path, {"I4H_AGENT_MODEL": "org/model", "I4H_AGENT_HF_OFFLINE": "auto"})
+    finally:
+        for d in dirs:
+            d.chmod(0o755)
+
+    if as_caller:
+        _assert_runs_as_caller(args, tmp_path / "hf")
+        assert _follows(args, "-e", "HF_HUB_OFFLINE=1"), args
+    else:
+        _assert_old_invocation(args, tmp_path / "hf")
+        assert "not writable" in output
