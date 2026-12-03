@@ -165,7 +165,7 @@ def resolve(name: str) -> Workflow:
     """A declared workflow, or a bare scene, which can only be viewed, edited live, or replayed.
 
     A bare scene runs with the presets and process environment that every workflow on it
-    declares, such as Newton and ``PXR_WORK_THREAD_LIMIT=1`` for the tablecloth scenes.
+    declares, such as Newton for the tablecloth scenes.
     """
     workflows = load_workflows()
     if name in workflows:
