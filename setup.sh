@@ -194,12 +194,14 @@ for project in "${ordered[@]}"; do
   # elsewhere is a hard error in uv, not a no-op.
   # Install from the committed uv.lock: a stale lock fails here instead of being
   # silently re-resolved (and dirtying the tree) on each setup. The GR00T task
-  # projects are excluded: uv newer than the pinned 0.11.8 re-resolves their
-  # editable gr00t path dependency even when the lock is current, so --locked
-  # would fail on every up-to-date developer machine.
+  # projects install with --frozen instead: uv newer than the pinned 0.11.8
+  # re-resolves their editable gr00t path dependency even when the lock is
+  # current, so --locked would fail on every up-to-date developer machine, and
+  # a plain sync would rewrite the tracked uv.lock. --frozen installs exactly
+  # the committed lock and never writes it. Refresh these locks with uv 0.11.8.
   extra=()
   case "$project" in
-    tasks/gr00t_n15|tasks/gr00t_n16|tasks/gr00t_n17) ;;
+    tasks/gr00t_n15|tasks/gr00t_n16|tasks/gr00t_n17) extra+=(--frozen) ;;
     *) extra+=(--locked) ;;
   esac
   grep -q '^dev = ' "$project/pyproject.toml" 2>/dev/null && extra+=(--extra dev)
