@@ -94,7 +94,7 @@ def resolve_model_path(model_path: str | None, model_repo: str | None, model_rev
     if not model_repo:
         raise FileNotFoundError("No Assemble Trocar model repo configured.")
 
-    from huggingface_hub import snapshot_download
+    from i4h_tasks.gr00t_n15._hub import snapshot_download
 
     cache_dir = os.environ.get("RHEO_MODEL_CACHE", os.path.expanduser("~/.cache/rheo_models"))
     os.makedirs(cache_dir, exist_ok=True)
@@ -104,4 +104,4 @@ def resolve_model_path(model_path: str | None, model_repo: str | None, model_rev
         model_revision or "<default>",
         cache_dir,
     )
-    return Path(snapshot_download(repo_id=model_repo, revision=model_revision, cache_dir=cache_dir))
+    return snapshot_download(model_repo, revision=model_revision, cache_dir=cache_dir)
