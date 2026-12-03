@@ -36,9 +36,11 @@ AGENTS = Path(__file__).resolve().parents[1] / "AGENTS.md"
 def test_the_agent_guide_run_examples_add_no_unrequested_options() -> None:
     # NVBug 7187538: the agent copied the only run examples, which carried --headless --record, into a plain request.
     guide = AGENTS.read_text()
-    examples = guide.split("```bash\n", 1)[1].split("```", 1)[0]
-    runs = [line for line in examples.splitlines() if line.startswith("./run.sh ")]
-    assert runs
+    first_checks = guide.split("\n## First Checks\n", 1)[1].split("\n## ", 1)[0]
+    blocks = [block.split("```", 1)[0] for block in first_checks.split("```bash\n")[1:]]
+    runs = [line for block in blocks for line in block.splitlines() if line.startswith("./run.sh ")]
+    # the workflow launches the agent copies, not only ./run.sh list
+    assert any("--rule-based" in line for line in runs) and any("--policy" in line for line in runs), runs
     assert not any(flag in line for line in runs for flag in ("--headless", "--record", "--no-cameras")), runs
     assert "opens the simulator window by default" in guide
 
