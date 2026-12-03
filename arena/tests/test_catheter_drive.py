@@ -645,7 +645,9 @@ def test_the_root_turns_the_corner_instead_of_cutting_it():
 
     position, quat = unit.root_target()
     torch.testing.assert_close(position, vec(0.1, 0.05, 0.0))
-    torch.testing.assert_close(quat, frame_along(vec(0.0, 1.0, 0.0)), atol=1e-6, rtol=1e-5)
+    # The minimal +X-to-+Y swing is about world Z; material X stays -Z.
+    torch.testing.assert_close(rotate(quat, vec(0, 0, 1)), vec(0, 1, 0), atol=1e-6, rtol=1e-5)
+    torch.testing.assert_close(rotate(quat, vec(1, 0, 0)), vec(0, 0, -1), atol=1e-6, rtol=1e-5)
 
 
 def test_the_root_never_leaves_a_curved_route():

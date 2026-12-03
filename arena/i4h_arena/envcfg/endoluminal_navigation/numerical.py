@@ -14,6 +14,7 @@ from isaaclab_arena.environments.isaaclab_arena_manager_based_env import IsaacLa
 
 from i4h_arena.embodiments.catheter import CatheterEmbodiment
 from i4h_arena.embodiments.franka_catheter import ArmDrivenCatheterAction, FrankaCatheterEmbodiment
+from i4h_arena.medical.navigation_settling import SettledNavigationMixin
 from i4h_arena.medical.newton_catheter_physics import rod_solver_cfg
 from i4h_arena.medical.numerical_catheter import NumericalCatheterAssetCfg
 
@@ -228,7 +229,7 @@ def component_configuration(spec):
     )
 
 
-class NumericalNavigationEnv(I4hHostMixin, IsaacLabArenaManagerBasedRLEnv):
+class NumericalNavigationEnv(SettledNavigationMixin, I4hHostMixin, IsaacLabArenaManagerBasedRLEnv):
     def i4h_save_terminal(self, env_ids):
         if hasattr(self, "reward_buf"):
             env_ids = env_ids[self.episode_length_buf[env_ids] > 0]

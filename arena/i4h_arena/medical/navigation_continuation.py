@@ -61,6 +61,7 @@ def _source_identity(env):
         "embodiments/franka_catheter.py",
         "envcfg/endoluminal_navigation/numerical.py",
         "medical/navigation_continuation.py",
+        "medical/navigation_settling.py",
         "medical/navigation_reward.py",
         "medical/navigation_goal.py",
         "medical/navigation_observation.py",
@@ -140,7 +141,7 @@ def host_arrays(env):
         ("drive", drive, ("_raw_actions", "_processed_actions", "_tip_bend_angle")),
         ("carm", carm, ("_raw_actions", "_processed_actions", "_angle_rad", "_root_position", "_root_orientation")),
         ("catheter", catheter._data, ("insertion_m", "rotation_rad", "command")),
-        ("rail", getattr(drive, "_rail", None), ("_arc_m", "_twist_rad")),
+        ("rail", getattr(drive, "_rail", None), ("_arc_m", "_twist_rad", "_seed", "_seeded", "_orientation")),
         ("introducer", getattr(drive, "_introducer", None), ("_depth_m", "_prev_flange_pos", "_primed")),
         (
             "approach",

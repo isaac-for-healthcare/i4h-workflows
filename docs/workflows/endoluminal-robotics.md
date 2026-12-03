@@ -712,3 +712,52 @@ Ray marching uses `FluoroscopySensorCfg.step_mm = 1.0` against the twin's 1.5 mm
 `./run.sh endoluminal_aorta_fluoroscopy --mode demo` runs the preserved 115-command normalized catheter sweep through Arena's policy runner. Its declaration selects Newton and a fixed synthetic XY detector. This diagnostic sweep is unscored; it does not establish navigation success. The scene uses the same Numerical Sim dependency and custom-host entry-point support as the liver workflow.
 
 `endoluminal_navigation` runs on this same Numerical Sim solver by default; see [Catheter solver](#catheter-solver) for when they need the legacy one.
+
+### Settled episode starts
+
+Numerical and legacy navigation (with or without the arm) settle once on the first
+whole-batch reset after construction. Controls remain at their reset values while
+the catheter and vessel relax; material rest curvature is unchanged. Preparation
+requires two consecutive one-second windows below 0.001 mm movement per physics
+step, after at least five simulated seconds, and fails if this is not reached
+within 30 seconds or the state becomes non-finite. This preparation does not call
+the environment's policy step, reward calculation or demo recorder.
+
+Later resets restore the selected worlds' saved rod, vessel and, when present,
+arm/feedback history. Other worlds do not advance during reset. A solver rebuild
+invalidates the cached start and requires a whole-batch reset. Recreate the scene
+after changing physical parameters or anatomy; the snapshot represents the
+configuration that was settled. Numerical replay still restores the recording's
+complete state after the ordinary reset, rather than substituting the settled
+start. The separate static-aorta diagnostic retains its existing initialization.
+
+Use this together with the physics checkout containing
+`i4h_endoluminal.settling`; the existing editable `i4h-endoluminal` dependency
+provides the shared preparation routine.
+
+### Routed-root review fixes
+
+Routed catheter orientation uses parallel transport from the authored root
+frame, preserving roll through bends. Explicit axial rotation is composed in
+the material frame. Complete orientation changes are capped at 2*pi rad/s, so
+the frame briefly lags a sharp route corner. Numerical controls cache route
+lengths/frames before stepping; host route drivers use the same frame and speed
+conventions without adding a cross-package dependency.
+
+With a route, both numerical and legacy arm workflows keep the root and guide
+fixed to the patient. Arm displacement does not tow the wire off its guide.
+Numerical `mount_position_error` and `mount_rotation_error` state products report
+holder error in component axes; the legacy action exposes equivalent position
+and axis-angle error tensors relative to its commanded flange pose in world
+axes. These have units metres and radians, respectively. Scenes without a
+route retain their previous flange-relative feed.
+
+Insertion targets stop at the route endpoints and reverse immediately. Arm
+routes also retain their configured roller travel limit. Host
+per-environment routes remain supported. Angular history and authored-roll
+latches participate in continuation and selected settled resets.
+
+The unchanged recorded-action replay still misses the original 8 mm / 15-step
+arrival criterion and retains residual distal contact. These changes do not
+qualify that recording as successful expert data. See the physics package's
+`endoluminal/routed-root-qualification.md` for review coverage and measurements.
