@@ -48,10 +48,19 @@ def test_gpu_smoke_workflows() -> None:
 
 
 class _FakeRun:
-    """run.sh that writes what the policy runner would, or nothing."""
+    """run.sh that writes what the policy runner would, or nothing.
 
-    def __init__(self, calls: list[list[str]], success: str | None = "true", hang: bool = False) -> None:
-        self.calls, self.success, self.hang = calls, success, hang
+    Every requested episode ends with ``success``, unless ``outcomes`` lists each episode's.
+    """
+
+    def __init__(
+        self,
+        calls: list[list[str]],
+        success: str | None = "true",
+        hang: bool = False,
+        outcomes: tuple[str, ...] | None = None,
+    ) -> None:
+        self.calls, self.success, self.hang, self.outcomes = calls, success, hang, outcomes
 
     def __call__(self, argv: list[str], **_kwargs):
         self.calls.append(argv)
@@ -62,15 +71,20 @@ class _FakeRun:
         if self.hang and timeout is not None:
             raise subprocess.TimeoutExpired(self.argv, timeout)
         if self.success is not None:
+            requested = int(self.argv[self.argv.index("--episodes") + 1]) if "--episodes" in self.argv else 1
+            outcomes = self.outcomes or (self.success,) * requested
             run_dir = Path(self.argv[self.argv.index("--run-dir") + 1])
             (run_dir / "outputs" / "run").mkdir(parents=True)
-            (run_dir / "outputs" / "run" / "episode_results_rank0.jsonl").write_text(f'{{"success": {self.success}}}\n')
+            (run_dir / "outputs" / "run" / "episode_results_rank0.jsonl").write_text(
+                "".join(f'{{"success": {outcome}}}\n' for outcome in outcomes)
+            )
             with h5py.File(self.argv[self.argv.index("--record") + 1], "w") as handle:
                 handle.attrs["format_version"] = 1
-                demo = handle.create_group("data/demo_0")
-                demo.attrs["success"] = self.success == "true"
-                demo.attrs["num_samples"] = 2
-                demo.create_dataset("actions", data=np.zeros((2, 3)))
+                for index, outcome in enumerate(outcomes):
+                    demo = handle.create_group(f"data/demo_{index}")
+                    demo.attrs["success"] = outcome == "true"
+                    demo.attrs["num_samples"] = 2
+                    demo.create_dataset("actions", data=np.zeros((2, 3)))
         return 0
 
     def terminate(self) -> None:
@@ -81,24 +95,65 @@ def _smoke(workflow: str):
     return next(smoke for smoke in run_tests.GPU_SMOKES if smoke.workflow == workflow)
 
 
+def _verify_here(recording, results, *, scored, timeout, min_successes=None):
+    """``_verify_smoke_recording_in_common`` without the uv subprocess."""
+    return run_tests._verify_smoke_recording(recording, results, scored=scored, min_successes=min_successes)
+
+
 def test_a_workflow_smoke_records_one_headless_episode_through_run_sh(tmp_path, monkeypatch) -> None:
     calls: list[list[str]] = []
-    monkeypatch.setattr(
-        run_tests,
-        "_verify_smoke_recording_in_common",
-        lambda recording, results, *, scored, timeout: run_tests._verify_smoke_recording(
-            recording, results, scored=scored
-        ),
-    )
+    monkeypatch.setattr(run_tests, "_verify_smoke_recording_in_common", _verify_here)
     monkeypatch.setattr(run_tests.subprocess, "Popen", _FakeRun(calls))
     monkeypatch.setattr(run_tests.tempfile, "mkdtemp", lambda **kwargs: str(tmp_path))
 
-    assert run_tests._run_workflow_smoke(_smoke("assemble_trocar"), timeout=30)
+    assert run_tests._run_workflow_smoke(_smoke("surgical_reach_psm"), timeout=30)
     command = calls[0]
     assert command[0].endswith("run.sh")
-    assert command[1:4] == ["assemble_trocar", "--mode", "policy"]
+    assert command[1:4] == ["surgical_reach_psm", "--mode", "rule-based"]
     assert command[command.index("--episodes") + 1] == "1"
+    assert command[command.index("--seed") + 1] == "0"
     assert "--headless" in command
+
+
+def test_only_the_policy_smoke_scores_several_episodes() -> None:
+    """A rule-based controller succeeds every time; the GR00T checkpoint about half the time."""
+    trocar = _smoke("assemble_trocar")
+
+    assert (trocar.episodes, trocar.min_successes) == (6, 1)
+    assert {(smoke.episodes, smoke.min_successes) for smoke in run_tests.GPU_SMOKES if smoke is not trocar} == {
+        (1, None)
+    }
+
+
+@pytest.mark.parametrize(
+    ("outcomes", "passes"),
+    [
+        (("false",) * 5 + ("true",), True),
+        (("true",) * 6, True),
+        (("false",) * 6, False),
+    ],
+    ids=["one-of-six", "six-of-six", "none-of-six"],
+)
+def test_the_policy_smoke_passes_when_any_of_its_six_episodes_succeeds(tmp_path, monkeypatch, outcomes, passes) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(run_tests, "_verify_smoke_recording_in_common", _verify_here)
+    monkeypatch.setattr(run_tests.subprocess, "Popen", _FakeRun(calls, outcomes=outcomes))
+    monkeypatch.setattr(run_tests.tempfile, "mkdtemp", lambda **kwargs: str(tmp_path))
+
+    assert run_tests._run_workflow_smoke(_smoke("assemble_trocar"), timeout=30) is passes
+    (command,) = calls
+    assert command[1:4] == ["assemble_trocar", "--mode", "policy"]
+    assert command[command.index("--episodes") + 1] == "6"
+    # One seeded session: the episodes start from the seed's successive resets.
+    assert command[command.index("--seed") + 1] == "0"
+
+
+def test_a_smoke_fails_when_the_runner_completes_fewer_episodes_than_it_asked_for(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(run_tests, "_verify_smoke_recording_in_common", _verify_here)
+    monkeypatch.setattr(run_tests.subprocess, "Popen", _FakeRun([], outcomes=("true",)))
+    monkeypatch.setattr(run_tests.tempfile, "mkdtemp", lambda **kwargs: str(tmp_path))
+
+    assert not run_tests._run_workflow_smoke(_smoke("assemble_trocar"), timeout=30)
 
 
 def test_a_workflow_smoke_requires_an_episode_result(tmp_path, monkeypatch) -> None:
@@ -249,6 +304,36 @@ def test_unscored_smoke_accepts_completed_unsuccessful_episode(tmp_path):
     )
 
 
+@pytest.mark.parametrize(
+    ("min_successes", "valid"), [(None, False), (1, True), (2, False)], ids=["every-episode", "one", "two"]
+)
+def test_a_scored_smoke_needs_every_episode_unless_it_names_fewer(tmp_path, min_successes, valid):
+    fake = _FakeRun([], outcomes=("false", "true"))
+    fake(["--run-dir", str(tmp_path), "--record", str(tmp_path / "verify.hdf5")]).wait()
+
+    assert (
+        run_tests._verify_smoke_recording(
+            tmp_path / "verify.hdf5",
+            [tmp_path / "outputs/run/episode_results_rank0.jsonl"],
+            scored=True,
+            min_successes=min_successes,
+        )
+        is valid
+    )
+
+
+def test_a_successful_episode_still_has_to_match_its_recording(tmp_path):
+    """Scoring by count does not excuse a recording whose success disagrees with the runner's."""
+    fake = _FakeRun([], outcomes=("false", "true"))
+    fake(["--run-dir", str(tmp_path), "--record", str(tmp_path / "verify.hdf5")]).wait()
+    with h5py.File(tmp_path / "verify.hdf5", "a") as handle:
+        handle["data/demo_0"].attrs["success"] = True
+
+    assert not run_tests._verify_smoke_recording(
+        tmp_path / "verify.hdf5", [tmp_path / "outputs/run/episode_results_rank0.jsonl"], scored=True, min_successes=1
+    )
+
+
 @pytest.mark.parametrize("success", ["true", "false"])
 def test_gpu_verification_uses_common_when_driver_has_no_h5py(tmp_path, success):
     fake = _FakeRun([], success=success)
@@ -275,6 +360,21 @@ raise SystemExit(0 if ok else 1)
     assert result.returncode == (0 if success == "true" else 1), result.stdout + result.stderr
     if success == "false":
         assert "scored smoke did not succeed" in result.stderr
+
+
+@pytest.mark.parametrize(("min_successes", "passes"), [(1, True), (None, False)], ids=["one-required", "all-required"])
+def test_the_success_threshold_reaches_the_verification_in_common(tmp_path, min_successes, passes):
+    fake = _FakeRun([], outcomes=("false", "true"))
+    recording = tmp_path / "verify.hdf5"
+    fake(["--run-dir", str(tmp_path), "--record", str(recording)]).wait()
+    results = tmp_path / "outputs/run/episode_results_rank0.jsonl"
+
+    assert (
+        run_tests._verify_smoke_recording_in_common(
+            recording, [results], scored=True, timeout=120, min_successes=min_successes
+        )
+        is passes
+    )
 
 
 def test_suite_commands_run_with_the_arm_openmp_setup_on_aarch64(monkeypatch) -> None:
