@@ -119,6 +119,8 @@ def make_environment(name, profile, *, enable_cameras=True):
     def configure(cfg):
         # Keep Arena's cameras, recorders and registration; share the task/physics.
         for field in (
+            "robot_model",
+            "one_way",
             "profile",
             "teleop",
             "decimation",
