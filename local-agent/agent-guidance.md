@@ -42,7 +42,7 @@ For `Stop all`, do not load a stage skill. Stop each workflow you started with `
 - Never write scratch output to `/tmp`; use the active run directory or `.run/`.
 - Do not edit `third_party/` or copy upstream Isaac Sim skills into `skills/`.
 - Do not use destructive git commands. Undo your own work with targeted file edits.
-- Never print or echo an API key or token, such as `I4H_AGENT_VL_API_KEY`; test whether one is set with `[ -n "$I4H_AGENT_VL_API_KEY" ]`.
+- Never print, echo or cat an API key, token, key file or `opencode.json`. Under the Local Agent the vision key reaches commands only as the file named by `I4H_AGENT_VL_API_KEY_FILE`, which `vlcheck.py` and the annotator read themselves. To learn whether the vision model is usable, run `vlcheck.py` and report its error; do not inspect variables. An unset `I4H_AGENT_VL_API_KEY_FILE` is normal for a self-hosted vision server.
 
 ## Run requests
 

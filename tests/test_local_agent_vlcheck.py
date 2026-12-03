@@ -20,12 +20,13 @@ VLCHECK = ROOT / "local-agent" / "vlcheck.py"
 @pytest.fixture
 def endpoint():
     """A chat-completions stub that answers every POST with ``state["status"]`` and counts them."""
-    state = {"status": 200, "requests": 0}
+    state = {"status": 200, "requests": 0, "authorization": None}
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):  # noqa: N802 - http.server's naming
             self.rfile.read(int(self.headers.get("Content-Length", 0)))
             state["requests"] += 1
+            state["authorization"] = self.headers.get("Authorization")
             body = b'{"choices": [{"message": {"content": "PASS"}}]}' if state["status"] == 200 else b"{}"
             self.send_response(state["status"])
             self.send_header("Content-Type", "application/json")
@@ -46,12 +47,14 @@ def endpoint():
         server.server_close()
 
 
-def _vlcheck(tmp_path, url, *, key=None):
+def _vlcheck(tmp_path, url, *, key=None, key_file=None):
     image = tmp_path / "capture.jpg"
     image.write_bytes(b"\xff\xd8\xff\xd9")
     env = {k: v for k, v in os.environ.items() if not k.startswith("I4H_AGENT_")}
     if key is not None:
         env["I4H_AGENT_VL_API_KEY"] = key
+    if key_file is not None:
+        env["I4H_AGENT_VL_API_KEY_FILE"] = str(key_file)
     return subprocess.run(
         [sys.executable, str(VLCHECK), "--image", str(image), "--prompt", "rubric", "--url", url, "--retries", "3"],
         env=env,
@@ -83,6 +86,7 @@ def test_an_auth_error_without_a_key_says_none_is_set(tmp_path, endpoint) -> Non
 
     assert "after 1 attempt(s)" in result.stderr
     assert "I4H_AGENT_VL_API_KEY is not set (outside the local agent, export it" in result.stderr
+    assert "I4H_AGENT_VL_API_KEY_FILE is unset or empty" in result.stderr
 
 
 def test_another_client_error_is_not_retried(tmp_path, endpoint) -> None:
@@ -114,3 +118,73 @@ def test_a_verdict_is_printed(tmp_path, endpoint) -> None:
 
     assert result.returncode == 0
     assert result.stdout.strip() == "PASS"
+
+
+# NVBug 7074720: under the Local Agent the key arrives only as I4H_AGENT_VL_API_KEY_FILE.
+
+
+def test_a_key_from_the_file_alone_is_sent(tmp_path, endpoint) -> None:
+    url, state = endpoint
+    key_file = tmp_path / "vl-key"
+    key_file.write_text("file-key\n")
+
+    result = _vlcheck(tmp_path, url, key_file=key_file)
+
+    assert result.returncode == 0, result.stderr
+    assert state["authorization"] == "Bearer file-key"  # the trailing newline is stripped
+
+
+def test_the_environment_key_wins_over_the_file(tmp_path, endpoint) -> None:
+    url, state = endpoint
+    key_file = tmp_path / "vl-key"
+    key_file.write_text("file-key")
+
+    result = _vlcheck(tmp_path, url, key="env-key", key_file=key_file)
+
+    assert result.returncode == 0, result.stderr
+    assert state["authorization"] == "Bearer env-key"
+
+
+@pytest.mark.parametrize("problem", ["missing", "unreadable"])
+def test_an_unreadable_key_file_fails_before_any_request(tmp_path, endpoint, problem) -> None:
+    url, state = endpoint
+    key_file = tmp_path / "vl-key"
+    if problem == "unreadable":
+        if os.geteuid() == 0:
+            pytest.skip("root reads a mode-000 file")
+        key_file.write_text("secret-file-key")
+        key_file.chmod(0)
+
+    result = _vlcheck(tmp_path, url, key_file=key_file)
+
+    assert result.returncode == 1
+    assert state["requests"] == 0
+    assert f"cannot read I4H_AGENT_VL_API_KEY_FILE ({key_file})" in result.stderr
+    assert "secret-file-key" not in result.stderr
+
+
+def test_an_empty_key_file_counts_as_no_key(tmp_path, endpoint) -> None:
+    url, state = endpoint
+    state["status"] = 401
+    key_file = tmp_path / "vl-key"
+    key_file.write_text("\n")
+
+    result = _vlcheck(tmp_path, url, key_file=key_file)
+
+    assert state["authorization"] is None
+    assert "I4H_AGENT_VL_API_KEY is not set" in result.stderr
+    assert "I4H_AGENT_VL_API_KEY_FILE is unset or empty" in result.stderr
+
+
+def test_an_auth_error_with_a_file_key_names_the_file(tmp_path, endpoint) -> None:
+    url, state = endpoint
+    state["status"] = 401
+    key_file = tmp_path / "vl-key"
+    key_file.write_text("not-a-real-key")
+
+    result = _vlcheck(tmp_path, url, key_file=key_file)
+
+    assert result.returncode == 1
+    assert state["requests"] == 1
+    assert "; not retried; check the key in I4H_AGENT_VL_API_KEY_FILE" in result.stderr
+    assert "not-a-real-key" not in result.stderr

@@ -411,16 +411,33 @@ run_agent() {
         exit 1
     fi
     agent_pid=""
+    # Global, not local: cleanup_agent runs from the EXIT trap after run_agent has returned (set -u).
+    vl_key_file=""
     cleanup_agent() {
         if [[ -n "${agent_pid}" ]]; then
             kill "${agent_pid}" 2>/dev/null || true
             wait "${agent_pid}" 2>/dev/null || true
         fi
         tmux kill-session -t "=${I4H_TMUX_SESSION}" 2>/dev/null || true
+        [[ -z "${vl_key_file:-}" ]] || rm -f -- "${vl_key_file}"
     }
     trap cleanup_agent EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
+
+    # NVBug 7074720: agent commands get the vision key's path, never its value; vlcheck.py and the
+    # annotator read the file themselves. run.sh owns the file for the length of this run.
+    if [[ -n "${I4H_AGENT_VL_API_KEY:-}" ]]; then
+        [[ -n "${XDG_RUNTIME_DIR:-}" ]] || echo "warning: XDG_RUNTIME_DIR is unset, so the vision key file is in ${session_lock_dir}, where the agent's file tools may read it" >&2
+        vl_key_file="$(mktemp "${session_lock_dir}/vl-key.XXXXXX")" # mode 0600; the dir is 0700 and checked -O above
+        printf '%s' "${I4H_AGENT_VL_API_KEY}" >"${vl_key_file}"     # builtin printf: the value is in no process's argv
+        export I4H_AGENT_VL_API_KEY_FILE="${vl_key_file}"
+    else
+        unset I4H_AGENT_VL_API_KEY_FILE
+    fi
+    # CURL_AUTH and opencode.json already hold what run.sh and OpenCode need. The tmux server that
+    # OpenCode's first shell starts copies OpenCode's environment, so neither key may stay in it.
+    unset I4H_AGENT_VL_API_KEY I4H_AGENT_API_KEY
 
     local -a session_args=()
     case "${1:-}" in

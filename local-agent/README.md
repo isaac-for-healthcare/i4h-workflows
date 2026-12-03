@@ -41,7 +41,7 @@ Run `./local-agent/run.sh` without arguments to see server-management commands.
 
 The model server listens on `127.0.0.1:8001` (`I4H_AGENT_PORT`) and takes no API key. `I4H_AGENT_HOST=0.0.0.0` serves the model and SGLang's admin endpoints to every host that can reach the port; if you bind one specific address, set `I4H_AGENT_BASE_URL` to match. A server that is already running, or that Docker restarts, keeps its old address until `./local-agent/run.sh stop` and `./local-agent/run.sh start`.
 
-Agent shell commands share one tmux-backed session, so working-directory changes and exported variables remain available to later commands in the same agent workflow. The session starts with only `PATH`, `REPO_ROOT`, the `I4H_*` agent and vision settings, `CUDA_VISIBLE_DEVICES`, `CUDA_DEVICE_ORDER`, `DISPLAY` and `XAUTHORITY` from the agent's environment; the coding-model key and any other variable (for example `HF_TOKEN`) are not passed, so export what a command needs inside the agent workflow.
+Agent shell commands share one tmux-backed session, so working-directory changes and exported variables remain available to later commands in the same agent workflow. The session starts with only `PATH`, `REPO_ROOT`, the `I4H_*` agent and vision settings (the vision key only as `I4H_AGENT_VL_API_KEY_FILE`, the path of a file that holds it), `CUDA_VISIBLE_DEVICES`, `CUDA_DEVICE_ORDER`, `DISPLAY` and `XAUTHORITY` from the agent's environment; the coding-model key and any other variable (for example `HF_TOKEN`) are not passed, so export what a command needs inside the agent workflow.
 
 ## Remote (NVIDIA-hosted) models
 
@@ -85,4 +85,4 @@ I4H_AGENT_VL_MODEL=nvidia/NVIDIA-Nemotron-Nano-12B-v2-VL-BF16 \
 
 Stop the vision server with `docker rm -f i4h_vl`.
 
-Keep API keys out of git. The vision endpoint reuses `I4H_AGENT_API_KEY` unless `I4H_AGENT_VL_API_KEY` is set separately.
+Keep API keys out of git. The vision endpoint reuses `I4H_AGENT_API_KEY` unless `I4H_AGENT_VL_API_KEY` is set separately. Under `run.sh agent`, commands see only `I4H_AGENT_VL_API_KEY_FILE`, a private file under `$XDG_RUNTIME_DIR` (else /tmp) that lasts as long as the run; vlcheck.py and the annotator read it.

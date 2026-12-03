@@ -62,7 +62,7 @@ Choose `--judge terminal` (the default) when success is a state the final frames
 
 ## Resolve the endpoint
 
-Use a caller-provided OpenAI-compatible vision endpoint/model first. Local Agent exposes that configuration as `I4H_AGENT_VL_BASE_URL`, `I4H_AGENT_VL_MODEL`, and either `I4H_AGENT_VL_API_KEY` or `I4H_AGENT_API_KEY`. Map those generic agent variables to the annotator without printing the credential:
+Use a caller-provided OpenAI-compatible vision endpoint/model first. Local Agent exposes that configuration as `I4H_AGENT_VL_BASE_URL`, `I4H_AGENT_VL_MODEL`, and `I4H_AGENT_VL_API_KEY_FILE`: under the Local Agent the key is only in that file, which is passed as `--api-key-file`. Elsewhere the key comes from `I4H_AGENT_VL_API_KEY` or `I4H_AGENT_API_KEY`. Map those generic agent variables to the annotator without printing the credential:
 
 ```bash
 VLM_ARGS=()
@@ -70,8 +70,12 @@ if [ -n "${I4H_AGENT_VL_BASE_URL:-}" ] && [ -n "${I4H_AGENT_VL_MODEL:-}" ]; then
   I4H_VLM_URL="${I4H_AGENT_VL_BASE_URL%/}"
   case "$I4H_VLM_URL" in */v1) ;; *) I4H_VLM_URL="$I4H_VLM_URL/v1" ;; esac
   export I4H_VLM_URL
-  export OPENAI_API_KEY="${I4H_AGENT_VL_API_KEY:-${I4H_AGENT_API_KEY:-EMPTY}}"
   VLM_ARGS=(--model "$I4H_AGENT_VL_MODEL")
+  if [ -n "${I4H_AGENT_VL_API_KEY_FILE:-}" ]; then
+    VLM_ARGS+=(--api-key-file "$I4H_AGENT_VL_API_KEY_FILE")   # Local Agent: pass the path, never the value
+  else
+    export OPENAI_API_KEY="${I4H_AGENT_VL_API_KEY:-${I4H_AGENT_API_KEY:-EMPTY}}"
+  fi
 fi
 ```
 
@@ -106,7 +110,7 @@ uv run --project tools/annotator i4h-annotator \
   --write
 ```
 
-Global options go before `offline`: add `--base-url`, `--model`, `--camera`, `--judge`, or `--frames` only when selected. `offline` takes `--write`, `--filter`, and `--node`. `--write` stores `vlm_success` and `vlm_success_reason` on each demo. Add `--filter "$RUN_DIR/filtered.hdf5"` only when filtering was requested; a summarize-only prompt must grade all episodes without requiring at least one success. `--node` grades one node's frames and works only for recordings that carry per-node `segments`, which only the removed `run.sh` launcher wrote; Isaac Lab recordings have none. Keep credentials in environment variables; never print them.
+Global options go before `offline`: add `--base-url`, `--model`, `--camera`, `--judge`, or `--frames` only when selected. `offline` takes `--write`, `--filter`, and `--node`. `--write` stores `vlm_success` and `vlm_success_reason` on each demo. Add `--filter "$RUN_DIR/filtered.hdf5"` only when filtering was requested; a summarize-only prompt must grade all episodes without requiring at least one success. `--node` grades one node's frames and works only for recordings that carry per-node `segments`, which only the removed `run.sh` launcher wrote; Isaac Lab recordings have none. Keep credentials in environment variables or key files; never print or cat them.
 
 Stop the local VLM only if this invocation started it:
 
