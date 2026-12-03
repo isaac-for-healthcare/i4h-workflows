@@ -95,6 +95,8 @@ uv run --project "tasks/<stack>" "i4h-tasks-<stack-with-hyphens>-train" \
   --num-gpus <N>
 ```
 
+With `--num-gpus 1`, every trainer uses GPU 0 unless CUDA_VISIBLE_DEVICES is set; for `--num-gpus N`, the N1.6 and PI0 trainers pin the first N GPUs. openpi (PI0) also needs `--batch-size` divisible by the number of visible GPUs.
+
 Add backend-specific flags only after resolving them. Do not silently lower requested steps or batch size to make training fit.
 
 ## Verify

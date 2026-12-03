@@ -76,9 +76,11 @@ SUITES = {
                 "tasks/gr00t_n15/tests",
                 "tasks/gr00t_n16/tests",
                 "tasks/gr00t_n17/tests/test_serve.py",
-                # The openpi-free half of the PI0 trainer tests; the rest need
-                # the openpi checkout and run in that project's environment.
+                # The openpi-free half of the PI0 trainer tests (W&B options and
+                # the GPU pinning); the rest need the openpi checkout and run in
+                # that project's environment.
                 "tasks/openpi_pi0/tests/test_openpi_pi0_train_options.py",
+                "tasks/openpi_pi0/tests/test_train_gpu_pin.py",
                 "rl/tests/test_rsl_rl_arm_runtime.py",
             ),
         ),
