@@ -19,18 +19,9 @@ Licensed under BSD-3-Clause (https://github.com/Kitware/CMake/blob/master/LICENS
 coverage (https://pypi.org/project/coverage/)
 Licensed under Apache 2.0 (https://github.com/nedbat/coveragepy/blob/master/LICENSE.txt)
 
-CuPy (https://pypi.org/project/cupy-cuda12x)
-Copyright (c) 2015 Preferred Infrastructure, Inc.
-Copyright (c) 2015 Preferred Networks, Inc.
-Licensed under MIT (https://raw.githubusercontent.com/cupy/cupy/v12.2.0/LICENSE)
-
 flash-attn (https://github.com/Dao-AILab/flash-attention)
 Copyright (c) 2022, the respective contributors (primary author: Tri Dao)
 Licensed under BSD-3-Clause (https://github.com/Dao-AILab/flash-attention/blob/main/LICENSE)
-
-gcc (https://anaconda.org/conda-forge/gcc)
-1988-2025 Free Software Foundation, Inc.
-Licensed under GPL-3.0 (https://gcc.gnu.org/onlinedocs/gcc/Copying.html)
 
 JAX (https://github.com/jax-ml/jax)
 Licensed under Apache 2.0 (https://github.com/jax-ml/jax/blob/main/LICENSE)
@@ -49,14 +40,6 @@ Licensed under Apache 2.0 (https://github.com/Physical-Intelligence/openpi/blob/
 Orbit Surgical (https://github.com/orbit-surgical/orbit-surgical)
 2024, The ORBIT-Surgical Project Developers.
 Licensed under BSD-3-Clause (https://github.com/orbit-surgical/orbit-surgical/blob/main/LICENCE)
-
-parametrized (parameterized · PyPI)
-2010 David
-Licensed under BSD License (https://github.com/wolever/parameterized/blob/master/LICENSE.txt)
-
-pyrealsense2 (https://pypi.org/project/pyrealsense2/)
-2017 Intel Corporation
-Licensed under Apache 2.0 (https://github.com/IntelRealSense/librealsense/blob/master/LICENSE)
 
 toml (https://pypi.org/project/toml/)
 2013-2019 William Pearson; 2015-2016 Julien Enselme; 2016 Google Inc.; 2017 Samuel Vasko; 2017 Nate Prewitt; 2017 Jack Evans; 2019 Filippo Broggini
