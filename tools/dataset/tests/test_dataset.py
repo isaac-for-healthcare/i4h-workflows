@@ -104,6 +104,19 @@ def test_star_descriptor_names_its_ee_pose_action(caplog) -> None:
     assert "positional names" not in caplog.text
 
 
+def test_psm_descriptor_names_its_gripperless_ee_pose_action(caplog) -> None:
+    """psm_reach records the 7-D absolute IK tool-tip pose without a gripper (NVBug 7035866)."""
+    with caplog.at_level(logging.WARNING, logger="i4h_tools.dataset"):
+        config = get_robot_config("dvrk_psm")
+        reach = _column_names(config, "action", 7)
+        gripper = _column_names(config, "action", 8)
+
+    pose = ["ee.x", "ee.y", "ee.z", "ee.qx", "ee.qy", "ee.qz", "ee.qw"]
+    assert reach == pose
+    assert gripper == [*pose, "gripper"]
+    assert "positional names" not in caplog.text
+
+
 def test_star_joint_recordings_keep_their_joint_labels(caplog) -> None:
     with caplog.at_level(logging.WARNING, logger="i4h_tools.dataset"):
         config = get_robot_config("star")
