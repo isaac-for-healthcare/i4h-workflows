@@ -25,7 +25,7 @@ Capture a Nsight Systems report of a workflow's steady-state steps, attribute pe
 2. Resolve the workflow and a live run mode, and capture a baseline report of warm steps only.
 3. Summarize per-phase cost and classify each heavy phase.
 4. Map the dominant phase to its owning code. Stop here, after reporting, unless the user asked for an optimization.
-5. Propose the smallest change that targets the dominant phase. After the user accepts it, apply it, re-capture with the identical command, and compare.
+5. Propose the smallest change that targets the dominant phase. After the user accepts it, apply it, re-capture with the same workload settings in a fresh run directory, and compare.
 6. Confirm the rollout outcome is unchanged with `i4h-workflow-validate`.
 
 ## Analyze an existing report
@@ -62,7 +62,7 @@ Check that the reported origin is the intended source and review local changes b
 
 ## Capture a baseline
 
-Keep the profiled `run.sh` as this agent's foreground tool call, as in `i4h-workflow-validate`. Fix every input that changes per-step cost and reuse it unchanged for the comparison capture: workflow, mode, checkpoint, device, `--headless` or visible, episode count, step cap, and warmup. A visible viewport renders every step, so never compare a visible capture with a headless one.
+Keep the profiled `run.sh` as this agent's foreground tool call, as in `i4h-workflow-validate`. Fix every input that changes per-step cost and reuse it unchanged for the comparison capture: workflow, mode, checkpoint, device, `--headless` or visible, episode count, step cap, and warmup. Use a fresh `RUN_DIR` for every capture, including retries; update both `--run-dir` and `nsys --output` to that directory. The launcher refuses an existing `profile.json` to preserve the earlier capture's metadata. A visible viewport renders every step, so never compare a visible capture with a headless one.
 
 `--nsys-range` runs IsaacLab-Arena's policy runner through `i4h_arena.profiling`, which opens the capture with `cudaProfilerStart` after `--nsys-warmup` completed steps, counted across episodes, and closes it when the rollout ends. It applies to every mode the policy runner runs; teleop and replay run Isaac Lab's `record_demos.py` and `replay_demos.py`, and `run.sh` rejects the flag for them. Bound the capture with the episode count and, if needed, a lower `--episode-steps`. Choose the run directory first so the report lands beside the launcher's logs:
 
@@ -118,9 +118,9 @@ Follow the repository change discipline: a Task reads `ctx.scene` and writes `ct
 
 ## Verify
 
-Re-capture with the identical command, regenerate the reports into a separate directory, and compare per-step phase costs before and after. Report a change as an improvement only when the target phase drops by more than its run-to-run spread. If the result is unclear, take one more capture of each version.
+Re-capture in a fresh `RUN_DIR`, changing only the output paths (`--run-dir` and `nsys --output`) while keeping the workload settings unchanged. Preserve both captures and their `profile.json` files, and export each capture's analysis into its own `nsys/` directory. Compare per-step phase costs before and after. Report a change as an improvement only when the target phase drops by more than its run-to-run spread. If the result is unclear, take one more capture of each version, each in a new run directory.
 
-Then run the same command without `nsys` and `--nsys-range` through `i4h-workflow-validate`, and require the same episode success as before the change. For a Scene or sensor change, also perform the visible simulator check that the repository requires.
+Then run the same workload without `nsys`, `--nsys-range` or `--nsys-warmup`, using another fresh run directory, through `i4h-workflow-validate`, and require the same episode success as before the change. For a Scene or sensor change, also perform the visible simulator check that the repository requires.
 
 ## Troubleshooting
 
