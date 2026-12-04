@@ -737,6 +737,16 @@ provides the shared preparation routine.
 
 ### Routed-root review fixes
 
+This integration pins physics commit
+`4b5722ed045ab3559822d7ad3c46bef1ff7b9511`, including physics PR18 and PR49.
+Its dependency target is Newton 1.9.0rc1 at
+`8cb799e785406b25c800de2a55a0599695e5d3a0`, Warp 1.19.0 and MuJoCo
+Core/Warp 4.1.0. Isaac Lab `3939445` and Arena `67f5b19` retain their
+maintained setup patches. This checkpoint does not adopt Lab 3.1 or Arena 0.4.
+Selected-reset and recorded-action qualification must use these installed
+sources and preserve the original arrival criterion. Proxy coupling remains
+opt-in; this pin does not establish a difficult-load stability advantage.
+
 Routed catheter orientation uses parallel transport from the authored root
 frame, preserving roll through bends. Explicit axial rotation is composed in
 the material frame. Complete orientation changes are capped at 2*pi rad/s, so
