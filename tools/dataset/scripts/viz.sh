@@ -302,8 +302,9 @@ EOF
 
 if [[ "$MODE" == dry-run ]]; then
   resolve_dataset
+  build_cmd "<output-dir>"
   printf '[lerobot-viz] dry run\n  repo-id:   %s\n  root:      %s\n  command:   %s\n' \
-    "$REPO_ID" "$DATASET_ROOT" "python -m lerobot.scripts.visualize_dataset_html --repo-id $REPO_ID --root $DATASET_ROOT"
+    "$REPO_ID" "$DATASET_ROOT" "${CMD[*]}"
   exit 0
 fi
 

@@ -255,7 +255,7 @@ start_server() {
         log "${I4H_AGENT_CONTAINER} already running"
         if [[ "${I4H_AGENT_DOCKER_USER}" != image && "$(id -u)" != 0 ]] && ! engine_maps_users \
             && [[ -z "$(docker inspect --format '{{.Config.User}}' "${I4H_AGENT_CONTAINER}" 2>/dev/null || true)" ]]; then
-            log "note: the running server was started as root by an earlier run.sh; files it adds to ${I4H_AGENT_HF_CACHE} are root-owned. Restart it as you: ./local-agent/run.sh stop && ./local-agent/run.sh start" >&2
+            log "note: the running server runs as the image's user (root), so files it adds to ${I4H_AGENT_HF_CACHE} are root-owned. To run it as you, make the cache yours (sudo chown -R "$(id -u):$(id -g)" "${I4H_AGENT_HF_CACHE}"), then ./local-agent/run.sh stop && ./local-agent/run.sh start" >&2
         fi
         apply_restart_policy
         wait_ready
@@ -546,6 +546,8 @@ run_agent() {
         vl_key_file="$(mktemp "${session_lock_dir}/vl-key.XXXXXX")" # mode 0600; the dir is 0700 and checked -O above
         printf '%s' "${I4H_AGENT_VL_API_KEY}" >"${vl_key_file}"     # builtin printf: the value is in no process's argv
         export I4H_AGENT_VL_API_KEY_FILE="${vl_key_file}"
+    elif [[ -n "${I4H_AGENT_VL_API_KEY_FILE:-}" && -r "${I4H_AGENT_VL_API_KEY_FILE}" ]]; then
+        export I4H_AGENT_VL_API_KEY_FILE # the caller's own key file; run.sh neither writes nor removes it
     else
         unset I4H_AGENT_VL_API_KEY_FILE
     fi

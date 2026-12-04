@@ -427,7 +427,7 @@ def main(argv: list[str] | None = None) -> int:
             judge=args.judge,
             model=args.model,
             base_url=args.base_url,
-            api_key=_resolve_api_key(args, os.environ),
+            api_key="EMPTY" if args.dry_run else _resolve_api_key(args, os.environ),
             write=args.write,
             dry_run=args.dry_run,
         )
