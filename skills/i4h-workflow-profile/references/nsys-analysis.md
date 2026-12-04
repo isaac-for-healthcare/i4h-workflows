@@ -56,7 +56,7 @@ Range names carry a leading `:` in these reports, for example `:env.step`. The c
 | Step time not covered by the three ranges is large in a visible run | Measure headless before optimizing; sensor windows and the viewport render between ranges. |
 | A sensor render dominates `env.step` | Add a `phase` range around the sensor update to confirm, check the selected backend and device in the run log, and avoid re-uploading unchanged data each step. |
 | A remote policy is requested every step but its action chunk spans several | Consume the whole chunk before the next request, as the Task manifest declares. |
-| GPU gaps between short kernels in `env.step` | Report them; physics and renderer scheduling belong to Isaac Sim, so route any setting change through the scene-edit skill. |
+| GPU gaps between short kernels in `env.step` | Report them; physics and renderer scheduling belong to Isaac Sim, so propose any setting change through i4h-workflow-scene-edit. |
 
 ## Compare two captures
 
