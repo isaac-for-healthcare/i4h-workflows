@@ -512,10 +512,9 @@ class ArmDrivenCatheterAction(ActionTerm):
         # observations; they do not carry the prescribed root away from its guide.
         self.mount_position_error.copy_(flange_pos - self._approach.command_pos)
         relative = math_utils.quat_mul(flange_quat, math_utils.quat_inv(self._approach.command_quat))
-        relative = torch.where(relative[:, :1] < 0, -relative, relative)
-        vector = relative[:, 1:]
-        norm = torch.linalg.vector_norm(vector, dim=-1, keepdim=True)
-        self.mount_rotation_error.copy_(vector * (2 * torch.atan2(norm, relative[:, :1]) / norm.clamp_min(1e-8)))
+        # Flange/servo poses follow the pinned Lab's XYZW convention. The
+        # host route API below uses WXYZ, so keep its arithmetic separate.
+        self.mount_rotation_error.copy_(math_utils.axis_angle_from_quat(relative))
         if self._rail is not None:
             self._rail.seed_orientation(root_quat)
             insertion, rotation = self._rail.advance(self._processed_actions[:, 0], self._processed_actions[:, 1], dt)
