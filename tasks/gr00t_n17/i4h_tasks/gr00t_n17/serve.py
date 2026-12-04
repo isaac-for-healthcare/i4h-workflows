@@ -17,6 +17,9 @@ import argparse
 import importlib
 import logging
 import os
+import sys
+from pathlib import Path
+from types import ModuleType
 
 logger = logging.getLogger("i4h_tasks.gr00t_n17.serve")
 
@@ -27,8 +30,8 @@ TASKS = ("scissor_pick_and_place", "catheter_navigation")
 DEFAULT_MODALITY_CONFIG = "config"
 
 
-def register_modalities(module: str) -> None:
-    """Import a sibling modality config for its registration side effect.
+def register_modalities(module: str) -> ModuleType:
+    """Import a sibling modality config for its registration side effect, and return it.
 
     Registration has to happen before the policy reads the checkpoint processor's
     embodiment metadata. Names are checked against the modules that exist rather than
@@ -39,7 +42,7 @@ def register_modalities(module: str) -> None:
     if not os.path.isfile(os.path.join(here, f"{module}.py")):
         available = sorted(name[:-3] for name in os.listdir(here) if name.startswith("config") and name.endswith(".py"))
         raise ValueError(f"no modality config {module!r} in this stack; have {available}")
-    importlib.import_module(f"{__package__}.{module}")
+    return importlib.import_module(f"{__package__}.{module}")
 
 
 def resolve_model_path(path: str) -> str:
@@ -59,6 +62,29 @@ def resolve_model_path(path: str) -> str:
     return snapshot_download(repo_id=path)
 
 
+def _check(path: str, task: str, config: dict, tag: str) -> None:
+    """Refuse a supplied checkpoint whose processor declares other cameras or groups than the task's.
+
+    ``config`` is the modality config this stack registers for the task, the one its
+    train module fine-tunes with; GR00T 1.7 records exactly those keys in the processor.
+    """
+    from i4h_common.checkpoint_fit import Modalities, gr00t_processor_modalities, require_fit, tags_in
+
+    expected = Modalities(
+        tuple(config["video"].modality_keys),
+        dict.fromkeys(config["state"].modality_keys),
+        dict.fromkeys(config["action"].modality_keys),
+    )
+    require_fit(
+        path,
+        f"gr00t_n17/{task}",
+        gr00t_processor_modalities(Path(path), tag),
+        expected,
+        exact=True,
+        tags_found=tags_in(path),
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="i4h_tasks.gr00t_n17.serve", description=__doc__.split("\n\n")[0])
     parser.add_argument("task", choices=TASKS)
@@ -72,6 +98,7 @@ def main(argv: list[str] | None = None) -> int:
     from gr00t.eval.run_gr00t_server import ServerConfig
     from gr00t.eval.run_gr00t_server import main as run_server
 
+    from i4h_common.checkpoint_fit import CheckpointMismatch
     from i4h_common.training import task_spec
     from i4h_tasks.gr00t_n17._patch_embed import install_linear_patch_embed
 
@@ -80,11 +107,19 @@ def main(argv: list[str] | None = None) -> int:
     if not path:
         parser.error(f"{args.task} names no published checkpoint; pass --model-path")
     install_linear_patch_embed()
-    register_modalities(str(model.get("modality_config") or DEFAULT_MODALITY_CONFIG))
+    modalities = register_modalities(str(model.get("modality_config") or DEFAULT_MODALITY_CONFIG))
+    resolved = resolve_model_path(str(path))
+    tag = str(model.get("embodiment_tag", "new_embodiment"))
+    if args.model_path:
+        try:
+            _check(resolved, args.task, modalities.MODALITY_CONFIG, tag)
+        except CheckpointMismatch as error:
+            print(error, file=sys.stderr)
+            return 1
     run_server(
         ServerConfig(
-            model_path=resolve_model_path(str(path)),
-            embodiment_tag=str(model.get("embodiment_tag", "new_embodiment")),
+            model_path=resolved,
+            embodiment_tag=tag,
             device=args.device,
             host=args.host,
             port=args.port,

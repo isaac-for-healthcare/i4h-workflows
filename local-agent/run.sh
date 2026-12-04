@@ -175,12 +175,88 @@ sys.exit(1)
 PY
 }
 
+# Who the model container runs as (NVBug 7035666). Sets the global array container_user_args:
+# empty = the image's default user, with the cache mounted at /root/.cache/huggingface exactly as before.
+# $1 cache dir, $2 setting auto|image|uid[:gid], $3 model cache dir when the server may download, else "".
+# Keep in sync with the copy in tools/annotator/scripts/vllm.sh.
+engine_maps_users() {   # rootless dockerd, userns-remap or podman: container root is already not host root
+    if docker --version 2>/dev/null | grep -qi podman; then
+        return 0
+    fi
+    docker info --format '{{json .SecurityOptions}}' 2>/dev/null | grep -Eq 'name=(rootless|userns)'
+}
+
+resolve_container_user() {
+    local cache="$1" setting="$2" model_dir="$3" uid gid blocked="" foreign p g
+    container_user_args=()
+    uid="$(id -u)"
+    gid="$(id -g)"
+    case "${setting}" in
+        image) return 0 ;;
+        auto) ;;
+        *)
+            container_user_args=(--user "${setting}" -e HOME=/tmp -e "USER=${USER:-i4h}" -e "LOGNAME=${USER:-i4h}")
+            return 0
+            ;;
+    esac
+    if [[ "${uid}" == 0 ]]; then
+        return 0
+    fi
+    if engine_maps_users; then
+        log "note: rootless, user-namespaced or Podman engine: keeping the image's default user (it already writes files as you)" >&2
+        return 0
+    fi
+    # Fall back only when a path the container must write is not writable by the caller.
+    for p in "${cache}" "${cache}/hub" "${cache}/hub/.locks"; do
+        if [[ -e "${p}" && ! -w "${p}" ]]; then
+            blocked="${p}"
+            break
+        fi
+    done
+    if [[ -z "${blocked}" ]]; then
+        local -a deep=("${cache}/xet" "${cache}/modules")
+        if [[ -n "${model_dir}" ]]; then
+            deep+=("${model_dir}" "${cache}/hub/.locks/${model_dir##*/}")
+        fi
+        for p in "${deep[@]}"; do
+            if [[ ! -e "${p}" ]]; then
+                continue
+            fi
+            blocked="$(find "${p}" -type d ! -writable -print -quit 2>/dev/null || true)"
+            if [[ -n "${blocked}" ]]; then
+                break
+            fi
+        done
+    fi
+    if [[ -n "${blocked}" ]]; then
+        log "warning: ${blocked} is not writable by you (left by an earlier root container?)." >&2
+        log "         Serving as the image's default user (root) so the existing cache still loads; files it adds stay root-owned." >&2
+        log "         Repair once with: sudo chown -R ${uid}:${gid} ${cache}" >&2
+        return 0
+    fi
+    foreign="$(find "${cache}" -maxdepth 2 ! -user "${uid}" -print -quit 2>/dev/null || true)"
+    if [[ -n "${foreign}" ]]; then
+        log "note: ${foreign} is not owned by you (left by an earlier root container); to prune it later: sudo chown -R ${uid}:${gid} ${cache}" >&2
+    fi
+    container_user_args=(--user "${uid}:${gid}")
+    for g in $(id -G); do
+        if [[ "${g}" != "${gid}" ]]; then
+            container_user_args+=(--group-add "${g}")
+        fi
+    done
+    container_user_args+=(-e HOME=/tmp -e "USER=${USER:-i4h}" -e "LOGNAME=${USER:-i4h}")
+}
+
 start_server() {
     remote_guard start
     need docker
     if container_running; then
         local running_name requested_name
         log "${I4H_AGENT_CONTAINER} already running"
+        if [[ "${I4H_AGENT_DOCKER_USER}" != image && "$(id -u)" != 0 ]] && ! engine_maps_users \
+            && [[ -z "$(docker inspect --format '{{.Config.User}}' "${I4H_AGENT_CONTAINER}" 2>/dev/null || true)" ]]; then
+            log "note: the running server runs as the image's user (root), so files it adds to ${I4H_AGENT_HF_CACHE} are root-owned. To run it as you, make the cache yours (sudo chown -R "$(id -u):$(id -g)" "${I4H_AGENT_HF_CACHE}"), then ./local-agent/run.sh stop && ./local-agent/run.sh start" >&2
+        fi
         apply_restart_policy
         wait_ready
         running_name="$(resolve_served_name)"
@@ -246,13 +322,29 @@ start_server() {
         launch_cmd="exec ${launch_cmd}"
     fi
 
+    local model_cache_dir="${I4H_AGENT_HF_CACHE}/hub/models--${I4H_AGENT_MODEL//\//--}" offline=0
+    if [[ "${I4H_AGENT_HF_OFFLINE}" == "1" ]] \
+        || { [[ "${I4H_AGENT_HF_OFFLINE}" == "auto" && -d "${model_cache_dir}" ]] && model_cache_complete "${model_cache_dir}"; }; then
+        offline=1
+        log "using Hugging Face offline mode for cached model"
+    elif [[ "${I4H_AGENT_HF_OFFLINE}" == "auto" && -d "${model_cache_dir}" ]]; then
+        log "cached model is incomplete (an interrupted download?); starting online so the download resumes"
+    fi
+
+    local -a hf_args
+    resolve_container_user "${I4H_AGENT_HF_CACHE}" "${I4H_AGENT_DOCKER_USER}" "$([[ ${offline} == 1 ]] || echo "${model_cache_dir}")"
+    if (( ${#container_user_args[@]} )); then
+        hf_args=(-v "${I4H_AGENT_HF_CACHE}:/hf-home" -e HF_HOME=/hf-home "${container_user_args[@]}")
+    else
+        hf_args=(-v "${I4H_AGENT_HF_CACHE}:/root/.cache/huggingface" -e HF_HOME=/root/.cache/huggingface)
+    fi
+
     local -a docker_args
     docker_args=(
         run -d --name "${I4H_AGENT_CONTAINER}" --network=host
         --gpus "device=${I4H_AGENT_GPU}"
         --shm-size "${I4H_AGENT_SHM_SIZE}"
-        -v "${I4H_AGENT_HF_CACHE}:/root/.cache/huggingface"
-        -e HF_HOME=/root/.cache/huggingface
+        "${hf_args[@]}"
         -e "NVIDIA_VISIBLE_DEVICES=${I4H_AGENT_GPU}"
         --label "i4h.agent.profile=${I4H_AGENT_PROFILE}"
         --label "i4h.agent.model=${I4H_AGENT_MODEL}"
@@ -260,13 +352,8 @@ start_server() {
     if [[ -n "${I4H_AGENT_DOCKER_RESTART}" ]]; then
         docker_args+=(--restart "${I4H_AGENT_DOCKER_RESTART}")
     fi
-    local model_cache_dir="${I4H_AGENT_HF_CACHE}/hub/models--${I4H_AGENT_MODEL//\//--}"
-    if [[ "${I4H_AGENT_HF_OFFLINE}" == "1" ]] \
-        || { [[ "${I4H_AGENT_HF_OFFLINE}" == "auto" && -d "${model_cache_dir}" ]] && model_cache_complete "${model_cache_dir}"; }; then
+    if [[ "${offline}" == 1 ]]; then
         docker_args+=(-e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1)
-        log "using Hugging Face offline mode for cached model"
-    elif [[ "${I4H_AGENT_HF_OFFLINE}" == "auto" && -d "${model_cache_dir}" ]]; then
-        log "cached model is incomplete (an interrupted download?); starting online so the download resumes"
     fi
 
     log "starting ${I4H_AGENT_MODEL} profile=${I4H_AGENT_PROFILE} on GPU(s) ${I4H_AGENT_GPU}"
@@ -309,15 +396,39 @@ write_opencode_config() {
         "local/${served_name}" "${ROOT}/tmux-shell.sh" "${I4H_AGENT_REPO_ROOT}" "${api_key}" \
         "${I4H_AGENT_REQUEST_TIMEOUT_MS:-600000}" "${I4H_AGENT_HEADER_TIMEOUT_MS:-90000}" "${I4H_AGENT_CHUNK_TIMEOUT_MS:-90000}" \
         "${ROOT}:${TMPDIR:-/tmp}:/tmp:${HOME}/.cache:${I4H_AGENT_HF_CACHE}:${I4H_AGENT_ALLOWED_DIRS:-}" \
-        > "${config_tmp}" <<'PY'
+        "${I4H_AGENT_COMPACTION_RESERVED:-}" \
+        > "${config_tmp}" <<'PY' || { rm -f "${config_tmp}"; exit 1; }
 import json
 import os
 import sys
 
-base, served, context, output, model, shell, repo, api_key, req_to, hdr_to, chunk_to, allowed = sys.argv[1:13]
+base, served, context, output, model, shell, repo, api_key, req_to, hdr_to, chunk_to, allowed, reserved = sys.argv[1:14]
 external = {"*": "deny"}
 for directory in dict.fromkeys(d.rstrip("/") for d in allowed.split(":") if d.strip("/")):
     external[directory + "/**"] = "allow"
+
+
+def _int(name, value):
+    try:
+        return int(value)
+    except ValueError:
+        sys.exit(f"error: {name} must be an integer, got {value!r}")
+
+
+context = _int("I4H_AGENT_MAX_MODEL_LEN", context)
+output = _int("I4H_AGENT_OUTPUT_LIMIT", output)
+input_limit = context - output
+if output <= 0 or input_limit <= 0:
+    sys.exit(f"error: need 0 < I4H_AGENT_OUTPUT_LIMIT ({output}) < I4H_AGENT_MAX_MODEL_LEN ({context})")
+# NVBug 7176732: OpenCode compacts once the *previous* request reaches limit.input - compaction.reserved
+# (compaction.reserved is ignored without limit.input), so leave room for what the next request adds.
+if reserved.strip() == "":
+    reserved = min(32768, input_limit // 4)
+else:
+    reserved = _int("I4H_AGENT_COMPACTION_RESERVED", reserved)
+    if not 0 <= reserved <= input_limit // 2:
+        sys.exit(f"error: I4H_AGENT_COMPACTION_RESERVED ({reserved}) must be between 0 and {input_limit // 2} "
+                 f"(half of I4H_AGENT_MAX_MODEL_LEN - I4H_AGENT_OUTPUT_LIMIT)")
 json.dump({
     "$schema": "https://opencode.ai/config.json",
     "shell": shell,
@@ -333,12 +444,15 @@ json.dump({
             # instead of hanging. (See OpenCode provider options: timeout/headerTimeout/chunkTimeout.)
             "options": {"baseURL": base, "apiKey": api_key,
                         "timeout": int(req_to), "headerTimeout": int(hdr_to), "chunkTimeout": int(chunk_to)},
-            "models": {served: {"name": served, "tools": True, "limit": {"context": int(context), "output": int(output)}}},
+            "models": {served: {"name": served, "tools": True,
+                                "limit": {"context": context, "input": input_limit, "output": output}}},
         }
     },
     "model": model,
     "instructions": [os.path.join(repo, "local-agent", "agent-guidance.md")],
     "skills": {"paths": ["skills"]},
+    # Only the reserve: auto stays OpenCode's default (true) so a user's own compaction.auto=false still applies.
+    "compaction": {"reserved": reserved},
     "permission": {
         "edit": "allow",
         # Shell commands already run without asking; opencode run has nobody to answer
@@ -411,16 +525,35 @@ run_agent() {
         exit 1
     fi
     agent_pid=""
+    # Global, not local: cleanup_agent runs from the EXIT trap after run_agent has returned (set -u).
+    vl_key_file=""
     cleanup_agent() {
         if [[ -n "${agent_pid}" ]]; then
             kill "${agent_pid}" 2>/dev/null || true
             wait "${agent_pid}" 2>/dev/null || true
         fi
         tmux kill-session -t "=${I4H_TMUX_SESSION}" 2>/dev/null || true
+        [[ -z "${vl_key_file:-}" ]] || rm -f -- "${vl_key_file}"
     }
     trap cleanup_agent EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
+
+    # NVBug 7074720: agent commands get the vision key's path, never its value; vlcheck.py and the
+    # annotator read the file themselves. run.sh owns the file for the length of this run.
+    if [[ -n "${I4H_AGENT_VL_API_KEY:-}" ]]; then
+        [[ -n "${XDG_RUNTIME_DIR:-}" ]] || echo "warning: XDG_RUNTIME_DIR is unset, so the vision key file is in ${session_lock_dir}, where the agent's file tools may read it" >&2
+        vl_key_file="$(mktemp "${session_lock_dir}/vl-key.XXXXXX")" # mode 0600; the dir is 0700 and checked -O above
+        printf '%s' "${I4H_AGENT_VL_API_KEY}" >"${vl_key_file}"     # builtin printf: the value is in no process's argv
+        export I4H_AGENT_VL_API_KEY_FILE="${vl_key_file}"
+    elif [[ -n "${I4H_AGENT_VL_API_KEY_FILE:-}" && -r "${I4H_AGENT_VL_API_KEY_FILE}" ]]; then
+        export I4H_AGENT_VL_API_KEY_FILE # the caller's own key file; run.sh neither writes nor removes it
+    else
+        unset I4H_AGENT_VL_API_KEY_FILE
+    fi
+    # CURL_AUTH and opencode.json already hold what run.sh and OpenCode need. The tmux server that
+    # OpenCode's first shell starts copies OpenCode's environment, so neither key may stay in it.
+    unset I4H_AGENT_VL_API_KEY I4H_AGENT_API_KEY
 
     local -a session_args=()
     case "${1:-}" in

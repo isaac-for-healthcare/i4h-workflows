@@ -11,9 +11,13 @@ import json
 import os
 import platform
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
+from collections.abc import Iterable
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -76,9 +80,11 @@ SUITES = {
                 "tasks/gr00t_n15/tests",
                 "tasks/gr00t_n16/tests",
                 "tasks/gr00t_n17/tests/test_serve.py",
-                # The openpi-free half of the PI0 trainer tests; the rest need
-                # the openpi checkout and run in that project's environment.
+                # The openpi-free half of the PI0 trainer tests (W&B options and
+                # the GPU pinning); the rest need the openpi checkout and run in
+                # that project's environment.
                 "tasks/openpi_pi0/tests/test_openpi_pi0_train_options.py",
+                "tasks/openpi_pi0/tests/test_train_gpu_pin.py",
                 "rl/tests/test_rsl_rl_arm_runtime.py",
             ),
         ),
@@ -190,27 +196,82 @@ def _suite_env() -> dict[str, str]:
     return env
 
 
-def _run_command(argv: list[str], *, timeout: int, capture: bool = False) -> subprocess.CompletedProcess[str] | None:
-    print("    " + " ".join(argv), flush=True)
+_STOP_GRACE = 10.0  # seconds between the Ctrl+C-like SIGINT and SIGKILL when a command times out
+
+
+def _stat(pid: int | str) -> list[str] | None:
+    """``/proc/<pid>/stat`` after the command name: state, ppid, pgrp, ... (same parsing as run_workflow.py)."""
     try:
-        result = subprocess.run(
-            argv,
-            cwd=ROOT,
-            timeout=timeout,
-            check=False,
-            text=True,
-            stdout=subprocess.PIPE if capture else None,
-            stderr=subprocess.STDOUT if capture else None,
-            env=_suite_env(),
-        )
-    except subprocess.TimeoutExpired as exc:
-        if exc.stdout:
-            print(exc.stdout.decode() if isinstance(exc.stdout, bytes) else exc.stdout, end="")
-        print(f"!! timed out after {timeout}s", file=sys.stderr)
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    except (OSError, IndexError):
         return None
-    if capture and result.stdout:
-        print(result.stdout, end="")
-    return result
+
+
+def _alive(pid: int, start: str) -> bool:
+    """Still running (not a zombie) and still the same process (stat field 22, starttime, unchanged)."""
+    stat = _stat(pid)
+    return stat is not None and stat[0] != "Z" and stat[19] == start
+
+
+def _descendants(roots: Iterable[int]) -> dict[int, str]:
+    """Live descendants of ``roots`` as {pid: starttime}, from one /proc scan; {} where there is no /proc."""
+    children: dict[int, list[tuple[int, str]]] = {}
+    for entry in Path("/proc").glob("[0-9]*"):
+        stat = _stat(entry.name)
+        if stat is not None and stat[0] != "Z":
+            children.setdefault(int(stat[1]), []).append((int(entry.name), stat[19]))
+    found: dict[int, str] = {}
+    todo = list(roots)
+    while todo:
+        for pid, start in children.get(todo.pop(), ()):
+            if pid not in found:
+                found[pid] = start
+                todo.append(pid)
+    return found
+
+
+def _signal(members: dict[int, str], sig: int) -> None:
+    for pid, start in members.items():
+        if _alive(pid, start):  # never signal a reused pid
+            with suppress(ProcessLookupError):
+                os.kill(pid, sig)
+
+
+def _stop_tree(process: subprocess.Popen) -> None:
+    """Stop a timed-out command and everything it started, as Ctrl+C would, then force what is left.
+
+    The children stay in this script's process group, so Ctrl+C keeps reaching pytest directly. On a
+    timeout the tree is read from /proc before uv exits, because its children are reparented after that.
+    """
+    members = _descendants([process.pid])
+    try:
+        _signal(members, signal.SIGINT)
+        deadline = time.monotonic() + (_STOP_GRACE if members else 0)
+        while time.monotonic() < deadline and (
+            process.poll() is None or any(_alive(pid, start) for pid, start in members.items())
+        ):
+            time.sleep(0.1)
+    finally:
+        survivors = {pid: start for pid, start in members.items() if _alive(pid, start)}
+        survivors.update(_descendants(survivors))  # anything they started during the grace period
+        _signal(survivors, signal.SIGKILL)
+        process.kill()  # no-op once uv has been reaped
+        process.wait()
+
+
+def _run_command(argv: list[str], *, timeout: int) -> subprocess.CompletedProcess[str] | None:
+    print("    " + " ".join(argv), flush=True)
+    with subprocess.Popen(argv, cwd=ROOT, env=_suite_env()) as process:
+        try:
+            process.communicate(timeout=timeout)  # keeps run()'s short SIGINT grace on Ctrl+C
+        except subprocess.TimeoutExpired:
+            _stop_tree(process)
+            print(f"!! timed out after {timeout}s", file=sys.stderr)
+            return None
+        except BaseException:
+            process.kill()  # as subprocess.run does; Popen.__exit__ waits
+            raise
+    return subprocess.CompletedProcess(argv, process.returncode)
 
 
 def _clear_coverage_artifacts() -> None:

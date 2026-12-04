@@ -119,9 +119,16 @@ For the current catheter RL post-training profiles, demonstrations, the IL basel
 
 ### Supplied-checkpoint preflight
 
-Resolve the supplied checkpoint to an existing absolute path and pass it with `--checkpoint`. Identify the stack and task that serve it from `./run.sh show`. Read the task manifest under `tasks/<stack>/i4h_tasks/<stack>/manifest/` and the Arena client's layout (`LAYOUTS` in `arena/i4h_arena/policies/gr00t_n15.py` or `gr00t_n17.py`, the adapter in `pi0.py`), and compare the checkpoint's model family, embodiment tag, cameras, state and action groups, and widths. Stop if the path or contract is unresolved; do not infer compatibility from a filename.
+Resolve the supplied checkpoint to an existing absolute path and pass it with `--checkpoint`. Identify the stack and task that serve it from `./run.sh show`. Stop if the path is unresolved; do not infer compatibility from a filename.
 
-`run.sh` hands the checkpoint to the stack's server (`--model-path` for GR00T, `--checkpoint` for PI0) and starts the simulator only after the server has loaded it, so a checkpoint that fails to load stops the run before the simulator starts. For example, the `endoluminal_navigation` N1.7 mode, whose task names no published checkpoint:
+`run.sh` hands the checkpoint to the stack's server (`--model-path` for GR00T, `--checkpoint` for PI0) and starts the simulator only after the server has loaded it, so a checkpoint that fails to load stops the run before the simulator starts. Two checks refuse a checkpoint trained for another robot or camera set, each with a message that ends `The checkpoint does not match this scene`:
+
+- Before any weights load, the stack's server compares the cameras and state/action groups the checkpoint records (GR00T N1.5 `experiment_cfg/metadata.json`, N1.6/N1.7 `processor_config.json`) with the task's, and exits 1 naming every mismatch. The PI0 server refuses a checkpoint whose normalization statistics vary beyond the Franka probe's 7 state and 6 action columns.
+- The i4h GR00T clients (`gr00t_n15.py`, `gr00t_n17.py`) refuse the first chunk whose total action width differs from what the scene applies, before it reaches the robot. Arena's own N1.6 client has no such check.
+
+Report either message as the result; the fix is a checkpoint trained for this scene. `--checkpoint` is ignored when `--policy-endpoint` is given: the server was started elsewhere and only the client check applies.
+
+What these checks cannot see still needs the manual comparison: a checkpoint for another robot with the same cameras, group names and widths (for example, another 6-joint arm), or a PI0 checkpoint for an arm of equal width. Compare the checkpoint's training data and embodiment tag with the task manifest under `tasks/<stack>/i4h_tasks/<stack>/manifest/` and the Arena client's layout (`LAYOUTS` in `arena/i4h_arena/policies/gr00t_n15.py` or `gr00t_n17.py`, the adapter in `pi0.py`). For example, the `endoluminal_navigation` N1.7 mode, whose task names no published checkpoint:
 
 ```bash
 ./run.sh endoluminal_navigation --mode policy_n17 --catheter-backend legacy \
@@ -129,7 +136,7 @@ Resolve the supplied checkpoint to an existing absolute path and pass it with `-
   --patient-twin /absolute/path/to/patient_twin.yaml --episodes <N> --run-dir "$RUN_DIR" --record "$RUN_DIR/verify.hdf5"
 ```
 
-An exported RLinf Trocar checkpoint goes to `./run.sh assemble_trocar --policy --checkpoint`. For another task, resolve its own stack, server, and task from `./run.sh show`; do not reuse the example's model family. Successful loading alone does not establish environment compatibility: the first policy steps must also pass the client's observation and action mapping.
+An exported RLinf Trocar checkpoint goes to `./run.sh assemble_trocar --policy --checkpoint`. For another task, resolve its own stack, server, and task from `./run.sh show`; do not reuse the example's model family. A checkpoint that passes both checks has the scene's cameras, group names and action width; that it was trained on this robot and task is established only by the comparison above and the rollout's success.
 
 An RSL-RL checkpoint has no server. Arena's `rsl_rl` policy loads it in-process and reads `params/agent.yaml` beside it, so pass a `model_<N>.pt` from the training run's timestamped Isaac Lab log directory, not `model_final.pt` at the run root or an exported TorchScript `policy.pt`. The training run's `run.json` lists those checkpoints in order. The `ultrasound_probe_reach` policy mode selects the training observations:
 
@@ -182,7 +189,7 @@ Only workflows `./run.sh list` shows, with a mode their declaration gives, are s
 - `Evaluate scissor pick and place for 2 episodes.` → run `./run.sh scissor_pick_and_place --policy --episodes 2` with a run directory and recording, which serves the GR00T N1.5 scissors checkpoint and stops it afterwards, and report successes out of two with the visible outcome.
 - `Run surgical_reach_psm in rule-based mode for 1 episode.` → run `./run.sh surgical_reach_psm --rule-based --episodes 1` with a run directory and recording.
 
-Default run directories are atomically reserved, with a collision suffix when needed. Preview commands do not create directories. Recording-side `run.json` stores the resolved patient manifest and actual recording path, including external `--record` paths; conflicting anatomy provenance must be rejected. A smoke requires readable native HDF5 episodes with nonempty finite two-dimensional actions and matching completed results. Scored smokes must establish success; static-aorta diagnostics remain unscored.
+Default run directories are atomically reserved, with a collision suffix when needed. Preview commands do not create directories. Recording-side `run.json` stores the resolved patient manifest and actual recording path, including external `--record` paths; conflicting anatomy provenance must be rejected. It also stores `physics_preset` (the `--presets` value, null for the scene default) and `physics_backend` (`newton` or `physx`, what the environment was built with); an unrecorded run carries both in `RUN_DIR/metrics/*.hdf5` `env_args`, and every run logs `[i4h] physics backend: ...`. A smoke requires readable native HDF5 episodes with nonempty finite two-dimensional actions and matching completed results. Scored smokes must establish success; static-aorta diagnostics remain unscored.
 
 ## Completion gate
 

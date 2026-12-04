@@ -39,6 +39,8 @@ RL options:
   --video               record supported trainer output
   --set KEY=VALUE       additional trainer override; repeat as needed
 
+A running trainer stops with Ctrl+C, ./stop.sh rl-<workflow> or ./stop.sh all.
+
 Supervised LeRobot fine-tuning is still run through the owning Task project;
 see skills/i4h-workflow-finetune.
 EOF
@@ -52,4 +54,14 @@ case "$1" in
 esac
 
 export I4H_WORKFLOWS="$ROOT"
-exec env -u VIRTUAL_ENV uv run --project rl i4h-train-rl "$@"
+plain() { exec env -u VIRTUAL_ENV uv run --project rl i4h-train-rl "$@"; }
+case "${1:-}" in list|show|-h|--help|'') plain "$@" ;; esac
+for arg in "$@"; do [ "$arg" = --dry-run ] && plain "$@"; done  # nothing long-running to track
+# A training run is recorded under .run/pids.d as rl-<workflow> and runs in its own session,
+# so Ctrl+C, ./stop.sh rl-<workflow> or ./stop.sh all stops every process it started.
+workflow="$1"
+[ "$1" = export ] && workflow="${2:-}"
+case "$workflow" in ''|-*|*[!A-Za-z0-9_-]*) name=rl ;; *) name="rl-$workflow" ;; esac
+PYTHON="$ROOT/common/.venv/bin/python"
+[ -x "$PYTHON" ] || PYTHON=python3
+exec env -u VIRTUAL_ENV "$PYTHON" "$ROOT/scripts/run_workflow.py" track "$name" -- uv run --project rl i4h-train-rl "$@"

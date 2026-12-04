@@ -35,26 +35,43 @@ def isolated_tmux(tmp_path, monkeypatch):
         subprocess.run(["tmux", "kill-server"], capture_output=True)
 
 
-def test_key_reaches_shell_without_appearing_in_scrollback(tmp_path):
+def _clean_env(**overrides: str) -> dict[str, str]:
+    """The test process's environment without any vision key the developer may have exported."""
+    env = {k: v for k, v in os.environ.items() if k not in ("I4H_AGENT_VL_API_KEY", "I4H_AGENT_VL_API_KEY_FILE")}
+    env.update(overrides)
+    return env
+
+
+def test_the_pane_gets_the_key_file_not_the_key(tmp_path):
+    # NVBug 7074720: every agent command could read the vision key's value, and the agent echoed it.
     session = f"i4h-test-{uuid.uuid4().hex}"
     key = "fake-key-with ' quotes $ and spaces"
-    env = dict(
-        os.environ,
+    key_file = tmp_path / "vl-key"
+    key_file.write_text(key)
+    key_file.chmod(0o600)
+    env = _clean_env(
         I4H_TMUX_SESSION=session,
         I4H_AGENT_REPO_ROOT=str(tmp_path),
         I4H_TMUX_CWD=str(tmp_path),
         I4H_AGENT_VL_API_KEY=key,
+        I4H_AGENT_VL_API_KEY_FILE=str(key_file),
+    )
+    command = (
+        "printf '%s|' \"${I4H_AGENT_VL_API_KEY-unset}\"; env; set; export -p; "
+        'sha256sum < "$I4H_AGENT_VL_API_KEY_FILE"'
     )
     try:
         digest = hashlib.sha256(key.encode()).hexdigest()
         result = subprocess.run(
-            [str(ROOT / "local-agent/tmux-shell.sh"), "-c", 'printf %s "$I4H_AGENT_VL_API_KEY" | sha256sum'],
+            [str(ROOT / "local-agent/tmux-shell.sh"), "-c", command],
             env=env,
             capture_output=True,
             text=True,
             timeout=30,
         )
         assert result.returncode == 0, result.stderr
+        assert result.stdout.startswith("unset|"), result.stdout[:80]
+        assert key not in result.stdout
         assert digest in result.stdout
         pane = subprocess.check_output(["tmux", "capture-pane", "-p", "-S", "-", "-t", session], text=True)
         assert key not in pane
@@ -66,6 +83,12 @@ def test_key_reaches_shell_without_appearing_in_scrollback(tmp_path):
 
 @pytest.mark.parametrize("termination", ["success", "failure", "signal"])
 def test_agent_closes_its_tmux_session(tmp_path, termination):
+    # NVBug 7074720: neither key reaches the agent's commands or the tmux server OpenCode starts,
+    # and the vision key file run.sh writes lasts exactly as long as the run.
+    subprocess.run(["tmux", "kill-server"], capture_output=True)  # the adapter starts it from OpenCode's env
+    canary = "canary-coding-key"  # config.env makes it the vision key too
+    key_dir = tmp_path / f"i4h-agent-sessions-{os.getuid()}"
+    seen = tmp_path / "seen"
     agent_dir = tmp_path / "local-agent"
     shutil.copytree(ROOT / "local-agent", agent_dir, ignore=shutil.ignore_patterns("opencode.json", ".run"))
     bin_dir = tmp_path / "bin"
@@ -78,7 +101,11 @@ def test_agent_closes_its_tmux_session(tmp_path, termination):
         "#!/usr/bin/env python3\n"
         "import os, subprocess, sys, time\n"
         "from pathlib import Path\n"
-        "subprocess.run([os.environ['TEST_ADAPTER'], '-c', 'true'], check=True)\n"
+        "probe = 'env; set; export -p; tmux show-environment -g; stat -c %a \"$I4H_AGENT_VL_API_KEY_FILE\"; '\n"
+        "probe += 'sha256sum < \"$I4H_AGENT_VL_API_KEY_FILE\"'\n"
+        "out = subprocess.run([os.environ['TEST_ADAPTER'], '-c', probe], capture_output=True, text=True).stdout\n"
+        "files = len(list(Path(os.environ['TEST_KEY_DIR']).glob('vl-key.*')))\n"
+        "Path(os.environ['TEST_SEEN']).write_text(f'{out}\\nkey-files={files}\\n')\n"
         "Path(os.environ['TEST_READY']).touch()\n"
         "if os.environ['TEST_END'] == 'signal': time.sleep(60)\n"
         "sys.exit(7 if os.environ['TEST_END'] == 'failure' else 0)\n"
@@ -86,17 +113,19 @@ def test_agent_closes_its_tmux_session(tmp_path, termination):
     opencode.chmod(0o755)
     session = f"i4h-test-{uuid.uuid4().hex}"
     ready = tmp_path / "ready"
-    env = dict(
-        os.environ,
+    env = _clean_env(
         PATH=f"{bin_dir}:{os.environ['PATH']}",
         I4H_AGENT_PROFILE="nvidia-hosted",
-        I4H_AGENT_API_KEY="fake-key",
+        I4H_AGENT_API_KEY=canary,
         I4H_AGENT_REPO_ROOT=str(tmp_path),
         I4H_AGENT_OPENCODE_BIN=str(opencode),
         I4H_TMUX_SESSION=session,
+        XDG_RUNTIME_DIR=str(tmp_path),
         TEST_ADAPTER=str(agent_dir / "tmux-shell.sh"),
         TEST_READY=str(ready),
         TEST_END=termination,
+        TEST_KEY_DIR=str(key_dir),
+        TEST_SEEN=str(seen),
     )
     process = subprocess.Popen(
         [str(agent_dir / "run.sh"), "agent", "test"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
@@ -112,6 +141,13 @@ def test_agent_closes_its_tmux_session(tmp_path, termination):
         assert process.returncode == {"success": 0, "failure": 7, "signal": 143}[termination], stdout + stderr
         assert ready.exists()
         assert subprocess.run(["tmux", "has-session", "-t", f"={session}"], capture_output=True).returncode != 0
+        output = seen.read_text()
+        assert canary not in output
+        lines = output.splitlines()
+        assert "600" in lines, output[-400:]
+        assert hashlib.sha256(canary.encode()).hexdigest() in output
+        assert "key-files=1" in lines
+        assert not list(key_dir.glob("vl-key.*"))
     finally:
         if process.poll() is None:
             process.kill()
@@ -201,18 +237,21 @@ def test_agent_shell_gets_only_the_allowlisted_environment(tmp_path, server):
             check=True,
         )
     session = f"i4h-env-{uuid.uuid4().hex}"
-    env = dict(
-        os.environ,
+    key_file = tmp_path / "vl-key"
+    key_file.write_text("canary-vision-key")
+    env = _clean_env(
         **canaries,
         I4H_TMUX_SESSION=session,
         I4H_AGENT_REPO_ROOT=str(tmp_path),
         I4H_TMUX_CWD=str(tmp_path),
         I4H_AGENT_VL_API_KEY="canary-vision-key",
+        I4H_AGENT_VL_API_KEY_FILE=str(key_file),
     )
     command = (
         'printf "%s|%s|%s|%s\\n" "${I4H_AGENT_API_KEY-unset}" "${HF_TOKEN-unset}" '
         '"${USER_ONLY_SECRET-unset}" "${I4H_AGENT_VL_API_KEY-unset}"; '
-        "env | grep -c canary; command -v tmux >/dev/null && echo path-ok"
+        'env | grep -c canary; [ -n "$I4H_AGENT_VL_API_KEY_FILE" ] && echo file-set; '
+        "command -v tmux >/dev/null && echo path-ok"
     )
     try:
         result = subprocess.run(
@@ -224,10 +263,59 @@ def test_agent_shell_gets_only_the_allowlisted_environment(tmp_path, server):
         )
         assert result.returncode == 0, result.stderr
         lines = result.stdout.split()
-        # Only the allowlisted vision key arrives; PATH comes from the allowlist too.
-        assert lines == ["unset|unset|unset|canary-vision-key", "1", "path-ok"]
+        # Only the vision key's file path arrives, never a key (NVBug 7074720); PATH comes from the allowlist.
+        assert lines == ["unset|unset|unset|unset", "0", "file-set", "path-ok"]
     finally:
         subprocess.run(["tmux", "kill-session", "-t", session], capture_output=True)
+
+
+def _annotate_endpoint_block() -> str:
+    skill = (ROOT / "skills/i4h-workflow-dataset-annotate/SKILL.md").read_text()
+    section = skill.split("\n## Resolve the endpoint\n", 1)[1]
+    return section.split("```bash\n", 1)[1].split("```", 1)[0]
+
+
+def test_the_annotate_skill_passes_the_key_file_in_the_persistent_pane(tmp_path):
+    # NVBug 7074720: the skill exported the vision key as OPENAI_API_KEY into the shared pane.
+    canary = "canary-vision-key"
+    key_file = tmp_path / "vl-key"
+    key_file.write_text(canary)
+    session = f"i4h-annotate-{uuid.uuid4().hex}"
+    env = _clean_env(
+        I4H_TMUX_SESSION=session,
+        I4H_AGENT_REPO_ROOT=str(tmp_path),
+        I4H_TMUX_CWD=str(tmp_path),
+        I4H_AGENT_VL_BASE_URL="http://127.0.0.1:9",
+        I4H_AGENT_VL_MODEL="vision-model",
+        I4H_AGENT_VL_API_KEY=canary,
+        I4H_AGENT_API_KEY=canary,
+        I4H_AGENT_VL_API_KEY_FILE=str(key_file),
+    )
+    adapter = str(ROOT / "local-agent/tmux-shell.sh")
+    try:
+        first = subprocess.run([adapter, "-c", _annotate_endpoint_block()], env=env, capture_output=True, text=True)
+        assert first.returncode == 0, first.stdout + first.stderr
+        probe = "env; set; export -p; declare -p; printf '%s\\n' \"${VLM_ARGS[@]}\""
+        second = subprocess.run([adapter, "-c", probe], env=env, capture_output=True, text=True, timeout=30)
+        assert second.returncode == 0, second.stderr
+        assert canary not in second.stdout
+        assert "OPENAI_API_KEY" not in second.stdout
+        lines = second.stdout.splitlines()
+        assert lines[-4:] == ["--model", "vision-model", "--api-key-file", str(key_file)], lines[-4:]
+    finally:
+        subprocess.run(["tmux", "kill-session", "-t", f"={session}"], capture_output=True)
+
+    # Outside the Local Agent the block still exports the key for the annotator, as before.
+    plain = _clean_env(I4H_AGENT_VL_BASE_URL="http://127.0.0.1:9", I4H_AGENT_VL_MODEL="m", I4H_AGENT_VL_API_KEY="plain")
+    result = subprocess.run(
+        ["bash", "-c", _annotate_endpoint_block() + 'printf %s "$OPENAI_API_KEY"'],
+        env=plain,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "plain"
 
 
 def test_tmux_server_started_by_agent_does_not_keep_reservation(tmp_path):

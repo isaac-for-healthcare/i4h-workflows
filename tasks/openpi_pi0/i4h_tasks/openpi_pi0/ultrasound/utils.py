@@ -15,6 +15,9 @@ from openpi import transforms
 from openpi.models import model as _model
 from openpi.training.config import DataConfig, DataConfigFactory, ModelTransformFactory
 
+#: Action columns the Franka probe scene applies: a delta position and axis-angle.
+ACTION_DIM = 6
+
 
 def _parse_image(image) -> np.ndarray:
     image = np.asarray(image)
@@ -123,7 +126,7 @@ class Inputs(transforms.DataTransformFn):
 @dataclasses.dataclass(frozen=True)
 class Outputs(transforms.DataTransformFn):
     def __call__(self, data: dict) -> dict:
-        return {"actions": np.asarray(data["actions"][:, :6])}
+        return {"actions": np.asarray(data["actions"][:, :ACTION_DIM])}
 
 
 @dataclasses.dataclass(frozen=True)
