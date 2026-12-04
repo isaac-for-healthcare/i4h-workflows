@@ -37,11 +37,11 @@ def test_arena_warp_is_pinned_without_a_local_wheel_requirement():
 
     root = Path(__file__).resolve().parents[1]
     project = tomllib.loads((root / "arena/pyproject.toml").read_text())
-    assert "warp-lang==1.17.0" in project["project"]["dependencies"]
+    assert "warp-lang==1.19.0" in project["project"]["dependencies"]
     assert "warp-lang" not in project["tool"]["uv"]["sources"]
     lock = tomllib.loads((root / "arena/uv.lock").read_text())
     warp = next(p for p in lock["package"] if p["name"] == "warp-lang")
-    assert warp["version"] == "1.17.0" and "registry" in warp["source"]
+    assert warp["version"] == "1.19.0" and "registry" in warp["source"]
 
 
 @pytest.fixture
