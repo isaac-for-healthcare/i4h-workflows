@@ -29,13 +29,14 @@ CANNULA_TIP_Z = 0.064
 PUNCTURE_TIP_Z = -0.096387
 #: Inside the placement zone (x in [-1.8, -1.4], y in [1.5, 1.8]) and below its 0.9 m ceiling.
 PLACED = (-1.6, 1.65, 0.88)
-#: PLACED moved just past one bound of the placement zone.
+#: PLACED moved just past one bound of the placement zone. The ceiling pose is only 0.01 m over,
+#: so the pair's mean height stays below the ceiling and each trocar's height must be checked.
 PAST_THE_ZONE = {
     "x_min": (-1.85, 1.65, 0.88),
     "x_max": (-1.35, 1.65, 0.88),
     "y_min": (-1.6, 1.45, 0.88),
     "y_max": (-1.6, 1.85, 0.88),
-    "ceiling": (-1.6, 1.65, 0.93),
+    "ceiling": (-1.6, 1.65, 0.91),
 }
 #: Above the 0.85483 m table plus the 0.15 m lift threshold, outside the placement zone.
 LIFTED = (-1.6, 2.0, 1.1)
@@ -157,7 +158,8 @@ def test_a_trocar_past_any_bound_of_the_zone_is_not_placed(trocar, bound):
 
 def test_the_zone_is_relative_to_the_env_origin():
     """Distinct x and y offsets, as on an RL env grid. The pair shifted on one axis only stays
-    outside the zone, so each bound must add its own axis of the origin."""
+    outside the zone and the pair shifted on both is placed, so each x and y bound must add its
+    own axis of the origin."""
     env = _env_at_stage(3)
     env.scene.env_origins = torch.tensor([[6.0, -4.0, 0.0]])
     for dx, dy in [(0.0, 0.0), (6.0, 0.0), (0.0, -4.0)]:
@@ -170,10 +172,15 @@ def test_the_zone_is_relative_to_the_env_origin():
 
 
 def test_stages_never_go_back():
+    """Back outside the zone with the lift, tip or insertion condition met again, stage 4 stays."""
     env = _env_at_stage(4)
     env.pose(LIFTED, _above(LIFTED, 0.3))
     assert env.step() == 4
     assert task_success_termination(env)[0]
+    env.pose(LIFTED, _tips_together(LIFTED))
+    assert env.step() == 4, "tips aligned again outside the zone"
+    env.pose(LIFTED, _above(LIFTED, 0.03))
+    assert env.step() == 4, "pair re-seated outside the zone"
 
 
 def test_insertion_needs_the_tips_aligned_first():
