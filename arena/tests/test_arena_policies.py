@@ -129,6 +129,101 @@ def test_lift_phases_last_as_long_as_the_task_graph_nodes_did(monkeypatch) -> No
     assert policy.get_action(env, None)[0, 7] == 1.0
 
 
+def _lift_policy(monkeypatch, env: _TrackingEnv, **cfg) -> lift.CartesianLiftPolicy:
+    monkeypatch.setattr(lift, "arms_of", lambda _env: (Arm("robot", "ee_frame", slice(0, 7), jaw=7),))
+    monkeypatch.setattr(lift, "tcp_pose_in_root", lambda _env, _frame, _robot: (env.tcp[:, :3], env.tcp[:, 3:]))
+    return lift.CartesianLiftPolicy(lift.CartesianLiftPolicyCfg(**cfg))
+
+
+def _run_lift(policy, env: _TrackingEnv, steps: int, *, track: bool = True, script=None) -> torch.Tensor:
+    """Step the policy; the tool tip lands on each command if ``track``; ``script(step, action)`` moves the object."""
+    actions = []
+    for step in range(steps):
+        action = policy.get_action(env, None)
+        actions.append(action.clone())
+        if track:
+            env.tcp = action[:, :7].clone()
+        if script is not None:
+            script(step, action)
+    return torch.cat(actions)
+
+
+def _lift_warnings(caplog, text: str) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "i4h_arena.policies.lift" and r.levelname == "WARNING" and text in r.getMessage()
+    ]
+
+
+def test_lift_waits_for_an_object_that_is_still_moving_and_says_so(monkeypatch, caplog) -> None:
+    env = _TrackingEnv()
+    obj = env.scene["object"].data
+    obj.root_lin_vel_w = torch.tensor([[0.1, 0.0, 0.0]])
+    policy = _lift_policy(monkeypatch, env)
+
+    def drift(_step, _action):
+        obj.root_pos_w = obj.root_pos_w + torch.tensor([[0.002, 0.0, 0.0]])
+
+    caplog.set_level("WARNING", logger="i4h_arena.policies.lift")
+    actions = _run_lift(policy, env, 240, script=drift)
+
+    # rest 0-24, locate times out at its 100th tick (25-124), approach 125-174, descend 175-204
+    assert int(torch.nonzero(actions[:, 7] < 0)[0]) == 205
+    [warning] = _lift_warnings(caplog, "did not settle")
+    assert "2.0 s" in warning and "0.100 m/s" in warning
+
+
+def test_lift_warns_once_per_episode_when_a_phase_cannot_arrive(monkeypatch, caplog) -> None:
+    env = _TrackingEnv()
+    env.tcp = torch.tensor([[0.0, 0.0, 0.05, 0.0, 0.0, 0.0, 1.0]])  # 13 cm above the standoff, and frozen
+    policy = _lift_policy(monkeypatch, env)
+    caplog.set_level("WARNING", logger="i4h_arena.policies.lift")
+
+    actions = _run_lift(policy, env, 240, track=False)
+    assert not (actions[:, 7] < 0).any()
+    [warning] = _lift_warnings(caplog, "has not arrived")
+    assert warning.startswith("lift: approach has not arrived 1.0 s after its schedule: error 0.131 m")
+    assert "tolerance 0.040 m" in warning
+
+    policy.reset(torch.tensor([0]))
+    _run_lift(policy, env, 240, track=False)
+    assert len(_lift_warnings(caplog, "has not arrived")) == 2
+
+
+@pytest.mark.parametrize("follows", [False, True])
+def test_lift_warns_when_the_object_does_not_follow_the_lift(monkeypatch, caplog, follows: bool) -> None:
+    env = _TrackingEnv()
+    obj = env.scene["object"].data
+    base = obj.root_pos_w.clone()
+    policy = _lift_policy(monkeypatch, env)
+    grasp_z = []
+
+    def carry(step, action):
+        # From the lift on (step 126) a held object rises with the command.
+        if step == 125:
+            grasp_z.append(float(action[0, 2]))
+        if follows and grasp_z:
+            obj.root_pos_w = base + torch.tensor([[0.0, 0.0, float(action[0, 2]) - grasp_z[0]]])
+
+    caplog.set_level("WARNING", logger="i4h_arena.policies.lift")
+    lifted = []
+    for step in range(180):
+        before = len(_lift_warnings(caplog, "grasp is not holding"))
+        _run_lift(policy, env, 1, script=lambda _s, a, step=step: carry(step, a))
+        if len(_lift_warnings(caplog, "grasp is not holding")) > before:
+            lifted.append(step)
+
+    if follows:
+        assert lifted == []
+    else:
+        # lift 126-175: its 25th tick is step 150
+        assert lifted == [150]
+        [warning] = _lift_warnings(caplog, "grasp is not holding")
+        assert "the object rose 0.000 m" in warning
+    assert _lift_warnings(caplog, "") == _lift_warnings(caplog, "grasp is not holding")
+
+
 @pytest.mark.parametrize("width", [7, 14])
 def test_arms_pair_ik_terms_with_their_frames(monkeypatch, width: int) -> None:
     class Ik:
