@@ -29,6 +29,14 @@ CANNULA_TIP_Z = 0.064
 PUNCTURE_TIP_Z = -0.096387
 #: Inside the placement zone (x in [-1.8, -1.4], y in [1.5, 1.8]) and below its 0.9 m ceiling.
 PLACED = (-1.6, 1.65, 0.88)
+#: PLACED moved just past one bound of the placement zone.
+PAST_THE_ZONE = {
+    "x_min": (-1.85, 1.65, 0.88),
+    "x_max": (-1.35, 1.65, 0.88),
+    "y_min": (-1.6, 1.45, 0.88),
+    "y_max": (-1.6, 1.85, 0.88),
+    "ceiling": (-1.6, 1.65, 0.93),
+}
 #: Above the 0.85483 m table plus the 0.15 m lift threshold, outside the placement zone.
 LIFTED = (-1.6, 2.0, 1.1)
 #: The thresholds in force in Rheo v0.7.0's stage machine: its env cfg's lift-reward params,
@@ -135,38 +143,29 @@ def test_a_trocar_across_the_other_is_not_inserted():
     assert env.step() == 2
 
 
-def test_the_puncture_device_outside_the_zone_is_not_placed():
+@pytest.mark.parametrize("bound", list(PAST_THE_ZONE))
+@pytest.mark.parametrize("trocar", ["cannula", "puncture_device"])
+def test_a_trocar_past_any_bound_of_the_zone_is_not_placed(trocar, bound):
+    """One trocar just past one bound and the other placed: every bound is checked for both trocars."""
     env = _env_at_stage(3)
-    env.pose(PLACED, (-1.2, 1.65, 0.88))
-    assert env.step() == 3
-
-
-def test_the_cannula_outside_the_zone_is_not_placed():
-    env = _env_at_stage(3)
-    env.pose((-1.6, 1.9, 0.88), PLACED)
-    assert env.step() == 3
-
-
-def test_the_puncture_device_above_the_zone_ceiling_is_not_placed():
-    env = _env_at_stage(3)
-    env.pose(PLACED, _above(PLACED, 0.05))
-    assert env.step() == 3
-
-
-def test_the_cannula_above_the_zone_ceiling_is_not_placed():
-    env = _env_at_stage(3)
-    env.pose(_above(PLACED, 0.05), PLACED)
+    if trocar == "cannula":
+        env.pose(PAST_THE_ZONE[bound], PLACED)
+    else:
+        env.pose(PLACED, PAST_THE_ZONE[bound])
     assert env.step() == 3
 
 
 def test_the_zone_is_relative_to_the_env_origin():
-    """Distinct x and y offsets, as on an RL env grid, so each bound must use its own axis."""
+    """Distinct x and y offsets, as on an RL env grid. The pair shifted on one axis only stays
+    outside the zone, so each bound must add its own axis of the origin."""
     env = _env_at_stage(3)
     env.scene.env_origins = torch.tensor([[6.0, -4.0, 0.0]])
-    env.pose(PLACED, _above(PLACED, 0.0, dy=0.04))
-    assert env.step() == 3
-    shifted = (PLACED[0] + 6.0, PLACED[1] - 4.0, PLACED[2])
-    env.pose(shifted, _above(shifted, 0.0, dy=0.04))
+    for dx, dy in [(0.0, 0.0), (6.0, 0.0), (0.0, -4.0)]:
+        cannula = (PLACED[0] + dx, PLACED[1] + dy, PLACED[2])
+        env.pose(cannula, _above(cannula, 0.0, dy=0.04))
+        assert env.step() == 3, f"placed with the pair shifted by ({dx}, {dy})"
+    cannula = (PLACED[0] + 6.0, PLACED[1] - 4.0, PLACED[2])
+    env.pose(cannula, _above(cannula, 0.0, dy=0.04))
     assert env.step() == 4
 
 
