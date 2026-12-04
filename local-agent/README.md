@@ -85,4 +85,4 @@ I4H_AGENT_VL_MODEL=nvidia/NVIDIA-Nemotron-Nano-12B-v2-VL-BF16 \
 
 Stop the vision server with `docker rm -f i4h_vl`.
 
-Keep API keys out of git. The vision endpoint reuses `I4H_AGENT_API_KEY` unless `I4H_AGENT_VL_API_KEY` is set separately.
+Keep API keys out of git. Under `./local-agent/run.sh`, the vision endpoint reuses `I4H_AGENT_API_KEY` unless `I4H_AGENT_VL_API_KEY` is set separately (`config.env`). Run on its own, `local-agent/vlcheck.py` reads only `I4H_AGENT_VL_API_KEY`, so export it first, for example `export I4H_AGENT_VL_API_KEY="$I4H_AGENT_API_KEY"`.
