@@ -36,6 +36,26 @@ those matrix multiplies to cuBLAS. An `XLA_FLAGS` you export that already sets t
 left as it is. The PI0 server also compiles its model with one inference while it loads, so
 the first request does not pay for compilation.
 
+## `does not fit ... The checkpoint does not match this scene`
+
+The checkpoint passed with `--checkpoint` (or a stack server's `--model-path`) was trained for
+another robot or camera set. The message names the checkpoint, the task, and each mismatch,
+for example `cameras: the task sends [room, wrist], the checkpoint was trained on
+[left_wrist_view, right_wrist_view, room_view]`.
+
+- From the policy server, in `server.log`: the server compared the cameras and state/action
+  groups the checkpoint records with the task's and exited 1 before loading its weights. The
+  simulator never started and no action was applied.
+- From the Arena client, as `... returned N action values per step ... but this scene applies
+  M`: the served checkpoint's action chunk has another width than the scene's robot. The run
+  stops at the first chunk, before it reaches the robot. This also covers a server reached
+  with `--policy-endpoint`.
+
+Pass a checkpoint trained for this scene. `./run.sh show <workflow> --policy` names the stack and
+task that serve it, and the task manifest under `tasks/<stack>/i4h_tasks/<stack>/manifest/`
+names the published checkpoint. If you are sure the checkpoint was trained for this scene,
+report the message as a bug: there is no option to skip the check.
+
 ## `You are trying to access a gated repo` in a policy server's output
 
 Some policy stacks pull a gated model. Request access on the model page, then export a token

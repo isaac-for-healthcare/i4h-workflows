@@ -17,6 +17,7 @@ import argparse
 import dataclasses
 import logging
 import os
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -53,14 +54,43 @@ def checkpoint_asset_id(checkpoint: str) -> str:
     return stats[0].parent.relative_to(assets).as_posix()
 
 
+def _require_probe_width(checkpoint: str, stats: dict[str, Any], action_dim: int) -> None:
+    """Refuse a checkpoint whose normalization statistics vary beyond the probe's columns.
+
+    PI0 pads state and actions to 32 columns; openpi computes the statistics on the
+    padded vectors, so a checkpoint trained on this scene's 7 joints and 6 action
+    values has zero spread in every column after them. Spread there means it was
+    trained for a wider robot, whose extra columns the scene would silently drop.
+    Only a wider robot can be told apart this way: an arm of equal width cannot.
+    """
+    from i4h_common.checkpoint_fit import SCENE_MISMATCH, CheckpointMismatch
+
+    def varying(name: str) -> int:
+        """How many leading columns the statistics cover: one past the last with any spread."""
+        columns = np.flatnonzero(np.abs(np.asarray(stats[name].std, dtype=np.float64).reshape(-1)) > 1e-8)
+        return int(columns.max()) + 1 if columns.size else 0
+
+    actions, state = varying("actions"), varying("state")
+    if actions > action_dim or state > STATE_DIM:
+        raise CheckpointMismatch(
+            f"--checkpoint {checkpoint} does not fit openpi_pi0/ultrasound_liver_scan: its normalization statistics "
+            f"vary over {actions} action / {state} state columns; the Franka probe scene applies {action_dim} / "
+            f"reads {STATE_DIM}. {SCENE_MISMATCH}"
+        )
+
+
 def load_policy(model: dict[str, Any], checkpoint: str | None = None) -> Any:
-    """The manifest's checkpoint, or a locally trained ``checkpoint`` with its own statistics."""
+    """The manifest's checkpoint, or a locally trained ``checkpoint`` with its own statistics.
+
+    A ``checkpoint`` trained for a wider robot raises ``CheckpointMismatch`` before its weights load.
+    """
     asset_id = checkpoint_asset_id(checkpoint) if checkpoint else None
     configure_xla(cuda_compute_capability())
     configure_memory(cuda_device_integrated())
     from openpi.policies import policy_config
 
     from i4h_tasks.openpi_pi0.ultrasound.config import get_config
+    from i4h_tasks.openpi_pi0.ultrasound.utils import ACTION_DIM
 
     path = checkpoint or str(model.get("repo", ""))
     if not path:
@@ -78,7 +108,7 @@ def load_policy(model: dict[str, Any], checkpoint: str | None = None) -> Any:
 
         assets_dir = Path(path).expanduser().resolve() / "assets"
         # Validate the saved statistics before create_trained_policy loads weights.
-        normalize.load(assets_dir / asset_id)
+        _require_probe_width(checkpoint, normalize.load(assets_dir / asset_id), ACTION_DIM)
         config = dataclasses.replace(
             config,
             data=dataclasses.replace(
@@ -119,10 +149,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, force=True)
 
+    from i4h_common.checkpoint_fit import CheckpointMismatch
     from i4h_common.training import task_spec
 
     spec = task_spec(f"openpi_pi0/{args.task}")
-    policy = load_policy(spec.model, args.checkpoint)
+    try:
+        policy = load_policy(spec.model, args.checkpoint)
+    except CheckpointMismatch as error:
+        print(error, file=sys.stderr)
+        return 1
     warm_up(policy, spec.prompt or spec.summary)
 
     from openpi.serving.websocket_policy_server import WebsocketPolicyServer

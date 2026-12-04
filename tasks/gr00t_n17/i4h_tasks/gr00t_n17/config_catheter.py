@@ -57,4 +57,7 @@ CATHETER_CONFIG = {
     ),
 }
 
+#: What ``serve`` checks a supplied checkpoint against.
+MODALITY_CONFIG = CATHETER_CONFIG
+
 register_modality_config(CATHETER_CONFIG, embodiment_tag=EmbodimentTag.NEW_EMBODIMENT)
