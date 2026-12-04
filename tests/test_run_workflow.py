@@ -554,6 +554,20 @@ def test_stop_skips_a_pid_that_is_no_longer_ours(tmp_path, monkeypatch, capsys, 
         _kill_group(unrelated)
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may signal pid 1")
+@pytest.mark.parametrize("record", ["1\n", "launcher 1 1\n", "group 1 1\n"], ids=["legacy", "launcher", "group"])
+def test_stop_skips_a_reused_pid_owned_by_another_user(tmp_path, monkeypatch, capsys, record) -> None:
+    """A stale entry whose PID now belongs to another user (here init, pid 1) is skipped, not a crash."""
+    monkeypatch.setattr(run_workflow, "PID_DIR", tmp_path)
+    pid_file = tmp_path / "run.qa.1"
+    pid_file.write_text(record)
+    later = tmp_path / "run.zz.2"  # sorted after it: must still be read
+    later.write_text("launcher 999999999 1\n")
+    assert run_workflow.stop("all") == 0
+    assert "stale entr" in capsys.readouterr().out
+    assert not pid_file.exists() and not later.exists()
+
+
 def test_stop_ignores_temporary_and_hidden_files(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(run_workflow, "PID_DIR", tmp_path)
     (tmp_path / ".tmp").mkdir()
@@ -733,7 +747,7 @@ def test_train_sh_is_tracked_and_stopped(train_checkout, how) -> None:
             assert all(run_workflow._running(pid) for pid in trainer) and pid_file.is_file()
             _stop_sh(checkout, env, "rl-ultrasound_probe_reach")
         _, err = train.communicate(timeout=60)
-        assert train.returncode == 130, err
+        assert train.returncode == (130 if how == "ctrl-c" else 143), err
         assert _gone(trainer)
         assert not pid_file.exists()
     finally:
@@ -808,7 +822,7 @@ def test_a_hangup_stops_the_trainer_unless_nohup_ignores_it(train_checkout, nohu
             assert all(run_workflow._running(pid) for pid in trainer)
             _stop_sh(checkout, env, "all")
         train.communicate(timeout=60)
-        assert train.returncode == 130
+        assert train.returncode == (143 if nohup else 129)  # stop.sh's SIGTERM, or the hangup
         assert _gone(trainer)
         assert not pid_file.exists()
     finally:

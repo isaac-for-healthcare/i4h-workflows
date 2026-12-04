@@ -42,7 +42,9 @@ def _check(path: str, task: str, tag: str) -> None:
     """Refuse a supplied checkpoint whose processor declares other cameras or groups than the G1 locomanip ones.
 
     ``ego_view`` because Arena's client (config/g1_locomanipulation.yaml) sends only the
-    head camera; verified equal to the pinned Rheo checkpoints' processor_config.
+    head camera; verified equal to the pinned Rheo checkpoints' processor_config. A checkpoint
+    fine-tuned with locomanip/config_dualcam.py (``ego_view`` and ``room``) is refused, since that
+    client sends no room camera; add ``room`` here together with a client config that sends it.
     """
     from i4h_common.checkpoint_fit import Modalities, gr00t_processor_modalities, require_fit, tags_in
     from i4h_tasks.gr00t_n16.locomanip.modality import g1_locomanip_config  # noqa: PLC0415

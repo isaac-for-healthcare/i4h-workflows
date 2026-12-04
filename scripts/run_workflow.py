@@ -805,6 +805,8 @@ def _running(pid: int) -> bool:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
+    except PermissionError:
+        pass  # another user's process (a reused PID): running, and never ours
     stat = _stat(pid)
     return stat is None or stat[0] != "Z"
 
@@ -816,6 +818,8 @@ def _group_running(pgid: int) -> bool:
         os.killpg(pgid, 0)
     except ProcessLookupError:
         return False
+    except PermissionError:
+        pass  # a group of another user's processes (a reused PGID): running, and never ours
     if not Path("/proc/self/stat").exists():
         return True
     for entry in Path("/proc").iterdir():
@@ -1266,11 +1270,17 @@ def tracked(name: str, command: list[str]) -> int:
         raise UsageError(f"track: invalid name {name!r} (letters, digits, '_' and '-')")
     if not command:
         raise UsageError("track: no command given")
-    signal.signal(signal.SIGTERM, _interrupt)
+    received: list[int] = []
+
+    def on_signal(signum: int, _frame: Any) -> None:
+        received.append(signum)
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, signal.default_int_handler)
     # A dropped SSH session stops the trainer as before; nohup keeps it running as before.
     if signal.getsignal(signal.SIGHUP) is not signal.SIG_IGN:
-        signal.signal(signal.SIGHUP, _interrupt)
+        signal.signal(signal.SIGHUP, on_signal)
     PID_DIR.mkdir(parents=True, exist_ok=True)
     pid_file = PID_DIR / f"{name}.{os.getpid()}"
     child = None
@@ -1281,7 +1291,7 @@ def tracked(name: str, command: list[str]) -> int:
         returncode = child.wait()
     except KeyboardInterrupt:
         interrupted = True
-        returncode = 130
+        returncode = 128 + (received[0] if received else signal.SIGINT)  # as a shell reports the signal
     except FileNotFoundError as error:
         print(f"train.sh: {error}", file=sys.stderr)
         returncode = 127
