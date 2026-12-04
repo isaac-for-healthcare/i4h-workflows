@@ -31,7 +31,8 @@ PUNCTURE_TIP_Z = -0.096387
 PLACED = (-1.6, 1.65, 0.88)
 #: Above the 0.85483 m table plus the 0.15 m lift threshold, outside the placement zone.
 LIFTED = (-1.6, 2.0, 1.1)
-#: The thresholds Rheo v0.7.0's env cfg passed to its stage machine.
+#: The thresholds in force in Rheo v0.7.0's stage machine: its env cfg's lift-reward params,
+#: and that reward's default 0.9 m ceiling, which the env cfg did not set.
 RHEO_STAGE_THRESHOLDS = {
     "table_height": 0.85483,
     "lift_threshold": 0.15,
@@ -146,18 +147,25 @@ def test_the_cannula_outside_the_zone_is_not_placed():
     assert env.step() == 3
 
 
-def test_a_trocar_above_the_zone_ceiling_is_not_placed():
+def test_the_puncture_device_above_the_zone_ceiling_is_not_placed():
     env = _env_at_stage(3)
     env.pose(PLACED, _above(PLACED, 0.05))
     assert env.step() == 3
 
 
-def test_the_zone_is_relative_to_the_env_origin():
+def test_the_cannula_above_the_zone_ceiling_is_not_placed():
     env = _env_at_stage(3)
-    env.scene.env_origins = torch.tensor([[6.0, 0.0, 0.0]])
+    env.pose(_above(PLACED, 0.05), PLACED)
+    assert env.step() == 3
+
+
+def test_the_zone_is_relative_to_the_env_origin():
+    """Distinct x and y offsets, as on an RL env grid, so each bound must use its own axis."""
+    env = _env_at_stage(3)
+    env.scene.env_origins = torch.tensor([[6.0, -4.0, 0.0]])
     env.pose(PLACED, _above(PLACED, 0.0, dy=0.04))
     assert env.step() == 3
-    shifted = (PLACED[0] + 6.0, PLACED[1], PLACED[2])
+    shifted = (PLACED[0] + 6.0, PLACED[1] - 4.0, PLACED[2])
     env.pose(shifted, _above(shifted, 0.0, dy=0.04))
     assert env.step() == 4
 
