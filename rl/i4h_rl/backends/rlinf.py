@@ -18,6 +18,7 @@ from pathlib import Path
 
 import yaml
 
+from i4h_common.gpu import physical_gpu_identity, physical_gpu_ids
 from i4h_rl.artifacts import environment_overrides, resolve_input_path, resolve_output_path, resolve_run_dir, write_json
 from i4h_rl.profile import RLProfile, SimulationProfile
 from i4h_rl.runtime import apply_arm_openmp_env
@@ -213,8 +214,16 @@ def _gpu_assignment(profile: RLProfile) -> tuple[str, str]:
     sim_gpu = os.environ.get("I4H_RL_SIM_GPU", default_sim_gpu).strip()
     if not model_gpu or not sim_gpu:
         raise SystemExit("I4H_RL_MODEL_GPU and I4H_RL_SIM_GPU must name visible physical GPUs")
-    if model_gpu == sim_gpu and (declared is None or not declared.allow_shared_gpu):
+    try:
+        inventory = physical_gpu_ids()
+        model_id = physical_gpu_identity(model_gpu, inventory)
+        sim_id = physical_gpu_identity(sim_gpu, inventory)
+    except ValueError as error:
+        raise SystemExit(f"I4H_RL_MODEL_GPU / I4H_RL_SIM_GPU: {error}") from error
+    if model_id == sim_id and (declared is None or not declared.allow_shared_gpu):
         raise SystemExit("RLinf profile does not allow model and simulator processes to share a GPU")
+    if model_id == sim_id:
+        sim_gpu = model_gpu  # Keep later shared-device checks consistent when an index aliases a UUID.
     return model_gpu, sim_gpu
 
 

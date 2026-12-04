@@ -355,8 +355,13 @@ def plan(argv: list[str]) -> Plan:
         if name in RETIRED:
             raise UsageError(f"{name} is no longer supported: {RETIRED[name]}")
     args = _parser().parse_args(argv)
-    if args.episode_steps is not None and args.episode_steps < 0:
-        raise UsageError(f"--episode-steps must be 0 (the scene default) or a positive cap, not {args.episode_steps}")
+    native = argparse.ArgumentParser(prog="run.sh", add_help=False, allow_abbrev=False)
+    native.add_argument("--episode_steps", type=int, action="append", default=[])
+    native_caps = native.parse_known_args(extra)[0].episode_steps
+    step_caps = [cap for cap in [args.episode_steps, *native_caps] if cap is not None]
+    for cap in step_caps:
+        if cap < 0:
+            raise UsageError(f"--episode-steps must be 0 (the scene default) or a positive cap, not {cap}")
     for option, value in (("--run-dir", args.run_dir), ("--checkpoint", args.checkpoint)):
         if value == "":
             raise UsageError(f"{option} needs a path")
@@ -380,6 +385,21 @@ def plan(argv: list[str]) -> Plan:
         mode = args.mode or "idle"
     if mode not in workflow.mode_names():
         raise UsageError(f"{workflow.name} has no mode {mode!r}; it has {', '.join(workflow.mode_names())}")
+    if args.device is not None:
+        from i4h_common.gpu import validate_cuda_device
+
+        try:
+            validate_cuda_device(args.device, ARENA_PYTHON)
+        except ValueError as error:
+            raise UsageError(str(error)) from error
+    budget = (_scene_manifest(workflow.scene) or {}).get("max_steps")
+    if mode != "replay" and budget is not None:
+        for cap in step_caps:
+            if cap > budget:
+                raise UsageError(
+                    f"--episode-steps {cap} exceeds the {budget}-step budget of {workflow.name}; "
+                    "it may only be lowered (replay may match a longer recording)"
+                )
     spec = workflow.modes.get(mode, {})
     if mode == "replay" and not _caller_path(args.replay).is_file():
         raise UsageError(f"no recording at {_caller_path(args.replay)}")
@@ -1179,7 +1199,7 @@ Modes (choose one; without one, --idle):
 Options:
   --episodes N              episodes to run, or demonstrations to record
   --episode N               replay only this episode
-  --episode-steps N         episode length in control steps
+  --episode-steps N         control-step cap, at most the scene budget (0: default; replay may exceed it)
   --record [PATH]           record into PATH (default RUN_DIR/demos.hdf5)
   --run-dir PATH            where outputs, recordings and the server log go
   --checkpoint PATH         serve or load this checkpoint
