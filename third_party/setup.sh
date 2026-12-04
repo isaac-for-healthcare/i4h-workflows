@@ -27,19 +27,21 @@ POLICY_ARENA_REV="c7edf3a9d5d8276565208f72422f8f8a0806d6cf"
 POLICY_ARENA_DIR="IsaacLab-Arena-c7edf3a"
 ISAACSIM_SKILLS_REV="74a9356b20250dd60337d90b4b4d913c9454d32b"
 ISAACSIM_SKILLS_DIR="IsaacSim-74a9356"
-# Physics, sensor simulation and the patient twin are pinned to the heads of their main branches (physics a472bc2,
-# twin a1670716 and sensor simulation ccf0843), which include the vessel-stiffness change (physics #40, twin #36:
-# the twin writes the `territory` sidecar and physics main rejects one the twin did not write, so bump those two
-# together). Physics includes #35: Newton b70ad54 with MuJoCo Core/Warp 4.0.1 and the matching numerical_sim Lab
-# contact and camera integration. Sensor simulation reads and writes the native scan bundle format (#72, in main
-# since d7d3f29); the twin's own pyproject pins an older xray_simulator (d7d3f29). Override *_REF to test another
-# revision (I4H_DIGITAL_TWIN_REF=main tracks the twin's main branch) and *_URL to build against a local checkout.
-I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-a472bc21d38819add78244fa284f12e7f93a1a95}"
+# Release component versions for v0.10.0: physics simulation, sensor simulation and the patient twin default to the
+# commits their v0.10.0-rc2 tags name (physics 1630135, twin e89bee7, sensor simulation d65c5de). Each contains the
+# main commit pinned before it (physics a472bc2, twin a1670716, sensor simulation ccf0843), so they include the
+# vessel-stiffness change (physics #40, twin #36: the twin writes the `territory` sidecar and physics main rejects one
+# the twin did not write, so bump those two together). Physics includes #35: Newton b70ad54 with MuJoCo Core/Warp
+# 4.0.1 and the matching numerical_sim Lab contact and camera integration. Sensor simulation reads and writes the
+# native scan bundle format (#72, in main since d7d3f29); the twin's own pyproject pins an older xray_simulator
+# (d7d3f29). Override *_REF to test another revision (I4H_DIGITAL_TWIN_REF=main tracks the twin's main branch) and
+# *_URL to build against a local checkout.
+I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-1630135a897e63fee1ff7bc73533d0c2255a1f35}"
 I4H_PHYSICS_SIM_DIR="i4h-physics-simulation"
-I4H_SENSOR_SIM_REF="${I4H_SENSOR_SIM_REF:-ccf0843180ce430ee8a0b3550e230abe5c991969}"
+I4H_SENSOR_SIM_REF="${I4H_SENSOR_SIM_REF:-d65c5de3ffc489fffb30347d677bc2595c23e23e}"
 I4H_SENSOR_SIM_DIR="i4h-sensor-simulation"
 I4H_SENSOR_SIM_URL="${I4H_SENSOR_SIM_URL:-https://github.com/isaac-for-healthcare/i4h-sensor-simulation.git}"
-I4H_DIGITAL_TWIN_REF="${I4H_DIGITAL_TWIN_REF:-a1670716bd0db565eb1baeae4bccd100e94bdafd}"
+I4H_DIGITAL_TWIN_REF="${I4H_DIGITAL_TWIN_REF:-e89bee7c013fe0f67e40def7e942dd402b4137b3}"
 I4H_DIGITAL_TWIN_DIR="i4h-digital-twin"
 I4H_DIGITAL_TWIN_URL="${I4H_DIGITAL_TWIN_URL:-https://github.com/isaac-for-healthcare/i4h-digital-twin.git}"
 
