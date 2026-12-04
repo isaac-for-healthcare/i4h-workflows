@@ -11,6 +11,7 @@ to prevent.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -18,9 +19,12 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from i4h_arena.medical.patient_twin import PatientTwin
+from i4h_common.centerline import route_component
 
 if TYPE_CHECKING:  # pragma: no cover - import cycle only matters for type checkers
     from catheter_vasculature_solver.vessel_deformation import CenterlineVesselRuntime
+
+_LOGGER = logging.getLogger(__name__)
 
 # Radii are lengths rather than points, so they scale by the transform's linear
 # part instead of going through the full affine.
@@ -98,12 +102,18 @@ def length_scale_from_affine(world_from_patient_m: np.ndarray) -> float:
     return float(axis_scales[0])
 
 
-def centerline_data_from_twin(twin: PatientTwin) -> Any | None:
+def centerline_data_from_twin(twin: PatientTwin, *, route_piece_only: bool = False) -> Any | None:
     """Build solver ``CenterlineData`` in world metres, or ``None`` if absent.
 
     Returns ``None`` when the twin carries no centerline graph, which is the
     normal case for phantom and synthetic scenes; callers then run without a
     deformable vessel rather than failing.
+
+    Args:
+        twin: Loaded patient twin manifest.
+        route_piece_only: Keep only the edges of the centerline piece the
+            catheter route runs through (:func:`i4h_common.centerline.route_component`),
+            dropping pieces the route cannot reach.
     """
     from catheter_vasculature_solver.vessel_deformation import CenterlineData
 
@@ -115,6 +125,9 @@ def centerline_data_from_twin(twin: PatientTwin) -> Any | None:
     edges = np.asarray(centerline.edges, dtype=np.int64).reshape(-1, 2)
     if edges.size and (edges.min() < 0 or edges.max() >= len(points_world_m)):
         raise ValueError(f"centerline_edges index outside centerline_points (0..{len(points_world_m) - 1})")
+    if route_piece_only and edges.size:
+        in_piece = route_component(centerline.points_mm, edges)
+        edges = edges[in_piece[edges[:, 0]] & in_piece[edges[:, 1]]]
 
     if centerline.radii_mm is None:
         raise ValueError(
@@ -256,12 +269,14 @@ def centerline_vessel_from_twins(
         raise ValueError("env_twins needs at least one twin")
     distinct: dict[str, int] = {}
     data = []
+    data_twins = []
     env_trees = []
     for twin in twins:
         key = str(Path(twin.source).resolve())
         if key not in distinct:
             distinct[key] = len(data)
             data.append(centerline_data_from_twin(twin))
+            data_twins.append(twin)
         env_trees.append(distinct[key])
     missing = [data[index] is None for index in range(len(data))]
     if all(missing):
@@ -287,10 +302,53 @@ def centerline_vessel_from_twins(
         "catheter_max_delta": float(catheter_max_delta_m),
         "vessel_max_delta": float(vessel_max_delta_m),
     }
-    trees = [build_centerline_tree(entry) for entry in data]
+    trees = [_vessel_tree(build_centerline_tree, entry, twin) for entry, twin in zip(data, data_twins)]
     if len(trees) == 1:
         return CenterlineVesselRuntime.from_tree(trees[0], device=device, num_envs=len(twins), **contact)
     return CenterlineVesselRuntime.from_trees(trees, device=device, env_trees=env_trees, **contact)
+
+
+def _vessel_tree(build_centerline_tree: Any, entry: Any, twin: PatientTwin) -> Any:
+    """Build the solver tree, falling back to the route's piece when it is in pieces.
+
+    The solver stitches centerline pieces that lie within its stitch distance
+    and refuses a graph it cannot join into one tree. A segmentation that cuts
+    a vessel in two (the aortic arch outside the scan, say) leaves pieces too
+    far apart to stitch, and every run on that twin then stops at model init,
+    although the catheter route only ever uses one of them. Only in that case
+    the tree is rebuilt from the route's piece, with a warning that says what
+    was left out; twins the solver already accepts are built exactly as before.
+    """
+    from catheter_vasculature_solver.vessel_deformation.centerline_data import SceneConfigError
+
+    try:
+        return build_centerline_tree(entry)
+    except SceneConfigError as error:
+        if "disconnected" not in str(error):
+            raise
+        tree = build_centerline_tree(centerline_data_from_twin(twin, route_piece_only=True))
+        _LOGGER.warning("%s", _dropped_pieces_message(twin, error))
+        return tree
+
+
+def _dropped_pieces_message(twin: PatientTwin, error: Exception) -> str:
+    """Describe the centerline nodes left out of the vessel, in patient millimetres."""
+    centerline = twin.centerline()
+    points_mm = np.asarray(centerline.points_mm, dtype=np.float64)
+    edges = np.asarray(centerline.edges, dtype=np.int64).reshape(-1, 2)
+    in_piece = route_component(points_mm, edges)
+    on_edge = np.zeros(len(points_mm), dtype=bool)
+    on_edge[edges.reshape(-1)] = True
+    dropped = on_edge & ~in_piece
+    gap_mm = float("nan")
+    if dropped.any() and in_piece.any():
+        kept_points = points_mm[in_piece]
+        gap_mm = min(float(np.min(np.linalg.norm(kept_points - point, axis=1))) for point in points_mm[dropped])
+    return (
+        f"patient twin {twin.source}: {error}; the vessel wall is built from the "
+        f"centerline piece the catheter route runs through ({int(in_piece.sum())} nodes) and "
+        f"leaves out {int(dropped.sum())} nodes the route cannot reach, {gap_mm:.1f} mm away at the nearest"
+    )
 
 
 __all__ = [
