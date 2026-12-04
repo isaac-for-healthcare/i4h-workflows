@@ -84,3 +84,46 @@ def test_an_environment_creation_failure_is_printed_and_exits_non_zero(tmp_path,
     assert fake_kit == []
     assert not (tmp_path / "simulator.ready").exists()
     assert not (tmp_path / "sim.sock").exists()
+
+
+def _launch_kwargs(monkeypatch, tmp_path: Path, capabilities: list[str]) -> dict:
+    """The keyword arguments sim_server gives AppLauncher on a machine whose GPUs report ``capabilities``."""
+    seen: dict = {}
+
+    def launcher(**kwargs):
+        seen.update(kwargs)
+        raise RuntimeError("stop after launch")
+
+    isaaclab_app = types.ModuleType("isaaclab.app")
+    isaaclab_app.AppLauncher = launcher
+    monkeypatch.setitem(sys.modules, "isaaclab", types.ModuleType("isaaclab"))
+    monkeypatch.setitem(sys.modules, "isaaclab.app", isaaclab_app)
+    monkeypatch.setattr(sim_server, "_gpu_compute_capabilities", lambda: capabilities)
+    with pytest.raises(RuntimeError, match="stop after launch"):
+        sim_server.main([*_argv(tmp_path), "--enable-cameras"])
+    return seen
+
+
+@pytest.mark.parametrize("capabilities", [["10.3"], ["10.0"], ["12.0", "10.3"]])
+def test_kit_starts_without_the_dl_denoiser_on_a_compute_10_gpu(monkeypatch, tmp_path, capabilities) -> None:
+    kwargs = _launch_kwargs(monkeypatch, tmp_path, capabilities)
+
+    assert kwargs["kit_args"] == "--/rtx-transient/dldenoiser/enabled=false"
+    assert kwargs["enable_cameras"] is True
+
+
+@pytest.mark.parametrize("capabilities", [["8.9"], ["9.0"], ["12.0"], ["12.1"], ["8.9", "12.0"], []])
+def test_kit_keeps_the_dl_denoiser_on_other_gpus_and_without_nvidia_smi(monkeypatch, tmp_path, capabilities) -> None:
+    kwargs = _launch_kwargs(monkeypatch, tmp_path, capabilities)
+
+    assert "kit_args" not in kwargs
+
+
+def test_nvidia_smi_failing_reads_as_no_gpu(monkeypatch) -> None:
+    def missing(*args, **kwargs):
+        raise FileNotFoundError("nvidia-smi")
+
+    monkeypatch.setattr(sim_server.subprocess, "run", missing)
+
+    assert sim_server._gpu_compute_capabilities() == []
+    assert sim_server._needs_dl_denoiser_off() is False
