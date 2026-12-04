@@ -42,7 +42,9 @@
       "runs nsys stats and nsys analyze with gpu_gaps, gpu_time_util, and cuda_api_sync against the supplied report",
       "compares NVTX range time with GPU-projected time per phase",
       "uses the per-process query to separate the simulator's GPU time from the remote policy backend's",
-      "quotes numbers from the exported CSVs"
+      "quotes numbers from the exported CSVs",
+      "reads workflow, mode and requested warmup_steps from profile.json beside the report, falling back to supplied console logs or a capture command for older reports",
+      "marks missing metadata as unknown without inventing it or starting a simulator run"
     ]
   }
 ]

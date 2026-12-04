@@ -892,6 +892,24 @@ def installed_numerical_revision() -> str:
     return subprocess.check_output(["git", "-C", str(path), "rev-parse", "HEAD"], text=True).strip()
 
 
+def _write_profile_metadata(plan: Plan) -> None:
+    """Keep the capture's requested identity beside its report, without requiring recording."""
+    if "I4H_NSYS_WARMUP" not in plan.env:
+        return
+    path = plan.run_dir / "profile.json"
+    payload = {
+        "workflow": plan.workflow.name,
+        "mode": plan.mode,
+        "warmup_steps": int(plan.env["I4H_NSYS_WARMUP"]),
+    }
+    try:
+        with path.open("x") as stream:
+            json.dump(payload, stream, indent=2)
+            stream.write("\n")
+    except FileExistsError:
+        raise UsageError(f"profiling metadata already exists: {path}; choose a new --run-dir") from None
+
+
 def _write_recording_metadata(plan: Plan) -> None:
     """Publish provenance beside the actual recording, before any child can append.
 
@@ -1024,6 +1042,7 @@ def run(plan: Plan) -> int:
         except ValueError:
             raise UsageError(f"I4H_SERVER_TIMEOUT_S must be a number of seconds, not {timeout!r}") from None
     _reserve_run_directory(plan)
+    _write_profile_metadata(plan)
     _write_recording_metadata(plan)
     print(f"==> run dir {plan.run_dir}", flush=True)
     for note in plan.notes:

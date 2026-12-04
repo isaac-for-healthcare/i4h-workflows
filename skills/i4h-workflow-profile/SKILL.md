@@ -30,7 +30,9 @@ Capture a Nsight Systems report of a workflow's steady-state steps, attribute pe
 
 ## Analyze an existing report
 
-For a report the user supplies, set `RUN_DIR` to its directory and run the exports in [references/nsys-analysis.md](references/nsys-analysis.md) against it, writing them to a new `nsys/` directory beside it. Answer from the exported CSVs, then map phases to owners. The workflow, mode, and warmup come from the `i4h_arena.log` beside the report when it exists; report any that cannot be recovered as unknown. Do not start a run, a comparison capture, or a rollout check unless the user then asks for an optimization.
+For a report the user supplies, set `RUN_DIR` to its directory and run the exports in [references/nsys-analysis.md](references/nsys-analysis.md) against it, writing them to a new `nsys/` directory beside it. Answer from the exported CSVs, then map phases to owners.
+
+Read `profile.json` beside the report for the workflow, mode and requested `warmup_steps`; the launcher writes it for `--nsys-range` even without `--record`. For older reports, use accompanying console logs or a supplied capture command when available; mark missing facts as unknown and do not infer them from the report directory name. Requested warmup alone does not prove that the capture opened. Do not start a run, a comparison capture, or a rollout check unless the user then asks for an optimization.
 
 ## Resolve live support
 
