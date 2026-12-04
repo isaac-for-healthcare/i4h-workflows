@@ -396,15 +396,39 @@ write_opencode_config() {
         "local/${served_name}" "${ROOT}/tmux-shell.sh" "${I4H_AGENT_REPO_ROOT}" "${api_key}" \
         "${I4H_AGENT_REQUEST_TIMEOUT_MS:-600000}" "${I4H_AGENT_HEADER_TIMEOUT_MS:-90000}" "${I4H_AGENT_CHUNK_TIMEOUT_MS:-90000}" \
         "${ROOT}:${TMPDIR:-/tmp}:/tmp:${HOME}/.cache:${I4H_AGENT_HF_CACHE}:${I4H_AGENT_ALLOWED_DIRS:-}" \
-        > "${config_tmp}" <<'PY'
+        "${I4H_AGENT_COMPACTION_RESERVED:-}" \
+        > "${config_tmp}" <<'PY' || { rm -f "${config_tmp}"; exit 1; }
 import json
 import os
 import sys
 
-base, served, context, output, model, shell, repo, api_key, req_to, hdr_to, chunk_to, allowed = sys.argv[1:13]
+base, served, context, output, model, shell, repo, api_key, req_to, hdr_to, chunk_to, allowed, reserved = sys.argv[1:14]
 external = {"*": "deny"}
 for directory in dict.fromkeys(d.rstrip("/") for d in allowed.split(":") if d.strip("/")):
     external[directory + "/**"] = "allow"
+
+
+def _int(name, value):
+    try:
+        return int(value)
+    except ValueError:
+        sys.exit(f"error: {name} must be an integer, got {value!r}")
+
+
+context = _int("I4H_AGENT_MAX_MODEL_LEN", context)
+output = _int("I4H_AGENT_OUTPUT_LIMIT", output)
+input_limit = context - output
+if output <= 0 or input_limit <= 0:
+    sys.exit(f"error: need 0 < I4H_AGENT_OUTPUT_LIMIT ({output}) < I4H_AGENT_MAX_MODEL_LEN ({context})")
+# NVBug 7176732: OpenCode compacts once the *previous* request reaches limit.input - compaction.reserved
+# (compaction.reserved is ignored without limit.input), so leave room for what the next request adds.
+if reserved.strip() == "":
+    reserved = min(32768, input_limit // 4)
+else:
+    reserved = _int("I4H_AGENT_COMPACTION_RESERVED", reserved)
+    if not 0 <= reserved <= input_limit // 2:
+        sys.exit(f"error: I4H_AGENT_COMPACTION_RESERVED ({reserved}) must be between 0 and {input_limit // 2} "
+                 f"(half of I4H_AGENT_MAX_MODEL_LEN - I4H_AGENT_OUTPUT_LIMIT)")
 json.dump({
     "$schema": "https://opencode.ai/config.json",
     "shell": shell,
@@ -420,12 +444,15 @@ json.dump({
             # instead of hanging. (See OpenCode provider options: timeout/headerTimeout/chunkTimeout.)
             "options": {"baseURL": base, "apiKey": api_key,
                         "timeout": int(req_to), "headerTimeout": int(hdr_to), "chunkTimeout": int(chunk_to)},
-            "models": {served: {"name": served, "tools": True, "limit": {"context": int(context), "output": int(output)}}},
+            "models": {served: {"name": served, "tools": True,
+                                "limit": {"context": context, "input": input_limit, "output": output}}},
         }
     },
     "model": model,
     "instructions": [os.path.join(repo, "local-agent", "agent-guidance.md")],
     "skills": {"paths": ["skills"]},
+    # Only the reserve: auto stays OpenCode's default (true) so a user's own compaction.auto=false still applies.
+    "compaction": {"reserved": reserved},
     "permission": {
         "edit": "allow",
         # Shell commands already run without asking; opencode run has nobody to answer

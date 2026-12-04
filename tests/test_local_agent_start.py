@@ -172,8 +172,8 @@ def test_offline_mode_needs_a_snapshot_the_server_can_load_without_the_network(t
     assert ("cached model is incomplete" in result.stdout) is not offline
 
 
-def test_the_agent_config_denies_directories_it_was_not_given(tmp_path) -> None:
-    import json
+def _write_agent_config(tmp_path: Path, **extra_env: str) -> tuple[subprocess.CompletedProcess, Path]:
+    """Run run.sh's write_opencode_config alone, with config.env sourced and only extra_env's I4H_AGENT_* set."""
     import re
 
     source = RUN_SH.read_text()
@@ -181,23 +181,125 @@ def test_the_agent_config_denies_directories_it_was_not_given(tmp_path) -> None:
     root = tmp_path / "agent"
     root.mkdir()
     env = {k: v for k, v in os.environ.items() if not k.startswith("I4H_AGENT_")}
-    env.update(
-        HOME=str(tmp_path),
-        I4H_AGENT_PROFILE="nemotron-3.5-lightning",
-        I4H_AGENT_HF_CACHE=str(tmp_path / "hf"),
-        I4H_AGENT_ALLOWED_DIRS="/data/runs:/data/cache/",
-    )
+    env.update(HOME=str(tmp_path), I4H_AGENT_HF_CACHE=str(tmp_path / "hf"))
+    env.setdefault("I4H_AGENT_PROFILE", "nemotron-3.5-lightning")
+    env.update(extra_env)
     script = (
         f'ROOT="{root}"; source "{ROOT}/local-agent/config.env"; is_remote() {{ return 1; }}; '
         f"API_BASE=http://x/v1; {function}\nwrite_opencode_config served"
     )
     done = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60, check=False)
+    return done, root
+
+
+def _agent_config(root: Path) -> dict:
+    import json
+
+    return json.loads((root / "opencode.json").read_text())
+
+
+def test_the_agent_config_denies_directories_it_was_not_given(tmp_path) -> None:
+    done, root = _write_agent_config(tmp_path, I4H_AGENT_ALLOWED_DIRS="/data/runs:/data/cache/")
     assert done.returncode == 0, done.stderr
-    external = json.loads((root / "opencode.json").read_text())["permission"]["external_directory"]
+    external = _agent_config(root)["permission"]["external_directory"]
     assert external["*"] == "deny"
     assert external["/data/runs/**"] == "allow" and external["/data/cache/**"] == "allow"
     assert external[f"{tmp_path}/.cache/**"] == "allow"
     assert external[f"{root}/**"] == "allow"
+
+
+# NVBug 7176732: a long --continue chain sent 242586 input + 20480 output tokens to a 262144-token
+# SGLang window. OpenCode compacts only once the previous request reaches its threshold, so the
+# config must leave room below the window for the tool outputs the next request adds.
+def _opencode_compaction_threshold(cfg: dict) -> int:
+    """Token count of a request at which OpenCode 1.19.3/1.19.6 compacts the session.
+
+    Mirrors SessionCompaction usable():
+        out = min(limit.output, 32000)
+        reserved = compaction.reserved if present else min(20000, out)
+        threshold = max(0, limit.input - reserved) if limit.input else max(0, context - out)
+    """
+    limit = cfg["provider"]["local"]["models"]["served"]["limit"]
+    out = min(limit["output"], 32000)
+    reserved = cfg.get("compaction", {}).get("reserved", min(20000, out))
+    if limit.get("input"):
+        return max(0, limit["input"] - reserved)
+    return max(0, limit["context"] - out)
+
+
+@pytest.mark.parametrize(
+    ("profile", "context", "output", "input_limit", "trigger"),
+    [
+        ("nemotron-3.5-lightning", 262144, 20480, 241664, 208896),
+        ("nemotron-3.5-lightning-dgx-spark-bf16", 262144, 20480, 241664, 208896),
+        ("nemotron-3.5-lightning-nvfp4", 262144, 20480, 241664, 208896),
+        ("nvidia-hosted", 202752, 16384, 186368, 153600),
+    ],
+)
+def test_the_agent_config_compacts_before_a_request_can_overflow(
+    tmp_path, profile, context, output, input_limit, trigger
+) -> None:
+    extra = {"I4H_AGENT_PROFILE": profile}
+    if profile == "nvidia-hosted":
+        extra["I4H_AGENT_API_KEY"] = "dummy"
+    done, root = _write_agent_config(tmp_path, **extra)
+    assert done.returncode == 0, done.stderr
+    cfg = _agent_config(root)
+    assert cfg["provider"]["local"]["models"]["served"]["limit"] == {
+        "context": context,
+        "input": input_limit,
+        "output": output,
+    }
+    # Only the reserve: OpenCode's own compaction.auto default (true) and a user's override still apply.
+    assert cfg["compaction"] == {"reserved": 32768}
+    assert "auto" not in cfg["compaction"]
+    assert _opencode_compaction_threshold(cfg) == trigger
+    if context == 262144:
+        # The bug: a step that reached 235000 tokens, then 7586 tokens of tool output, made the next
+        # request 242586 + 20480 > 262144. OpenCode must compact after the 235000-token step.
+        assert 242586 + output > context
+        assert _opencode_compaction_threshold(cfg) <= 235000
+
+
+def test_compaction_reserved_zero_keeps_the_pre_fix_trigger(tmp_path) -> None:
+    done, root = _write_agent_config(tmp_path, I4H_AGENT_COMPACTION_RESERVED="0")
+    assert done.returncode == 0, done.stderr
+    cfg = _agent_config(root)
+    assert cfg["compaction"] == {"reserved": 0}
+    assert _opencode_compaction_threshold(cfg) == 262144 - 20480
+
+
+@pytest.mark.parametrize(("max_model_len", "reserved"), [("32768", 3072), ("65536", 11264)])
+def test_a_small_window_override_still_starts(tmp_path, max_model_len, reserved) -> None:
+    done, root = _write_agent_config(tmp_path, I4H_AGENT_MAX_MODEL_LEN=max_model_len)
+    assert done.returncode == 0, done.stderr
+    cfg = _agent_config(root)
+    assert cfg["compaction"] == {"reserved": reserved}
+    threshold = _opencode_compaction_threshold(cfg)
+    assert threshold == int(max_model_len) - 20480 - reserved
+    assert threshold > 0
+
+
+def _assert_no_config_left(root: Path) -> None:
+    assert not (root / "opencode.json").exists()
+    assert not list(root.glob(".opencode.json.*"))
+
+
+@pytest.mark.parametrize("reserved", ["abc", "-1", str(241664 // 2 + 1)])
+def test_an_invalid_compaction_reserve_stops_the_agent(tmp_path, reserved) -> None:
+    done, root = _write_agent_config(tmp_path, I4H_AGENT_COMPACTION_RESERVED=reserved)
+    assert done.returncode != 0
+    assert "I4H_AGENT_COMPACTION_RESERVED" in done.stderr
+    assert "Traceback" not in done.stderr
+    _assert_no_config_left(root)
+
+
+def test_an_output_limit_at_or_above_the_window_stops_the_agent(tmp_path) -> None:
+    done, root = _write_agent_config(tmp_path, I4H_AGENT_OUTPUT_LIMIT="262144")
+    assert done.returncode != 0
+    assert "I4H_AGENT_OUTPUT_LIMIT" in done.stderr
+    assert "Traceback" not in done.stderr
+    _assert_no_config_left(root)
 
 
 # NVBug 7035666: the SGLang container ran as root with the cache mounted under /root, so the

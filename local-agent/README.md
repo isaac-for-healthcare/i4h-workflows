@@ -21,6 +21,8 @@ sudo apt install npm tmux xclip -y
 sudo npm install -g opencode-ai
 ```
 
+The agent config sets OpenCode's `limit.input` and `compaction.reserved`; tested with OpenCode 1.19.3–1.19.6.
+
 ## Usage
 
 ```bash
@@ -47,6 +49,14 @@ Run `./local-agent/run.sh` without arguments to see server-management commands.
 The model server listens on `127.0.0.1:8001` (`I4H_AGENT_PORT`) and takes no API key. `I4H_AGENT_HOST=0.0.0.0` serves the model and SGLang's admin endpoints to every host that can reach the port; if you bind one specific address, set `I4H_AGENT_BASE_URL` to match. A server that is already running, or that Docker restarts, keeps its old address until `./local-agent/run.sh stop` and `./local-agent/run.sh start`.
 
 Agent shell commands share one tmux-backed session, so working-directory changes and exported variables remain available to later commands in the same agent workflow. The session starts with only `PATH`, `REPO_ROOT`, the `I4H_*` agent and vision settings (the vision key only as `I4H_AGENT_VL_API_KEY_FILE`, the path of a file that holds it), `CUDA_VISIBLE_DEVICES`, `CUDA_DEVICE_ORDER`, `DISPLAY` and `XAUTHORITY` from the agent's environment; the coding-model key and any other variable (for example `HF_TOKEN`) are not passed, so export what a command needs inside the agent workflow.
+
+## Long sessions and the context window
+
+`run.sh agent --continue` and `--session` chains share one OpenCode session. OpenCode compacts (summarises) it once a request reaches about `I4H_AGENT_MAX_MODEL_LEN - I4H_AGENT_OUTPUT_LIMIT - I4H_AGENT_COMPACTION_RESERVED` tokens: 208896 for the Nemotron profiles and 153600 for `nvidia-hosted`.
+
+`Requested token count exceeds the model's maximum context length` means one step added more than that margin. Raise `I4H_AGENT_COMPACTION_RESERVED` (up to half of context − output), or start a new session instead of `--continue`. `opencode run` exits 1 on that error even if OpenCode then compacts and carries on.
+
+Compaction is off if `OPENCODE_DISABLE_AUTOCOMPACT` is set or your own OpenCode config sets `compaction.auto: false`; either one brings the overflow back.
 
 ## Remote (NVIDIA-hosted) models
 
