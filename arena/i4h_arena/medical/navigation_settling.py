@@ -58,7 +58,7 @@ def rigid_arrays(state, control, rigid, envs):
     arrays = []
     for container, names in (
         (state, ("body_q", "body_qd", "body_f", "joint_q", "joint_qd")),
-        (control, ("joint_target_pos", "joint_target_vel", "joint_f")),
+        (control, ("joint_target_q", "joint_target_qd", "joint_target_pos", "joint_target_vel", "joint_f")),
     ):
         for name in names:
             value = getattr(container, name, None)
@@ -105,6 +105,9 @@ class NavigationStart:
             coupled = self.binding.coupled
             if coupled is not None:
                 arrays += rigid_arrays(self.binding.state, self.binding.control, coupled.rigid, env.num_envs)
+                feedback = getattr(coupled, "feedback_state", None)
+                if feedback is not None:
+                    arrays += [rows(array, env.num_envs) for array in feedback().values()]
         else:
             from isaaclab_newton.physics import NewtonManager
 

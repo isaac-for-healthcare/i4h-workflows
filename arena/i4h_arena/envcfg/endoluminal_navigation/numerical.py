@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import copy
 import math
+import os
 
 import numpy as np
 from i4h_isaaclab.component import I4hComponent, I4hComponentCfg
@@ -347,6 +348,9 @@ class NumericalCatheterEmbodiment(CatheterEmbodiment):
                 }
             }
             component.cfg.coupling_mode = "two_way"
+            component.cfg.coupling_solver = os.environ.get("I4H_CATHETER_COUPLING", "sequential")
+            component.cfg.coupling_iterations = int(os.environ.get("I4H_CATHETER_COUPLING_ITERATIONS", "2"))
+            component.cfg.coupling_relaxation = os.environ.get("I4H_CATHETER_COUPLING_RELAXATION", "fixed")
             self._seed_the_arm_pose_on_reset(cfg)
         component.configure(cfg.sim, rigid=self.rod_spec.rigid_bodies_enabled)
         cfg.navigation_rod_spec = copy.deepcopy(self.rod_spec)

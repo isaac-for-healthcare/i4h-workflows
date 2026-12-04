@@ -1233,6 +1233,10 @@ def coupled_solver_cfg(spec: CatheterRodSpec) -> Any:
         fields["drive_body_name"] = spec.drive_body_name
         fields["drive_mount_local"] = spec.drive_mount_local
     fields.update(spec.soft_contact_overrides)
+    if any(path is not None for path in spec.env_paths_world_m()):
+        if fields.get("drive_root_sync", False) or fields.get("drive_proxy_mass", False):
+            raise ValueError("patient-fixed routed control cannot use drive_root_sync or drive_proxy_mass")
+        fields["drive_wrench_reference"] = "root"
     return CoupledMJWarpXPBDRodSolverCfg(**fields)
 
 

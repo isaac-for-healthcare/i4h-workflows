@@ -761,3 +761,31 @@ The unchanged recorded-action replay still misses the original 8 mm / 15-step
 arrival criterion and retains residual distal contact. These changes do not
 qualify that recording as successful expert data. See the physics package's
 `endoluminal/routed-root-qualification.md` for review coverage and measurements.
+
+### Experimental iterated numerical coupling
+
+The numerical arm can opt into Newton proxy coupling with
+`I4H_CATHETER_COUPLING=proxy`. Keep `--catheter-backend numerical` explicit;
+this setting does not change the workflow's solver default. The baseline is
+`I4H_CATHETER_COUPLING=sequential`.
+
+`I4H_CATHETER_COUPLING_ITERATIONS=2` selects the number of repeated solves per
+physics step. `I4H_CATHETER_COUPLING_RELAXATION=fixed` is the default; `aitken`
+uses separate weights per environment. Both require the integrated physics
+changes from PRs #18 and #49, a compatible Newton/Warp environment, and a fresh
+scene after configuration changes. Dependency pins are not changed by this trial.
+
+Routed numerical and legacy workflows retain patient-owned root commands.
+Legacy `drive_root_sync` and `drive_proxy_mass` are rejected for these routes;
+freely carried catheters can use body-owned control in a separate configuration.
+Routed legacy feedback explicitly translates the moment from the actual root,
+matching numerical feedback. This preserves the full reported root wrench as
+an equivalent arm load; it does not introduce a separate model of how hardware
+and the patient share that load.
+
+Proxy feedback is saved with selected settled resets and continuation snapshots.
+Changing coupling settings invalidates a continuation's configuration identity.
+The iterated solver remains an opt-in candidate until navigation, difficult
+coupling loads and performance pass their qualification gates. Legacy remains
+available for comparison and older recordings; its removal and the numerical
+arm default change are gated separately.

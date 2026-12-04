@@ -138,3 +138,25 @@ def test_warmup_runs_once_and_selected_reset_never_steps_active_neighbours(monke
         env._reset_idx(torch.tensor([1]))
     env._reset_idx(torch.tensor([0, 1]))
     assert len(ticks) == 120
+
+
+def test_current_newton_joint_targets_participate_in_selected_restore():
+    import warp as wp
+
+    from i4h_arena.medical.navigation_settling import rigid_arrays
+
+    position = wp.array([1.0, 2.0, 3.0, 4.0], dtype=float, device="cpu")
+    velocity = wp.array([5.0, 6.0, 7.0, 8.0], dtype=float, device="cpu")
+    control = SimpleNamespace(joint_target_q=position, joint_target_qd=velocity)
+    data = SimpleNamespace(
+        **{
+            name: wp.zeros(2, dtype=float, device="cpu")
+            for name in ("qacc_warmstart", "qfrc_applied", "xfrc_applied", "ctrl", "act", "time")
+        }
+    )
+    saved = SavedRows(rigid_arrays(None, control, SimpleNamespace(mjw_data=data), 2))
+    position.fill_(9.0)
+    velocity.fill_(10.0)
+    saved.restore([1])
+    np.testing.assert_array_equal(position.numpy(), [9.0, 9.0, 3.0, 4.0])
+    np.testing.assert_array_equal(velocity.numpy(), [10.0, 10.0, 7.0, 8.0])

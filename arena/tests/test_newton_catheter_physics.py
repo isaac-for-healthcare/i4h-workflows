@@ -1694,3 +1694,17 @@ def test_only_legacy_rod_cuda_modules_request_cached_binaries(device, monkeypatc
         ({"cuda_output": "cubin"}, solver.cath_rod_solver),
     ]
     assert calls == (expected if device.startswith("cuda") else [])
+
+
+def test_patient_fixed_route_selects_root_wrench_reference(stub_isaac):
+    from i4h_arena.medical.newton_catheter_physics import coupled_solver_cfg
+
+    spec = CatheterRodSpec(
+        rigid_bodies_enabled=True,
+        drive_body_name="TCP",
+        initial_path_world_m=((0.0, 0.0, 0.0), (0.2, 0.0, 0.0), (0.4, 0.0, 0.0)),
+    )
+    assert coupled_solver_cfg(spec).drive_wrench_reference == "root"
+    spec.soft_contact_overrides = {"drive_root_sync": True}
+    with pytest.raises(ValueError, match="patient-fixed"):
+        coupled_solver_cfg(spec)
