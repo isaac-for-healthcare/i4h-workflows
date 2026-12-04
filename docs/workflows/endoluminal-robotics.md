@@ -747,6 +747,10 @@ Selected-reset and recorded-action qualification must use these installed
 sources and preserve the original arrival criterion. Proxy coupling remains
 opt-in; this pin does not establish a difficult-load stability advantage.
 
+See the [rc1 qualification report](endoluminal-rc1-qualification.md) for the
+installed-stack checks, reset matrix, unchanged-recording results and retained
+limitations. The original recording still fails its arrival criterion.
+
 Routed catheter orientation uses parallel transport from the authored root
 frame, preserving roll through bends. Explicit axial rotation is composed in
 the material frame. Complete orientation changes are capped at 2*pi rad/s, so

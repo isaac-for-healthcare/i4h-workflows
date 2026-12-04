@@ -359,7 +359,7 @@ class NumericalCatheterEmbodiment(CatheterEmbodiment):
 
 
 class NumericalArmDrivenCatheterAction(ArmDrivenCatheterAction):
-    """Hold the calibrated mount; the native coupling already owns the root pose."""
+    """Hold the calibrated mount while the routed controller owns the root pose."""
 
     def _aim_at_the_introducer(self, flange_pos, flange_quat, root_pos, tangent):
         self._approach.latch(flange_pos, flange_quat, flange_pos, flange_quat)
