@@ -128,3 +128,26 @@ def test_full_mount_transform_is_part_of_configuration_identity(monkeypatch):
     offset[0][2] -= 0.01
     offset[1][:] = [0.1, 0.0, 0.0, np.sqrt(0.99)]
     assert not np.array_equal(original, continuation.configuration_identity(env))
+
+
+@pytest.mark.parametrize(
+    "name,value",
+    [
+        ("coupling_solver", "proxy"),
+        ("coupling_iterations", 3),
+        ("coupling_relaxation", "aitken"),
+        ("proxy_mode", "staggered"),
+    ],
+)
+def test_coupling_configuration_is_part_of_continuation_identity(monkeypatch, name, value):
+    solver = SimpleNamespace(
+        coupling_solver="sequential", coupling_iterations=2, coupling_relaxation="fixed", proxy_mode="lagged"
+    )
+    env = SimpleNamespace(
+        cfg=SimpleNamespace(sim=SimpleNamespace(physics=SimpleNamespace(solver_cfg=solver))),
+        scene={"fluoroscopy": SimpleNamespace(cfg=SimpleNamespace(to_dict=lambda: {}))},
+    )
+    monkeypatch.setattr(continuation, "_source_identity", lambda env: np.array([1, 2, 3], np.uint8))
+    initial = continuation.configuration_identity(env)
+    setattr(solver, name, value)
+    assert not np.array_equal(initial, continuation.configuration_identity(env))

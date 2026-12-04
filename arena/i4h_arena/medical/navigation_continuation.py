@@ -61,6 +61,7 @@ def _source_identity(env):
         "embodiments/franka_catheter.py",
         "envcfg/endoluminal_navigation/numerical.py",
         "medical/navigation_continuation.py",
+        "medical/navigation_settling.py",
         "medical/navigation_reward.py",
         "medical/navigation_goal.py",
         "medical/navigation_observation.py",
@@ -99,8 +100,19 @@ def configuration_identity(env):
     # override. It does not change the continuation layout or the torch RNG device.
     # Keep every image-formation setting and the complete source/anatomy hash checked.
     sensor_settings.pop("slang_device_type", None)
-    solver = getattr(getattr(getattr(getattr(env.cfg, "sim", None), "physics", None), "solver_cfg", None), "mounts", {})
-    settings = json.dumps({"sensor": sensor_settings, "mounts": solver}, sort_keys=True, default=str).encode()
+    solver = getattr(getattr(getattr(env.cfg, "sim", None), "physics", None), "solver_cfg", None)
+    coupling = {
+        name: getattr(solver, name, None)
+        for name in (
+            "mounts",
+            "coupling_mode",
+            "coupling_solver",
+            "coupling_iterations",
+            "coupling_relaxation",
+            "proxy_mode",
+        )
+    }
+    settings = json.dumps({"sensor": sensor_settings, "coupling": coupling}, sort_keys=True, default=str).encode()
     digest = hashlib.sha256(_source_identity(env).tobytes() + settings).hexdigest()
     return np.frombuffer(f"numerical:{CONTINUATION_SCHEMA}:{digest}".encode(), np.uint8).copy()
 
@@ -140,7 +152,7 @@ def host_arrays(env):
         ("drive", drive, ("_raw_actions", "_processed_actions", "_tip_bend_angle")),
         ("carm", carm, ("_raw_actions", "_processed_actions", "_angle_rad", "_root_position", "_root_orientation")),
         ("catheter", catheter._data, ("insertion_m", "rotation_rad", "command")),
-        ("rail", getattr(drive, "_rail", None), ("_arc_m", "_twist_rad")),
+        ("rail", getattr(drive, "_rail", None), ("_arc_m", "_twist_rad", "_seed", "_seeded", "_orientation")),
         ("introducer", getattr(drive, "_introducer", None), ("_depth_m", "_prev_flange_pos", "_primed")),
         (
             "approach",
@@ -162,12 +174,20 @@ def host_arrays(env):
                 result[f"{label}{name}"] = getattr(owner, name)
     coupled = env.i4h.physics.coupled
     if coupled is not None:
+        feedback = getattr(coupled, "feedback_state", None)
+        if feedback is not None:
+            for name, array in feedback().items():
+                result[name] = wp.to_torch(array).view(env.num_envs, -1, *array.shape[1:])
         rigid = coupled.rigid
         for name in ("qacc_warmstart", "qfrc_applied", "xfrc_applied", "ctrl", "act", "time"):
             result[f"mj_{name}"] = wp.to_torch(getattr(rigid.mjw_data, name))
         for family, container, names in (
             ("rigid_state", env.i4h.physics.state, ("body_q", "body_qd", "body_f", "joint_q", "joint_qd")),
-            ("rigid_control", env.i4h.physics.control, ("joint_target_pos", "joint_target_vel", "joint_f")),
+            (
+                "rigid_control",
+                env.i4h.physics.control,
+                ("joint_target_q", "joint_target_qd", "joint_target_pos", "joint_target_vel", "joint_f"),
+            ),
         ):
             for name in names:
                 value = getattr(container, name, None)

@@ -162,6 +162,9 @@ class CatheterVelocityAction(ActionTerm):
         if self._rail is None:
             self._asset.advance(torch.stack((insertion_velocity, rotation_rate), dim=-1), dt)
             return
+        proximal = getattr(self._asset, "proximal_frame", None)
+        if proximal is not None:
+            self._rail.seed_orientation(proximal()[1])
         spent, spin = self._rail.advance(insertion_velocity, rotation_rate, dt)
         position, quat = self._rail.root_target()
         self._asset.place_proximal(position, quat, torch.stack((spent, spin), dim=-1), dt)

@@ -542,6 +542,8 @@ class RouteRailedIntroducer:
         path_world_m: torch.Tensor | Sequence[torch.Tensor],
         num_envs: int,
         device: str | torch.device = "cpu",
+        max_angular_speed: float = 2 * math.pi,
+        travel_limit_m: float | None = None,
     ):
         """
         Args:
@@ -553,7 +555,16 @@ class RouteRailedIntroducer:
             num_envs: Environments fed in parallel.
             device: Where the lookup runs. Kept on the simulation device so
                 feeding the wire does not synchronize on the host each step.
+            max_angular_speed: Maximum shortest-path orientation change per
+                second, including both route turns and commanded axial twist.
+            travel_limit_m: Optional roller stop, intersected with route length.
         """
+        if not math.isfinite(max_angular_speed) or max_angular_speed <= 0:
+            raise ValueError("max_angular_speed must be finite and positive")
+        if travel_limit_m is not None and (not math.isfinite(travel_limit_m) or travel_limit_m <= 0):
+            raise ValueError("travel_limit_m must be finite and positive")
+        self._travel_limit_m = float("inf") if travel_limit_m is None else float(travel_limit_m)
+        self.max_angular_speed = float(max_angular_speed)
         self._device = torch.device(device)
         per_env = not isinstance(path_world_m, torch.Tensor)
         routes = [self._route(path) for path in path_world_m] if per_env else [self._route(path_world_m)]
@@ -584,6 +595,28 @@ class RouteRailedIntroducer:
 
         self._arc_m = torch.zeros((num_envs,), dtype=torch.float32, device=self._device)
         self._twist_rad = torch.zeros((num_envs,), dtype=torch.float32, device=self._device)
+        # Segment frames use successive minimal swings, seeded along the first
+        # tangent. An authored per-world roll is latched before the first feed.
+        from .catheter_initialization import _multiply, _rotation_between
+
+        frame_rows = []
+        for route in routes:
+            directions = route[1].detach().cpu().numpy().astype(np.float64)
+            first = _rotation_between(np.array([0.0, 0.0, 1.0]), directions[0])
+            frames = [first]
+            for previous, direction in zip(directions[:-1], directions[1:]):
+                if np.linalg.norm(previous + direction) < 1e-7:
+                    raise ValueError("route cannot contain exact tangent reversals")
+                frame = _multiply(_rotation_between(previous, direction), frames[-1])
+                frame /= np.linalg.norm(frame)
+                frames.append(-frame if frame @ frames[-1] < 0 else frame)
+            values = torch.as_tensor(np.asarray(frames)[:, [3, 0, 1, 2]], dtype=torch.float32, device=self._device)
+            frame_rows.append(_pad_rows(values, segments, values[-1]))
+        self._frames = torch.stack(frame_rows)
+        self._seed = torch.zeros((num_envs, 4), device=self._device)
+        self._seed[:, 0] = 1
+        self._seeded = torch.zeros(num_envs, dtype=torch.bool, device=self._device)
+        self._orientation = self._frames[self._row, 0].clone()
         self._feed_logged_at = 0.0
 
     def _route(self, path_world_m: Any) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, float]:
@@ -647,20 +680,35 @@ class RouteRailedIntroducer:
         # prescribe. Useful travel runs out earlier anyway, when the tip
         # reaches the far end and the shaft's own length is what's left.
         requested = self._arc_m + insertion_velocity * float(dt)
-        allowed = torch.minimum(torch.clamp(requested, min=0.0), self.route_lengths_m)
+        allowed = torch.minimum(torch.clamp(requested, min=0.0), self.route_lengths_m.clamp(max=self._travel_limit_m))
         spent = (allowed - self._arc_m) / float(dt)
         self._arc_m.copy_(allowed)
         self._twist_rad.add_(rotation_rate * float(dt))
 
+        _, requested_orientation = self._sample()
+        relative = torch.nn.functional.normalize(
+            _quat_mul(requested_orientation, _quat_conjugate(self._orientation)),
+            dim=-1,
+        )
+        relative = torch.where(relative[:, :1] < 0, -relative, relative)
+        axis = relative[:, 1:]
+        sine = torch.linalg.vector_norm(axis, dim=-1, keepdim=True)
+        angle = 2 * torch.atan2(sine, relative[:, :1].abs())
+        half = angle.clamp(max=self.max_angular_speed * float(dt)) / 2
+        turn = torch.cat((torch.cos(half), axis * (torch.sin(half) / sine.clamp_min(1e-8))), dim=-1)
+        orientation = _quat_mul(turn, self._orientation)
+        orientation = torch.where(sine > 1e-8, orientation, requested_orientation)
+        self._orientation.copy_(torch.nn.functional.normalize(orientation, dim=-1))
         self._log_feed(insertion_velocity, spent)
         return spent, rotation_rate
 
     def root_target(self) -> tuple[torch.Tensor, torch.Tensor]:
         """Where the wire's proximal end should be, from the arc it has reached.
 
-        Takes no current rod state, which is the whole point: the pose is a
-        function of the feed integral and the route, so it cannot inherit an
-        error from where the root drifted to last step.
+        Position follows integrated feed on the fixed route. Orientation is
+        the bounded history advanced by :meth:`advance`, with authored roll
+        latched by :meth:`seed_orientation`. Reading this pose twice does not
+        advance either history or inherit positional drift from the rod.
 
         Returns:
             ``(position, quaternion)`` for the rod's root, world frame and
@@ -668,6 +716,18 @@ class RouteRailedIntroducer:
             :meth:`~i4h_arena.medical.xpbd_catheter.XpbdCatheterAsset.place_proximal`
             consumes.
         """
+        return self._sample()[0], self._orientation
+
+    def seed_orientation(self, authored: torch.Tensor) -> None:
+        """Latch authored w-first root roll once per episode, independently per world."""
+        base = self._frames[self._row, 0]
+        inverse = base * base.new_tensor([1, -1, -1, -1])
+        correction = _quat_mul(inverse, authored)
+        self._seed.copy_(torch.where(self._seeded[:, None], self._seed, correction))
+        self._orientation.copy_(torch.where(self._seeded[:, None], self._orientation, authored))
+        self._seeded.fill_(True)
+
+    def _sample(self) -> tuple[torch.Tensor, torch.Tensor]:
         # ``searchsorted`` on the segment starts gives the segment containing
         # each arc; an arc landing exactly on the far end belongs to the last.
         row = self._row
@@ -679,8 +739,10 @@ class RouteRailedIntroducer:
         # because the solver latches one proximal command per step and a pose
         # would overwrite the rate. See
         # :meth:`catheter_vasculature_solver.xpbd_rod_solver.CathRodSolver.set_root_pose_gpu`.
-        spin = quat_about_axis(direction, self._twist_rad)
-        return position, _quat_mul(spin, frame_along(direction))
+        # The target frame's local Z is the route tangent. Right multiplication
+        # keeps explicit axial twist separate from the route's minimal swing.
+        spin = quat_about_axis(direction.new_tensor([0.0, 0.0, 1.0]).expand_as(direction), self._twist_rad)
+        return position, _quat_mul(_quat_mul(self._frames[row, index], self._seed), spin)
 
     def _log_feed(self, commanded: torch.Tensor, spent: torch.Tensor) -> None:
         """Report what the rollers were asked for against what the route allowed."""
@@ -702,12 +764,12 @@ class RouteRailedIntroducer:
 
     def reset(self, env_ids: torch.Tensor | None = None) -> None:
         """Return the root to the start of the route, untwisted."""
-        if env_ids is None:
-            self._arc_m.zero_()
-            self._twist_rad.zero_()
-            return
-        self._arc_m[env_ids] = 0.0
-        self._twist_rad[env_ids] = 0.0
+        selected = slice(None) if env_ids is None else env_ids
+        self._arc_m[selected] = 0
+        self._twist_rad[selected] = 0
+        self._seeded[selected] = False
+        self._seed[selected] = self._seed.new_tensor([1, 0, 0, 0])
+        self._orientation[selected] = self._frames[self._row[selected], 0]
 
 
 def blend_quat(start: torch.Tensor, end: torch.Tensor, weight: torch.Tensor | float) -> torch.Tensor:
