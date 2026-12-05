@@ -16,6 +16,6 @@ Across RLinf profiles, optional training and periodic evaluation recordings warn
 RLinf dry runs also validate `I4H_RL_MODEL_GPU` and `I4H_RL_SIM_GPU` against the
 physical GPUs reported by `nvidia-smi`, including profile defaults. They require a
 working NVIDIA driver and accessible GPUs, but do not start Isaac Sim or a trainer.
-Each setting names one physical index or an unambiguous GPU UUID prefix; the child
-process receives it as `CUDA_VISIBLE_DEVICES`. Shared-GPU placement still requires
-the profile's explicit permission.
+Each setting names one physical index or an unambiguous GPU UUID prefix; its full
+resolved UUID is passed to the child as `CUDA_VISIBLE_DEVICES`. Shared-GPU placement
+still requires the profile's explicit permission.

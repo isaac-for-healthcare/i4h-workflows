@@ -826,7 +826,7 @@ def test_no_rlinf_profile_colocates_the_model_and_simulator_by_default(monkeypat
     monkeypatch.delenv("I4H_RL_SIM_GPU", raising=False)
 
     for name in ("endoluminal_navigation", "endoluminal_navigation_arm", "assemble_trocar"):
-        assert _gpu_assignment(load_profile(name)) == ("0", "1"), name
+        assert _gpu_assignment(load_profile(name)) == ("GPU-aaaa", "GPU-bbbb"), name
 
 
 def test_a_profile_that_permits_sharing_lets_one_gpu_host_opt_in(monkeypatch, two_gpus) -> None:
@@ -839,8 +839,8 @@ def test_a_profile_that_permits_sharing_lets_one_gpu_host_opt_in(monkeypatch, tw
     monkeypatch.setenv("I4H_RL_MODEL_GPU", "0")
     monkeypatch.setenv("I4H_RL_SIM_GPU", "0")
 
-    assert _gpu_assignment(load_profile("endoluminal_navigation")) == ("0", "0")
-    assert _gpu_assignment(load_profile("endoluminal_navigation_arm")) == ("0", "0")
+    assert _gpu_assignment(load_profile("endoluminal_navigation")) == ("GPU-aaaa", "GPU-aaaa")
+    assert _gpu_assignment(load_profile("endoluminal_navigation_arm")) == ("GPU-aaaa", "GPU-aaaa")
 
 
 def test_non_opted_in_rlinf_profile_rejects_shared_gpu_override(monkeypatch, two_gpus) -> None:
@@ -871,7 +871,17 @@ def test_gpu_uuid_alias_cannot_bypass_the_no_sharing_rule(monkeypatch, two_gpus)
     monkeypatch.setenv("I4H_RL_SIM_GPU", "GPU-aaaa")
     with pytest.raises(SystemExit, match="does not allow"):
         _gpu_assignment(load_profile("assemble_trocar"))
-    assert _gpu_assignment(load_profile("endoluminal_navigation")) == ("0", "0")
+    assert _gpu_assignment(load_profile("endoluminal_navigation")) == ("GPU-aaaa", "GPU-aaaa")
+
+
+@pytest.mark.parametrize("model_gpu,sim_gpu", [("0", "1"), ("0", "GPU-b"), ("GPU-a", "1"), ("GPU-a", "GPU-b")])
+def test_gpu_assignment_returns_full_uuids_for_child_masks(monkeypatch, two_gpus, model_gpu, sim_gpu):
+    """Numeric CUDA ordinals can differ from nvidia-smi indices on mixed-GPU hosts."""
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "FASTEST_FIRST")
+    monkeypatch.setenv("I4H_RL_MODEL_GPU", model_gpu)
+    monkeypatch.setenv("I4H_RL_SIM_GPU", sim_gpu)
+
+    assert _gpu_assignment(load_profile("assemble_trocar")) == ("GPU-aaaa", "GPU-bbbb")
 
 
 def test_rlinf_evaluation_requires_and_records_tensorboard_metrics(tmp_path: Path, monkeypatch) -> None:

@@ -222,9 +222,9 @@ def _gpu_assignment(profile: RLProfile) -> tuple[str, str]:
         raise SystemExit(f"I4H_RL_MODEL_GPU / I4H_RL_SIM_GPU: {error}") from error
     if model_id == sim_id and (declared is None or not declared.allow_shared_gpu):
         raise SystemExit("RLinf profile does not allow model and simulator processes to share a GPU")
-    if model_id == sim_id:
-        sim_gpu = model_gpu  # Keep later shared-device checks consistent when an index aliases a UUID.
-    return model_gpu, sim_gpu
+    # CUDA's numeric device order can differ from nvidia-smi's. Launch with the
+    # same full identities used by the sharing check, including for UUID prefixes.
+    return model_id, sim_id
 
 
 def _sim_ready_timeout() -> float:
