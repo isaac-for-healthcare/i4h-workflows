@@ -723,11 +723,18 @@ step, after at least five simulated seconds, and fails if this is not reached
 within 30 seconds or the state becomes non-finite. This preparation does not call
 the environment's policy step, reward calculation or demo recorder.
 
-Later resets restore the selected worlds' saved rod, vessel and, when present,
-arm/feedback history. Other worlds do not advance during reset. A solver rebuild
-invalidates the cached start and requires a whole-batch reset. Recreate the scene
-after changing physical parameters or anatomy; the snapshot represents the
-configuration that was settled. Numerical replay still restores the recording's
+This is a one-time startup cost: the first `reset()` simulates between 6 and 30
+seconds (720 to 3,600 physics steps at the 1/120 s navigation step) before the
+first episode starts, so it takes correspondingly longer than later resets.
+Progress is logged at INFO by `i4h_arena.medical.navigation_settling`, once per
+simulated second. Later resets do not step the simulation.
+
+Later resets restore the saved rod, vessel and, when present, arm/feedback
+history of the worlds that start an episode; with an episode limit these are
+only the worlds Arena actually started. Other worlds do not advance during
+reset. A solver rebuild invalidates the cached start and requires a
+whole-batch reset. Recreate the scene after changing physical parameters or
+anatomy; the snapshot represents the configuration that was settled. Numerical replay still restores the recording's
 complete state after the ordinary reset, rather than substituting the settled
 start. The separate static-aorta diagnostic retains its existing initialization.
 
@@ -754,8 +761,10 @@ limitations. The original recording still fails its arrival criterion.
 Routed catheter orientation uses parallel transport from the authored root
 frame, preserving roll through bends. Explicit axial rotation is composed in
 the material frame. Complete orientation changes are capped at 2*pi rad/s, so
-the frame briefly lags a sharp route corner. Numerical controls cache route
-lengths/frames before stepping; host route drivers use the same frame and speed
+the frame briefly lags a sharp route corner. Axial rotation the cap holds back
+is dropped rather than caught up later: the reported rotation rate and the
+accumulated twist are what the root achieved, as insertion reports the feed the
+route allowed. Numerical controls cache route lengths/frames before stepping; host route drivers use the same frame and speed
 conventions without adding a cross-package dependency.
 
 With a route, both numerical and legacy arm workflows keep the root and guide
@@ -778,16 +787,21 @@ qualify that recording as successful expert data. See the physics package's
 
 ### Experimental iterated numerical coupling
 
-The numerical arm can opt into Newton proxy coupling with
-`I4H_CATHETER_COUPLING=proxy`. Keep `--catheter-backend numerical` explicit;
-this setting does not change the workflow's solver default. The baseline is
-`I4H_CATHETER_COUPLING=sequential`.
+The numerical arm's coupling is configured on `CatheterRodSpec`:
+`coupling_solver` (`sequential`, the default, or the opt-in `proxy`),
+`coupling_iterations` (repeated solves per physics step, default 2) and
+`coupling_relaxation` (`fixed`, the default, or `aitken`, which uses separate
+weights per environment). Invalid values are rejected when the spec is built.
+Keep `--catheter-backend numerical` explicit; these settings do not change the
+workflow's solver default.
 
-`I4H_CATHETER_COUPLING_ITERATIONS=2` selects the number of repeated solves per
-physics step. `I4H_CATHETER_COUPLING_RELAXATION=fixed` is the default; `aitken`
-uses separate weights per environment. Both require the integrated physics
-changes from PRs #18 and #49, a compatible Newton/Warp environment, and a fresh
-scene after configuration changes. Dependency pins are not changed by this trial.
+For experiments without editing the scene, `I4H_CATHETER_COUPLING`,
+`I4H_CATHETER_COUPLING_ITERATIONS` and `I4H_CATHETER_COUPLING_RELAXATION`
+override the three fields. A malformed override fails when the environment is
+configured, naming the variable, rather than inside the solver. Non-default
+settings require the integrated physics changes from PRs #18 and #49, a
+compatible Newton/Warp environment, and a fresh scene after configuration
+changes. Dependency pins are not changed by this trial.
 
 Routed numerical and legacy workflows retain patient-owned root commands.
 Legacy `drive_root_sync` and `drive_proxy_mass` are rejected for these routes;

@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import copy
 import math
-import os
 
 import numpy as np
 from i4h_isaaclab.component import I4hComponent, I4hComponentCfg
@@ -16,7 +15,7 @@ from isaaclab_arena.environments.isaaclab_arena_manager_based_env import IsaacLa
 from i4h_arena.embodiments.catheter import CatheterEmbodiment
 from i4h_arena.embodiments.franka_catheter import ArmDrivenCatheterAction, FrankaCatheterEmbodiment
 from i4h_arena.medical.navigation_settling import SettledNavigationMixin
-from i4h_arena.medical.newton_catheter_physics import rod_solver_cfg
+from i4h_arena.medical.newton_catheter_physics import numerical_coupling_settings, rod_solver_cfg
 from i4h_arena.medical.numerical_catheter import NumericalCatheterAssetCfg
 
 
@@ -348,9 +347,10 @@ class NumericalCatheterEmbodiment(CatheterEmbodiment):
                 }
             }
             component.cfg.coupling_mode = "two_way"
-            component.cfg.coupling_solver = os.environ.get("I4H_CATHETER_COUPLING", "sequential")
-            component.cfg.coupling_iterations = int(os.environ.get("I4H_CATHETER_COUPLING_ITERATIONS", "2"))
-            component.cfg.coupling_relaxation = os.environ.get("I4H_CATHETER_COUPLING_RELAXATION", "fixed")
+            # Spec fields, with the documented I4H_CATHETER_COUPLING* overrides
+            # validated here rather than inside the solver.
+            for name, value in numerical_coupling_settings(self.rod_spec).items():
+                setattr(component.cfg, name, value)
             self._seed_the_arm_pose_on_reset(cfg)
         component.configure(cfg.sim, rigid=self.rod_spec.rigid_bodies_enabled)
         cfg.navigation_rod_spec = copy.deepcopy(self.rod_spec)

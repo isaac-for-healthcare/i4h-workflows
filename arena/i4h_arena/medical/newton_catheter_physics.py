@@ -51,8 +51,55 @@ VESSEL_COMPLIANCE_ENV_VAR = "I4H_CATHETER_VESSEL"
 
 BEND_STIFFNESS_ENV_VAR = "I4H_CATHETER_BEND"
 
+#: Documented overrides of the numerical arm's coupling fields on
+#: :class:`CatheterRodSpec`; see :func:`numerical_coupling_settings`.
+COUPLING_SOLVER_ENV_VAR = "I4H_CATHETER_COUPLING"
+COUPLING_ITERATIONS_ENV_VAR = "I4H_CATHETER_COUPLING_ITERATIONS"
+COUPLING_RELAXATION_ENV_VAR = "I4H_CATHETER_COUPLING_RELAXATION"
+COUPLING_SOLVERS = ("sequential", "proxy")
+COUPLING_RELAXATIONS = ("fixed", "aitken")
+
 #: Spatial resolution. Material stiffness is independent of this count.
 DEFAULT_NUM_SEGMENTS = 120
+
+
+def _checked_coupling(solver: Any, iterations: Any, relaxation: Any, source: str) -> dict[str, Any]:
+    """Validate numerical coupling settings, naming where a bad value came from."""
+    if solver not in COUPLING_SOLVERS:
+        raise ValueError(f"{source}: coupling solver must be one of {COUPLING_SOLVERS}, got {solver!r}")
+    if isinstance(iterations, bool) or not isinstance(iterations, int) or iterations < 1:
+        raise ValueError(f"{source}: coupling iterations must be a positive integer, got {iterations!r}")
+    if relaxation not in COUPLING_RELAXATIONS:
+        raise ValueError(f"{source}: coupling relaxation must be one of {COUPLING_RELAXATIONS}, got {relaxation!r}")
+    return {"coupling_solver": solver, "coupling_iterations": iterations, "coupling_relaxation": relaxation}
+
+
+def numerical_coupling_settings(spec: CatheterRodSpec, environ: Any = None) -> dict[str, Any]:
+    """The numerical arm's coupling settings: the spec's fields, then any env overrides.
+
+    ``I4H_CATHETER_COUPLING``, ``I4H_CATHETER_COUPLING_ITERATIONS`` and
+    ``I4H_CATHETER_COUPLING_RELAXATION`` override ``coupling_solver``,
+    ``coupling_iterations`` and ``coupling_relaxation`` for experiments without
+    editing the scene. An invalid override raises here, naming the variable,
+    rather than reaching the solver.
+    """
+    env = environ if environ is not None else os.environ
+    solver = env.get(COUPLING_SOLVER_ENV_VAR, spec.coupling_solver)
+    relaxation = env.get(COUPLING_RELAXATION_ENV_VAR, spec.coupling_relaxation)
+    iterations: Any = spec.coupling_iterations
+    raw = env.get(COUPLING_ITERATIONS_ENV_VAR)
+    if raw is not None:
+        try:
+            iterations = int(str(raw).strip())
+        except ValueError:
+            iterations = raw
+    overridden = [
+        name
+        for name in (COUPLING_SOLVER_ENV_VAR, COUPLING_ITERATIONS_ENV_VAR, COUPLING_RELAXATION_ENV_VAR)
+        if name in env
+    ]
+    source = ", ".join(overridden) if overridden else "CatheterRodSpec"
+    return _checked_coupling(solver, iterations, relaxation, source)
 
 
 def containment_stage_override(environ: Any = None) -> str | None:
@@ -954,6 +1001,15 @@ class CatheterRodSpec:
         soft_contact_overrides: Extra fields forwarded to the coupled solver
             cfg, which is where the particle-shape contact material lives.
         solver_overrides: Extra fields forwarded to ``XPBDRodSolverCfg``.
+        coupling_solver: Numerical arm coupling between the rigid arm and the
+            rod: ``"sequential"`` (default) or the opt-in ``"proxy"``.
+            ``I4H_CATHETER_COUPLING`` overrides it; see
+            :func:`numerical_coupling_settings`.
+        coupling_iterations: Repeated coupled solves per physics step, at
+            least one. ``I4H_CATHETER_COUPLING_ITERATIONS`` overrides it.
+        coupling_relaxation: ``"fixed"`` (default) or ``"aitken"``, which
+            weights each environment separately.
+            ``I4H_CATHETER_COUPLING_RELAXATION`` overrides it.
     """
 
     num_envs: int = 1
@@ -995,8 +1051,12 @@ class CatheterRodSpec:
     soft_contact_overrides: dict[str, Any] = field(default_factory=dict)
     solver_overrides: dict[str, Any] = field(default_factory=dict)
     env_anatomies: tuple[CatheterEnvAnatomy, ...] | None = None
+    coupling_solver: str = "sequential"
+    coupling_iterations: int = 2
+    coupling_relaxation: str = "fixed"
 
     def __post_init__(self) -> None:
+        _checked_coupling(self.coupling_solver, self.coupling_iterations, self.coupling_relaxation, "CatheterRodSpec")
         if self.num_envs < 1:
             raise ValueError(f"num_envs must be positive, got {self.num_envs}")
         if self.num_segments < 1:
@@ -1232,10 +1292,17 @@ def coupled_solver_cfg(spec: CatheterRodSpec) -> Any:
     if two_way:
         fields["drive_body_name"] = spec.drive_body_name
         fields["drive_mount_local"] = spec.drive_mount_local
+    # ``soft_contact_overrides`` is the only way a caller reaches the body-owned
+    # root options, so a routed spec checks the merged fields, not the defaults.
     fields.update(spec.soft_contact_overrides)
     if any(path is not None for path in spec.env_paths_world_m()):
         if fields.get("drive_root_sync", False) or fields.get("drive_proxy_mass", False):
             raise ValueError("patient-fixed routed control cannot use drive_root_sync or drive_proxy_mass")
+        if fields.get("drive_wrench_reference", "root") != "root":
+            raise ValueError(
+                "patient-fixed routed control reports the drive wrench at the rod root; "
+                f"drive_wrench_reference={fields['drive_wrench_reference']!r} conflicts with it"
+            )
         fields["drive_wrench_reference"] = "root"
     return CoupledMJWarpXPBDRodSolverCfg(**fields)
 
@@ -1679,6 +1746,7 @@ __all__ = [
     "coupled_solver_cfg",
     "newton_physics_cfg",
     "newton_solver_cfg",
+    "numerical_coupling_settings",
     "require_active_handle",
     "rod_solver_cfg",
     "vessel_compliance_override",

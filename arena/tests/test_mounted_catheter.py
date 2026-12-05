@@ -112,11 +112,34 @@ def test_real_numerical_embodiment_and_reset_hook(write_patient_bundle, monkeypa
     embodiment = NumericalFrankaCatheterEmbodiment(patient_twin_manifest=str(twin))
     assert embodiment.action_config.catheter.class_type is NumericalArmDrivenCatheterAction
     assert embodiment.rod_spec.contact_coupling_iterations == 8
+    for name in ("I4H_CATHETER_COUPLING", "I4H_CATHETER_COUPLING_ITERATIONS", "I4H_CATHETER_COUPLING_RELAXATION"):
+        monkeypatch.delenv(name, raising=False)
     env_cfg = SimpleNamespace(sim=SimpleNamespace(), scene=SimpleNamespace(), events=SimpleNamespace())
     embodiment.tune_env_cfg(env_cfg)
     solver = env_cfg.sim.physics.solver_cfg
     assert solver.rigid_solver_cfg.integrator == "implicitfast"
     assert solver.coupling_mode == "two_way"
+    # Coupling comes from the spec; the documented variables override it and
+    # a malformed one fails here, naming itself, before the solver sees it.
+    assert (solver.coupling_solver, solver.coupling_iterations, solver.coupling_relaxation) == (
+        "sequential",
+        2,
+        "fixed",
+    )
+    embodiment.rod_spec.coupling_iterations = 3
+    monkeypatch.setenv("I4H_CATHETER_COUPLING_RELAXATION", "aitken")
+    tuned = SimpleNamespace(sim=SimpleNamespace(), scene=SimpleNamespace(), events=SimpleNamespace())
+    embodiment.tune_env_cfg(tuned)
+    tuned = tuned.sim.physics.solver_cfg
+    assert (tuned.coupling_solver, tuned.coupling_iterations, tuned.coupling_relaxation) == ("sequential", 3, "aitken")
+    monkeypatch.setenv("I4H_CATHETER_COUPLING_ITERATIONS", "2x")
+    with pytest.raises(ValueError, match="I4H_CATHETER_COUPLING_ITERATIONS"):
+        embodiment.tune_env_cfg(
+            SimpleNamespace(sim=SimpleNamespace(), scene=SimpleNamespace(), events=SimpleNamespace())
+        )
+    monkeypatch.delenv("I4H_CATHETER_COUPLING_ITERATIONS")
+    monkeypatch.delenv("I4H_CATHETER_COUPLING_RELAXATION")
+    embodiment.rod_spec.coupling_iterations = 2
     assert solver.mounts["catheter"]["body"] == "panda_hand"
     assert env_cfg.events.reset_arm_to_home.mode == "reset"
     assert env_cfg.sim.dt == 1 / 120 and env_cfg.decimation == 4

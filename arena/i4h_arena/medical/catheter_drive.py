@@ -52,6 +52,12 @@ _LOGGER = logging.getLogger(__name__)
 
 FEED_LOG_ENV_VAR = "I4H_CATHETER_FEED"
 
+#: One route: ``(S, 3)`` world-metre vertices, as a tensor or as nested points.
+RoutePolyline = torch.Tensor | Sequence[Sequence[float]]
+#: A route-fed drive's configuration: one shared route, or one per environment.
+#: :func:`~i4h_arena.medical.route_progress.is_per_env_routes` tells them apart.
+RouteWorldM = RoutePolyline | Sequence[RoutePolyline]
+
 
 def feed_log_seconds(environ: Any = None) -> float:
     """Seconds between roller reports, from ``I4H_CATHETER_FEED``.
@@ -616,6 +622,9 @@ class RouteRailedIntroducer:
         self._seed = torch.zeros((num_envs, 4), device=self._device)
         self._seed[:, 0] = 1
         self._seeded = torch.zeros(num_envs, dtype=torch.bool, device=self._device)
+        # Host-side, so the steady-state feed can skip seeding without reading
+        # ``_seeded`` back from the device. Conservative: True may be stale.
+        self._seed_pending = True
         self._orientation = self._frames[self._row, 0].clone()
         self._feed_logged_at = 0.0
 
@@ -669,8 +678,9 @@ class RouteRailedIntroducer:
 
         Returns:
             The ``(insertion_velocity, rotation_rate)`` actually spent. Feed is
-            reduced where the route ran out, so the recorded command matches
-            the wire's motion rather than the keypress.
+            reduced where the route ran out, and rotation where the
+            ``max_angular_speed`` slew held the root back, so the recorded
+            command matches the wire's motion rather than the keypress.
         """
         if dt <= 0.0:
             raise ValueError(f"dt must be positive, got {dt}")
@@ -694,13 +704,26 @@ class RouteRailedIntroducer:
         axis = relative[:, 1:]
         sine = torch.linalg.vector_norm(axis, dim=-1, keepdim=True)
         angle = 2 * torch.atan2(sine, relative[:, :1].abs())
-        half = angle.clamp(max=self.max_angular_speed * float(dt)) / 2
+        limit = self.max_angular_speed * float(dt)
+        half = angle.clamp(max=limit) / 2
         turn = torch.cat((torch.cos(half), axis * (torch.sin(half) / sine.clamp_min(1e-8))), dim=-1)
         orientation = _quat_mul(turn, self._orientation)
         orientation = torch.where(sine > 1e-8, orientation, requested_orientation)
-        self._orientation.copy_(torch.nn.functional.normalize(orientation, dim=-1))
+        orientation = torch.nn.functional.normalize(orientation, dim=-1)
+        self._orientation.copy_(orientation)
+
+        # Where the slew held the root back, keep only the twist it achieved:
+        # the axial part of what is still missing, measured about the target's
+        # own tangent (local Z), is dropped rather than carried into later
+        # steps, so the twist and the reported rate both describe the wire.
+        # Unclamped steps keep the commanded twist exactly.
+        lag = _quat_mul(_quat_conjugate(requested_orientation), orientation)
+        lag = torch.where(lag[:, :1] < 0, -lag, lag)
+        lag_twist = 2 * torch.atan2(lag[:, 3], lag[:, 0])
+        correction = torch.where(angle.squeeze(-1) > limit, lag_twist, torch.zeros_like(lag_twist))
+        self._twist_rad.add_(correction)
         self._log_feed(insertion_velocity, spent)
-        return spent, rotation_rate
+        return spent, rotation_rate + correction / float(dt)
 
     def root_target(self) -> tuple[torch.Tensor, torch.Tensor]:
         """Where the wire's proximal end should be, from the arc it has reached.
@@ -718,6 +741,22 @@ class RouteRailedIntroducer:
         """
         return self._sample()[0], self._orientation
 
+    def needs_seed(self) -> bool:
+        """Whether a world may still be waiting for :meth:`seed_orientation`.
+
+        A host flag, so asking costs no device read: set by :meth:`reset` and
+        :meth:`request_seed`, cleared once :meth:`seed_orientation` has run.
+        """
+        return self._seed_pending
+
+    def request_seed(self) -> None:
+        """Re-check the authored-roll latches on the next feed.
+
+        For code that writes ``_seeded`` rows from a snapshot outside
+        :meth:`reset`; :meth:`seed_orientation` leaves latched rows untouched.
+        """
+        self._seed_pending = True
+
     def seed_orientation(self, authored: torch.Tensor) -> None:
         """Latch authored w-first root roll once per episode, independently per world."""
         base = self._frames[self._row, 0]
@@ -726,6 +765,7 @@ class RouteRailedIntroducer:
         self._seed.copy_(torch.where(self._seeded[:, None], self._seed, correction))
         self._orientation.copy_(torch.where(self._seeded[:, None], self._orientation, authored))
         self._seeded.fill_(True)
+        self._seed_pending = False
 
     def _sample(self) -> tuple[torch.Tensor, torch.Tensor]:
         # ``searchsorted`` on the segment starts gives the segment containing
@@ -768,6 +808,7 @@ class RouteRailedIntroducer:
         self._arc_m[selected] = 0
         self._twist_rad[selected] = 0
         self._seeded[selected] = False
+        self._seed_pending = True
         self._seed[selected] = self._seed.new_tensor([1, 0, 0, 0])
         self._orientation[selected] = self._frames[self._row[selected], 0]
 
@@ -916,7 +957,9 @@ __all__ = [
     "FlangeMountedIntroducer",
     "HolderApproach",
     "LumenClamp",
+    "RoutePolyline",
     "RouteRailedIntroducer",
+    "RouteWorldM",
     "IntroducerDriveSpec",
     "blend_quat",
     "frame_along",

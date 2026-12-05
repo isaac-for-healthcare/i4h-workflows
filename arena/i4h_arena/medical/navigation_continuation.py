@@ -16,6 +16,8 @@ from isaaclab.managers import RecorderTerm
 
 from i4h_common.catheter_backend import CONTINUATION_SCHEMA
 
+from .navigation_settling import CONTROL_FIELDS, STATE_FIELDS, resolve_fields
+
 
 def tensor_bundle(bundle):
     return {
@@ -181,18 +183,12 @@ def host_arrays(env):
         rigid = coupled.rigid
         for name in ("qacc_warmstart", "qfrc_applied", "xfrc_applied", "ctrl", "act", "time"):
             result[f"mj_{name}"] = wp.to_torch(getattr(rigid.mjw_data, name))
-        for family, container, names in (
-            ("rigid_state", env.i4h.physics.state, ("body_q", "body_qd", "body_f", "joint_q", "joint_qd")),
-            (
-                "rigid_control",
-                env.i4h.physics.control,
-                ("joint_target_q", "joint_target_qd", "joint_target_pos", "joint_target_vel", "joint_f"),
-            ),
+        for family, container, groups in (
+            ("rigid_state", env.i4h.physics.state, STATE_FIELDS),
+            ("rigid_control", env.i4h.physics.control, CONTROL_FIELDS),
         ):
-            for name in names:
-                value = getattr(container, name, None)
-                if value is not None:
-                    result[f"{family}_{name}"] = wp.to_torch(value).view(env.num_envs, -1, *value.numpy().shape[1:])
+            for name, value in resolve_fields(container, groups):
+                result[f"{family}_{name}"] = wp.to_torch(value).view(env.num_envs, -1, *value.numpy().shape[1:])
         robot = env.scene["robot"]
         result["robot_joint_pos"] = robot.data.joint_pos.torch
         result["robot_joint_vel"] = robot.data.joint_vel.torch
@@ -324,6 +320,9 @@ def restore(env, bundle, env_ids=None):
             destination[device_ids] = torch.as_tensor(bundle["host"][key], device=destination.device)
         else:
             destination[ids] = bundle["host"][key]
+    rail = getattr(env.action_manager.get_term("catheter"), "_rail", None)
+    if rail is not None:
+        rail.request_seed()
     env.action_manager.get_term("carm_orbit")._write_pose()
     env.i4h.restore_continuation(bundle["numerical"], ids)
     env.i4h.order_inputs()
