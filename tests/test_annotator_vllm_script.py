@@ -1,18 +1,25 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""``tools/annotator/scripts/vllm.sh start`` with ``docker``, ``uname`` and ``id`` stubbed (NVBug 7035673).
+"""``tools/annotator/scripts/vllm.sh`` with ``docker``, ``uname`` and ``id`` stubbed (NVBug 7035673).
 
-The ``docker`` stub records the arguments of ``docker run`` instead of starting a container and
-answers ``docker info``/``docker --version`` from ``STUB_SECURITY``/``STUB_VERSION``; ``uname``
-reports x86_64 so the script never takes its DGX Spark branch; ``id`` reports ``STUB_UID`` (4242
-unless set) so the tests do not depend on whether CI runs as root.
+The ``docker`` stub records the arguments of ``docker run`` instead of starting a container, answers
+``docker info``/``docker --version`` from ``STUB_SECURITY``/``STUB_VERSION``, or reports the annotator's
+container as running; ``uname`` reports x86_64 so the script never takes its DGX Spark branch; ``id``
+reports ``STUB_UID`` (4242 unless set) so the tests do not depend on whether CI runs as root. The health
+checks run against a ``curl`` stub that records each URL, and against the real ``curl`` with a stand-in
+vLLM server and a proxy that refuses every connection.
 """
 
 from __future__ import annotations
 
+import http.server
 import os
 import shutil
+import socket
+import socketserver
 import subprocess
+import threading
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -239,3 +246,74 @@ def test_a_root_owned_file_in_writable_folders_falls_back_to_the_old_invocation(
 
     _assert_old_invocation(args, cache)
     assert f"{path} is not writable" in stderr
+
+
+class _StandInVllm(http.server.BaseHTTPRequestHandler):
+    """Answers like a ready vLLM server and records each path it is asked."""
+
+    def do_GET(self) -> None:
+        self.server.paths.append(self.path)
+        body = b'{"object": "list", "data": []}' if self.path == "/v1/models" else b""
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+
+@pytest.fixture
+def stand_in_vllm() -> Iterator[socketserver.ThreadingTCPServer]:
+    # vLLM's default bind. A plain TCP server, unlike http.server's, binds without looking up the host's name.
+    server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), _StandInVllm)
+    server.daemon_threads = True
+    server.paths = []
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+    thread.start()
+    yield server
+    server.shutdown()
+    server.server_close()
+    thread.join(timeout=10)
+
+
+@pytest.fixture
+def refusing_proxy() -> Iterator[str]:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))  # bound but never listening, so every connection to it is refused
+        yield f"http://127.0.0.1:{sock.getsockname()[1]}"
+
+
+@pytest.mark.skipif(shutil.which("curl") is None, reason="curl is not installed")
+@pytest.mark.parametrize("mode", ["status", "wait", "ensure"])
+@pytest.mark.parametrize("no_proxy", [None, "localhost", "127.0.0.1", "127.0.0.0/8"], ids=lambda v: f"no_proxy={v}")
+@pytest.mark.parametrize("proxy_from", ["http_proxy", "all_proxy", "curlrc"])
+def test_health_checks_reach_vllm_directly_whatever_the_proxy_settings(
+    tmp_path, stand_in_vllm, refusing_proxy, proxy_from, no_proxy, mode
+) -> None:
+    # vLLM runs on this host, so the checks must not go through a proxy, whichever hosts no_proxy exempts.
+    stub = tmp_path / "stub"
+    stub.mkdir()
+    (stub / "docker").write_text('#!/bin/sh\necho "fake-container Up i4h-workflows-annotator-vllm"\n')
+    (stub / "docker").chmod(0o755)
+    # Built from scratch, so neither the host's proxy settings nor its ~/.curlrc reach curl.
+    env = {
+        "PATH": f"{stub}:{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        "I4H_ANNOTATOR_VLLM_PORT": str(stand_in_vllm.server_address[1]),
+        "I4H_ANNOTATOR_VLLM_WAIT_TIMEOUT": "2",
+    }
+    if proxy_from == "curlrc":
+        curlrc = f'proxy = "{refusing_proxy}"\n' + (f'noproxy = "{no_proxy}"\n' if no_proxy else "")
+        (tmp_path / ".curlrc").write_text(curlrc)
+    else:
+        env[proxy_from] = refusing_proxy
+        if no_proxy is not None:
+            env["no_proxy"] = no_proxy
+
+    result = subprocess.run(
+        ["bash", str(VLLM_SH), mode], env=env, capture_output=True, text=True, timeout=60, check=False
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert stand_in_vllm.paths == (["/health"] if mode == "wait" else ["/health", "/v1/models"])

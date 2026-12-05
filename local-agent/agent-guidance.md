@@ -28,6 +28,7 @@ If no specialized row matches, invoke `i4h-workflow` for discovery and routing. 
 | Fine-tune GR00T or openpi | `i4h-workflow-finetune` |
 | Train, evaluate, or export an online-RL policy | `i4h-workflow-train-rl` |
 | Validate a policy or rule-based rollout | `i4h-workflow-validate` |
+| Profile step time with Nsight Systems and optimize it | `i4h-workflow-profile` |
 | Run the maintained end-to-end pipeline | `i4h-workflow-e2e` |
 | Inspect a converted LeRobot dataset | `i4h-lerobot-viz` |
 

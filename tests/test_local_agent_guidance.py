@@ -66,3 +66,14 @@ def test_the_agent_never_deletes_earlier_runs() -> None:
     # NVBug 7187538: the agent ran rm -rf runs/surgical_reach_psm/20261202_* between retries.
     runs = _section("Run requests")
     assert "Never delete or overwrite earlier run directories under `runs/`" in runs
+
+
+SKILLS = Path(__file__).resolve().parents[1] / "skills"
+
+
+def test_every_skill_has_a_row_in_the_routing_table() -> None:
+    # NVBug 7191760: i4h-workflow-profile was added without a row, so profiling requests had no direct route.
+    table = _section("Load the matching skill first")
+    skills = sorted(path.parent.name for path in SKILLS.glob("*/SKILL.md"))
+    assert skills
+    assert [skill for skill in skills if f"| `{skill}` |" not in table] == []

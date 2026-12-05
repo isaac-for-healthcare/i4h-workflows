@@ -71,7 +71,7 @@ Replay a recording with Isaac Lab's `replay_demos.py`:
 ./run.sh surgical_reach_psm --replay runs/psm_reach/demos.hdf5
 ```
 
-Replay restores each episode's initial scene state and steps its recorded actions. Reach targets are sampled commands rather than scene state, so a replayed reach drives the same arm motion toward a newly sampled target.
+Replay restores each episode's initial scene state and steps its recorded actions. Reach targets are sampled commands rather than scene state, so a replayed reach drives the same arm motion toward a newly sampled target. A replay is not recorded: `run.sh` refuses `--record` with `--replay`.
 
 ## 📚 Citations
 

@@ -139,11 +139,11 @@ GPU_SMOKES = (
     WorkflowSmoke("surgical_reach_psm", "rule-based"),
     WorkflowSmoke("surgical_lift_needle", "rule-based"),
     # run.sh serves the checkpoint and starts the rollout once the server listens. The
-    # checkpoint completes about half of its episodes in this scene, on CI and on a
-    # workstation alike, and no seed repeats a rollout: the action head samples fresh
-    # noise and the cameras render differently each run. One scored episode therefore
-    # failed the suite at random. A working stack completes at least one of six (all six
-    # fail with probability 0.5**6, under 2%); a broken one completes none.
+    # checkpoint completes about three quarters of its episodes in this scene, and no seed
+    # repeats a rollout: the action head samples fresh noise and the cameras render
+    # differently each run. One scored episode would therefore fail the suite at random.
+    # A working stack completes at least one of six (all six fail with probability
+    # 0.25**6, under 0.1%); a broken one completes none.
     WorkflowSmoke("assemble_trocar", "policy", episodes=6, min_successes=1),
     WorkflowSmoke("ultrasound_liver_scan", "rule-based"),
     WorkflowSmoke("scissor_pick_and_place", "rule-based"),
