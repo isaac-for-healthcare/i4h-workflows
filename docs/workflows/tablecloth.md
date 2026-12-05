@@ -36,11 +36,12 @@ Without a mode, `run.sh` runs `HoldPolicy` under Arena's policy runner. `HoldPol
 settles where it was reset (the H2 within about 20 steps) and stays there. One
 environment is supported per session.
 
-These scenes require `PXR_WORK_THREAD_LIMIT=1` in the environment Kit starts in,
-which their workflow declarations set, to avoid the USD physics parser's race on bodies with many colliders.
-`run.sh` sets it for the bare `g1_tablecloth` and `h2_tablecloth` scene names too; see
-[Isaac Sim issue #692](https://github.com/isaac-sim/IsaacSim/issues/692). Isaac Sim
-6.2 keeps a value already set. Physics and rendering retain their own worker threads.
+These scenes need no USD thread limit. The USD physics parser's race on bodies with many colliders, which
+`PXR_WORK_THREAD_LIMIT=1` worked around ([Isaac Sim issue #692](https://github.com/isaac-sim/IsaacSim/issues/692)),
+is fixed in the OpenUSD that Isaac Sim 6.1 and later bundle
+([OpenUSD PR #4002](https://github.com/PixarAnimationStudios/OpenUSD/pull/4002)). Isaac Sim 6.2 sets
+`PXR_WORK_THREAD_LIMIT` itself when Kit starts, to the CPU count capped at 16, and replaces a value already in the
+environment, so setting it before `run.sh` has no effect.
 
 The fixed-base G1's intended gravity-free behavior is authored using
 `mjc:gravcomp=1` for Newton/MJWarp. A local compatibility fix registers MuJoCo

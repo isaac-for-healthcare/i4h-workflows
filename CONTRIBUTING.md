@@ -37,9 +37,6 @@
     Version 1.1
 
     Copyright (C) 2004, 2006 The Linux Foundation and its contributors.
-    1 Letterman Drive
-    Suite D4700
-    San Francisco, CA, 94129
 
     Everyone is permitted to copy and distribute verbatim copies of this license document, but changing it is not allowed.
   ```
@@ -105,7 +102,7 @@ The generated `coverage.xml` reports coverage for CPU-testable repository code. 
 
 Suites whose project depends on a component checkout are skipped, and named at the end of the run, when `./setup.sh` has not cloned it.
 
-On a configured GPU host, run the recorded headless workflow smokes used by Blossom, one episode each of six workflow modes through `./run.sh`:
+On a configured GPU host, run the recorded headless workflow smokes used by Blossom through `./run.sh`: one episode of each rule-based and demo mode, and six episodes of the `assemble_trocar` GR00T N1.5 policy in one session. The checkpoint completes about half of its episodes, so that smoke passes when at least one of the six succeeds:
 
 ```bash
 python scripts/run_tests.py --suite gpu

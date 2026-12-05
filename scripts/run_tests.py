@@ -117,19 +117,27 @@ GPU_RECORDING = "verify.hdf5"
 
 @dataclass(frozen=True)
 class WorkflowSmoke:
-    """One recorded, headless episode of a workflow mode, run through run.sh."""
+    """Recorded, headless episodes of a workflow mode, run through run.sh in one session."""
 
     workflow: str
     mode: str
     scored: bool = True
     args: tuple[str, ...] = ()
+    episodes: int = 1
+    #: How many scored episodes must succeed; None requires every one.
+    min_successes: int | None = None
 
 
 GPU_SMOKES = (
     WorkflowSmoke("surgical_reach_psm", "rule-based"),
     WorkflowSmoke("surgical_lift_needle", "rule-based"),
-    # run.sh serves the checkpoint and starts the rollout once the server listens.
-    WorkflowSmoke("assemble_trocar", "policy"),
+    # run.sh serves the checkpoint and starts the rollout once the server listens. The
+    # checkpoint completes about half of its episodes in this scene, on CI and on a
+    # workstation alike, and no seed repeats a rollout: the action head samples fresh
+    # noise and the cameras render differently each run. One scored episode therefore
+    # failed the suite at random. A working stack completes at least one of six (all six
+    # fail with probability 0.5**6, under 2%); a broken one completes none.
+    WorkflowSmoke("assemble_trocar", "policy", episodes=6, min_successes=1),
     WorkflowSmoke("ultrasound_liver_scan", "rule-based"),
     WorkflowSmoke("scissor_pick_and_place", "rule-based"),
     WorkflowSmoke("endoluminal_navigation", "demo", scored=False),
@@ -161,6 +169,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--verify-recording", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--episode-results", type=Path, nargs="+", help=argparse.SUPPRESS)
     parser.add_argument("--unscored", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--min-successes", type=int, help=argparse.SUPPRESS)
     return parser
 
 
@@ -243,7 +252,7 @@ def _run_workflow_smoke(smoke: WorkflowSmoke, timeout: int) -> bool:
         "--mode",
         smoke.mode,
         "--episodes",
-        "1",
+        str(smoke.episodes),
         "--seed",
         "0",
         "--headless",
@@ -270,14 +279,22 @@ def _run_workflow_smoke(smoke: WorkflowSmoke, timeout: int) -> bool:
     if not results or not results[-1].read_text().strip():
         print("!! the policy runner reported no completed episode", file=sys.stderr)
         return False
+    completed = sum(1 for path in results for line in path.read_text().splitlines() if line.strip())
+    if completed != smoke.episodes:
+        print(f"!! the policy runner completed {completed} of {smoke.episodes} episodes", file=sys.stderr)
+        return False
     recording = run_dir / GPU_RECORDING
     if not recording.is_file():
         print(f"!! rollout recording is missing: {recording}", file=sys.stderr)
         return False
-    return _verify_smoke_recording_in_common(recording, results, scored=smoke.scored, timeout=timeout)
+    return _verify_smoke_recording_in_common(
+        recording, results, scored=smoke.scored, timeout=timeout, min_successes=smoke.min_successes
+    )
 
 
-def _verify_smoke_recording_in_common(recording: Path, results: list[Path], *, scored: bool, timeout: int) -> bool:
+def _verify_smoke_recording_in_common(
+    recording: Path, results: list[Path], *, scored: bool, timeout: int, min_successes: int | None = None
+) -> bool:
     # The outer driver may be system Python; only common declares the HDF5 reader dependencies.
     argv = [
         "uv",
@@ -294,11 +311,16 @@ def _verify_smoke_recording_in_common(recording: Path, results: list[Path], *, s
     ]
     if not scored:
         argv.append("--unscored")
+    if min_successes is not None:
+        argv += ["--min-successes", str(min_successes)]
     result = _run_command(argv, timeout=timeout)
     return result is not None and result.returncode == 0
 
 
-def _verify_smoke_recording(recording: Path, results: list[Path], *, scored: bool) -> bool:
+def _verify_smoke_recording(
+    recording: Path, results: list[Path], *, scored: bool, min_successes: int | None = None
+) -> bool:
+    """Check the recording against the episode results; a scored smoke needs ``min_successes`` (default: all)."""
     import h5py
     import numpy as np
 
@@ -321,8 +343,14 @@ def _verify_smoke_recording(recording: Path, results: list[Path], *, scored: boo
                     or demo.success != (False if result["success"] is None and not scored else result["success"])
                 ):
                     raise ValueError(f"{demo.name}: recording and episode result success disagree")
-                if scored and result.get("success") is not True:
-                    raise ValueError(f"{demo.name}: scored smoke did not succeed")
+        if scored:
+            succeeded = sum(result.get("success") is True for result in completed)
+            required = len(completed) if min_successes is None else min_successes
+            if succeeded < required:
+                raise ValueError(
+                    f"scored smoke did not succeed: {succeeded} of {len(completed)} episodes succeeded, "
+                    f"{required} required"
+                )
         return True
     except (OSError, ValueError, KeyError, TypeError) as error:
         print(f"!! invalid smoke recording: {error}", file=sys.stderr)
@@ -335,7 +363,14 @@ def main() -> int:
         if not args.episode_results:
             _parser().error("--verify-recording requires --episode-results")
         return (
-            0 if _verify_smoke_recording(args.verify_recording, args.episode_results, scored=not args.unscored) else 1
+            0
+            if _verify_smoke_recording(
+                args.verify_recording,
+                args.episode_results,
+                scored=not args.unscored,
+                min_successes=args.min_successes,
+            )
+            else 1
         )
     if shutil.which("uv") is None:
         print("uv is required to run the independently locked test projects", file=sys.stderr)

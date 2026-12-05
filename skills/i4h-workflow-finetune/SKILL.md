@@ -119,7 +119,7 @@ kill "$SERVER_PID" 2>/dev/null; wait "$SERVER_PID" 2>/dev/null
 [ "$READY" = 1 ] && echo "checkpoint loaded" || tail -n 40 "$LOG"
 ```
 
-Use the stack's actual server and flag, and only a task its `--help` lists: the GR00T N1.5 and N1.7 `serve` modules take `--model-path` and print `Server is ready`; the openpi `serve` module takes `--checkpoint`, compiles with a warm-up inference, and logs `server listening on`; GR00T N1.6 has no i4h server, so run GR00T's `third_party/Isaac-GR00T-1.6/gr00t/eval/run_gr00t_server.py --model-path "$CHECKPOINT" --embodiment-tag NEW_EMBODIMENT` from `tasks/gr00t_n16/.venv` and wait for `Server is ready`. Choose a port no other session is using (`ss -ltn`). Stop the server only by its PID, never by module name. A training exit alone proves that files were written, not that inference can load them.
+Use the stack's actual server and flag, and only a task its `--help` lists: the GR00T N1.5, N1.6 and N1.7 `serve` modules take `--model-path` and print `Server is ready`; the openpi `serve` module takes `--checkpoint`, compiles with a warm-up inference, and logs `server listening on`. Choose a port no other session is using (`ss -ltn`). Stop the server only by its PID, never by module name. A training exit alone proves that files were written, not that inference can load them.
 
 Report `du -sh` for the task output and the selected checkpoint. Some trainers save both a final model at the output root and numbered checkpoints; identify that duplication, but do not delete either copy unless the user explicitly asks for cleanup.
 

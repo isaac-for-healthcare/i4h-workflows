@@ -13,10 +13,12 @@ Every workflow runs as an IsaacLab-Arena environment: an i4h scene, exposed by `
 If a component environment is missing, run `./setup.sh`. Run a workflow with `./run.sh`; it runs rule-based, policy, and idle modes with Arena's policy runner, teleoperation with Isaac Lab's `record_demos.py`, and replay with `replay_demos.py`. A policy mode starts the checkpoint's server from its own stack, waits for it, and stops it after the run:
 
 ```bash
-./run.sh surgical_reach_psm --rule-based --episodes 1 --headless --record
-./run.sh scissor_pick_and_place --policy --episodes 1 --headless
+./run.sh surgical_reach_psm --rule-based --episodes 1
+./run.sh scissor_pick_and_place --policy --episodes 1
 ./run.sh show scissor_pick_and_place --policy
 ```
+
+`run.sh` opens the simulator window by default. Add `--headless`, `--record`, `--no-cameras`, or any other option only when the user asks for it or the loaded skill requires it, and say which option and why before launch.
 
 `./run.sh show` prints the server and Arena or Isaac Lab commands without running them; use it to explain or debug a run. Each run writes to `runs/<workflow>/<YYYYMMDD_HHMMSS>/` unless `--run-dir` names a directory, and prints how many episodes succeeded. A bare scene name runs too, for viewing, live editing, and replay.
 
