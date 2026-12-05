@@ -17,6 +17,8 @@ esac
 if [[ "${api_host}" == *:* && "${api_host}" != \[*\] ]]; then
     api_host="[${api_host}]"
 fi
+# status and wait ask vLLM on this host, so curl never sends them through a proxy (--noproxy '*'), whatever
+# http_proxy, all_proxy, no_proxy or ~/.curlrc say.
 API_URL="http://${api_host}:${PORT}"
 
 usage() {
@@ -49,10 +51,10 @@ if [[ "${MODE}" == "status" ]]; then
         exit 1
     fi
     echo "vLLM container: ${container_info}"
-    http_code="$(curl -s -o /dev/null -w "%{http_code}" "${API_URL}/health" 2>/dev/null || true)"
+    http_code="$(curl --noproxy '*' -s -o /dev/null -w "%{http_code}" "${API_URL}/health" 2>/dev/null || true)"
     if [[ "${http_code}" == "200" ]]; then
         echo "Health endpoint: OK (HTTP ${http_code})"
-        curl -s "${API_URL}/v1/models" 2>/dev/null | python3 -m json.tool 2>/dev/null || true
+        curl --noproxy '*' -s "${API_URL}/v1/models" 2>/dev/null | python3 -m json.tool 2>/dev/null || true
         exit 0
     fi
     echo "Health endpoint: not ready (HTTP ${http_code:-N/A})"
@@ -64,7 +66,7 @@ if [[ "${MODE}" == "wait" ]]; then
     while (( SECONDS < deadline )); do
         container_info="$(docker ps --filter "name=${CONTAINER_NAME}" --format "{{.ID}}\t{{.Status}}\t{{.Names}}" 2>/dev/null || true)"
         if [[ -n "${container_info}" ]]; then
-            http_code="$(curl -s -o /dev/null -w "%{http_code}" "${API_URL}/health" 2>/dev/null || true)"
+            http_code="$(curl --noproxy '*' -s -o /dev/null -w "%{http_code}" "${API_URL}/health" 2>/dev/null || true)"
             if [[ "${http_code}" == "200" ]]; then
                 echo "vLLM ready: ${container_info}"
                 exit 0
