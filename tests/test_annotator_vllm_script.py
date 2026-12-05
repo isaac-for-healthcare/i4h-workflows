@@ -218,3 +218,24 @@ def test_docker_user_override(tmp_path) -> None:
     args = _start(tmp_path, I4H_ANNOTATOR_VLLM_DOCKER_USER="1000:1000")
     _assert_runs_as_caller(args, cache, uid="1000:1000")
     assert "--group-add" not in args
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write any file")
+@pytest.mark.parametrize(
+    "leftover",
+    ["xet/chunk-cache/abc", "hub/.locks/models--Qwen--Qwen3-VL-8B-Instruct/abc.lock"],
+    ids=["xet-cache-file", "lock-file"],
+)
+def test_a_root_owned_file_in_writable_folders_falls_back_to_the_old_invocation(tmp_path, leftover) -> None:
+    # Mixed ownership: every folder is the caller's, but an earlier root container left a file that the
+    # download would have to open for writing.
+    cache = tmp_path / ".cache" / "huggingface"
+    path = cache / leftover
+    path.parent.mkdir(parents=True)
+    path.write_text("")
+    path.chmod(0o444)
+
+    args, stderr = _start_with_stderr(tmp_path)
+
+    _assert_old_invocation(args, cache)
+    assert f"{path} is not writable" in stderr

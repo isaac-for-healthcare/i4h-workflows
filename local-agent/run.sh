@@ -222,7 +222,9 @@ resolve_container_user() {
             if [[ ! -e "${p}" ]]; then
                 continue
             fi
-            blocked="$(find "${p}" -type d ! -writable -print -quit 2>/dev/null || true)"
+            # Files too: a lock file or unfinished download an earlier root container left in a
+            # writable folder stops a download resumed as the caller just as a folder would.
+            blocked="$(find "${p}" \( -type d -o -type f \) ! -writable -print -quit 2>/dev/null || true)"
             if [[ -n "${blocked}" ]]; then
                 break
             fi
@@ -475,6 +477,22 @@ PY
 }
 
 run_agent() {
+    # A key file the caller exports is used as is (NVBug 7074720). Refuse one that cannot be read now:
+    # dropped, it would leave hosted vision requests without a key and nothing naming the path.
+    if [[ -z "${I4H_AGENT_VL_API_KEY:-}" && -n "${I4H_AGENT_VL_API_KEY_FILE:-}" ]]; then
+        local key_problem=""
+        if [[ ! -e "${I4H_AGENT_VL_API_KEY_FILE}" ]]; then
+            key_problem="no such file"
+        elif [[ -d "${I4H_AGENT_VL_API_KEY_FILE}" ]]; then
+            key_problem="a directory"
+        elif [[ ! -r "${I4H_AGENT_VL_API_KEY_FILE}" ]]; then
+            key_problem="not readable by you"
+        fi
+        if [[ -n "${key_problem}" ]]; then
+            echo "error: cannot read I4H_AGENT_VL_API_KEY_FILE (${I4H_AGENT_VL_API_KEY_FILE}): ${key_problem}; point it at the file that holds the vision key, or unset it to use I4H_AGENT_VL_API_KEY (default: I4H_AGENT_API_KEY)" >&2
+            exit 2
+        fi
+    fi
     need "${I4H_AGENT_OPENCODE_BIN}"
     need tmux
     curl -fsS "${CURL_AUTH[@]}" "${API_BASE}/models" >/dev/null 2>&1 || {
@@ -546,8 +564,8 @@ run_agent() {
         vl_key_file="$(mktemp "${session_lock_dir}/vl-key.XXXXXX")" # mode 0600; the dir is 0700 and checked -O above
         printf '%s' "${I4H_AGENT_VL_API_KEY}" >"${vl_key_file}"     # builtin printf: the value is in no process's argv
         export I4H_AGENT_VL_API_KEY_FILE="${vl_key_file}"
-    elif [[ -n "${I4H_AGENT_VL_API_KEY_FILE:-}" && -r "${I4H_AGENT_VL_API_KEY_FILE}" ]]; then
-        export I4H_AGENT_VL_API_KEY_FILE # the caller's own key file; run.sh neither writes nor removes it
+    elif [[ -n "${I4H_AGENT_VL_API_KEY_FILE:-}" ]]; then
+        export I4H_AGENT_VL_API_KEY_FILE # the caller's own key file, checked above; run.sh neither writes nor removes it
     else
         unset I4H_AGENT_VL_API_KEY_FILE
     fi

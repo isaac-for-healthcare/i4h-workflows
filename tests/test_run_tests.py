@@ -481,6 +481,45 @@ def test_timeout_releases_callers_pipe_and_stops_the_tree(tmp_path) -> None:
 
 
 @needs_proc
+def test_timeout_stops_a_process_left_behind_by_one_that_exits(tmp_path) -> None:
+    """A test that starts another process on SIGINT and exits leaves it reparented out of uv's tree.
+
+    It inherited the output pipe, so ``run_tests.py | tee log`` waited for it as for the orphaned pytest.
+    """
+    mark, mark2 = tmp_path / "grandchild.pid", tmp_path / "left_behind.pid"
+    grandchild = textwrap.dedent(
+        f"""
+        import os, signal, subprocess, sys, time
+        def leave_one_behind(*_):
+            sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+            open({str(mark2)!r}, "w").write(str(sleeper.pid))
+            os._exit(0)
+        signal.signal(signal.SIGINT, leave_one_behind)
+        open({str(mark)!r}, "w").write(str(os.getpid()))
+        while True:
+            time.sleep(1)
+        """
+    )
+    driver = (
+        f"import runpy; run = runpy.run_path({str(SCRIPT)!r})['_run_command']; "
+        f"run.__globals__['_STOP_GRACE'] = 2.0; run({_parent_of(grandchild)!r}, timeout=3)"
+    )
+    try:
+        result = subprocess.run(
+            [sys.executable, "-c", driver],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=40,
+        )
+        assert "timed out after 3s" in result.stdout
+        assert _wait_gone(_wait_for_pid(mark))
+        assert _wait_gone(_wait_for_pid(mark2))
+    finally:
+        _kill_if_alive(mark, mark2)
+
+
+@needs_proc
 def test_timeout_escalates_to_sigkill(tmp_path, monkeypatch) -> None:
     """A test that ignores SIGINT and SIGTERM, and starts another process on SIGINT, is still stopped."""
     monkeypatch.setattr(run_tests, "_STOP_GRACE", 1.0)
@@ -516,8 +555,20 @@ def test_suite_command_stays_in_callers_process_group_and_passes_results_through
     assert f"pgid {os.getpgid(0)}" in capfd.readouterr().out
 
 
+def test_suite_command_keeps_an_outer_runs_tag(monkeypatch, capfd) -> None:
+    """A run_tests.py inside another one's suite command adds its tag: the outer timeout still finds its processes."""
+    monkeypatch.setenv("I4H_RUN_TESTS_TAGS", "outer")
+    child = "import os; print('tags', os.environ['I4H_RUN_TESTS_TAGS'], flush=True)"
+
+    result = run_tests._run_command([sys.executable, "-c", child], timeout=30)
+
+    assert result is not None and result.returncode == 0
+    tags = capfd.readouterr().out.split("tags ", 1)[1].split()[0].split(":")
+    assert len(tags) == 2 and tags[0] == "outer" and tags[1]
+
+
 def test_timeout_without_proc_kills_the_command_as_before(monkeypatch) -> None:
-    monkeypatch.setattr(run_tests, "_descendants", lambda _roots: {})
+    monkeypatch.setattr(run_tests, "_descendants", lambda *_args: {})
     started: list[subprocess.Popen] = []
     real_popen = subprocess.Popen
 

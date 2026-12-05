@@ -404,3 +404,34 @@ def test_a_root_owned_model_folder_forces_root_only_when_the_server_downloads(tm
     else:
         _assert_old_invocation(args, tmp_path / "hf")
         assert "not writable" in output
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write any file")
+@pytest.mark.parametrize(
+    ("leftover", "weights", "as_caller"),
+    [
+        (".locks/models--org--model/abc.lock", False, False),
+        ("models--org--model/blobs/abc.incomplete", False, False),
+        (".locks/models--org--model/abc.lock", True, True),  # served offline: nothing to write
+    ],
+    ids=["lock-file", "partial-download", "complete"],
+)
+def test_a_root_owned_file_in_writable_folders_forces_root_when_the_server_downloads(
+    tmp_path, leftover, weights, as_caller
+) -> None:
+    # Mixed ownership: every folder is the caller's, but an earlier root container left a lock file or an
+    # unfinished download that a download resumed as the caller would have to open for writing.
+    _snapshot(tmp_path, "config.json", "tokenizer.json", *(("model.safetensors",) if weights else ()))
+    path = tmp_path / "hf" / "hub" / leftover
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("")
+    path.chmod(0o444)
+
+    args, output = _run_args(tmp_path, {"I4H_AGENT_MODEL": "org/model", "I4H_AGENT_HF_OFFLINE": "auto"})
+
+    if as_caller:
+        _assert_runs_as_caller(args, tmp_path / "hf")
+        assert _follows(args, "-e", "HF_HUB_OFFLINE=1"), args
+    else:
+        _assert_old_invocation(args, tmp_path / "hf")
+        assert f"{path} is not writable" in output

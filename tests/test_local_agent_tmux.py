@@ -155,6 +155,74 @@ def test_agent_closes_its_tmux_session(tmp_path, termination):
         subprocess.run(["tmux", "kill-session", "-t", f"={session}"], capture_output=True)
 
 
+def _agent_with_key_file(tmp_path: Path, key_file: Path) -> subprocess.CompletedProcess:
+    """``run.sh agent test`` with the caller's own vision key file; OpenCode records the file it was given."""
+    agent_dir = tmp_path / "local-agent"
+    shutil.copytree(ROOT / "local-agent", agent_dir, ignore=shutil.ignore_patterns("opencode.json", ".run"))
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, source in {
+        "curl": "#!/bin/sh\nexit 0\n",
+        "opencode": (
+            "#!/usr/bin/env python3\nimport os\nfrom pathlib import Path\n"
+            "Path(os.environ['TEST_STARTED']).write_text(os.environ.get('I4H_AGENT_VL_API_KEY_FILE', 'unset'))\n"
+        ),
+    }.items():
+        path = bin_dir / name
+        path.write_text(source)
+        path.chmod(0o755)
+    env = _clean_env(
+        PATH=f"{bin_dir}:{os.environ['PATH']}",
+        I4H_AGENT_PROFILE="nvidia-hosted",
+        I4H_AGENT_API_KEY="canary-coding-key",
+        I4H_AGENT_REPO_ROOT=str(tmp_path),
+        I4H_AGENT_OPENCODE_BIN=str(bin_dir / "opencode"),
+        I4H_TMUX_SESSION=f"i4h-key-file-{uuid.uuid4().hex}",
+        I4H_AGENT_VL_API_KEY_FILE=str(key_file),
+        TEST_STARTED=str(tmp_path / "started"),
+        XDG_RUNTIME_DIR=str(tmp_path),
+    )
+    return subprocess.run(
+        [str(agent_dir / "run.sh"), "agent", "test"], env=env, capture_output=True, text=True, timeout=30
+    )
+
+
+def test_agent_passes_the_callers_key_file_through(tmp_path):
+    key_file = tmp_path / "my-vl-key"
+    key_file.write_text("canary-vision-key")
+    key_file.chmod(0o600)
+
+    result = _agent_with_key_file(tmp_path, key_file)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "started").read_text() == str(key_file)
+    assert key_file.read_text() == "canary-vision-key"  # run.sh neither rewrites nor removes it
+
+
+@pytest.mark.parametrize(
+    ("problem", "reason"),
+    [("missing", "no such file"), ("directory", "a directory"), ("unreadable", "not readable by you")],
+)
+def test_agent_refuses_a_callers_key_file_it_cannot_read(tmp_path, problem, reason):
+    # The unreadable file used to be dropped silently, so a hosted vision request failed as though no key
+    # were configured, and nothing named the path the caller had set.
+    key_file = tmp_path / "my-vl-key"
+    if problem == "directory":
+        key_file.mkdir()
+    elif problem == "unreadable":
+        if os.geteuid() == 0:
+            pytest.skip("root can read any file")
+        key_file.write_text("canary-vision-key")
+        key_file.chmod(0)
+
+    result = _agent_with_key_file(tmp_path, key_file)
+
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert f"cannot read I4H_AGENT_VL_API_KEY_FILE ({key_file}): {reason}" in result.stderr
+    assert not (tmp_path / "started").exists()  # OpenCode never started
+    assert not (tmp_path / "local-agent" / "opencode.json").exists()
+
+
 def test_prefix_session_is_not_reused(tmp_path):
     session = f"i4h-prefix-{uuid.uuid4().hex}"
     other = session + "-long"

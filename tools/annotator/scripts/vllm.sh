@@ -88,7 +88,9 @@ resolve_container_user() {
             if [[ ! -e "${p}" ]]; then
                 continue
             fi
-            blocked="$(find "${p}" -type d ! -writable -print -quit 2>/dev/null || true)"
+            # Files too: a lock file or unfinished download an earlier root container left in a
+            # writable folder stops a download resumed as the caller just as a folder would.
+            blocked="$(find "${p}" \( -type d -o -type f \) ! -writable -print -quit 2>/dev/null || true)"
             if [[ -n "${blocked}" ]]; then
                 break
             fi
