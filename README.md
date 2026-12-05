@@ -427,11 +427,12 @@ From the command line, with [Nsight Systems](https://developer.nvidia.com/nsight
 ```bash
 RUN_DIR="$PWD/runs/surgical_reach_psm/$(date +%Y%m%d_%H%M%S)"
 mkdir -p "$RUN_DIR"
-nsys profile --output "$RUN_DIR/profile" --trace=cuda,nvtx --capture-range=cudaProfilerApi \
+nsys profile --output "$RUN_DIR/profile" --trace=cuda,nvtx \
+  --capture-range=cudaProfilerApi --capture-range-end=stop \
   ./run.sh surgical_reach_psm --rule-based --headless --episodes 1 --run-dir "$RUN_DIR" --nsys-range
 ```
 
-`--nsys-range` opens the capture after `--nsys-warmup` steps (default 20), so the report holds only warm steps. Each step's policy inference is marked as `tick`, its environment step as `env.step`, and Isaac Lab's recorder inside that step as `record`. Teleop and replay run Isaac Lab's own tools and cannot be captured this way. The skill's [analysis reference](skills/i4h-workflow-profile/references/nsys-analysis.md) turns the report into a per-step cost table.
+`--nsys-range` opens the capture after `--nsys-warmup` steps (default 20), so the report holds only warm steps. `--capture-range-end=stop` lets the run continue once the capture closes, so it still writes Arena's evaluation report; without it nsys stops the application at the end of the capture. Each step's policy inference is marked as `tick`, its environment step as `env.step`, and Isaac Lab's recorder inside that step as `record`. Teleop and replay run Isaac Lab's own tools and cannot be captured this way. The skill's [analysis reference](skills/i4h-workflow-profile/references/nsys-analysis.md) turns the report into a per-step cost table.
 
 ## Further Documentation
 
