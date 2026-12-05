@@ -154,7 +154,10 @@ W&B id to resume; pass `--overwrite` or a new `--output-dir` to start a logged r
 ## The same `--seed` produces a different outcome
 
 Episode outcomes can differ between runs at a fixed seed: PhysX contact and GPU scheduling
-are not bit-reproducible. Treat one run as an existence proof
+are not bit-reproducible. A camera-driven policy diverges from the first step: the cameras do
+not render the same frames twice, even from the same reset state, and a GR00T action head
+samples fresh noise on every inference, so two `assemble_trocar` runs at `--seed 0` start
+from the same state but act differently. Treat one run as an existence proof
 rather than a success rate: for anything you intend to report or compare, run several trials
 and quote the ratio.
 
