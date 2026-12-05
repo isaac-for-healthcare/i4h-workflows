@@ -8,8 +8,11 @@ import importlib.util
 import io
 import json
 import keyword
+import shutil
+import subprocess
 import sys
 import tokenize
+import tomllib
 from pathlib import Path
 from types import ModuleType
 
@@ -131,7 +134,36 @@ def test_blank_creator_writes_double_quoted_strings_as_ruff_formats_them() -> No
         strings += [token.string for token in tokens if token.type == tokenize.STRING]
     assert [string for string in strings if string.lstrip("bfruBFRU").startswith("'")] == []
     assert 'name = "future_room"' in sources[1]
-    assert '/ "manifest" / "future_room.yaml"' in sources[2]
+    assert 'manifests / "future_room.yaml"' in sources[2]
+
+
+@pytest.mark.parametrize(
+    "scene_id",
+    ["future_room", "robotic_instrument_reach", "robotic_instrument_reach_with_two_arms_and_an_endoscope_view"],
+)
+def test_blank_creator_writes_lines_that_ruff_format_leaves_alone(scene_id: str, tmp_path: Path) -> None:
+    module = _load_script("create_blank_environment.py")
+    pyproject = Path(__file__).parents[1] / "pyproject.toml"
+    line_length = tomllib.loads(pyproject.read_text(encoding="utf-8"))["tool"]["ruff"]["line-length"]
+    sources = {
+        f"{scene_id}_asset.py": module._asset_source(scene_id),
+        f"{scene_id}_scene.py": module._scene_source(scene_id),
+        f"test_{scene_id}_contract.py": module._contract_test(scene_id),
+    }
+
+    long_lines = [line for source in sources.values() for line in source.splitlines() if len(line) > line_length]
+    assert long_lines == []
+    ruff = shutil.which("ruff")
+    if ruff is not None:
+        for name, source in sources.items():
+            (tmp_path / name).write_text(source, encoding="utf-8")
+        result = subprocess.run(
+            [ruff, "format", "--check", "--config", str(pyproject), str(tmp_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_blank_creator_rejects_an_existing_scene(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

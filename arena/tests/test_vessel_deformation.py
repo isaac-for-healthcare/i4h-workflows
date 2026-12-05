@@ -275,3 +275,78 @@ def test_the_wall_takes_half_of_a_contact_correction_by_default():
 
     assert defaults["vessel_response"].default == pytest.approx(0.5)
     assert defaults["two_way"].default is True
+
+
+# --------------------------------------------------------------------------- #
+# A centerline in pieces (NVBug 7198901)
+# --------------------------------------------------------------------------- #
+def _pieces(gap_mm: float, n: int = 6, spacing_mm: float = 10.0, radius_mm: float = 4.0):
+    """Two straight pieces along z, the second starting ``gap_mm`` above the first's top."""
+    low = np.stack([np.zeros(n), np.zeros(n), np.arange(n) * spacing_mm], axis=1)
+    top = (n - 1) * spacing_mm
+    high = np.stack([np.zeros(n), np.zeros(n), top + gap_mm + np.arange(n) * spacing_mm], axis=1)
+    points = np.concatenate([low, high]).astype(np.float32)
+    edges = np.asarray([(i, i + 1) for i in range(n - 1)] + [(n + i, n + i + 1) for i in range(n - 1)])
+    radii = np.full(2 * n, radius_mm, dtype=np.float32)
+    return points, edges, radii
+
+
+@pytest.fixture
+def solver_tree():
+    pytest.importorskip(
+        "catheter_vasculature_solver.vessel_deformation",
+        reason="needs the catheter solver's vessel_deformation package",
+    )
+    from catheter_vasculature_solver.vessel_deformation import build_centerline_tree
+    from catheter_vasculature_solver.vessel_deformation.centerline_data import SceneConfigError
+
+    from i4h_arena.medical.vessel_deformation import _vessel_tree, centerline_data_from_twin
+
+    return SimpleNamespace(
+        build=build_centerline_tree,
+        error=SceneConfigError,
+        vessel_tree=_vessel_tree,
+        data=centerline_data_from_twin,
+    )
+
+
+def _sourced_twin(tmp_path, **kwargs):
+    twin = _twin(tmp_path, **kwargs)
+    twin.source = str(tmp_path / "patient_twin.yaml")
+    return twin
+
+
+def test_pieces_too_far_to_stitch_build_from_the_route_piece(tmp_path, solver_tree, caplog):
+    points, edges, radii = _pieces(gap_mm=60.0)
+    twin = _sourced_twin(tmp_path, points_mm=points, edges=edges, radii_mm=radii)
+    full = solver_tree.data(twin)
+    # The solver alone refuses this graph: the failure of NVBug 7198901.
+    with pytest.raises(solver_tree.error, match="disconnected"):
+        solver_tree.build(full)
+
+    with caplog.at_level("WARNING", logger="i4h_arena.medical.vessel_deformation"):
+        tree = solver_tree.vessel_tree(solver_tree.build, full, twin)
+
+    # Only the low piece, where the route starts, is left: z up to 50 mm, in metres.
+    assert len(tree.positions) == 6
+    assert float(np.max(tree.positions[:, 2])) <= 0.05 + 1e-6
+    assert "leaves out 6 nodes" in caplog.text
+    assert "60.0 mm away" in caplog.text
+
+
+def test_pieces_the_solver_stitches_are_kept_and_not_reported(tmp_path, solver_tree, caplog):
+    points, edges, radii = _pieces(gap_mm=10.0)
+    twin = _sourced_twin(tmp_path, points_mm=points, edges=edges, radii_mm=radii)
+
+    with caplog.at_level("WARNING", logger="i4h_arena.medical.vessel_deformation"):
+        tree = solver_tree.vessel_tree(solver_tree.build, solver_tree.data(twin), twin)
+
+    assert len(tree.positions) == 12
+    assert caplog.text == ""
+
+
+def test_route_piece_only_keeps_every_edge_of_a_connected_twin(tmp_path, solver_tree):
+    points, edges, radii = _straight_line()
+    twin = _sourced_twin(tmp_path, points_mm=points, edges=edges, radii_mm=radii)
+
+    assert len(solver_tree.data(twin, route_piece_only=True).starts) == len(edges)
