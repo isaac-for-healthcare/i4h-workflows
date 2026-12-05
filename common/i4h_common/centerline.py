@@ -147,6 +147,63 @@ def _smooth_along_arc(
     return path + delta
 
 
+def _route_start(points: np.ndarray, degree: np.ndarray) -> int:
+    """Return the node the catheter route starts from: the lowest endpoint by z.
+
+    :func:`ordered_centerline_lumen` and :func:`route_component` both start
+    here, so the vessel piece the wall is built from is always the piece the
+    route runs through.
+    """
+    endpoints = np.flatnonzero(degree == 1)
+    return int(endpoints[np.argmin(points[endpoints, 2])]) if endpoints.size else int(np.argmin(points[:, 2]))
+
+
+def route_component(points_mm: np.ndarray, edges: np.ndarray) -> np.ndarray:
+    """Mark the nodes of the connected centerline piece the catheter route uses.
+
+    A segmentation can leave a vessel in more than one piece, for example when
+    the scan cuts through the aortic arch. :func:`ordered_centerline_lumen`
+    only ever follows the piece that holds its start node, so the other pieces
+    are anatomy the catheter cannot reach. This returns that piece, with the
+    same start rule and the same zero-length-edge rule as the route.
+
+    Args:
+        points_mm: Centerline nodes, shape ``(N, 3)``.
+        edges: Node index pairs, shape ``(M, 2)``.
+
+    Returns:
+        A boolean mask of length ``N``, true for the nodes of the route's piece.
+    """
+    points = np.asarray(points_mm, dtype=np.float64)
+    edge_array = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
+    if points.ndim != 2 or points.shape[0] < 1 or points.shape[1] != 3:
+        raise ValueError("centerline points must have shape (N, 3) with N >= 1")
+    if edge_array.size and (edge_array.min() < 0 or edge_array.max() >= points.shape[0]):
+        raise ValueError("centerline edges contain an out-of-range node")
+
+    neighbors: list[list[int]] = [[] for _ in range(points.shape[0])]
+    degree = np.zeros(points.shape[0], dtype=np.int32)
+    for first, second in edge_array:
+        distance = float(np.linalg.norm(points[first] - points[second]))
+        if not np.isfinite(distance) or distance <= 1e-6:
+            continue
+        neighbors[int(first)].append(int(second))
+        neighbors[int(second)].append(int(first))
+        degree[first] += 1
+        degree[second] += 1
+
+    start = _route_start(points, degree)
+    in_piece = np.zeros(points.shape[0], dtype=bool)
+    in_piece[start] = True
+    stack = [start]
+    while stack:
+        for neighbor in neighbors[stack.pop()]:
+            if not in_piece[neighbor]:
+                in_piece[neighbor] = True
+                stack.append(neighbor)
+    return in_piece
+
+
 def ordered_centerline_path(
     points_mm: np.ndarray,
     edges: np.ndarray,
@@ -223,8 +280,7 @@ def ordered_centerline_lumen(
         degree[first] += 1
         degree[second] += 1
 
-    endpoints = np.flatnonzero(degree == 1)
-    start = int(endpoints[np.argmin(points[endpoints, 2])]) if endpoints.size else int(np.argmin(points[:, 2]))
+    start = _route_start(points, degree)
     distance = np.full(points.shape[0], np.inf, dtype=np.float64)
     previous = np.full(points.shape[0], -1, dtype=np.int64)
     distance[start] = 0.0

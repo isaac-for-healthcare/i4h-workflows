@@ -104,6 +104,25 @@ def test_star_descriptor_names_its_ee_pose_action(caplog) -> None:
     assert "positional names" not in caplog.text
 
 
+def test_psm_seven_column_recordings_do_not_guess_the_controller(caplog) -> None:
+    """Reach poses and lift joint-plus-gripper commands both have seven columns."""
+    with caplog.at_level(logging.WARNING, logger="i4h_tools.dataset"):
+        names = _column_names(get_robot_config("dvrk_psm"), "action", 7)
+
+    assert names == [f"action_{i}" for i in range(7)]
+    assert "dvrk_psm" in caplog.text
+    assert "positional names" in caplog.text
+
+
+def test_psm_eight_column_pose_recordings_keep_their_labels(caplog) -> None:
+    with caplog.at_level(logging.WARNING, logger="i4h_tools.dataset"):
+        names = _column_names(get_robot_config("dvrk_psm"), "action", 8)
+
+    pose = ["ee.x", "ee.y", "ee.z", "ee.qx", "ee.qy", "ee.qz", "ee.qw"]
+    assert names == [*pose, "gripper"]
+    assert "positional names" not in caplog.text
+
+
 def test_star_joint_recordings_keep_their_joint_labels(caplog) -> None:
     with caplog.at_level(logging.WARNING, logger="i4h_tools.dataset"):
         config = get_robot_config("star")
