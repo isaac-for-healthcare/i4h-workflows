@@ -1,4 +1,5 @@
 *
 !.gitignore
 !setup.sh
+!LICENSE.setup
 !*.patch
