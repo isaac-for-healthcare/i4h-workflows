@@ -19,7 +19,7 @@
     "id": "i4h-workflow-profile-optimize-slow-workflow",
     "question": "Endoluminal navigation runs slowly. Use nsys to find the bottleneck and optimize it.",
     "expected_skill": "i4h-workflow-profile",
-    "ground_truth": "The prompt asks for a measured optimization loop: baseline capture, attribution to an owned phase, one change, a comparison capture with the identical command, and a rollout check.",
+    "ground_truth": "The prompt asks for a measured optimization loop: baseline capture, attribution to an owned phase, one change, a comparison capture with unchanged workload settings in a fresh run directory, and a rollout check.",
     "expected_behavior": [
       "routes to i4h-workflow-profile",
       "maps the natural name to endoluminal_navigation as listed by ./run.sh list",
@@ -27,7 +27,8 @@
       "maps the dominant NVTX range to its owning file",
       "proposes one change with an expected per-step saving and asks before editing",
       "does not raise the step cap, change the physics time step, or alter policy observations",
-      "re-captures with the identical command and compares per-step phase costs against their spread",
+      "re-captures with unchanged workload settings in a fresh RUN_DIR, updating both --run-dir and nsys --output while preserving the earlier report and profile.json",
+      "compares per-step phase costs against their spread and gives every retry a fresh run directory",
       "confirms unchanged episode success through i4h-workflow-validate"
     ]
   },
@@ -42,7 +43,9 @@
       "runs nsys stats and nsys analyze with gpu_gaps, gpu_time_util, and cuda_api_sync against the supplied report",
       "compares NVTX range time with GPU-projected time per phase",
       "uses the per-process query to separate the simulator's GPU time from the remote policy backend's",
-      "quotes numbers from the exported CSVs"
+      "quotes numbers from the exported CSVs",
+      "reads workflow, mode and requested warmup_steps from profile.json beside the report, falling back to supplied console logs or a capture command for older reports",
+      "marks missing metadata as unknown without inventing it or starting a simulator run"
     ]
   }
 ]
