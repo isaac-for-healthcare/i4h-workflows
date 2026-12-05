@@ -484,6 +484,11 @@ def plan(argv: list[str]) -> Plan:
     run_dir = _caller_path(args.run_dir) if args.run_dir else ROOT / "runs" / workflow.name / stamp
     record = None
     if args.record is not None:
+        if mode == "replay":
+            raise UsageError(
+                "--record does not apply to --replay: Isaac Lab's replay_demos.py writes no recording; "
+                "record a rule-based, policy, or teleop run instead"
+            )
         record = _caller_path(args.record) if args.record else run_dir / "demos.hdf5"
         if record.suffix != ".hdf5":
             raise UsageError(f"--record names an .hdf5 file, not {record}")
@@ -1200,7 +1205,7 @@ Options:
   --episodes N              episodes to run, or demonstrations to record
   --episode N               replay only this episode
   --episode-steps N         control-step cap, at most the scene budget (0: default; replay may exceed it)
-  --record [PATH]           record into PATH (default RUN_DIR/demos.hdf5)
+  --record [PATH]           record into PATH (default RUN_DIR/demos.hdf5; not with --replay)
   --run-dir PATH            where outputs, recordings and the server log go
   --checkpoint PATH         serve or load this checkpoint
   --policy-endpoint HOST:PORT  use a policy server that is already running

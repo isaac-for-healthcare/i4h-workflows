@@ -976,6 +976,14 @@ def test_nsys_range_cannot_profile_a_replay(tmp_path):
         _plan("surgical_reach_psm", "--replay", str(recording), "--nsys-range")
 
 
+@pytest.mark.parametrize("record", [[], ["replay.hdf5"]])
+def test_record_cannot_capture_a_replay(tmp_path, record):
+    recording = tmp_path / "demos.hdf5"
+    recording.write_bytes(b"")
+    with pytest.raises(run_workflow.UsageError, match="--record does not apply to --replay"):
+        _plan("surgical_reach_psm", "--replay", str(recording), "--record", *record)
+
+
 def test_numerical_mounted_arm_requires_a_twin_before_launch():
     with pytest.raises(run_workflow.UsageError, match="requires --patient-twin.*legacy"):
         _plan("endoluminal_navigation_arm", "--mode", "demo", "--catheter-backend", "numerical")

@@ -10,6 +10,7 @@ from i4h_common.centerline import (
     _smooth_along_arc,
     ordered_centerline_lumen,
     ordered_centerline_path,
+    route_component,
     sample_polyline,
     sample_polyline_scalar,
 )
@@ -256,3 +257,36 @@ def test_the_path_is_unchanged_by_asking_for_radii() -> None:
     path, _ = ordered_centerline_lumen(points, edges, target_spacing_mm=0.5, radii_mm=radii)
 
     np.testing.assert_allclose(path, ordered_centerline_path(points, edges, target_spacing_mm=0.5, radii_mm=radii))
+
+
+def _two_pieces(gap_mm: float) -> tuple[np.ndarray, np.ndarray]:
+    """A low vertical piece and a second piece starting ``gap_mm`` above its top."""
+    low = np.stack([np.zeros(6), np.zeros(6), np.arange(6) * 10.0], axis=1)
+    high = np.stack([np.zeros(6), np.zeros(6), 50.0 + gap_mm + np.arange(6) * 10.0], axis=1)
+    points = np.concatenate([low, high])
+    edges = np.asarray([(i, i + 1) for i in range(5)] + [(6 + i, 7 + i) for i in range(5)])
+    return points, edges
+
+
+def test_route_component_is_the_piece_the_route_starts_in() -> None:
+    points, edges = _two_pieces(gap_mm=60.0)
+
+    in_piece = route_component(points, edges)
+
+    np.testing.assert_array_equal(in_piece, [True] * 6 + [False] * 6)
+    path, _ = ordered_centerline_lumen(points, edges, target_spacing_mm=5.0, smoothing_mm=0.0)
+    assert path[:, 2].max() <= points[in_piece, 2].max() + 1e-9
+
+
+def test_route_component_of_one_piece_is_every_node() -> None:
+    points, edges = _two_pieces(gap_mm=10.0)
+    edges = np.concatenate([edges, [(5, 6)]])
+
+    assert route_component(points, edges).all()
+
+
+def test_route_component_rejects_an_out_of_range_edge() -> None:
+    points, edges = _two_pieces(gap_mm=60.0)
+
+    with pytest.raises(ValueError, match="out-of-range"):
+        route_component(points, np.concatenate([edges, [(0, 99)]]))

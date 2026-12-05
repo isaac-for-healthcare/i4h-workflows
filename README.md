@@ -238,6 +238,13 @@ Physics simulation, sensor simulation and the patient digital twin are now check
 rm -rf third_party/i4h-physics-simulation-internal third_party/i4h-sensor-simulation-internal third_party/i4h-digital-twin-internal && ./setup.sh
 ```
 
+A checkout upgraded from v0.9.0 also keeps the environments of the projects this release removed and the third-party checkouts at v0.9.0's pins. Nothing reads them either, and you can remove them:
+
+```bash
+rm -rf engine/.venv workflows/.venv tasks/basic/.venv tasks/ik/.venv tasks/rsl_rl/.venv tasks/teleop/.venv \
+  third_party/IsaacLab-ffff603 third_party/IsaacLab-Arena-0a1b8c2 third_party/IsaacSim-045ca8b
+```
+
 Container builds, DGX Spark, Jetson AGX Thor, and sibling vLLM usage are documented in the [Docker guide](docker/README.md). On `aarch64` hosts, apply the OpenMP preload Isaac Sim and torch need before launching anything that runs Isaac Sim:
 
 ```bash
