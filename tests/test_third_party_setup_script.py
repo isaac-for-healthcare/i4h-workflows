@@ -227,6 +227,7 @@ GITHUB_REPO = r"https://github\.com/[\w.-]+/[\w.-]+"
 # NOTICE entries with no lockfile, apt or fetched-repo source, keyed by _norm(name): why each stays.
 NOTICE_DERIVED = {
     "orbit-surgical": "the laparoscopic workflows derive from ORBIT-Surgical (docs/workflows/laparoscopic-robotics.md)",
+    "third-party-setup-sh": "the local dependency setup helper ships under third_party/LICENSE.setup (PR #349)",
 }
 
 
