@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+impl: i4h_arena.scenes.coupled_poke:CoupledPokeScene
+description: STAR indents a tissue block patch by 3 mm and holds for 0.5 seconds.
+embodiment: star_poke
+action_space: cartesian_velocity
+dof: 3
+gripper: false
+cameras: [room]
+objects: [tissue, probe]
+max_steps: 150
+control_hz: 30.0

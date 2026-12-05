@@ -1,0 +1,8 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+description: STAR pokes deformable anatomy with two-way robot–tissue contact.
+scene: coupled_poke_chole
+modes:
+  rule-based:
+    policy: i4h_arena.policies.coupled_poke.CoupledPokePolicy
