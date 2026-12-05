@@ -125,13 +125,17 @@ the manifest.
 A recording that does not declare Isaac Lab's dataset `format_version` looks to Isaac Lab
 like a legacy WXYZ dataset. Every v0.9.0 recording is one of these. Isaac Lab's
 `HDF5DatasetFileHandler.load_episode` and `convert_dataset_to_xyzw` then reorder the XYZW
-`root_pose` of each asset in `initial_state`, which turns it into a different rotation. i4h's own replay,
-mimic, annotator and dataset converter read these files correctly, and recording into the
-file again declares it. To declare a file without recording into it, run the following.
-This is safe for any i4h recording, because every root pose i4h has recorded is XYZW:
+`root_pose` of each asset in `initial_state`, which turns it into a different rotation.
+`./run.sh --replay` now uses Isaac Lab's `replay_demos.py`; there is no separate i4h
+replay path that avoids this conversion. Before replaying an undeclared v0.9.0 i4h
+recording, copy it and declare the copy's format with the snippet below, then replay
+the copy. The declaration describes the stored quaternion order; it does not convert
+the poses or establish replay fidelity. Use it only for recordings known to have been
+written by i4h with XYZW root poses, not arbitrary legacy WXYZ recordings:
 
 ```bash
-uv run --project tools/mimic python - runs/<workflow>/<run>/demos.hdf5 <<'EOF'
+cp runs/<workflow>/<run>/demos.hdf5 runs/<workflow>/<run>/demos-xyzw-copy.hdf5
+uv run --project tools/mimic python - runs/<workflow>/<run>/demos-xyzw-copy.hdf5 <<'EOF'
 import sys, h5py
 from i4h_common.episode import write_dataset_format_version
 with h5py.File(sys.argv[1], "a") as handle:
