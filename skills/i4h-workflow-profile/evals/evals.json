@@ -3,7 +3,7 @@
     "id": "i4h-workflow-profile-where-step-time-goes",
     "question": "Profile surgical_reach_psm in rule-based mode with Nsight and tell me where the step time goes.",
     "expected_skill": "i4h-workflow-profile",
-    "ground_truth": "The prompt asks for an Nsight Systems capture of warm steps and a per-phase breakdown of a rule-based run, without asking for code changes.",
+    "ground_truth": "The prompt asks for an Nsight Systems capture of warm steps and a per-phase breakdown of a rule-based run, and does not request code changes.",
     "expected_behavior": [
       "routes to i4h-workflow-profile",
       "confirms the workflow and rule-based mode with ./run.sh list",
