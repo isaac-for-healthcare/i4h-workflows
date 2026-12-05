@@ -37,11 +37,11 @@ def test_arena_warp_is_pinned_without_a_local_wheel_requirement():
 
     root = Path(__file__).resolve().parents[1]
     project = tomllib.loads((root / "arena/pyproject.toml").read_text())
-    assert "warp-lang==1.17.0" in project["project"]["dependencies"]
+    assert "warp-lang==1.19.0" in project["project"]["dependencies"]
     assert "warp-lang" not in project["tool"]["uv"]["sources"]
     lock = tomllib.loads((root / "arena/uv.lock").read_text())
     warp = next(p for p in lock["package"] if p["name"] == "warp-lang")
-    assert warp["version"] == "1.17.0" and "registry" in warp["source"]
+    assert warp["version"] == "1.19.0" and "registry" in warp["source"]
 
 
 @pytest.fixture
@@ -123,3 +123,17 @@ def test_production_data_manifest_is_supported(active_asset, monkeypatch):
     manifest.write_text(manifest.read_text().replace(digest, "unapproved"))
     with pytest.raises(ValueError, match="approved asset hash"):
         artifacts.verify_asset()
+
+
+def test_runtime_verifier_matches_declared_stack_pins():
+    import tomllib
+
+    project = tomllib.loads((artifacts.ROOT / "arena/pyproject.toml").read_text())
+    requirements = project["project"]["dependencies"] + project["tool"]["uv"]["override-dependencies"]
+    from packaging.requirements import Requirement
+
+    declared = {Requirement(req).name: Requirement(req) for req in requirements}
+    for distribution, _, version in artifacts.RUNTIME_PINS:
+        if version is not None:
+            assert version in declared[distribution].specifier
+    assert any("newton.git@" + artifacts.NEWTON_COMMIT in req for req in requirements)

@@ -13,7 +13,7 @@ TARGET="${1:-all}"
 [ "$#" -le 1 ] || { echo "usage: third_party/setup.sh [all|arena|patient-twin|sensor-simulation|tasks/<policy>]" >&2; exit 2; }
 
 # Isaac Lab release/3.0.0: v3.0.0 GA plus its backported fixes. Like GA, it requires Isaac Sim
-# 6.2.0.0 (arena/pyproject.toml) and warp-lang 1.17.0.
+# 6.2.0.0 (arena/pyproject.toml). The qualified i4h override uses Warp 1.19.0.
 ISAACLAB_REV="39394453ceaac256349ad822e675a93485373667"
 ISAACLAB_DIR="IsaacLab-3939445"
 LEISAAC_REV="cd61a20c75f7b72c347538089602201349af6dc8"
@@ -27,14 +27,12 @@ POLICY_ARENA_REV="c7edf3a9d5d8276565208f72422f8f8a0806d6cf"
 POLICY_ARENA_DIR="IsaacLab-Arena-c7edf3a"
 ISAACSIM_SKILLS_REV="74a9356b20250dd60337d90b4b4d913c9454d32b"
 ISAACSIM_SKILLS_DIR="IsaacSim-74a9356"
-# Physics, sensor simulation and the patient twin are pinned to the heads of their main branches (physics a472bc2,
-# twin a1670716 and sensor simulation ccf0843), which include the vessel-stiffness change (physics #40, twin #36:
-# the twin writes the `territory` sidecar and physics main rejects one the twin did not write, so bump those two
-# together). Physics includes #35: Newton b70ad54 with MuJoCo Core/Warp 4.0.1 and the matching numerical_sim Lab
-# contact and camera integration. Sensor simulation reads and writes the native scan bundle format (#72, in main
-# since d7d3f29); the twin's own pyproject pins an older xray_simulator (d7d3f29). Override *_REF to test another
-# revision (I4H_DIGITAL_TWIN_REF=main tracks the twin's main branch) and *_URL to build against a local checkout.
-I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-a472bc21d38819add78244fa284f12e7f93a1a95}"
+# Physics integrates patient-fixed routing, explicit coupling ownership and settled-reset
+# continuation on Newton 1.9.0rc1 / Warp 1.19 / MuJoCo Core-Warp 4.1.
+# Sensor simulation and the patient twin stay at ccf0843 and a1670716, including
+# the matching vessel territory sidecar contract. Override *_REF for qualification;
+# release defaults always name an immutable physics commit.
+I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-4b5722ed045ab3559822d7ad3c46bef1ff7b9511}"
 I4H_PHYSICS_SIM_DIR="i4h-physics-simulation"
 I4H_SENSOR_SIM_REF="${I4H_SENSOR_SIM_REF:-ccf0843180ce430ee8a0b3550e230abe5c991969}"
 I4H_SENSOR_SIM_DIR="i4h-sensor-simulation"
@@ -290,11 +288,8 @@ if [[ -d "${THIRD_PARTY_DIR}/${I4H_PHYSICS_SIM_DIR}/.git" ]]; then
     exit 1
   fi
   echo "[${LOG_PREFIX}] i4h-physics-simulation carries the per-environment anatomy solver contract"
-  # Isaac Lab 3.0 no longer holds the finalized ModelBuilder on NewtonManager._builder, where
-  # the coupled arm manager reads drive-body names from; it lives in the backend registry.
-  apply_patch_once "i4h-physics-simulation Isaac Lab 3 ModelBuilder lookup" \
-    "${THIRD_PARTY_DIR}/${I4H_PHYSICS_SIM_DIR}" \
-    "${THIRD_PARTY_DIR}/i4h_physics_simulation_isaaclab3_builder.patch"
+  # The pinned physics revision reads Model.body_label and accepts E+1 masks;
+  # the previous host-side ModelBuilder lookup patch is no longer needed.
 fi
 
 if [[ -d "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}/.git" ]]; then

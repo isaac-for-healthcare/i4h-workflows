@@ -1539,7 +1539,13 @@ def test_the_installed_coupled_cfg_accepts_the_fields_the_wiring_sets():
     except SystemExit as exc:
         pytest.skip(f"Installed cfg requires an initialized Isaac Sim application: {exc}")
 
-    for field in ("coupling_mode", "drive_body_name", "drive_mount_local", "drive_reaction_relaxation"):
+    for field in (
+        "coupling_mode",
+        "drive_body_name",
+        "drive_mount_local",
+        "drive_wrench_reference",
+        "drive_reaction_relaxation",
+    ):
         assert field in cfg_type.__dataclass_fields__, field
 
 
@@ -1694,3 +1700,76 @@ def test_only_legacy_rod_cuda_modules_request_cached_binaries(device, monkeypatc
         ({"cuda_output": "cubin"}, solver.cath_rod_solver),
     ]
     assert calls == (expected if device.startswith("cuda") else [])
+
+
+def test_patient_fixed_route_selects_root_wrench_reference(stub_isaac):
+    from i4h_arena.medical.newton_catheter_physics import coupled_solver_cfg
+
+    spec = CatheterRodSpec(
+        rigid_bodies_enabled=True,
+        drive_body_name="TCP",
+        initial_path_world_m=((0.0, 0.0, 0.0), (0.2, 0.0, 0.0), (0.4, 0.0, 0.0)),
+    )
+    assert coupled_solver_cfg(spec).drive_wrench_reference == "root"
+    spec.soft_contact_overrides = {"drive_root_sync": True}
+    with pytest.raises(ValueError, match="patient-fixed"):
+        coupled_solver_cfg(spec)
+
+
+def test_patient_fixed_route_rejects_a_conflicting_wrench_reference(stub_isaac):
+    from i4h_arena.medical.newton_catheter_physics import coupled_solver_cfg
+
+    spec = CatheterRodSpec(
+        rigid_bodies_enabled=True,
+        drive_body_name="TCP",
+        initial_path_world_m=((0.0, 0.0, 0.0), (0.2, 0.0, 0.0), (0.4, 0.0, 0.0)),
+        soft_contact_overrides={"drive_wrench_reference": "mount"},
+    )
+    with pytest.raises(ValueError, match="drive_wrench_reference='mount'"):
+        coupled_solver_cfg(spec)
+    spec.soft_contact_overrides = {"drive_wrench_reference": "root"}
+    assert coupled_solver_cfg(spec).drive_wrench_reference == "root"
+
+
+def test_pinned_physics_cfg_accepts_the_root_wrench_reference():
+    """Unstubbed, so a field missing from the pinned physics revision fails here."""
+    from catheter_vasculature_solver.isaaclab_integration import CoupledMJWarpXPBDRodSolverCfg
+
+    from i4h_arena.medical.newton_catheter_physics import coupled_solver_cfg
+
+    spec = CatheterRodSpec(
+        rigid_bodies_enabled=True,
+        drive_body_name="TCP",
+        initial_path_world_m=((0.0, 0.0, 0.0), (0.2, 0.0, 0.0), (0.4, 0.0, 0.0)),
+    )
+    cfg = coupled_solver_cfg(spec)
+    assert type(cfg) is CoupledMJWarpXPBDRodSolverCfg
+    assert cfg.drive_wrench_reference == "root"
+
+
+def test_numerical_coupling_settings_come_from_the_spec_with_checked_overrides():
+    from i4h_arena.medical.newton_catheter_physics import numerical_coupling_settings
+
+    spec = CatheterRodSpec(coupling_solver="proxy", coupling_iterations=3, coupling_relaxation="aitken")
+    assert numerical_coupling_settings(spec, environ={}) == {
+        "coupling_solver": "proxy",
+        "coupling_iterations": 3,
+        "coupling_relaxation": "aitken",
+    }
+    overridden = {"I4H_CATHETER_COUPLING": "sequential", "I4H_CATHETER_COUPLING_ITERATIONS": " 4 "}
+    assert numerical_coupling_settings(spec, environ=overridden) == {
+        "coupling_solver": "sequential",
+        "coupling_iterations": 4,
+        "coupling_relaxation": "aitken",
+    }
+    for name, value in (
+        ("I4H_CATHETER_COUPLING", "proxi"),
+        ("I4H_CATHETER_COUPLING_ITERATIONS", "two"),
+        ("I4H_CATHETER_COUPLING_ITERATIONS", "0"),
+        ("I4H_CATHETER_COUPLING_RELAXATION", "aitkin"),
+    ):
+        with pytest.raises(ValueError, match=name):
+            numerical_coupling_settings(spec, environ={name: value})
+    for field_name, value in (("coupling_solver", "Proxy"), ("coupling_iterations", 0), ("coupling_relaxation", "")):
+        with pytest.raises(ValueError, match="CatheterRodSpec"):
+            CatheterRodSpec(**{field_name: value})

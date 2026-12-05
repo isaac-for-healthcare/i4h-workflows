@@ -14,7 +14,8 @@ from isaaclab_arena.environments.isaaclab_arena_manager_based_env import IsaacLa
 
 from i4h_arena.embodiments.catheter import CatheterEmbodiment
 from i4h_arena.embodiments.franka_catheter import ArmDrivenCatheterAction, FrankaCatheterEmbodiment
-from i4h_arena.medical.newton_catheter_physics import rod_solver_cfg
+from i4h_arena.medical.navigation_settling import SettledNavigationMixin
+from i4h_arena.medical.newton_catheter_physics import numerical_coupling_settings, rod_solver_cfg
 from i4h_arena.medical.numerical_catheter import NumericalCatheterAssetCfg
 
 
@@ -228,7 +229,7 @@ def component_configuration(spec):
     )
 
 
-class NumericalNavigationEnv(I4hHostMixin, IsaacLabArenaManagerBasedRLEnv):
+class NumericalNavigationEnv(SettledNavigationMixin, I4hHostMixin, IsaacLabArenaManagerBasedRLEnv):
     def i4h_save_terminal(self, env_ids):
         if hasattr(self, "reward_buf"):
             env_ids = env_ids[self.episode_length_buf[env_ids] > 0]
@@ -346,6 +347,10 @@ class NumericalCatheterEmbodiment(CatheterEmbodiment):
                 }
             }
             component.cfg.coupling_mode = "two_way"
+            # Spec fields, with the documented I4H_CATHETER_COUPLING* overrides
+            # validated here rather than inside the solver.
+            for name, value in numerical_coupling_settings(self.rod_spec).items():
+                setattr(component.cfg, name, value)
             self._seed_the_arm_pose_on_reset(cfg)
         component.configure(cfg.sim, rigid=self.rod_spec.rigid_bodies_enabled)
         cfg.navigation_rod_spec = copy.deepcopy(self.rod_spec)
@@ -354,7 +359,7 @@ class NumericalCatheterEmbodiment(CatheterEmbodiment):
 
 
 class NumericalArmDrivenCatheterAction(ArmDrivenCatheterAction):
-    """Hold the calibrated mount; the native coupling already owns the root pose."""
+    """Hold the calibrated mount while the routed controller owns the root pose."""
 
     def _aim_at_the_introducer(self, flange_pos, flange_quat, root_pos, tangent):
         self._approach.latch(flange_pos, flange_quat, flange_pos, flange_quat)
