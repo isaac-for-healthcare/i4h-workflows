@@ -1539,7 +1539,13 @@ def test_the_installed_coupled_cfg_accepts_the_fields_the_wiring_sets():
     except SystemExit as exc:
         pytest.skip(f"Installed cfg requires an initialized Isaac Sim application: {exc}")
 
-    for field in ("coupling_mode", "drive_body_name", "drive_mount_local", "drive_reaction_relaxation"):
+    for field in (
+        "coupling_mode",
+        "drive_body_name",
+        "drive_mount_local",
+        "drive_wrench_reference",
+        "drive_reaction_relaxation",
+    ):
         assert field in cfg_type.__dataclass_fields__, field
 
 

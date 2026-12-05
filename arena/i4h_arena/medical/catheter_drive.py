@@ -710,6 +710,11 @@ class RouteRailedIntroducer:
         orientation = _quat_mul(turn, self._orientation)
         orientation = torch.where(sine > 1e-8, orientation, requested_orientation)
         orientation = torch.nn.functional.normalize(orientation, dim=-1)
+        # Applied axial turn in the previous material frame; route swing is
+        # excluded even when insertion and twist share the angular-speed cap.
+        local_turn = _quat_mul(_quat_conjugate(self._orientation), orientation)
+        local_turn = torch.where(local_turn[:, :1] < 0, -local_turn, local_turn)
+        spin = 2 * torch.atan2(local_turn[:, 3], local_turn[:, 0]) / float(dt)
         self._orientation.copy_(orientation)
 
         # Where the slew held the root back, keep only the twist it achieved:
@@ -723,7 +728,7 @@ class RouteRailedIntroducer:
         correction = torch.where(angle.squeeze(-1) > limit, lag_twist, torch.zeros_like(lag_twist))
         self._twist_rad.add_(correction)
         self._log_feed(insertion_velocity, spent)
-        return spent, rotation_rate + correction / float(dt)
+        return spent, spin
 
     def root_target(self) -> tuple[torch.Tensor, torch.Tensor]:
         """Where the wire's proximal end should be, from the arc it has reached.

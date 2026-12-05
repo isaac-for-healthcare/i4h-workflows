@@ -817,3 +817,27 @@ The iterated solver remains an opt-in candidate until navigation, difficult
 coupling loads and performance pass their qualification gates. Legacy remains
 available for comparison and older recordings; its removal and the numerical
 arm default change are gated separately.
+
+### Coupling configuration and routed rotation readback
+
+For numerical arm navigation, `CatheterRodSpec.coupling_solver` (`sequential` or
+`proxy`), `coupling_iterations` (a positive integer), and `coupling_relaxation`
+(`fixed` or `aitken`) select the coupling settings. Defaults remain sequential,
+two iterations and fixed relaxation. `I4H_CATHETER_COUPLING`,
+`I4H_CATHETER_COUPLING_ITERATIONS` and `I4H_CATHETER_COUPLING_RELAXATION` are
+process-wide diagnostic overrides; invalid values fail during configuration.
+Environments sharing a solver share these settings. They cannot select different
+solver algorithms independently within that batch.
+
+The host route limits the complete root rotation and drops axial twist withheld
+by that limit.
+The virtual rotation joint integrates the **applied axial component**, excluding
+turning along the route. When the orientation limit saturates, the root temporarily
+lags the route tangent and can continue completing that bend after rotation input
+stops; withheld axial twist is not banked.
+Recording the requested rate would incorrectly claim motion that had not occurred.
+
+Only worlds whose episodes Arena actually restarted receive the settled restore.
+The first reset still prepares the whole physical batch. Settling costs wall time
+and synchronizes positions each physics step; a 30-second limit is simulated time,
+not a wall-clock startup guarantee. Large RL batches require their own qualification.

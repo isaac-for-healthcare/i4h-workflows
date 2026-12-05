@@ -197,3 +197,82 @@ measurements are retained under local `runs/coupling-rc1-release/`. Historical
 results remain in the physics
 [coupling report](https://github.com/isaac-for-healthcare/i4h-physics-simulation/blob/4b5722ed045ab3559822d7ad3c46bef1ff7b9511/numerical_sim/endoluminal/coupling-integration-qualification.md)
 and linked routed-root report; this release report supplements them.
+
+## Review follow-up (2026-12-05)
+
+These changes retain the dependency target and all historical results above.
+They correct host readback and reset selection without changing the route,
+materials, solver settings or arrival threshold.
+
+| Review concern | Follow-up |
+|---|---|
+| Applied versus requested rotation | The host rail reports the applied swing-twist axial component; saturation, stopping, reversal and bidirectional corner tests use independent matrix calculations. The upstream review fix drops withheld axial twist; route-corner swing can still catch up after input stops. |
+| Legacy save-list completeness | The reset test now covers track guidance on/off, mesh collisions on/off, curved guidance and three tip edges with steering. Active contact must displace the rod. Ten subsequent steps are compared against physics `RodStateSnapshot`, including all saved per-world history. No missing persistent array was exposed by these cases. |
+| Finished worlds restored without action reset | Settled restoration uses only the episode IDs newly started by Arena. Tests cover no restart, partial restart and a first reset starting fewer episodes than the physical batch. |
+| Stale runtime verifier | Warp 1.19.0, MuJoCo 4.1.0 and Newton rc1 now match the declared pins. A contract test compares verifier requirements against `arena/pyproject.toml`; current setup docs are updated while historical qualifications retain their original versions. |
+| Solver settings hidden in environment variables | Validated `CatheterRodSpec` fields own defaults; environment variables remain diagnostic overrides. Settings are solver-wide, not independently selectable within one physical batch. |
+| Silent missing fields in restoration | Joint-target aliases must resolve; required rigid-state fields fail loudly. Existing direct accesses to rod and coupler buffers already raise on a rename. |
+| Conflicting wrench override | A patient-fixed route rejects an explicit mount-referenced wrench instead of silently replacing it. The field exists at the pinned physics commit, and the installed-config test now checks it explicitly. Incompatible-root guards remain reachable through `soft_contact_overrides`. |
+| Feedback dictionary collisions | Continuation feedback arrays have a separate prefix. A test supplies a feedback key named `action` and verifies host actions are preserved. |
+| Quaternion convention | The pinned Lab `3939445` quaternion helpers use XYZW, matching the current code. Existing independent pose-error regressions remain applicable; no arithmetic reorder was added. |
+| Startup cost and logging | Settling uses the module logger. User docs distinguish simulated settling bounds from wall time and explain whole-batch startup versus selected restoration. Larger batches still require workload-specific qualification. |
+| Dependency bump separation | The agreed rc1 integration target is retained; no dependency pin was changed by this follow-up. Earlier stack and matched recording results remain separately identifiable above. |
+
+The upstream review commit `2a058e4` also removes repeated seed work using a
+host-side latch and hoists/types route configuration; these changes are retained. This follow-up
+does not establish navigation success or a difficult-load proxy benefit.
+
+Follow-up validation completed locally on the retained rc1/Warp 1.19 stack:
+
+- Arena suite: **1,412 passed, 4 skipped** (the existing tip-mapping range case
+  and three optional patient-twin library tests).
+- Repository suite: **769 passed, 3 skipped**. Its initial 21 launcher failures
+  came from Snap's `uv` confinement; the complete suite passed using the installed
+  `uv` executable directly. No product workaround was added.
+- Eight live GPU configurations passed: the six two-world numerical/legacy,
+  arm/unarmed, sequential/proxy/Aitken combinations, plus numerical and legacy
+  arm runs with eight worlds. Sixteen selected resets and five numerical
+  continuation restores passed. Eight-world cases checked all seven peers.
+- The public visible runner completed three four-step demo episodes across two
+  worlds, exercising an episode limit that starts fewer episodes than requested.
+  The recording contains exactly three finite `(4, 4)` action arrays and nonblank
+  fluoroscopy frames. All success flags are false; this is an unscored smoke,
+  not a navigation success result. The viewport and fluoroscopy display rendered.
+- The updated runtime verifier and pre-commit hooks pass. No dependency pins,
+  material settings or success criteria changed. The original 567-control
+  arrival experiment was not repeated for this follow-up; its documented miss
+  remains unresolved.
+
+Logs, JUnit XML, source patch, per-case provenance, the recording and visible
+screenshot are retained under
+`runs/endoluminal-review-followup/20261205_implementation/` in the local Workflows
+checkout's shared run directory.
+
+### Publication integration with concurrent review fixes
+
+Before publication, PR #341 advanced to `42d1fd27`, including the independent
+review fixes in `2a058e4` and a merge from main. This follow-up is applied on top
+of that head. Its validated spec fields, loud alias resolution, episode-start
+selection, host-side seed latch, route typing and twist anti-windup are retained.
+The applied rotation readback is additionally measured in the previous material
+frame: changing a twist target relative to a changing route tangent is not the
+same as the root's applied axial turn. Independent matrix oracles check that
+readback in both corner directions. The original gravity-driven legacy restore
+regression is retained alongside the mesh-contact/full-snapshot comparisons.
+
+On this combined source, the complete Arena suite passes **1,418 tests with
+4 skips**, and the repository suite passes **778 tests**. The runtime verifier
+and changed-file pre-commit hooks also pass. The earlier 1,412/769 counts and
+recorded visible smoke above describe the pre-integration follow-up; they are
+retained as historical evidence. No dependency pins or arrival criteria change.
+
+All eight live GPU reset configurations were rerun on this combined source and
+passed: the six two-world backend/arm/coupling combinations and both eight-world
+arm cases. All sixteen selected resets and five numerical continuation restores
+passed; eight-world checks preserved all seven neighbours. These are reset and
+continuation checks, not navigation-arrival qualification. The original recording
+was not replayed again; the documented arrival miss remains unresolved.
+
+Publication evidence is retained locally under
+`runs/endoluminal-review-followup/20261205_publication/`, including source hashes,
+JUnit results, per-case commands and GPU reset/continuation results.

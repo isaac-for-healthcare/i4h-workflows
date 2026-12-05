@@ -123,12 +123,20 @@ def test_saturated_corner_reports_no_more_twist_than_the_root_turned():
     total = torch.zeros(1)
     # Jump past the corner while twisting: the swing alone saturates the slew.
     for step in range(60):
+        before = matrix(drive.root_target()[1])[0]
         _, spin = drive.advance(torch.full((1,), 15.0 if step == 0 else 0.0), torch.full((1,), 1.0), dt)
         assert float(spin) <= 1.0 + 1e-4
         if step < 10:  # the quarter turn takes about 25 steps at 2*pi rad/s
             assert float(spin) < 0.1
+        relative = before.T @ matrix(drive.root_target()[1])[0]
+        axial = torch.atan2(relative[1, 0] - relative[0, 1], relative[0, 0] + relative[1, 1])
+        assert float(spin[0] * dt) == pytest.approx(float(axial), abs=3e-7)
         total += spin * dt
-    torch.testing.assert_close(drive.twist_rad, total, rtol=0, atol=1e-5)
+    # The stored target twist is relative to the transported route frame; the
+    # applied per-step axial turn above is relative to each previous material
+    # frame. Their sums need not coincide while the tangent is changing.
+    local = matrix(drive._frames[:, 1])[0].T @ matrix(drive.root_target()[1])[0]
+    assert float(drive.twist_rad[0]) == pytest.approx(float(torch.atan2(local[1, 0], local[0, 0])), abs=1e-5)
     assert float(total) < 0.45  # of 0.6 rad commanded; the corner held the rest back
 
 
@@ -144,3 +152,40 @@ def test_seed_check_is_host_side_and_rearmed_by_reset_and_restore():
     drive.seed_orientation(drive.root_target()[1].clone())
     drive.request_seed()
     assert drive.needs_seed()
+
+
+@pytest.mark.parametrize("direction", [-1.0, 1.0])
+def test_reported_spin_tracks_applied_twist_through_saturation_stop_and_reversal(direction):
+    drive = RouteRailedIntroducer(torch.tensor([[0.0, 0, 0], [1.0, 0, 0]]), 1, max_angular_speed=2.0)
+    reported = 0.0
+    for command in [10.0 * direction] * 2 + [0.0] * 12 + [-10.0 * direction] * 2 + [0.0] * 12:
+        before = matrix(drive.root_target()[1])[0]
+        _, spin = drive.advance(torch.zeros(1), torch.tensor([command]), 0.1)
+        after = matrix(drive.root_target()[1])[0]
+        # Independent rotation matrix oracle, expressed in the previous material frame.
+        turn = before.T @ after
+        achieved = torch.atan2(turn[1, 0], turn[0, 0]).item()
+        assert spin.item() * 0.1 == pytest.approx(achieved, abs=3e-7)
+        assert abs(spin.item()) * 0.1 <= 2.0 * 0.1 + 3e-7
+        reported += spin.item() * 0.1
+    assert reported == pytest.approx(0.0, abs=2e-6)
+
+
+def test_route_bend_without_twist_does_not_report_roller_rotation():
+    drive = RouteRailedIntroducer(torch.tensor([[0.0, 0, 0], [0.1, 0, 0], [0.1, 0.1, 0]]), 1)
+    _, spin = drive.advance(torch.tensor([1.5]), torch.zeros(1), 0.1)
+    torch.testing.assert_close(spin, torch.zeros(1), atol=1e-6, rtol=0)
+
+
+@pytest.mark.parametrize("feed", [-1.5, 1.5])
+def test_corner_and_twist_report_only_applied_axial_component(feed):
+    drive = RouteRailedIntroducer(torch.tensor([[0.0, 0, 0], [0.1, 0, 0], [0.1, 0.1, 0]]), 1)
+    if feed < 0:
+        drive.advance(torch.tensor([0.15]), torch.zeros(1), 1.0)
+    before = matrix(drive.root_target()[1])[0]
+    _, spin = drive.advance(torch.tensor([feed]), torch.tensor([3.0]), 0.1)
+    after = matrix(drive.root_target()[1])[0]
+    relative = before.T @ after
+    # Swing-twist angle around local Z, recovered independently from the matrix.
+    angle = torch.atan2(relative[1, 0] - relative[0, 1], relative[0, 0] + relative[1, 1]).item()
+    assert spin.item() * 0.1 == pytest.approx(angle, abs=3e-7)

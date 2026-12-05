@@ -179,7 +179,7 @@ def host_arrays(env):
         feedback = getattr(coupled, "feedback_state", None)
         if feedback is not None:
             for name, array in feedback().items():
-                result[name] = wp.to_torch(array).view(env.num_envs, -1, *array.shape[1:])
+                result[f"feedback_{name}"] = wp.to_torch(array).view(env.num_envs, -1, *array.shape[1:])
         rigid = coupled.rigid
         for name in ("qacc_warmstart", "qfrc_applied", "xfrc_applied", "ctrl", "act", "time"):
             result[f"mj_{name}"] = wp.to_torch(getattr(rigid.mjw_data, name))
