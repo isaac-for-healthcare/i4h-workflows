@@ -310,6 +310,26 @@ def test_replay_can_match_a_recording_longer_than_the_scene_budget(tmp_path):
     assert built.command[built.command.index("--episode_steps") + 1] == "1000"
 
 
+@pytest.mark.parametrize("device", ["cuda", "cuda:0", "cuda:9"])
+def test_show_prints_explicit_cuda_device_without_arena(monkeypatch, tmp_path, capsys, device):
+    from i4h_common import gpu
+
+    def unexpected_probe(*args):
+        pytest.fail("show must not probe hardware")
+
+    monkeypatch.setattr(gpu, "validate_cuda_device", unexpected_probe)
+    monkeypatch.setattr(run_workflow, "ARENA_PYTHON", tmp_path / "missing-arena-python")
+    output = tmp_path / "must-not-exist"
+    assert (
+        run_workflow.main(["show", "surgical_reach_psm", "--rule-based", "--device", device, "--run-dir", str(output)])
+        == 0
+    )
+    captured = capsys.readouterr()
+    assert f"--device {device}" in captured.out
+    assert not captured.err
+    assert not output.exists()
+
+
 def test_explicit_cuda_device_is_validated_before_the_launcher_can_start(monkeypatch, tmp_path, capsys):
     from i4h_common import gpu
 

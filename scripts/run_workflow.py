@@ -346,7 +346,7 @@ def _take_kit_args(args: list[str]) -> tuple[list[str], list[str]]:
     return rest, values
 
 
-def plan(argv: list[str]) -> Plan:
+def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
     from i4h_common.catheter_backend import DEFAULT_BACKENDS
 
     if "--" in argv:
@@ -389,7 +389,7 @@ def plan(argv: list[str]) -> Plan:
         mode = args.mode or "idle"
     if mode not in workflow.mode_names():
         raise UsageError(f"{workflow.name} has no mode {mode!r}; it has {', '.join(workflow.mode_names())}")
-    if args.device is not None:
+    if args.device is not None and check_hardware:
         from i4h_common.gpu import validate_cuda_device
 
         try:
@@ -1391,7 +1391,8 @@ def main(argv: list[str]) -> int:
         if argv[0] == "list":
             return list_workflows()
         if argv[0] == "show":
-            show(plan(argv[1:]))
+            # Inspecting commands needs only common, even when Arena is not installed yet.
+            show(plan(argv[1:], check_hardware=False))
             return 0
         if argv[0] == "stop":
             return stop(argv[1] if len(argv) > 1 else "all")
