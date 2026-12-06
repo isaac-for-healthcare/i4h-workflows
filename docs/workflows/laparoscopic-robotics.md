@@ -59,7 +59,8 @@ Run from the repository root with `./run.sh`, which runs the rule-based policy u
 
 Swap in the other workflow names from the table; `liver_reach_retract` first needs the offline snapshots its [guide](liver_reach_retract.md#setup-and-offline-snapshots) prepares. Common additions:
 
-- `--headless` runs without the viewport; `--seed N` fixes the randomization; `--presets newton` runs on Newton.
+- `--headless` runs without the viewport; `--seed N` fixes the randomization; `--presets newton` runs on Newton. The run logs `[i4h] physics backend: newton`, and a recording's `run.json` and HDF5 `env_args` (and the run's `metrics/` files) store it as `physics_preset` and `physics_backend`.
+- Under `--presets newton`, the plain needle's rule-based lift (`surgical_lift_needle --rule-based`) is not supported in v0.10: the jaws close on the needle, but it slips out as the tool rises, and the policy logs `lift: ... the grasp is not holding it`. The organ-bed needle and the block lift under Newton.
 - Without a mode, `./run.sh surgical_reach_psm` holds the arm still to look at a scene.
 - `./run.sh show surgical_reach_psm --rule-based` prints the policy-runner command instead of running it.
 - Each run writes per-episode results to `outputs/<time>/episode_results_rank0.jsonl` in its run directory, `runs/<workflow>/<time>/` unless `--run-dir` names one, and prints how many episodes succeeded. Recordings use the Isaac Lab dataset format and keep every episode with its `success` flag.
@@ -70,7 +71,7 @@ Replay a recording with Isaac Lab's `replay_demos.py`:
 ./run.sh surgical_reach_psm --replay runs/psm_reach/demos.hdf5
 ```
 
-Replay restores each episode's initial scene state and steps its recorded actions. Reach targets are sampled commands rather than scene state, so a replayed reach drives the same arm motion toward a newly sampled target.
+Replay restores each episode's initial scene state and steps its recorded actions. Reach targets are sampled commands rather than scene state, so a replayed reach drives the same arm motion toward a newly sampled target. A replay is not recorded: `run.sh` refuses `--record` with `--replay`.
 
 ## 📚 Citations
 

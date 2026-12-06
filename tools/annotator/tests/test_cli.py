@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -33,8 +34,10 @@ class _FakeVLM:
     """Stands in for ``openai.OpenAI``; answers FAILURE for demos whose frames are dark."""
 
     calls: list[list[dict]] = []
+    api_keys: list[str] = []
 
-    def __init__(self, **_kwargs) -> None:
+    def __init__(self, **kwargs) -> None:
+        type(self).api_keys.append(kwargs.get("api_key"))
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
 
     def _create(self, *, model, messages, max_tokens, temperature):
@@ -59,6 +62,7 @@ def _dark(content: list[dict]) -> bool:
 @pytest.fixture
 def vlm(monkeypatch: pytest.MonkeyPatch) -> type[_FakeVLM]:
     _FakeVLM.calls = []
+    _FakeVLM.api_keys = []
     monkeypatch.setattr(openai, "OpenAI", _FakeVLM)
     return _FakeVLM
 
@@ -502,3 +506,64 @@ def test_more_cameras_than_the_image_budget_are_rejected(tmp_path, vlm) -> None:
     with pytest.raises(ValueError, match="cannot share one prompt"):
         cli.annotate(path, task="Place it", camera=",".join(names))
     assert vlm.calls == []
+
+
+# NVBug 7074720: under the Local Agent the annotate skill passes the vision key's file, not its value.
+
+
+def _key_args(*argv: str):
+    return cli.build_parser().parse_args([*argv, "--task", "t", "offline", "rec.hdf5"])
+
+
+@pytest.mark.parametrize(
+    ("argv", "environ", "expected"),
+    [
+        (["--api-key", "explicit"], {"OPENAI_API_KEY": "env"}, "explicit"),
+        ([], {"OPENAI_API_KEY": "env"}, "env"),
+        ([], {}, "EMPTY"),
+        ([], {"OPENAI_API_KEY": ""}, ""),
+    ],
+)
+def test_the_api_key_without_a_file_is_resolved_as_before(argv, environ, expected) -> None:
+    assert cli._resolve_api_key(_key_args(*argv), environ) == expected
+    if not argv:
+        assert expected == environ.get("OPENAI_API_KEY", "EMPTY")  # today's default
+
+
+def test_the_api_key_file_is_read_and_stripped(tmp_path) -> None:
+    key_file = tmp_path / "vl-key"
+    key_file.write_text("file-key\n")
+    assert cli._resolve_api_key(_key_args("--api-key-file", str(key_file)), {"OPENAI_API_KEY": "env"}) == "file-key"
+
+
+def test_a_key_and_a_key_file_cannot_both_be_given(tmp_path) -> None:
+    with pytest.raises(SystemExit) as exc:
+        _key_args("--api-key", "k", "--api-key-file", str(tmp_path / "f"))
+    assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("problem", ["missing", "empty", "unreadable"])
+def test_a_bad_key_file_is_an_error_naming_only_its_path(tmp_path, problem) -> None:
+    key_file = tmp_path / "vl-key"
+    if problem == "empty":
+        key_file.write_text("\n")
+    elif problem == "unreadable":
+        if os.geteuid() == 0:
+            pytest.skip("root reads a mode-000 file")
+        key_file.write_text("secret-file-key")
+        key_file.chmod(0)
+    with pytest.raises(SystemExit) as exc:
+        cli._resolve_api_key(_key_args("--api-key-file", str(key_file)), {"OPENAI_API_KEY": "env"})
+    message = str(exc.value.code)
+    assert message.startswith(f"error: --api-key-file {key_file}")
+    assert ("is empty" in message) if problem == "empty" else ("cannot read" in message)
+    assert "secret-file-key" not in message
+
+
+def test_main_sends_the_key_from_the_key_file(tmp_path, vlm) -> None:
+    key_file = tmp_path / "vl-key"
+    key_file.write_text("file-key\n")
+    path = _recording(tmp_path / "rec.hdf5", {"demo_0": {"cam": _video(8, 200)}})
+
+    assert cli.main(["--task", "Scan", "--api-key-file", str(key_file), "offline", str(path)]) == 0
+    assert vlm.api_keys == ["file-key"]

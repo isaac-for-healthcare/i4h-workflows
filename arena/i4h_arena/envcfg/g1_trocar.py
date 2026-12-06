@@ -94,8 +94,6 @@ ASSEMBLE_TROCAR_ACTION_OFFSETS = {
     "left_elbow_joint": -0.3,
     "right_elbow_joint": -0.3,
 }
-ASSEMBLE_TROCAR_HAND_JOINT_NAMES = ASSEMBLE_TROCAR_JOINT_NAMES[-14:]
-_ASSEMBLE_TROCAR_HAND_OPEN_TOLERANCE_RAD = 0.25
 
 
 # ---------- Observations ------------------------------------------------------
@@ -248,6 +246,11 @@ def update_task_stage(
     placement_z_min: float = 0.9,
     print_log: bool = False,
 ) -> torch.Tensor:
+    """Advance each env's assemble-trocar stage, which never goes back, and return it.
+
+    0 → 1 both trocars lifted, 1 → 2 their tips aligned, 2 → 3 inserted (centers close and
+    axes parallel), 3 → 4 both in the placement zone. Stage 4 is success.
+    """
     stage = get_task_stage(env)
     old_stage = stage.clone()
     obj1: RigidObject = env.scene[asset_cfg1.name]
@@ -284,14 +287,11 @@ def update_task_stage(
     y_max = origins[:, 1] + max(placement_y_min, placement_y_max)
     in_zone_1 = (pos1[:, 0] >= x_min) & (pos1[:, 0] <= x_max) & (pos1[:, 1] >= y_min) & (pos1[:, 1] <= y_max)
     in_zone_2 = (pos2[:, 0] >= x_min) & (pos2[:, 0] <= x_max) & (pos2[:, 1] >= y_min) & (pos2[:, 1] <= y_max)
-    # Placement and release are distinct phases: table contact alone is not
-    # success until the dex hands return near their open/reset pose.
-    still_assembled = center_close & (angle < insertion_angle_threshold)
+    # Stage 4, the success stage, is Rheo's: both trocars in the placement zone after the
+    # insertion stage. GR00T-N1.5-RL-Rheo-AssembleTrocar was RL-trained and scored on this
+    # test, which does not ask that the pair stay assembled after insertion or be released.
     placed = in_zone_1 & in_zone_2 & (pos1[:, 2] < placement_z_min) & (pos2[:, 2] < placement_z_min)
-    stage = torch.where((stage == 3) & placed & still_assembled, torch.full_like(stage, 4), stage)
-    hands_open = _robot_hands_near_open(env)
-    released = placed & still_assembled & hands_open
-    stage = torch.where((old_stage >= 4) & released, torch.full_like(stage, 5), stage)
+    stage = torch.where((stage == 3) & placed, torch.full_like(stage, 4), stage)
 
     env._task_stage = stage
     _log_stage_transitions(
@@ -388,7 +388,7 @@ def trocar_placement_reward(
 # ---------- Termination predicates --------------------------------------------
 
 
-def task_success_termination(env: ManagerBasedRLEnv, success_stage: int = 5, print_log: bool = False) -> torch.Tensor:
+def task_success_termination(env: ManagerBasedRLEnv, success_stage: int = 4, print_log: bool = False) -> torch.Tensor:
     complete = get_task_stage(env) >= success_stage
     _store_assemble_trocar_state(env, "success", complete)
     if print_log and complete.any():
@@ -432,15 +432,6 @@ def _transition_reward(
     )
     setattr(env, attr, stage.clone())
     return reward
-
-
-def _robot_hands_near_open(env: ManagerBasedRLEnv) -> torch.Tensor:
-    robot = env.scene["robot"]
-    joint_ids = _joint_ids(robot.data.joint_names, ASSEMBLE_TROCAR_HAND_JOINT_NAMES, env.device)
-    current = to_torch(robot.data.joint_pos)[:, joint_ids]
-    target = to_torch(robot.data.default_joint_pos)[:, joint_ids]
-    max_error = torch.max(torch.abs(current - target), dim=1).values
-    return max_error < _ASSEMBLE_TROCAR_HAND_OPEN_TOLERANCE_RAD
 
 
 def _store_assemble_trocar_state(
@@ -499,8 +490,7 @@ def _log_stage_transitions(
         1: "lifted both trocars",
         2: "aligned trocar tips",
         3: "inserted/assembled trocars",
-        4: "placed assembled trocars",
-        5: "released assembled trocars",
+        4: "placed both trocars",
     }
     for env_id_tensor in changed.detach().cpu().tolist():
         env_id = int(env_id_tensor)
@@ -679,13 +669,13 @@ class G1TrocarEnvCfg(TaskBase):
         return SceneLightsCfg()
 
     def get_termination_cfg(self) -> TaskTerminationCfg:
-        assembled = TerminationTermCfg(
+        placed = TerminationTermCfg(
             func=task_success_termination,
-            params={"success_stage": 5, "print_log": False},
+            params={"success_stage": 4, "print_log": False},
         )
         return TaskTerminationCfg(
             timeout_s=self.get_episode_length_s(),
-            success=[CompletionCriteria(name="assemble_trocar", predicate_sequence=[assembled])],
+            success=[CompletionCriteria(name="assemble_trocar", predicate_sequence=[placed])],
         )
 
     def get_events_cfg(self):

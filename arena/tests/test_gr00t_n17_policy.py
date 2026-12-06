@@ -105,3 +105,73 @@ def test_catheter_requests_carry_the_drive_target_and_route_groups(monkeypatch) 
     # Box-averaged to the 256 px the recordings, and so the checkpoint, were made at.
     assert requests[0]["video"]["fluoroscopy"].shape == (1, 1, 256, 256, 3)
     assert torch.allclose(action, torch.tensor([[0.01, 0.01, 0.01, -0.2]]))
+
+
+# A served chunk of another width is refused before it reaches the robot (NVBug 7048344).
+
+
+def _replying(actions: dict):
+    class Server:
+        def __init__(self, host: str, port: int) -> None:
+            pass
+
+        def get_modality_config(self) -> dict:
+            return {"language": SimpleNamespace(modality_keys=["annotation.human.task_description"])}
+
+        def get_action(self, observation: dict) -> tuple[dict, dict]:
+            return actions, {}
+
+    return Server
+
+
+def _catheter_observation() -> dict:
+    return {
+        "policy": {
+            "drive_state": torch.zeros(1, 4),
+            "target_offset": torch.zeros(1, 3),
+            "route_state": torch.zeros(1, 2),
+            "fluoroscopy_rgb": torch.zeros(1, 1024, 1024, 3, dtype=torch.uint8),
+        }
+    }
+
+
+def _env(action_dim: int) -> SimpleNamespace:
+    return SimpleNamespace(
+        unwrapped=SimpleNamespace(num_envs=1, action_manager=SimpleNamespace(total_action_dim=action_dim), device="cpu")
+    )
+
+
+def test_a_narrower_catheter_chunk_is_refused_instead_of_zero_padded(monkeypatch) -> None:
+    monkeypatch.setattr(
+        gr00t_n17, "PolicyClient", _replying({"catheter": np.zeros((1, 16, 2)), "carm": np.zeros((1, 16, 1))})
+    )
+    policy = gr00t_n17.Gr00tN17RemotePolicy(gr00t_n17.Gr00tN17RemotePolicyCfg(embodiment="catheter", remote_port=5601))
+    policy.set_task_description("Steer the catheter")
+
+    with pytest.raises(RuntimeError) as raised:
+        policy.get_action(_env(4), _catheter_observation())
+
+    message = str(raised.value)
+    assert "GR00T N1.7 [catheter] from the server at localhost:5601" in message
+    assert "returned 3 action values per step (catheter 2, carm 1) but this scene applies 4" in message
+    assert "does not match this scene; no action was applied" in message
+
+
+def test_a_narrower_so101_chunk_is_refused_before_joint_conversion(monkeypatch) -> None:
+    monkeypatch.setattr(
+        gr00t_n17, "PolicyClient", _replying({"single_arm": np.zeros((1, 16, 4)), "gripper": np.zeros((1, 16, 1))})
+    )
+    policy = gr00t_n17.Gr00tN17RemotePolicy(gr00t_n17.Gr00tN17RemotePolicyCfg())
+    policy.set_task_description("Grip the scissors and put it into the tray")
+    observation = {
+        "policy": {
+            "joint_pos": torch.zeros(1, 6),
+            "room": torch.zeros(1, 480, 640, 3, dtype=torch.uint8),
+            "wrist": torch.zeros(1, 480, 640, 3, dtype=torch.uint8),
+        }
+    }
+
+    with pytest.raises(
+        RuntimeError, match=r"returned 5 action values per step \(single_arm 4, gripper 1\) but this scene applies 6"
+    ):
+        policy.get_action(_env(6), observation)

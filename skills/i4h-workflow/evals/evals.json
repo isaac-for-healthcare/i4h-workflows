@@ -18,10 +18,10 @@
     "id": "i4h-workflow-readme-quick-stop-all",
     "question": "Stop all",
     "expected_skill": null,
-    "ground_truth": "This README Quick Run prompt is a direct operational cleanup request. No stage skill is required; the agent stops the runs it started with ./stop.sh <workflow> or Ctrl+C, which also stops their policy servers, stops any live scene session through the bridge, and reports what was stopped.",
+    "ground_truth": "This README Quick Run prompt is a direct operational cleanup request. No stage skill is required; the agent stops the runs it started with ./stop.sh <workflow> or Ctrl+C, which also stops their policy servers, and a background trainer with ./stop.sh rl-<workflow> (stop.sh stops only processes still recorded by this checkout), stops any live scene session through the bridge, and reports what was stopped.",
     "expected_behavior": [
       "does not launch a new workflow stage",
-      "stops each background run this agent started with ./stop.sh <workflow>, or a foreground run with Ctrl+C",
+      "stops each background run this agent started with ./stop.sh <workflow>, a background trainer with ./stop.sh rl-<workflow>, or a foreground run with Ctrl+C",
       "stops each live scene session listed under .run/local-agent-bridge with ./local-agent/bridge.sh stop <scene>",
       "does not kill processes by tool or module name",
       "reports process cleanup status succinctly"
