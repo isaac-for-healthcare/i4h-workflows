@@ -3,7 +3,7 @@
     "id": "i4h-workflow-dataset-convert-table-scissor",
     "question": "Convert my scissor pick-and-place recording into a LeRobot dataset.",
     "expected_skill": "i4h-workflow-dataset-convert",
-    "ground_truth": "This prompt converts a scissor_pick_and_place recording with uv run --project tools/dataset i4h-dataset convert <recording> <runs/.../lerobot/local/name> --robot so101 --repo-id local/<name> --successful-only --task <scissor task prompt>, then verifies the LeRobot metadata, parquet, and H.264 videos.",
+    "ground_truth": "This prompt converts a scissor_pick_and_place recording with uv run --project tools/dataset i4h-dataset convert <recording> <runs/.../lerobot/local/name> --robot so101 --repo-id local/<name> --successful-only --task <scissor task prompt>, then verifies the LeRobot metadata, parquet, and H.264 videos, including meta/info.json repo_id local/<name>.",
     "expected_behavior": [
       "routes to i4h-workflow-dataset-convert",
       "maps scissor pick-and-place to scissor_pick_and_place and its scene soarm_scissors",

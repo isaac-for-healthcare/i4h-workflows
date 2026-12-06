@@ -31,4 +31,7 @@ SO_ARM_CONFIG = {
     ),
 }
 
+#: What ``serve`` checks a supplied checkpoint against.
+MODALITY_CONFIG = SO_ARM_CONFIG
+
 register_modality_config(SO_ARM_CONFIG, embodiment_tag=EmbodimentTag.NEW_EMBODIMENT)

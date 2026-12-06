@@ -11,9 +11,14 @@ import json
 import os
 import platform
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
+import uuid
+from collections.abc import Iterable
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -76,9 +81,11 @@ SUITES = {
                 "tasks/gr00t_n15/tests",
                 "tasks/gr00t_n16/tests",
                 "tasks/gr00t_n17/tests/test_serve.py",
-                # The openpi-free half of the PI0 trainer tests; the rest need
-                # the openpi checkout and run in that project's environment.
+                # The openpi-free half of the PI0 trainer tests (W&B options and
+                # the GPU pinning); the rest need the openpi checkout and run in
+                # that project's environment.
                 "tasks/openpi_pi0/tests/test_openpi_pi0_train_options.py",
+                "tasks/openpi_pi0/tests/test_train_gpu_pin.py",
                 "rl/tests/test_rsl_rl_arm_runtime.py",
             ),
         ),
@@ -190,27 +197,113 @@ def _suite_env() -> dict[str, str]:
     return env
 
 
-def _run_command(argv: list[str], *, timeout: int, capture: bool = False) -> subprocess.CompletedProcess[str] | None:
-    print("    " + " ".join(argv), flush=True)
+_STOP_GRACE = 10.0  # seconds between the Ctrl+C-like SIGINT and SIGKILL when a command times out
+# Each suite command adds a fresh tag to this colon-separated list in its environment, which every
+# process it starts inherits, so a timeout also finds the processes reparented out of its tree. A list,
+# so the tag of a run_tests.py that runs inside another one's command does not hide the outer tag.
+_TAG_VARIABLE = "I4H_RUN_TESTS_TAGS"
+
+
+def _stat(pid: int | str) -> list[str] | None:
+    """``/proc/<pid>/stat`` after the command name: state, ppid, pgrp, ... (same parsing as run_workflow.py)."""
     try:
-        result = subprocess.run(
-            argv,
-            cwd=ROOT,
-            timeout=timeout,
-            check=False,
-            text=True,
-            stdout=subprocess.PIPE if capture else None,
-            stderr=subprocess.STDOUT if capture else None,
-            env=_suite_env(),
-        )
-    except subprocess.TimeoutExpired as exc:
-        if exc.stdout:
-            print(exc.stdout.decode() if isinstance(exc.stdout, bytes) else exc.stdout, end="")
-        print(f"!! timed out after {timeout}s", file=sys.stderr)
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    except (OSError, IndexError):
         return None
-    if capture and result.stdout:
-        print(result.stdout, end="")
-    return result
+
+
+def _alive(pid: int, start: str) -> bool:
+    """Still running (not a zombie) and still the same process (stat field 22, starttime, unchanged)."""
+    stat = _stat(pid)
+    return stat is not None and stat[0] != "Z" and stat[19] == start
+
+
+def _tagged(entry: Path, tag: str) -> bool:
+    """Whether ``/proc/<pid>``'s environment lists ``tag``; False for another user's process or one that exited."""
+    prefix = f"{_TAG_VARIABLE}=".encode()
+    try:
+        environ = (entry / "environ").read_bytes().split(b"\0")
+    except OSError:
+        return False
+    return any(item.startswith(prefix) and tag.encode() in item[len(prefix) :].split(b":") for item in environ)
+
+
+def _descendants(roots: Iterable[int], tag: str | None = None) -> dict[int, str]:
+    """Live descendants of ``roots`` as {pid: starttime}, from one /proc scan; {} where there is no /proc.
+
+    With ``tag``, also every live process whose ``I4H_RUN_TESTS_TAGS`` lists it, and its descendants: a
+    process whose parent has exited is reparented out of the tree but keeps the tag it inherited.
+    ``roots`` themselves are never included.
+    """
+    children: dict[int, list[tuple[int, str]]] = {}
+    found: dict[int, str] = {}
+    for entry in Path("/proc").glob("[0-9]*"):
+        stat = _stat(entry.name)
+        if stat is not None and stat[0] != "Z":
+            children.setdefault(int(stat[1]), []).append((int(entry.name), stat[19]))
+            if tag and _tagged(entry, tag):
+                found[int(entry.name)] = stat[19]
+    roots = set(roots)
+    todo = [*roots, *found]
+    while todo:
+        for pid, start in children.get(todo.pop(), ()):
+            if pid not in found:
+                found[pid] = start
+                todo.append(pid)
+    return {pid: start for pid, start in found.items() if pid not in roots}
+
+
+def _signal(members: dict[int, str], sig: int) -> None:
+    for pid, start in members.items():
+        if _alive(pid, start):  # never signal a reused pid
+            with suppress(ProcessLookupError):
+                os.kill(pid, sig)
+
+
+def _stop_tree(process: subprocess.Popen, tag: str) -> None:
+    """Stop a timed-out command and everything it started, as Ctrl+C would, then force what is left.
+
+    The children stay in this script's process group, so Ctrl+C keeps reaching pytest directly. On a
+    timeout the tree is read from /proc, and read again throughout the grace period: uv's children are
+    reparented once it exits, and so is anything a test starts and then leaves behind by exiting, so
+    each scan also takes every process that carries the command's ``tag`` in its environment.
+    """
+    members = _descendants([process.pid], tag)
+
+    def rescan() -> None:  # uv while it is unreaped, and the members still running as recorded
+        roots = [pid for pid, start in members.items() if _alive(pid, start)]
+        members.update(_descendants([*roots, *([process.pid] if process.returncode is None else [])], tag))
+
+    try:
+        _signal(members, signal.SIGINT)
+        deadline = time.monotonic() + (_STOP_GRACE if members else 0)
+        while time.monotonic() < deadline:
+            rescan()  # what the members start while they stop
+            if process.poll() is not None and not any(_alive(pid, start) for pid, start in members.items()):
+                break
+            time.sleep(0.1)
+    finally:
+        rescan()
+        _signal(members, signal.SIGKILL)  # only those still running as recorded
+        process.kill()  # no-op once uv has been reaped
+        process.wait()
+
+
+def _run_command(argv: list[str], *, timeout: int) -> subprocess.CompletedProcess[str] | None:
+    print("    " + " ".join(argv), flush=True)
+    env, tag = _suite_env(), uuid.uuid4().hex
+    env[_TAG_VARIABLE] = ":".join(filter(None, (env.get(_TAG_VARIABLE), tag)))
+    with subprocess.Popen(argv, cwd=ROOT, env=env) as process:
+        try:
+            process.communicate(timeout=timeout)  # keeps run()'s short SIGINT grace on Ctrl+C
+        except subprocess.TimeoutExpired:
+            _stop_tree(process, tag)
+            print(f"!! timed out after {timeout}s", file=sys.stderr)
+            return None
+        except BaseException:
+            process.kill()  # as subprocess.run does; Popen.__exit__ waits
+            raise
+    return subprocess.CompletedProcess(argv, process.returncode)
 
 
 def _clear_coverage_artifacts() -> None:

@@ -77,7 +77,7 @@ class SurgicalScene(Scene):
         if self.spec.embodiment == "star":
             from i4h_arena.embodiments.star import StarEmbodiment  # noqa: PLC0415
 
-            return StarEmbodiment(**shared)
+            return StarEmbodiment(**shared, newton=self._newton())
         if self.spec.embodiment == "dvrk_dual_psm":
             from i4h_arena.embodiments.psm import DualPsmEmbodiment  # noqa: PLC0415
 

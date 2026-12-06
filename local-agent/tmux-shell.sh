@@ -121,7 +121,9 @@ if ! tmux has-session -t "=${SESSION}" 2>/dev/null; then
     # Keep credentials out of pane text and scrollback. Only the private file's
     # path is sent to tmux; the shell removes the file immediately after loading.
     env_file="$(mktemp "${RUNDIR}/env.XXXXXX")"
-    for variable in I4H_LOCAL_AGENT I4H_WORKFLOWS REPO_ROOT I4H_AGENT_BASE_URL I4H_AGENT_VL_BASE_URL I4H_AGENT_VL_MODEL I4H_AGENT_VL_API_KEY CUDA_VISIBLE_DEVICES CUDA_DEVICE_ORDER DISPLAY XAUTHORITY PATH; do
+    # The vision key arrives only as its file path (NVBug 7074720): the pane never gets the value,
+    # even when the caller has it in its environment.
+    for variable in I4H_LOCAL_AGENT I4H_WORKFLOWS REPO_ROOT I4H_AGENT_BASE_URL I4H_AGENT_VL_BASE_URL I4H_AGENT_VL_MODEL I4H_AGENT_VL_API_KEY_FILE CUDA_VISIBLE_DEVICES CUDA_DEVICE_ORDER DISPLAY XAUTHORITY PATH; do
         [[ -n "${!variable:-}" ]] && printf 'export %s=%q\n' "${variable}" "${!variable}" >> "${env_file}"
     done
     # The pane's shell starts from an empty environment, so the env file is all

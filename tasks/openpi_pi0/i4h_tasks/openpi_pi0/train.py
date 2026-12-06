@@ -2,12 +2,18 @@
 # SPDX-License-Identifier: Apache-2.0
 """Finetuning entry for the openpi PI0 stack.
 
-    uv run --project tasks/openpi_pi0 i4h-openpi-pi0-train \
+    uv run --project tasks/openpi_pi0 i4h-tasks-openpi-pi0-train \
         --task openpi_pi0/ultrasound_liver_scan --dataset <lerobot-dir>
 
 openpi owns its own training loop and config registry, so this is a thin shim:
 it resolves defaults from the task manifest — the same block the inference
 server reads — and hands off.
+
+openpi trains on every GPU JAX can see: data parallel over the GPUs, with each
+model sharded over ``--num-gpus`` of them (``fsdp_devices``). It also checks the
+batch against that count. The shim therefore pins CUDA_VISIBLE_DEVICES to the
+first ``--num-gpus`` GPUs before CUDA starts, unless the caller set it, as the
+N1.6 trainer does (NVBug 7049367).
 
 Weights & Biases logging is opt-in, as it is for the GR00T trainers. openpi's
 ``TrainConfig`` turns it on by default and then logs in at start-up, which on a
@@ -29,7 +35,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from i4h_tasks.openpi_pi0.runtime import configure_xla, cuda_compute_capability
+from i4h_tasks.openpi_pi0.runtime import configure_xla, cuda_compute_capability, cuda_device_count, visible_devices
 
 logger = logging.getLogger("i4h_tasks.openpi_pi0.train")
 
@@ -53,7 +59,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-steps", type=int, default=None)
     parser.add_argument("--save-steps", type=int, default=None)
     parser.add_argument("--batch-size", type=int, default=None)
-    parser.add_argument("--num-gpus", type=int, default=1)
+    parser.add_argument(
+        "--num-gpus",
+        type=int,
+        default=1,
+        help="GPUs to train on, with the model sharded (FSDP) across them; pins CUDA_VISIBLE_DEVICES to the first N "
+        "unless it is already set (default: 1)",
+    )
     parser.add_argument(
         "--wandb",
         action=argparse.BooleanOptionalAction,
@@ -148,6 +160,18 @@ def main(argv: list[str] | None = None) -> int:
         )
         use_wandb, wandb_reason = False, "resuming a run trained without W&B"
 
+    if args.num_gpus < 1:
+        print("error: --num-gpus must be at least 1", file=sys.stderr)
+        return 2
+    if batch_size % args.num_gpus:
+        print(
+            f"error: --batch-size {batch_size} must be divisible by --num-gpus {args.num_gpus} "
+            "(openpi splits each batch across the GPUs)",
+            file=sys.stderr,
+        )
+        return 2
+    gpus = visible_devices(args.num_gpus)
+
     resolved = {
         "task": args.task,
         "config": config_name,
@@ -157,6 +181,7 @@ def main(argv: list[str] | None = None) -> int:
         "max_steps": max_steps,
         "batch_size": batch_size,
         "num_gpus": args.num_gpus,
+        "cuda_visible_devices": gpus,
         "wandb": use_wandb,
         "wandb_reason": wandb_reason,
     }
@@ -170,6 +195,38 @@ def main(argv: list[str] | None = None) -> int:
         logger.info("Weights & Biases logging is on (%s)", wandb_reason)
     else:
         logger.info("Weights & Biases logging is off (%s); pass --wandb to log there", wandb_reason)
+    # openpi trains data parallel over every GPU JAX can see, with fsdp_devices per model, and checks the
+    # batch against jax.device_count(). Pin --num-gpus GPUs before CUDA starts unless the caller chose (NVBug 7049367).
+    os.environ["CUDA_VISIBLE_DEVICES"] = gpus
+    count = cuda_device_count()
+    if count is not None:
+        problem = None
+        if count < args.num_gpus:
+            problem = f"requested {args.num_gpus} GPUs but only {count} available (CUDA_VISIBLE_DEVICES={gpus!r})"
+        elif count % args.num_gpus:
+            problem = (
+                f"CUDA_VISIBLE_DEVICES={gpus!r} leaves {count} GPUs visible, which --num-gpus {args.num_gpus} "
+                "does not divide (openpi shards each model over --num-gpus GPUs and data-parallels over the rest)"
+            )
+        elif batch_size % count:
+            problem = (
+                f"--batch-size {batch_size} must be divisible by the {count} GPUs "
+                f"CUDA_VISIBLE_DEVICES={gpus!r} leaves visible (openpi splits each batch across all of them)"
+            )
+        if problem:
+            print(f"error: {problem}", file=sys.stderr)
+            return 2
+        if count > args.num_gpus:
+            logger.warning(
+                "CUDA_VISIBLE_DEVICES=%r leaves %d GPUs visible; openpi trains data parallel over all of them "
+                "(mesh %d x %d). Unset it to train on --num-gpus %d.",
+                gpus,
+                count,
+                count // args.num_gpus,
+                args.num_gpus,
+                args.num_gpus,
+            )
+    logger.info("training on CUDA_VISIBLE_DEVICES=%s (fsdp_devices=%d)", gpus, args.num_gpus)
     configure_xla(cuda_compute_capability())
     from openpi import train as openpi_train  # noqa: PLC0415
     from openpi.training.config import DataConfigFactory  # noqa: PLC0415

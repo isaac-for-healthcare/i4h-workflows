@@ -75,6 +75,30 @@ class SceneEnvironment(ExampleEnvironmentBase):
         def env_cfg_callback(env_cfg: Any) -> Any:
             env_cfg = tune(env_cfg)
             scene.configure_env_cfg(env_cfg)
+            recorders = getattr(env_cfg, "recorders", None)
+            # The scene has now replaced the physics it needs (Newton for the catheter, numerical
+            # and tablecloth scenes); Arena only asserts the class from here on.
+            from i4h_arena.physics_provenance import (  # noqa: PLC0415
+                physics_backend_of,
+                requested_preset,
+                update_run_metadata,
+            )
+
+            backend = physics_backend_of(env_cfg)
+            preset = requested_preset(args_cli)
+            physics = getattr(env_cfg.sim, "physics", None)
+            print(f"[i4h] physics backend: {backend or f'unknown ({type(physics).__name__})'}", flush=True)
+            metadata = os.environ.get("I4H_RECORDING_METADATA")
+            if metadata:
+                try:
+                    update_run_metadata(Path(metadata), physics_preset=preset, physics_backend=backend)
+                except (OSError, ValueError) as error:
+                    print(f"[i4h] warning: could not record the physics backend in {metadata}: {error}", flush=True)
+            if recorders is not None:
+                from i4h_arena.embodiments.recorders import PhysicsBackendRecorderCfg  # noqa: PLC0415
+
+                # Kept without a requested dataset too: the run's metrics/ files then carry it.
+                recorders.record_physics_backend = PhysicsBackendRecorderCfg(preset=preset, backend=backend)
             # Time out after the scene manifest's step budget, the one its workflows were
             # validated against, counted in this env's own control steps. Isaac Lab rounds the
             # episode length up to whole steps, so half a step short lands exactly on the budget.
@@ -84,7 +108,6 @@ class SceneEnvironment(ExampleEnvironmentBase):
                 # Render the reset scene before the first observation, as Isaac Lab's camera
                 # tasks do; otherwise the first frames after a reset show the previous episode.
                 env_cfg.num_rerenders_on_reset = max(env_cfg.num_rerenders_on_reset, 3)
-            recorders = getattr(env_cfg, "recorders", None)
             run_directory = os.environ.get("I4H_RUN_DIR")
             if run_directory:
                 env_cfg.sim.log_dir = str(Path(run_directory) / "simulator_logs")
@@ -105,6 +128,17 @@ class SceneEnvironment(ExampleEnvironmentBase):
                 # cameras in the policy group lacks. Isaac Lab's record_demos.py then records
                 # what the policy runner records into a dataset: the embodiment's own terms.
                 env_cfg.demo_recorder_config = copy.deepcopy(recorders)
+            demo = getattr(env_cfg, "demo_recorder_config", None)
+            if (
+                demo is not None
+                and demo is not recorders
+                and hasattr(demo, "dataset_export_dir_path")
+                and getattr(demo, "record_physics_backend", None) is None
+            ):
+                # Arena's own camera demo recorder, which record_demos.py records with.
+                from i4h_arena.embodiments.recorders import PhysicsBackendRecorderCfg  # noqa: PLC0415
+
+                demo.record_physics_backend = PhysicsBackendRecorderCfg(preset=preset, backend=backend)
             if getattr(args_cli, "recorder_dataset_export_dir_path", None) is None and recorders is not None:
                 # Arena records episode results independently of observation datasets. The
                 # observations, camera frames included, are worth recording only into a dataset

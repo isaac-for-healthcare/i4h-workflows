@@ -1,11 +1,13 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""``tools/annotator/scripts/vllm.sh`` with ``docker`` and ``uname`` stubbed (NVBug 7035673).
+"""``tools/annotator/scripts/vllm.sh`` with ``docker``, ``uname`` and ``id`` stubbed (NVBug 7035673).
 
-The ``docker`` stub records its arguments instead of starting a container, or reports the annotator's
-container as running, and ``uname`` reports x86_64 so the script never takes its DGX Spark branch. The
-health checks run against a ``curl`` stub that records each URL, and against the real ``curl`` with a
-stand-in vLLM server and a proxy that refuses every connection.
+The ``docker`` stub records the arguments of ``docker run`` instead of starting a container, answers
+``docker info``/``docker --version`` from ``STUB_SECURITY``/``STUB_VERSION``, or reports the annotator's
+container as running; ``uname`` reports x86_64 so the script never takes its DGX Spark branch; ``id``
+reports ``STUB_UID`` (4242 unless set) so the tests do not depend on whether CI runs as root. The health
+checks run against a ``curl`` stub that records each URL, and against the real ``curl`` with a stand-in
+vLLM server and a proxy that refuses every connection.
 """
 
 from __future__ import annotations
@@ -28,11 +30,29 @@ VLLM_SH = ROOT / "tools" / "annotator" / "scripts" / "vllm.sh"
 pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not installed")
 
 
-def _start(tmp_path: Path, **overrides: str) -> list[str]:
+DOCKER = """#!/bin/sh
+case "$1" in
+  run) printf '%s\\n' "$@" > "$STUB/docker_args" ;;
+  info) printf '%s\\n' "${STUB_SECURITY:-[]}" ;;
+  --version) printf '%s\\n' "${STUB_VERSION:-Docker version 27.0.0}" ;;
+  *) : ;;
+esac
+"""
+
+ID = """#!/bin/sh
+case "$1" in
+  -u|-g) echo "${STUB_UID:-4242}" ;;
+  -G) echo "${STUB_UID:-4242} 4343" ;;
+  *) exit 1 ;;
+esac
+"""
+
+
+def _start_with_stderr(tmp_path: Path, **overrides: str) -> tuple[list[str], str]:
     stub = tmp_path / "stub"
     stub.mkdir()
-    for name, body in (("docker", 'printf \'%s\\n\' "$@" > "$STUB/docker_args"\n'), ("uname", "echo x86_64\n")):
-        (stub / name).write_text(f"#!/bin/sh\n{body}")
+    for name, body in (("docker", DOCKER), ("uname", "#!/bin/sh\necho x86_64\n"), ("id", ID)):
+        (stub / name).write_text(body)
         (stub / name).chmod(0o755)
     env = {k: v for k, v in os.environ.items() if not k.startswith("I4H_ANNOTATOR_VLLM_")}
     env.update(PATH=f"{stub}:{env['PATH']}", HOME=str(tmp_path), STUB=str(stub), **overrides)
@@ -40,7 +60,15 @@ def _start(tmp_path: Path, **overrides: str) -> list[str]:
         ["bash", str(VLLM_SH), "start"], env=env, capture_output=True, text=True, timeout=60, check=False
     )
     assert result.returncode == 0, result.stderr
-    return (stub / "docker_args").read_text().splitlines()
+    return (stub / "docker_args").read_text().splitlines(), result.stderr
+
+
+def _start(tmp_path: Path, **overrides: str) -> list[str]:
+    return _start_with_stderr(tmp_path, **overrides)[0]
+
+
+def _follows(args: list[str], flag: str, value: str) -> bool:
+    return any(a == flag and b == value for a, b in zip(args, args[1:], strict=False))
 
 
 @pytest.mark.parametrize(
@@ -105,6 +133,119 @@ def test_health_checks_follow_the_bind_address(tmp_path, mode, host, url_host) -
     if mode != "wait":
         expected.append(f"http://{url_host}:8123/v1/models")
     assert (stub / "urls").read_text().splitlines() == expected
+
+
+# NVBug 7035666: the container used to run as root with the cache mounted under /root, so
+# everything it created in the user's Hugging Face cache was root-owned.
+def _assert_runs_as_caller(args: list[str], cache: Path, uid: str = "4242:4242") -> None:
+    assert _follows(args, "--user", uid), args
+    assert _follows(args, "-v", f"{cache}:/hf-home"), args
+    assert _follows(args, "-e", "HF_HOME=/hf-home") and _follows(args, "-e", "HOME=/tmp"), args
+    assert not any("/root/.cache" in arg for arg in args), args
+
+
+def _assert_old_invocation(args: list[str], cache: Path) -> None:
+    assert "--user" not in args, args
+    assert _follows(args, "-v", f"{cache}:/root/.cache/huggingface"), args
+    assert _follows(args, "-e", "HF_HOME=/root/.cache/huggingface"), args
+    assert "/hf-home" not in " ".join(args), args
+
+
+def test_start_creates_the_cache_and_runs_as_the_caller(tmp_path) -> None:
+    cache = tmp_path / ".cache" / "huggingface"
+
+    args = _start(tmp_path)
+
+    assert cache.is_dir()
+    _assert_runs_as_caller(args, cache)
+    assert _follows(args, "--group-add", "4343"), args
+    assert "HF_HUB_OFFLINE=1" not in args
+
+
+def test_hf_cache_override_is_created_mounted_and_drives_offline_detection(tmp_path) -> None:
+    cache = tmp_path / "x"
+    args = _start(tmp_path, I4H_ANNOTATOR_VLLM_HF_CACHE=str(cache))
+    assert cache.is_dir()
+    assert _follows(args, "-v", f"{cache}:/hf-home") and "HF_HUB_OFFLINE=1" not in args
+
+    (tmp_path / "stub").rename(tmp_path / "stub-online")
+    (cache / "hub" / "models--Qwen--Qwen3-VL-8B-Instruct").mkdir(parents=True)
+    args = _start(tmp_path, I4H_ANNOTATOR_VLLM_HF_CACHE=str(cache))
+    assert _follows(args, "-e", "HF_HUB_OFFLINE=1"), args
+    _assert_runs_as_caller(args, cache)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write any directory")
+def test_unwritable_cache_falls_back_to_the_old_invocation(tmp_path) -> None:
+    cache = tmp_path / ".cache" / "huggingface"
+    hub = cache / "hub"
+    hub.mkdir(parents=True)
+    hub.chmod(0o555)
+    try:
+        args, stderr = _start_with_stderr(tmp_path)
+    finally:
+        hub.chmod(0o755)
+
+    _assert_old_invocation(args, cache)
+    assert "not writable" in stderr
+    assert "sudo chown -R 4242:4242" in stderr
+
+
+def test_unrelated_foreign_model_does_not_force_root(tmp_path) -> None:
+    # The stubbed uid owns nothing on disk, so every cache entry looks foreign but stays writable.
+    cache = tmp_path / ".cache" / "huggingface"
+    (cache / "hub" / "models--other--model").mkdir(parents=True)
+
+    args, stderr = _start_with_stderr(tmp_path)
+
+    _assert_runs_as_caller(args, cache)
+    assert "not owned by you" in stderr
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"STUB_UID": "0"},
+        {"STUB_SECURITY": '["name=seccomp,profile=builtin","name=rootless"]'},
+        {"STUB_VERSION": "podman version 5.0"},
+    ],
+    ids=["root-caller", "rootless-docker", "podman"],
+)
+def test_root_caller_and_mapping_engines_keep_the_image_user(tmp_path, overrides) -> None:
+    args = _start(tmp_path, **overrides)
+
+    _assert_old_invocation(args, tmp_path / ".cache" / "huggingface")
+
+
+def test_docker_user_override(tmp_path) -> None:
+    cache = tmp_path / ".cache" / "huggingface"
+    _assert_old_invocation(_start(tmp_path, I4H_ANNOTATOR_VLLM_DOCKER_USER="image"), cache)
+
+    (tmp_path / "stub").rename(tmp_path / "stub-image")
+    args = _start(tmp_path, I4H_ANNOTATOR_VLLM_DOCKER_USER="1000:1000")
+    _assert_runs_as_caller(args, cache, uid="1000:1000")
+    assert "--group-add" not in args
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write any file")
+@pytest.mark.parametrize(
+    "leftover",
+    ["xet/chunk-cache/abc", "hub/.locks/models--Qwen--Qwen3-VL-8B-Instruct/abc.lock"],
+    ids=["xet-cache-file", "lock-file"],
+)
+def test_a_root_owned_file_in_writable_folders_falls_back_to_the_old_invocation(tmp_path, leftover) -> None:
+    # Mixed ownership: every folder is the caller's, but an earlier root container left a file that the
+    # download would have to open for writing.
+    cache = tmp_path / ".cache" / "huggingface"
+    path = cache / leftover
+    path.parent.mkdir(parents=True)
+    path.write_text("")
+    path.chmod(0o444)
+
+    args, stderr = _start_with_stderr(tmp_path)
+
+    _assert_old_invocation(args, cache)
+    assert f"{path} is not writable" in stderr
 
 
 class _StandInVllm(http.server.BaseHTTPRequestHandler):

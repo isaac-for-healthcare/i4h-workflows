@@ -32,7 +32,7 @@ If no specialized row matches, invoke `i4h-workflow` for discovery and routing. 
 | Run the maintained end-to-end pipeline | `i4h-workflow-e2e` |
 | Inspect a converted LeRobot dataset | `i4h-lerobot-viz` |
 
-For `Stop all`, do not load a stage skill. Stop each workflow you started with `./stop.sh <workflow>`, any live session with `./local-agent/bridge.sh stop <scene>`, and anything else you started by the process ID you recorded, and report what stopped. Never stop processes by tool or module name: other sessions run the same tools.
+For `Stop all`, do not load a stage skill. Stop each workflow you started with `./stop.sh <workflow>`, a background trainer with `./stop.sh rl-<workflow>` (`stop.sh` stops only processes still recorded by this checkout), any live session with `./local-agent/bridge.sh stop <scene>`, and anything else you started by the process ID you recorded, and report what stopped. Never stop processes by tool or module name: other sessions run the same tools.
 
 ## Root layout and commands
 
@@ -43,7 +43,7 @@ For `Stop all`, do not load a stage skill. Stop each workflow you started with `
 - Never write scratch output to `/tmp`; use the active run directory or `.run/`.
 - Do not edit `third_party/` or copy upstream Isaac Sim skills into `skills/`.
 - Do not use destructive git commands. Undo your own work with targeted file edits.
-- Never print or echo an API key or token, such as `I4H_AGENT_VL_API_KEY`; test whether one is set with `[ -n "$I4H_AGENT_VL_API_KEY" ]`.
+- Never print, echo or cat an API key, token, key file or `opencode.json`. Under the Local Agent the vision key reaches commands only as the file named by `I4H_AGENT_VL_API_KEY_FILE`, which `vlcheck.py` and the annotator read themselves. To learn whether the vision model is usable, run `vlcheck.py` and report its error; do not inspect variables. An unset `I4H_AGENT_VL_API_KEY_FILE` is normal for a self-hosted vision server.
 
 ## Run requests
 

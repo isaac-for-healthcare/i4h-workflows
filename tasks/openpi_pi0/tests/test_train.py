@@ -26,6 +26,10 @@ def _finetune(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *argv: str) -> ob
     monkeypatch.setattr(openpi_train, "main", captured.append)
     monkeypatch.setattr(utils, "compute_normalization_stats", lambda _cfg: None)
     monkeypatch.setattr(utils.LeRobotDataConfig, "create", lambda self, *_: SimpleNamespace(repo_id="local/demo"))
+    # main() pins CUDA_VISIBLE_DEVICES and asks the driver how many GPUs that leaves; keep both out of these tests.
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES")
+    monkeypatch.setattr(train, "cuda_device_count", lambda: None)
     dataset = tmp_path / "lerobot" / "local" / "demo"
     dataset.mkdir(parents=True)
 
