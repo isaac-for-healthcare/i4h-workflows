@@ -4,9 +4,14 @@ Run this repository's root-level i4h workflow skills with a local SGLang model s
 
 ## Requirements
 
-- NVIDIA GPU with Docker GPU support.
-- One 96 GB Blackwell GPU, or one DGX Spark.
-- GPU 0 should stay free if you plan to run Isaac Sim at the same time.
+- NVIDIA GPU with Docker GPU support, or the `nvidia-hosted` profile below, which needs no local GPU.
+- Default local profile `nemotron-3.5-lightning` (Nemotron 3.5 Lightning 30B-A3B BF16):
+  - Needs one Blackwell GPU with 96 GB or more.
+  - SGLang runs on GPU 1 when the host has one, otherwise on GPU 0, and reserves 85% of that GPU for the weights and a 256K-token cache.
+  - On a single-GPU workstation, Isaac Sim cannot share that GPU at the defaults. Use the `nvidia-hosted` profile, or lower `I4H_AGENT_GPU_UTIL` and the context (`I4H_AGENT_MAX_MODEL_LEN`).
+- DGX Spark (GB10) is detected and uses `nemotron-3.5-lightning-dgx-spark-bf16`. `nemotron-3.5-lightning-nvfp4` is the lower-memory option there.
+- DGX Station (GB300) is not detected separately and gets the default profile, which picks GPU index 1 if a second GPU is present. Set `I4H_AGENT_GPU` to the GB300's index.
+- The profiles on this page are the tested local models.
 
 Install the host tools once:
 
@@ -15,6 +20,8 @@ sudo apt update
 sudo apt install npm tmux xclip -y
 sudo npm install -g opencode-ai
 ```
+
+The agent config sets OpenCode's `limit.input` and `compaction.reserved`; tested with OpenCode 1.19.3–1.19.6.
 
 ## Usage
 
@@ -41,7 +48,15 @@ Run `./local-agent/run.sh` without arguments to see server-management commands.
 
 The model server listens on `127.0.0.1:8001` (`I4H_AGENT_PORT`) and takes no API key. `I4H_AGENT_HOST=0.0.0.0` serves the model and SGLang's admin endpoints to every host that can reach the port; if you bind one specific address, set `I4H_AGENT_BASE_URL` to match. A server that is already running, or that Docker restarts, keeps its old address until `./local-agent/run.sh stop` and `./local-agent/run.sh start`.
 
-Agent shell commands share one tmux-backed session, so working-directory changes and exported variables remain available to later commands in the same agent workflow. The session starts with only `PATH`, `REPO_ROOT`, the `I4H_*` agent and vision settings, `CUDA_VISIBLE_DEVICES`, `CUDA_DEVICE_ORDER`, `DISPLAY` and `XAUTHORITY` from the agent's environment; the coding-model key and any other variable (for example `HF_TOKEN`) are not passed, so export what a command needs inside the agent workflow.
+Agent shell commands share one tmux-backed session, so working-directory changes and exported variables remain available to later commands in the same agent workflow. The session starts with only `PATH`, `REPO_ROOT`, the `I4H_*` agent and vision settings (the vision key only as `I4H_AGENT_VL_API_KEY_FILE`, the path of a file that holds it), `CUDA_VISIBLE_DEVICES`, `CUDA_DEVICE_ORDER`, `DISPLAY` and `XAUTHORITY` from the agent's environment; the coding-model key and any other variable (for example `HF_TOKEN`) are not passed, so export what a command needs inside the agent workflow.
+
+## Long sessions and the context window
+
+`run.sh agent --continue` and `--session` chains share one OpenCode session. OpenCode compacts (summarises) it once a request reaches about `I4H_AGENT_MAX_MODEL_LEN - I4H_AGENT_OUTPUT_LIMIT - I4H_AGENT_COMPACTION_RESERVED` tokens: 208896 for the Nemotron profiles and 153600 for `nvidia-hosted`.
+
+`Requested token count exceeds the model's maximum context length` means one step added more than that margin. Raise `I4H_AGENT_COMPACTION_RESERVED` (up to half of context − output), or start a new session instead of `--continue`. `opencode run` exits 1 on that error even if OpenCode then compacts and carries on.
+
+Compaction is off if `OPENCODE_DISABLE_AUTOCOMPACT` is set or your own OpenCode config sets `compaction.auto: false`; either one brings the overflow back.
 
 ## Remote (NVIDIA-hosted) models
 
@@ -63,14 +78,18 @@ Public NVIDIA Build keys from <https://build.nvidia.com/> use [Nemotron 3 Ultra]
 
 ```bash
 export I4H_AGENT_API_KEY=nvapi-...
+mkdir -p ~/.cache/huggingface
 VLLM_API_KEY="$I4H_AGENT_API_KEY" \
 docker run -d --name i4h_vl --gpus device=0 --ipc=host -p 8002:8000 -e VLLM_API_KEY \
-  -v ~/.cache/huggingface:/root/.cache/huggingface \
+  --user "$(id -u):$(id -g)" -e HOME=/tmp -e HF_HOME=/hf-home \
+  -v ~/.cache/huggingface:/hf-home \
   nvcr.io/nvidia/vllm:26.03.post1-py3 \
   python3 -m vllm.entrypoints.openai.api_server \
     --model nvidia/NVIDIA-Nemotron-Nano-12B-v2-VL-BF16 --trust-remote-code \
     --max-model-len 16384 --gpu-memory-utilization 0.35
 ```
+
+`--user` keeps the cache yours; with rootless Docker, leave out `--user`, `-e HOME` and `-e HF_HOME` and mount at `/root/.cache/huggingface`. Repair a cache an earlier root container left with `sudo chown -R "$(id -u):$(id -g)" ~/.cache/huggingface`. `./local-agent/run.sh start` does the same for its own server: `I4H_AGENT_DOCKER_USER=auto` (the default) runs it as you, `image` as the image's default user (root), and `uid[:gid]` as that user; a custom `I4H_AGENT_PRELAUNCH` that installs packages into the image needs `image`.
 
 The server accepts only your key (`VLLM_API_KEY`). Wait until `curl -s -H "Authorization: Bearer $I4H_AGENT_API_KEY" http://localhost:8002/v1/models` lists the model, then, in the same shell:
 
@@ -85,4 +104,4 @@ I4H_AGENT_VL_MODEL=nvidia/NVIDIA-Nemotron-Nano-12B-v2-VL-BF16 \
 
 Stop the vision server with `docker rm -f i4h_vl`.
 
-Keep API keys out of git. The vision endpoint reuses `I4H_AGENT_API_KEY` unless `I4H_AGENT_VL_API_KEY` is set separately.
+Keep API keys out of git. Under `./local-agent/run.sh`, the vision endpoint reuses `I4H_AGENT_API_KEY` unless `I4H_AGENT_VL_API_KEY` is set separately (`config.env`). Under `run.sh agent`, commands see only `I4H_AGENT_VL_API_KEY_FILE`, a private file under `$XDG_RUNTIME_DIR` (else /tmp) that lasts as long as the run; vlcheck.py and the annotator read it. A key file you export as `I4H_AGENT_VL_API_KEY_FILE` yourself is passed on unchanged, and `run.sh agent` stops if it cannot read it. Run on its own, `local-agent/vlcheck.py` reads `I4H_AGENT_VL_API_KEY`, or the file `I4H_AGENT_VL_API_KEY_FILE` names when that is unset, so export one of them first, for example `export I4H_AGENT_VL_API_KEY="$I4H_AGENT_API_KEY"`.

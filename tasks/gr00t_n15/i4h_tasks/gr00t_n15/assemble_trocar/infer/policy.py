@@ -15,6 +15,15 @@ import torch.nn.functional as F
 logger = logging.getLogger("policy")
 
 
+def assemble_trocar_data_config() -> Any:
+    """The data config the Trocar checkpoint was trained with: its cameras, state and action groups."""
+    from gr00t.experiment.data_config import DATA_CONFIG_MAP
+
+    import i4h_tasks.gr00t_n15.assemble_trocar.infer.data_config  # noqa: F401
+
+    return DATA_CONFIG_MAP["unitree_g1_assemble_trocar"]
+
+
 def load_assemble_trocar_policy(
     model_path: str | Path,
     *,
@@ -26,12 +35,9 @@ def load_assemble_trocar_policy(
     The RL post-trained checkpoint needs bf16 inputs, Eagle tokens padded to 850 and no
     dropout at inference; this policy applies all three.
     """
-    from gr00t.experiment.data_config import DATA_CONFIG_MAP
     from gr00t.model.policy import Gr00tPolicy, squeeze_dict_values, unsqueeze_dict_values
 
-    import i4h_tasks.gr00t_n15.assemble_trocar.infer.data_config  # noqa: F401
-
-    data_config = DATA_CONFIG_MAP["unitree_g1_assemble_trocar"]
+    data_config = assemble_trocar_data_config()
 
     class AssembleTrocarRLPolicy(Gr00tPolicy):
         """GR00T N1.5 policy with the task checkpoint's required preprocessing."""

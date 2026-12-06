@@ -253,3 +253,70 @@ def test_loading_resolves_real_openpi_normalization_without_dataset(monkeypatch,
     model = {"repo": str(tmp_path), "repo_id": "manifest/pretrained"}
     serve.load_policy(model, str(tmp_path) if override else None)
     assert len(seen) == 1
+
+
+# A supplied checkpoint trained for a wider robot is refused before its weights load (NVBug 7048344).
+
+
+def _padded_checkpoint(root, *, state_columns: int, action_columns: int, noise_column: int | None = None):
+    """A checkpoint whose 32-column statistics vary over the given leading columns, as openpi saves them."""
+    from openpi.shared import normalize
+
+    def stats(columns: int):
+        std = np.zeros(32)
+        std[:columns] = 0.1
+        if noise_column is not None:
+            std[noise_column] = 1e-12
+        return normalize.NormStats(mean=np.zeros(32), std=std, q01=-std, q99=std)
+
+    normalize.save(root / "assets" / "i4h" / "x", {"state": stats(state_columns), "actions": stats(action_columns)})
+    return root
+
+
+@pytest.fixture
+def created(monkeypatch) -> list:
+    pytest.importorskip("openpi")
+    from openpi.policies import policy_config
+
+    seen: list = []
+    monkeypatch.setattr(policy_config, "create_trained_policy", lambda config, path: seen.append(path) or object())
+    monkeypatch.setattr(serve, "configure_xla", lambda _capability: None)
+    monkeypatch.setattr(serve, "configure_memory", lambda _integrated: None)
+    monkeypatch.setattr(serve, "cuda_compute_capability", lambda: None)
+    monkeypatch.setattr(serve, "cuda_device_integrated", lambda: None)
+    return seen
+
+
+def test_a_wider_robots_checkpoint_is_refused_before_its_weights_load(tmp_path, created) -> None:
+    from i4h_common.checkpoint_fit import CheckpointMismatch
+
+    ckpt = _padded_checkpoint(tmp_path, state_columns=7, action_columns=7)
+
+    with pytest.raises(CheckpointMismatch) as raised:
+        serve.load_policy(MODEL, str(ckpt))
+
+    message = str(raised.value)
+    assert f"--checkpoint {ckpt} does not fit openpi_pi0/ultrasound_liver_scan" in message
+    assert "vary over 7 action / 7 state columns; the Franka probe scene applies 6 / reads 7" in message
+    assert "The checkpoint does not match this scene" in message
+    assert created == []
+
+
+def test_the_released_probe_layout_loads(tmp_path, created) -> None:
+    """State 0-6 and actions 0-5 vary; the padding is zero, give or take float noise."""
+    ckpt = _padded_checkpoint(tmp_path, state_columns=7, action_columns=6, noise_column=20)
+
+    serve.load_policy(MODEL, str(ckpt))
+
+    assert created == [str(ckpt)]
+
+
+def test_main_exits_1_with_the_message(tmp_path, created, capsys) -> None:
+    ckpt = _padded_checkpoint(tmp_path, state_columns=14, action_columns=6)
+
+    assert serve.main(["ultrasound_liver_scan", "--checkpoint", str(ckpt)]) == 1
+
+    err = capsys.readouterr().err
+    assert "vary over 6 action / 14 state columns" in err
+    assert "Traceback" not in err
+    assert created == []

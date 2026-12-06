@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """``local-agent/run.sh start`` stops waiting when the model container dies (NVBug 7048351).
 
-``docker`` and ``curl`` are stubs: ``docker inspect`` answers from a list of states, one
-per call (the last one repeats), ``docker run`` records its arguments, and ``curl``
-answers the health URL with a fixed code.
+``docker``, ``curl`` and ``id`` are stubs: ``docker inspect`` answers from a list of states, one
+per call (the last one repeats), ``docker run`` records its arguments, ``docker info`` and
+``docker --version`` answer from ``STUB_SECURITY``/``STUB_VERSION``, ``curl`` answers the health
+URL with a fixed code, and ``id`` reports uid ``STUB_UID`` (4242 unless set).
 """
 
 from __future__ import annotations
@@ -33,7 +34,18 @@ case "$1" in
     ;;
   logs) echo "torch.OutOfMemoryError: CUDA out of memory" ;;
   run) printf '%s\n' "$@" > "$STUB/run_args" ;;
+  info) printf '%s\n' "${STUB_SECURITY:-[]}" ;;
+  --version) printf '%s\n' "${STUB_VERSION:-Docker version 27.0.0}" ;;
   *) : ;;
+esac
+"""
+
+# A fixed caller (uid 4242, groups 4242 and 4343) whether CI runs as root or not.
+ID = """#!/bin/sh
+case "$1" in
+  -u|-g) echo "${STUB_UID:-4242}" ;;
+  -G) echo "${STUB_UID:-4242} 4343" ;;
+  *) exit 1 ;;
 esac
 """
 
@@ -46,7 +58,7 @@ def _start(tmp_path: Path, states: list[str], *, health: str = "000", timeout: i
     stub = tmp_path / "stub"
     stub.mkdir()
     (stub / "states").write_text("".join(f"{state}\n" for state in states))
-    for name, body in (("docker", DOCKER), ("curl", CURL)):
+    for name, body in (("docker", DOCKER), ("curl", CURL), ("id", ID)):
         (stub / name).write_text(body)
         (stub / name).chmod(0o755)
     env = {k: v for k, v in os.environ.items() if not k.startswith("I4H_AGENT_")}
@@ -160,8 +172,8 @@ def test_offline_mode_needs_a_snapshot_the_server_can_load_without_the_network(t
     assert ("cached model is incomplete" in result.stdout) is not offline
 
 
-def test_the_agent_config_denies_directories_it_was_not_given(tmp_path) -> None:
-    import json
+def _write_agent_config(tmp_path: Path, **extra_env: str) -> tuple[subprocess.CompletedProcess, Path]:
+    """Run run.sh's write_opencode_config alone, with config.env sourced and only extra_env's I4H_AGENT_* set."""
     import re
 
     source = RUN_SH.read_text()
@@ -169,20 +181,257 @@ def test_the_agent_config_denies_directories_it_was_not_given(tmp_path) -> None:
     root = tmp_path / "agent"
     root.mkdir()
     env = {k: v for k, v in os.environ.items() if not k.startswith("I4H_AGENT_")}
-    env.update(
-        HOME=str(tmp_path),
-        I4H_AGENT_PROFILE="nemotron-3.5-lightning",
-        I4H_AGENT_HF_CACHE=str(tmp_path / "hf"),
-        I4H_AGENT_ALLOWED_DIRS="/data/runs:/data/cache/",
-    )
+    env.update(HOME=str(tmp_path), I4H_AGENT_HF_CACHE=str(tmp_path / "hf"))
+    env.setdefault("I4H_AGENT_PROFILE", "nemotron-3.5-lightning")
+    env.update(extra_env)
     script = (
         f'ROOT="{root}"; source "{ROOT}/local-agent/config.env"; is_remote() {{ return 1; }}; '
         f"API_BASE=http://x/v1; {function}\nwrite_opencode_config served"
     )
     done = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60, check=False)
+    return done, root
+
+
+def _agent_config(root: Path) -> dict:
+    import json
+
+    return json.loads((root / "opencode.json").read_text())
+
+
+def test_the_agent_config_denies_directories_it_was_not_given(tmp_path) -> None:
+    done, root = _write_agent_config(tmp_path, I4H_AGENT_ALLOWED_DIRS="/data/runs:/data/cache/")
     assert done.returncode == 0, done.stderr
-    external = json.loads((root / "opencode.json").read_text())["permission"]["external_directory"]
+    external = _agent_config(root)["permission"]["external_directory"]
     assert external["*"] == "deny"
     assert external["/data/runs/**"] == "allow" and external["/data/cache/**"] == "allow"
     assert external[f"{tmp_path}/.cache/**"] == "allow"
     assert external[f"{root}/**"] == "allow"
+
+
+# NVBug 7176732: a long --continue chain sent 242586 input + 20480 output tokens to a 262144-token
+# SGLang window. OpenCode compacts only once the previous request reaches its threshold, so the
+# config must leave room below the window for the tool outputs the next request adds.
+def _opencode_compaction_threshold(cfg: dict) -> int:
+    """Token count of a request at which OpenCode 1.19.3/1.19.6 compacts the session.
+
+    Mirrors SessionCompaction usable():
+        out = min(limit.output, 32000)
+        reserved = compaction.reserved if present else min(20000, out)
+        threshold = max(0, limit.input - reserved) if limit.input else max(0, context - out)
+    """
+    limit = cfg["provider"]["local"]["models"]["served"]["limit"]
+    out = min(limit["output"], 32000)
+    reserved = cfg.get("compaction", {}).get("reserved", min(20000, out))
+    if limit.get("input"):
+        return max(0, limit["input"] - reserved)
+    return max(0, limit["context"] - out)
+
+
+@pytest.mark.parametrize(
+    ("profile", "context", "output", "input_limit", "trigger"),
+    [
+        ("nemotron-3.5-lightning", 262144, 20480, 241664, 208896),
+        ("nemotron-3.5-lightning-dgx-spark-bf16", 262144, 20480, 241664, 208896),
+        ("nemotron-3.5-lightning-nvfp4", 262144, 20480, 241664, 208896),
+        ("nvidia-hosted", 202752, 16384, 186368, 153600),
+    ],
+)
+def test_the_agent_config_compacts_before_a_request_can_overflow(
+    tmp_path, profile, context, output, input_limit, trigger
+) -> None:
+    extra = {"I4H_AGENT_PROFILE": profile}
+    if profile == "nvidia-hosted":
+        extra["I4H_AGENT_API_KEY"] = "dummy"
+    done, root = _write_agent_config(tmp_path, **extra)
+    assert done.returncode == 0, done.stderr
+    cfg = _agent_config(root)
+    assert cfg["provider"]["local"]["models"]["served"]["limit"] == {
+        "context": context,
+        "input": input_limit,
+        "output": output,
+    }
+    # Only the reserve: OpenCode's own compaction.auto default (true) and a user's override still apply.
+    assert cfg["compaction"] == {"reserved": 32768}
+    assert "auto" not in cfg["compaction"]
+    assert _opencode_compaction_threshold(cfg) == trigger
+    if context == 262144:
+        # The bug: a step that reached 235000 tokens, then 7586 tokens of tool output, made the next
+        # request 242586 + 20480 > 262144. OpenCode must compact after the 235000-token step.
+        assert 242586 + output > context
+        assert _opencode_compaction_threshold(cfg) <= 235000
+
+
+def test_compaction_reserved_zero_keeps_the_pre_fix_trigger(tmp_path) -> None:
+    done, root = _write_agent_config(tmp_path, I4H_AGENT_COMPACTION_RESERVED="0")
+    assert done.returncode == 0, done.stderr
+    cfg = _agent_config(root)
+    assert cfg["compaction"] == {"reserved": 0}
+    assert _opencode_compaction_threshold(cfg) == 262144 - 20480
+
+
+@pytest.mark.parametrize(("max_model_len", "reserved"), [("32768", 3072), ("65536", 11264)])
+def test_a_small_window_override_still_starts(tmp_path, max_model_len, reserved) -> None:
+    done, root = _write_agent_config(tmp_path, I4H_AGENT_MAX_MODEL_LEN=max_model_len)
+    assert done.returncode == 0, done.stderr
+    cfg = _agent_config(root)
+    assert cfg["compaction"] == {"reserved": reserved}
+    threshold = _opencode_compaction_threshold(cfg)
+    assert threshold == int(max_model_len) - 20480 - reserved
+    assert threshold > 0
+
+
+def _assert_no_config_left(root: Path) -> None:
+    assert not (root / "opencode.json").exists()
+    assert not list(root.glob(".opencode.json.*"))
+
+
+@pytest.mark.parametrize("reserved", ["abc", "-1", str(241664 // 2 + 1)])
+def test_an_invalid_compaction_reserve_stops_the_agent(tmp_path, reserved) -> None:
+    done, root = _write_agent_config(tmp_path, I4H_AGENT_COMPACTION_RESERVED=reserved)
+    assert done.returncode != 0
+    assert "I4H_AGENT_COMPACTION_RESERVED" in done.stderr
+    assert "Traceback" not in done.stderr
+    _assert_no_config_left(root)
+
+
+def test_an_output_limit_at_or_above_the_window_stops_the_agent(tmp_path) -> None:
+    done, root = _write_agent_config(tmp_path, I4H_AGENT_OUTPUT_LIMIT="262144")
+    assert done.returncode != 0
+    assert "I4H_AGENT_OUTPUT_LIMIT" in done.stderr
+    assert "Traceback" not in done.stderr
+    _assert_no_config_left(root)
+
+
+# NVBug 7035666: the SGLang container ran as root with the cache mounted under /root, so the
+# model folders it downloaded into the user's Hugging Face cache were root-owned.
+def _run_args(tmp_path: Path, extra_env=None) -> tuple[list[str], str]:
+    result, _ = _start(tmp_path, ["running 0"], health="200", extra_env=extra_env)
+    assert result.returncode == 0, result.stderr
+    return (tmp_path / "stub" / "run_args").read_text().splitlines(), result.stdout + result.stderr
+
+
+def _follows(args: list[str], flag: str, value: str) -> bool:
+    return any(a == flag and b == value for a, b in zip(args, args[1:], strict=False))
+
+
+def _assert_runs_as_caller(args: list[str], cache: Path, uid: str = "4242:4242") -> None:
+    assert _follows(args, "--user", uid), args
+    assert _follows(args, "-v", f"{cache}:/hf-home"), args
+    assert _follows(args, "-e", "HF_HOME=/hf-home") and _follows(args, "-e", "HOME=/tmp"), args
+    assert not any("/root/.cache" in arg for arg in args), args
+
+
+def _assert_old_invocation(args: list[str], cache: Path) -> None:
+    assert "--user" not in args, args
+    assert _follows(args, "-v", f"{cache}:/root/.cache/huggingface"), args
+    assert _follows(args, "-e", "HF_HOME=/root/.cache/huggingface"), args
+    assert "/hf-home" not in " ".join(args), args
+
+
+def test_the_model_server_runs_as_the_caller(tmp_path) -> None:
+    args, _ = _run_args(tmp_path)
+
+    assert (tmp_path / "hf").is_dir()
+    _assert_runs_as_caller(args, tmp_path / "hf")
+    assert _follows(args, "--group-add", "4343"), args
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write any directory")
+def test_an_unwritable_cache_falls_back_to_the_old_invocation(tmp_path) -> None:
+    hub = tmp_path / "hf" / "hub"
+    hub.mkdir(parents=True)
+    hub.chmod(0o555)
+    try:
+        args, output = _run_args(tmp_path)
+    finally:
+        hub.chmod(0o755)
+
+    _assert_old_invocation(args, tmp_path / "hf")
+    assert "not writable" in output
+    assert "sudo chown -R 4242:4242" in output
+
+
+@pytest.mark.parametrize(
+    "extra_env",
+    [
+        {"STUB_UID": "0"},
+        {"STUB_SECURITY": '["name=seccomp,profile=builtin","name=userns"]'},
+        {"STUB_VERSION": "podman version 5.0"},
+    ],
+    ids=["root-caller", "userns-docker", "podman"],
+)
+def test_root_caller_and_mapping_engines_keep_the_image_user(tmp_path, extra_env) -> None:
+    args, _ = _run_args(tmp_path, extra_env)
+
+    _assert_old_invocation(args, tmp_path / "hf")
+
+
+@pytest.mark.parametrize(("setting", "user"), [("image", None), ("1000:1000", "1000:1000")], ids=["image", "uid-gid"])
+def test_docker_user_override(tmp_path, setting, user) -> None:
+    args, _ = _run_args(tmp_path, {"I4H_AGENT_DOCKER_USER": setting})
+
+    if user is None:
+        _assert_old_invocation(args, tmp_path / "hf")
+    else:
+        _assert_runs_as_caller(args, tmp_path / "hf", uid=user)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write any directory")
+@pytest.mark.parametrize(
+    ("files", "as_caller"),
+    [
+        (("model.safetensors", "config.json", "tokenizer.json"), True),  # served offline: nothing to write
+        (("config.json", "tokenizer.json"), False),  # the download resumes into the root-owned folder
+    ],
+    ids=["complete", "incomplete"],
+)
+def test_a_root_owned_model_folder_forces_root_only_when_the_server_downloads(tmp_path, files, as_caller) -> None:
+    # The spark-0065 state: the cache and hub/ are the user's, the model folder is not writable.
+    _snapshot(tmp_path, *files)
+    model = tmp_path / "hf" / "hub" / "models--org--model"
+    dirs = [model, *(d for d in model.rglob("*") if d.is_dir())]
+    for d in dirs:
+        d.chmod(0o555)
+    try:
+        args, output = _run_args(tmp_path, {"I4H_AGENT_MODEL": "org/model", "I4H_AGENT_HF_OFFLINE": "auto"})
+    finally:
+        for d in dirs:
+            d.chmod(0o755)
+
+    if as_caller:
+        _assert_runs_as_caller(args, tmp_path / "hf")
+        assert _follows(args, "-e", "HF_HUB_OFFLINE=1"), args
+    else:
+        _assert_old_invocation(args, tmp_path / "hf")
+        assert "not writable" in output
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write any file")
+@pytest.mark.parametrize(
+    ("leftover", "weights", "as_caller"),
+    [
+        (".locks/models--org--model/abc.lock", False, False),
+        ("models--org--model/blobs/abc.incomplete", False, False),
+        (".locks/models--org--model/abc.lock", True, True),  # served offline: nothing to write
+    ],
+    ids=["lock-file", "partial-download", "complete"],
+)
+def test_a_root_owned_file_in_writable_folders_forces_root_when_the_server_downloads(
+    tmp_path, leftover, weights, as_caller
+) -> None:
+    # Mixed ownership: every folder is the caller's, but an earlier root container left a lock file or an
+    # unfinished download that a download resumed as the caller would have to open for writing.
+    _snapshot(tmp_path, "config.json", "tokenizer.json", *(("model.safetensors",) if weights else ()))
+    path = tmp_path / "hf" / "hub" / leftover
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("")
+    path.chmod(0o444)
+
+    args, output = _run_args(tmp_path, {"I4H_AGENT_MODEL": "org/model", "I4H_AGENT_HF_OFFLINE": "auto"})
+
+    if as_caller:
+        _assert_runs_as_caller(args, tmp_path / "hf")
+        assert _follows(args, "-e", "HF_HUB_OFFLINE=1"), args
+    else:
+        _assert_old_invocation(args, tmp_path / "hf")
+        assert f"{path} is not writable" in output

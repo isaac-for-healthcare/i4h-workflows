@@ -488,19 +488,40 @@ def test_interactive_modes_need_a_window() -> None:
         _plan("scissor_pick_and_place", "--teleop", "--headless")
 
 
+def _visible(pid_dir: Path) -> list[Path]:
+    """The pid files stop.sh reads; ``.tmp/`` holds the ones being written."""
+    return [path for path in pid_dir.iterdir() if not path.name.startswith(".")]
+
+
+def _record(pid_dir: Path, name: str, launcher: int | None, *groups: int) -> Path:
+    """A pid file as run.sh writes it, with the real start times."""
+    path = pid_dir / f"{name}.{launcher if launcher is not None else groups[0]}"
+    run_workflow._write_pid_file(
+        path,
+        (launcher, run_workflow._start_time(launcher)) if launcher is not None else None,
+        [(pid, run_workflow._start_time(pid)) for pid in groups],
+    )
+    return path
+
+
 def test_stop_ends_only_the_runs_this_checkout_recorded(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(run_workflow, "PID_DIR", tmp_path)
     ours = subprocess.Popen(["sleep", "60"], start_new_session=True)
     theirs = subprocess.Popen(["sleep", "60"], start_new_session=True)
     try:
-        (tmp_path / f"surgical_reach_psm.{os.getpid() + 10_000_000}").write_text(f"{ours.pid}\n")
+        # A launcher that is gone, as after a SIGKILL, with the group it started still running.
+        run_workflow._write_pid_file(
+            tmp_path / f"surgical_reach_psm.{os.getpid() + 10_000_000}",
+            (os.getpid() + 10_000_000, "1"),
+            [(ours.pid, run_workflow._start_time(ours.pid))],
+        )
         assert run_workflow.stop("all") == 0
         deadline = time.monotonic() + 10
         while ours.poll() is None and time.monotonic() < deadline:
             time.sleep(0.1)
         assert ours.poll() is not None
         assert theirs.poll() is None
-        assert not list(tmp_path.iterdir())
+        assert not _visible(tmp_path)
     finally:
         theirs.kill()
         ours.kill()
@@ -515,21 +536,28 @@ def test_a_stopped_child_is_reaped_rather_than_waited_out() -> None:
     assert child.returncode is not None
 
 
-def _orphan() -> int:
-    """A ``sleep`` in its own session whose parent has exited, as run.sh's processes are to stop.sh."""
+def _orphan(*argv: str) -> int:
+    """A process in its own session whose parent has exited, as run.sh's processes are to stop.sh."""
     spawn = (
-        "import subprocess; "
-        "print(subprocess.Popen(['sleep', '60'], start_new_session=True,"
+        "import subprocess, sys; "
+        "print(subprocess.Popen(sys.argv[1:], start_new_session=True,"
         " stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)"
     )
-    return int(subprocess.run([sys.executable, "-c", spawn], capture_output=True, text=True, check=True).stdout)
+    command = argv or ("sleep", "60")
+    output = subprocess.run([sys.executable, "-c", spawn, *command], capture_output=True, text=True, check=True)
+    return int(output.stdout)
+
+
+def _kill_group(pgid: int) -> None:
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(pgid, signal.SIGKILL)
 
 
 def test_stop_asks_the_launcher_first(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(run_workflow, "PID_DIR", tmp_path)
     launcher, group = _orphan(), _orphan()
     try:
-        (tmp_path / f"surgical_reach_psm.{launcher}").write_text(f"{group}\n")
+        _record(tmp_path, "surgical_reach_psm", launcher, group)
         started = time.monotonic()
         assert run_workflow.stop("surgical_reach_psm") == 0
         assert time.monotonic() - started < 10.0
@@ -537,8 +565,309 @@ def test_stop_asks_the_launcher_first(tmp_path, monkeypatch) -> None:
         assert not run_workflow._running(group)
     finally:
         for pid in (launcher, group):
+            _kill_group(pid)
+
+
+@pytest.mark.parametrize("kind", ["legacy-file", "group-start-time", "launcher-start-time"])
+def test_stop_skips_a_pid_that_is_no_longer_ours(tmp_path, monkeypatch, capsys, kind) -> None:
+    """NVBug 7035709: a pid file left by a killed run named a PID the kernel had given to
+    another process, and stop.sh killed it."""
+    monkeypatch.setattr(run_workflow, "PID_DIR", tmp_path)
+    unrelated = _orphan()
+    try:
+        if kind == "legacy-file":  # the report's step 3, as run.sh wrote pid files before
+            pid_file = tmp_path / "run.qa.stale"
+            pid_file.write_text(f"{unrelated}\n")
+        elif kind == "group-start-time":
+            pid_file = tmp_path / f"run.qa.{os.getpid() + 10_000_000}"
+            pid_file.write_text(f"group {unrelated} 1\n")
+        else:
+            pid_file = tmp_path / f"run.qa.{unrelated}"
+            pid_file.write_text(f"launcher {unrelated} 1\n")
+        assert run_workflow.stop("all") == 0
+        out = capsys.readouterr().out
+        time.sleep(0.5)
+        assert run_workflow._running(unrelated)
+        assert not pid_file.exists()
+        assert str(unrelated) in out
+        assert "skipped 1 stale entry" in out
+    finally:
+        _kill_group(unrelated)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may signal pid 1")
+@pytest.mark.parametrize("record", ["1\n", "launcher 1 1\n", "group 1 1\n"], ids=["legacy", "launcher", "group"])
+def test_stop_skips_a_reused_pid_owned_by_another_user(tmp_path, monkeypatch, capsys, record) -> None:
+    """A stale entry whose PID now belongs to another user (here init, pid 1) is skipped, not a crash."""
+    monkeypatch.setattr(run_workflow, "PID_DIR", tmp_path)
+    pid_file = tmp_path / "run.qa.1"
+    pid_file.write_text(record)
+    later = tmp_path / "run.zz.2"  # sorted after it: must still be read
+    later.write_text("launcher 999999999 1\n")
+    assert run_workflow.stop("all") == 0
+    assert "stale entr" in capsys.readouterr().out
+    assert not pid_file.exists() and not later.exists()
+
+
+def test_stop_ignores_temporary_and_hidden_files(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(run_workflow, "PID_DIR", tmp_path)
+    (tmp_path / ".tmp").mkdir()
+    writing = tmp_path / ".tmp" / "surgical_reach_psm.123"
+    writing.write_text("group 1")
+    hidden = tmp_path / ".hidden.123"
+    hidden.write_text("not a pid file")
+    assert run_workflow.stop("all") == 0
+    assert writing.read_text() == "group 1"
+    assert hidden.read_text() == "not a pid file"
+
+
+def test_a_pid_file_removed_while_it_is_written_is_written_again(tmp_path) -> None:
+    path = tmp_path / f"surgical_reach_psm.{os.getpid()}"
+    run_workflow._write_pid_file(path, (os.getpid(), "7"), [(1, "1")])
+    path.unlink()
+    run_workflow._write_pid_file(path, (os.getpid(), "7"), [(1, "1"), (2, "2")])
+    assert run_workflow._read_pid_file(path) == ((os.getpid(), "7"), [(1, "1"), (2, "2")], False)
+
+
+def _group_members(pgid: int) -> list[int]:
+    return [
+        int(entry.name)
+        for entry in Path("/proc").iterdir()
+        if entry.name.isdigit()
+        and (stat := run_workflow._stat(entry.name)) is not None
+        and stat[2] == str(pgid)
+        and stat[0] != "Z"
+    ]
+
+
+@pytest.mark.parametrize("when", ["before-the-stop", "while-the-launcher-stops"])
+def test_stop_skips_a_group_whose_leader_exited(tmp_path, monkeypatch, capsys, when) -> None:
+    """Without its leader nothing says the group is still the one recorded, so it is left alone."""
+    monkeypatch.setattr(run_workflow, "PID_DIR", tmp_path)
+    leader = _orphan("bash", "-c", "sleep 60 & wait")
+    launcher = None
+    try:
+        deadline = time.monotonic() + 10
+        while len(_group_members(leader)) < 2 and time.monotonic() < deadline:
+            time.sleep(0.1)
+        (child,) = (pid for pid in _group_members(leader) if pid != leader)
+        if when == "before-the-stop":
+            _record(tmp_path, "surgical_reach_psm", None, leader)
+            os.kill(leader, signal.SIGKILL)
+            while run_workflow._stat(leader) is not None and time.monotonic() < deadline:
+                time.sleep(0.1)
+        else:
+            # A launcher that, asked to stop, kills the leader and exits once it is reaped.
+            script = (
+                "import os, signal, sys, time; from pathlib import Path\n"
+                "def stop(*_):\n"
+                f"    os.kill({leader}, signal.SIGKILL)\n"
+                f"    while Path('/proc/{leader}').exists(): time.sleep(0.05)\n"
+                "    sys.exit(0)\n"
+                "signal.signal(signal.SIGTERM, stop)\n"
+                "print('ready', flush=True)\n"
+                "time.sleep(60)\n"
+            )
+            launcher = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True)
+            assert launcher.stdout.readline().strip() == "ready"
+            _record(tmp_path, "surgical_reach_psm", launcher.pid, leader)
+        assert run_workflow.stop("all") == 0
+        out = capsys.readouterr().out
+        assert run_workflow._running(child)
+        assert f"skipping process group {leader}" in out
+        if when == "while-the-launcher-stops":
+            assert "its leader exited or was replaced" in out
+        assert not _visible(tmp_path)
+    finally:
+        _kill_group(leader)
+        if launcher is not None:
+            launcher.kill()
+            launcher.wait()
+
+
+# -- train.sh -------------------------------------------------------------------
+
+#: Stands in for uv -> i4h-train-rl -> Isaac Lab: a shell with a child, each recorded in $FAKE_PIDS.
+FAKE_UV = """#!/bin/bash
+for arg in "$@"; do [ "$arg" = --dry-run ] && exit 0; done
+[ -z "${FAKE_IGNORE:-}" ] || trap '' INT TERM
+echo $$ >> "$FAKE_PIDS"
+# A background command of a script starts with SIGINT ignored; a trainer does not.
+python3 -c 'import os, signal, time
+handler = signal.SIG_IGN if os.environ.get("FAKE_IGNORE") else signal.SIG_DFL
+signal.signal(signal.SIGINT, handler)
+signal.signal(signal.SIGTERM, handler)
+time.sleep(60)' &
+echo $! >> "$FAKE_PIDS"
+wait
+"""
+
+
+@pytest.fixture
+def train_checkout(tmp_path):
+    """A checkout with train.sh, stop.sh and the launcher, a fake uv on PATH, and its own pids.d."""
+    import shutil
+
+    checkout = tmp_path / "checkout"
+    (checkout / "scripts").mkdir(parents=True)
+    for name in ("train.sh", "stop.sh", "scripts/run_workflow.py"):
+        shutil.copy2(ROOT / name, checkout / name)
+    binaries = tmp_path / "bin"
+    binaries.mkdir()
+    (binaries / "uv").write_text(FAKE_UV)
+    (binaries / "uv").chmod(0o755)
+    pids = tmp_path / "pids"
+    env = {
+        **os.environ,
+        "PATH": f"{binaries}:{os.environ['PATH']}",
+        "I4H_PID_DIR": str(pids),
+        "FAKE_PIDS": str(tmp_path / "fake.pids"),
+    }
+    env.pop("FAKE_IGNORE", None)
+    return checkout, pids, env, tmp_path / "fake.pids"
+
+
+def _train(checkout: Path, env: dict[str, str], *args: str, **popen) -> subprocess.Popen:
+    return subprocess.Popen(
+        [str(checkout / "train.sh"), "rl", *args],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        **popen,
+    )
+
+
+def _trainer_started(train: subprocess.Popen, pid_file: Path, fake_pids: Path) -> list[int]:
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline and train.poll() is None:
+        started = [int(pid) for pid in fake_pids.read_text().split()] if fake_pids.is_file() else []
+        if pid_file.is_file() and len(started) == 2:
+            return started
+        time.sleep(0.1)
+    raise AssertionError(f"train.sh recorded no {pid_file.name}: {train.poll()=}")
+
+
+def _gone(pids: list[int], timeout: float = 10.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and any(run_workflow._running(pid) for pid in pids):
+        time.sleep(0.1)
+    return not any(run_workflow._running(pid) for pid in pids)
+
+
+def _stop_sh(checkout: Path, env: dict[str, str], target: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [str(checkout / "stop.sh"), target], env=env, capture_output=True, text=True, timeout=120, check=True
+    )
+
+
+def _cleanup_trainer(train: subprocess.Popen, fake_pids: Path) -> None:
+    if train.poll() is None:
+        train.kill()
+        train.wait()
+    if fake_pids.is_file():
+        for pid in fake_pids.read_text().split():
             with contextlib.suppress(ProcessLookupError):
-                os.killpg(pid, signal.SIGKILL)
+                os.kill(int(pid), signal.SIGKILL)
+
+
+@pytest.mark.parametrize("how", ["stop-all", "ctrl-c", "stop-by-name"])
+def test_train_sh_is_tracked_and_stopped(train_checkout, how) -> None:
+    """NVBug 7035709: ./stop.sh all left a running ./train.sh rl trainer alone."""
+    checkout, pids, env, fake_pids = train_checkout
+    train = _train(checkout, env, "ultrasound_probe_reach", "--num-envs", "16")
+    pid_file = pids / f"rl-ultrasound_probe_reach.{train.pid}"
+    try:
+        trainer = _trainer_started(train, pid_file, fake_pids)
+        if how == "stop-all":
+            _stop_sh(checkout, env, "all")
+        elif how == "ctrl-c":
+            train.send_signal(signal.SIGINT)
+        else:
+            assert "stopped 0 process group(s)" in _stop_sh(checkout, env, "ultrasound_probe_reach").stdout
+            assert all(run_workflow._running(pid) for pid in trainer) and pid_file.is_file()
+            _stop_sh(checkout, env, "rl-ultrasound_probe_reach")
+        _, err = train.communicate(timeout=60)
+        assert train.returncode == (130 if how == "ctrl-c" else 143), err
+        assert _gone(trainer)
+        assert not pid_file.exists()
+    finally:
+        _cleanup_trainer(train, fake_pids)
+
+
+@pytest.mark.parametrize(
+    "args", [("export", "--checkpoint", "X", "ultrasound_probe_reach"), ("../x",)], ids=["export", "not-a-name"]
+)
+def test_train_sh_without_a_workflow_name_is_tracked_as_rl(train_checkout, args) -> None:
+    checkout, pids, env, fake_pids = train_checkout
+    train = _train(checkout, env, *args)
+    try:
+        trainer = _trainer_started(train, pids / f"rl.{train.pid}", fake_pids)
+        _stop_sh(checkout, env, "rl")
+        train.communicate(timeout=60)
+        assert _gone(trainer)
+    finally:
+        _cleanup_trainer(train, fake_pids)
+
+
+def test_a_train_sh_dry_run_is_not_tracked(train_checkout) -> None:
+    checkout, pids, env, _ = train_checkout
+    result = subprocess.run(
+        [str(checkout / "train.sh"), "rl", "ultrasound_probe_reach", "--dry-run"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert not pids.exists() or not _visible(pids)
+
+
+def test_train_sh_survives_a_callers_sigkill_window(train_checkout) -> None:
+    """scripts/liver_rl_minimal.py SIGKILLs a stage's group 30 s after SIGTERM: the tracker must
+    have stopped the trainer, which here ignores SIGINT and SIGTERM, before then."""
+    checkout, pids, env, fake_pids = train_checkout
+    train = _train(checkout, {**env, "FAKE_IGNORE": "1"}, "ultrasound_probe_reach", start_new_session=True)
+    pid_file = pids / f"rl-ultrasound_probe_reach.{train.pid}"
+    try:
+        trainer = _trainer_started(train, pid_file, fake_pids)
+        os.killpg(train.pid, signal.SIGTERM)  # liver_rl_minimal._stop_process_group
+        try:
+            train.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            pass
+        finally:
+            _kill_group(train.pid)
+            train.wait()
+        assert _gone(trainer, timeout=1.0)
+        assert not pid_file.exists()
+    finally:
+        _cleanup_trainer(train, fake_pids)
+
+
+@pytest.mark.parametrize("nohup", [False, True], ids=["hangup", "nohup"])
+def test_a_hangup_stops_the_trainer_unless_nohup_ignores_it(train_checkout, nohup) -> None:
+    checkout, pids, env, fake_pids = train_checkout
+
+    def ignore_hangup() -> None:
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+
+    train = _train(checkout, env, "ultrasound_probe_reach", preexec_fn=ignore_hangup if nohup else None)
+    pid_file = pids / f"rl-ultrasound_probe_reach.{train.pid}"
+    try:
+        trainer = _trainer_started(train, pid_file, fake_pids)
+        train.send_signal(signal.SIGHUP)
+        if nohup:
+            time.sleep(1.0)
+            assert train.poll() is None
+            assert all(run_workflow._running(pid) for pid in trainer)
+            _stop_sh(checkout, env, "all")
+        train.communicate(timeout=60)
+        assert train.returncode == (143 if nohup else 129)  # stop.sh's SIGTERM, or the hangup
+        assert _gone(trainer)
+        assert not pid_file.exists()
+    finally:
+        _cleanup_trainer(train, fake_pids)
 
 
 def test_replay_names_a_missing_recording_before_anything_starts(tmp_path) -> None:
@@ -797,7 +1126,7 @@ def test_cleanup_runs_without_site_packages(tmp_path):
     pids.mkdir()
     child = subprocess.Popen(["sleep", "60"], start_new_session=True)
     try:
-        (pids / f"example.{os.getpid() + 10_000_000}").write_text(f"{child.pid}\n")
+        _record(pids, "example", None, child.pid)
         result = subprocess.run(
             [str(checkout / "stop.sh"), "all"],
             env={**os.environ, "PATH": f"{binaries}:/usr/bin:/bin", "I4H_PID_DIR": str(pids)},
@@ -807,7 +1136,7 @@ def test_cleanup_runs_without_site_packages(tmp_path):
         )
         assert result.returncode == 0, result.stderr
         child.wait(timeout=5)
-        assert not list(pids.iterdir())
+        assert not _visible(pids)
     finally:
         if child.poll() is None:
             child.kill()
@@ -1136,3 +1465,46 @@ def test_without_nvidia_smi_nothing_is_added(monkeypatch) -> None:
     monkeypatch.setattr(run_workflow.subprocess, "run", missing)
     assert run_workflow._gpu_compute_capabilities() == []
     assert run_workflow._needs_dl_denoiser_off() is False
+
+
+@pytest.mark.parametrize(
+    "argv,expected",
+    [
+        (["surgical_lift_block", "--rule-based", "--presets", "newton", "--record", "{tmp}/d.hdf5"], "newton"),
+        (["surgical_lift_block", "--rule-based", "--record", "{tmp}/d.hdf5"], None),
+        # The workflow's declared default is what run.sh passes to Arena as --presets.
+        (["liver_reach_retract", "--rule-based", "--record", "{tmp}/d.hdf5"], "newton"),
+        (["scissor_pick_and_place", "--teleop", "--run-dir", "{tmp}", "--record"], None),
+        (["spread_tablecloth_g1", "--teleop", "--run-dir", "{tmp}", "--record"], "newton"),
+    ],
+)
+def test_recording_metadata_records_the_physics_preset(argv, expected, tmp_path):
+    built = _plan(*[arg.format(tmp=tmp_path) for arg in argv])
+    run_workflow._reserve_run_directory(built)
+    run_workflow._write_recording_metadata(built)
+    metadata = json.loads((built.record.parent / "run.json").read_text())
+    assert "physics_preset" in metadata
+    assert metadata["physics_preset"] == expected
+
+
+def test_recording_metadata_drops_a_stale_physics_backend(tmp_path):
+    (tmp_path / "run.json").write_text(json.dumps({"physics_backend": "physx", "physics_preset": "physx"}))
+    built = _plan("surgical_lift_block", "--rule-based", "--presets", "newton", "--record", str(tmp_path / "d.hdf5"))
+    run_workflow._write_recording_metadata(built)
+    metadata = json.loads((tmp_path / "run.json").read_text())
+    # The simulator writes the backend it builds this run with; a previous run's must not stand in for it.
+    assert "physics_backend" not in metadata
+    assert metadata["physics_preset"] == "newton"
+
+
+def test_every_recording_child_gets_the_metadata_path(tmp_path):
+    recorded = _plan("surgical_lift_block", "--rule-based", "--record", str(tmp_path / "d.hdf5"))
+    env = run_workflow._child_env(recorded)
+    assert env["I4H_RECORDING_METADATA"] == str(recorded.record.parent / "run.json")
+    assert env["I4H_RUN_DIR"] == str(recorded.run_dir)
+
+    unrecorded = _plan("surgical_lift_block", "--rule-based")
+    assert "I4H_RECORDING_METADATA" not in run_workflow._child_env(unrecorded)
+
+    navigation = _plan("endoluminal_navigation", "--mode", "demo", "--record", str(tmp_path / "nav.hdf5"))
+    assert run_workflow._child_env(navigation)["I4H_RECORDING_METADATA"] == str(tmp_path / "run.json")
