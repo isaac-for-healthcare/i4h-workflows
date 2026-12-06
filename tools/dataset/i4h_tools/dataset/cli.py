@@ -8,6 +8,8 @@ import argparse
 import contextlib
 import json
 import logging
+import os
+import re
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -27,6 +29,50 @@ from i4h_common.navigation_route import (
 
 logger = logging.getLogger("i4h_tools.dataset")
 
+# Hugging Face repo-id rule, which LeRobot's visualizer also relies on:
+# exactly one "/", each part starts and ends with [A-Za-z0-9_], no "--" or "..".
+_REPO_ID_PART = r"[A-Za-z0-9_](?:[A-Za-z0-9._-]*[A-Za-z0-9_])?"
+_REPO_ID_RE = re.compile(rf"{_REPO_ID_PART}/{_REPO_ID_PART}")
+
+
+def _is_valid_repo_id(value: str) -> bool:
+    return bool(_REPO_ID_RE.fullmatch(value)) and "--" not in value and ".." not in value
+
+
+def _normalize_repo_id(value: str) -> str:
+    """An explicit --repo-id: a bare name becomes local/<name>; anything else must be <namespace>/<name>."""
+    repo_id = value if "/" in value else f"local/{value}"
+    if not _is_valid_repo_id(repo_id):
+        raise ValueError(
+            f"--repo-id {value!r} must be <namespace>/<name> (letters, digits, '_', '-', '.'; "
+            "one '/'; no '--' or '..'), or a bare <name> for local/<name>"
+        )
+    return repo_id
+
+
+def _default_repo_id(target: Path) -> str | None:
+    """The id viz.sh shows today for this directory, or None when that id is not valid."""
+    target = Path(os.path.abspath(target))  # abspath, not .absolute(): normalises ../x
+    cache_root = Path(
+        os.path.abspath(os.path.expanduser(os.environ.get("HF_LEROBOT_HOME", "~/.cache/huggingface/lerobot")))
+    )
+    try:
+        relative = target.relative_to(cache_root).as_posix()
+    except ValueError:
+        relative = ""
+    if _is_valid_repo_id(relative):
+        return relative
+    candidate = f"local/{target.name}"
+    return candidate if _is_valid_repo_id(candidate) else None
+
+
+def _repo_id_arg(value: str) -> str:
+    """argparse ``type=`` for --repo-id, so a malformed id is a usage error."""
+    try:
+        return _normalize_repo_id(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="i4h-dataset", description="Convert and inspect workflow recordings.")
@@ -44,7 +90,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     convert_cmd.add_argument("output", type=Path)
     convert_cmd.add_argument("--robot", required=True, help="embodiment descriptor name")
-    convert_cmd.add_argument("--repo-id", default=None, help="LeRobot repo id; defaults to the output dir name")
+    convert_cmd.add_argument(
+        "--repo-id",
+        type=_repo_id_arg,
+        default=None,
+        help=(
+            "LeRobot repo id <namespace>/<name>, recorded as repo_id in meta/info.json and shown by "
+            "viz.sh; a bare name becomes local/<name>; defaults to the id viz.sh derives from the output "
+            "directory (local/<dir name>, or its path inside HF_LEROBOT_HOME). Trainers still find the "
+            "dataset by its path, and openpi names it <parent dir>/<dir name>."
+        ),
+    )
     convert_cmd.add_argument("--fps", type=int, default=30)
     convert_cmd.add_argument(
         "--video-codec",
@@ -565,6 +621,7 @@ def convert(
     Returns the number of episodes written.
     """
     from lerobot.common.datasets.lerobot_dataset import LeRobotDataset
+    from lerobot.common.datasets.utils import write_info
     from lerobot.common.datasets.video_utils import encode_video_frames
 
     class _CodecLeRobotDataset(LeRobotDataset):
@@ -594,6 +651,25 @@ def convert(
     sources = [Path(source) for source in sources]
     if not sources:
         raise ValueError("no recordings to convert")
+    absolute_target = Path(os.path.abspath(target))
+    if repo_id is not None:
+        repo_id = _normalize_repo_id(repo_id)  # idempotent for CLI-normalised ids; guards API callers
+        path_id = f"{absolute_target.parent.name}/{absolute_target.name}"
+        if repo_id != path_id:
+            logger.warning(
+                "repo id %s is recorded in meta/info.json and shown by viz.sh; trainers find the dataset "
+                "by its path, and openpi names it %s",
+                repo_id,
+                path_id,
+            )
+        recorded_id = repo_id
+    else:
+        recorded_id = _default_repo_id(target)
+        if recorded_id is None:
+            logger.info(
+                "not recording a repo id: %s is not a valid <namespace>/<name>; viz.sh derives one from the path",
+                f"local/{absolute_target.name}",
+            )
     twins = [Path(patient_twin)] if isinstance(patient_twin, str | Path) else list(patient_twin or ())
     if twins and len(twins) != len(sources):
         raise ValueError(
@@ -683,12 +759,19 @@ def convert(
             }
 
         dataset = _CodecLeRobotDataset.create(
-            repo_id=repo_id or target.name,
+            repo_id=recorded_id or target.name,
             fps=fps,
             root=target,
             features=features,
             use_videos=bool(cameras),
         )
+        if recorded_id is not None:
+            # LeRobot v2.1's info.json has no repo-id field. Record it in meta.info so
+            # that create()'s file and every save_episode() rewrite carry it,
+            # including a dataset left partial by a failed conversion.
+            dataset.meta.info["repo_id"] = recorded_id
+            write_info(dataset.meta.info, target)
+            logger.info("recorded repo id %s in meta/info.json", recorded_id)
 
         written = 0
         for source, route, data, names in inputs:

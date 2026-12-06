@@ -13,6 +13,8 @@ Endpoint/model come from env (defaults match the local-agent VL config):
   I4H_AGENT_VL_BASE_URL (default https://inference-api.nvidia.com)
   I4H_AGENT_VL_MODEL (default nvidia/nvidia/nemotron-nano-12b-v2-vl)
   I4H_AGENT_VL_API_KEY (optional bearer token; required for the hosted default)
+  I4H_AGENT_VL_API_KEY_FILE (path to a file holding the key; used when I4H_AGENT_VL_API_KEY is unset;
+    set by run.sh agent)
 
 Prints the model's verdict to stdout; exits non-zero on transport error.
 """
@@ -35,6 +37,22 @@ def default_vl_url() -> str:
     return base + "/v1"
 
 
+def _api_key() -> tuple[str | None, str]:
+    """The bearer token and where it came from, for error hints. Never prints the value."""
+    key = os.environ.get("I4H_AGENT_VL_API_KEY")
+    if key:
+        return key, "I4H_AGENT_VL_API_KEY"
+    path = os.environ.get("I4H_AGENT_VL_API_KEY_FILE")
+    if path:
+        try:
+            key = Path(path).read_text().strip()
+        except OSError as exc:
+            raise SystemExit(f"VLCHECK ERROR: cannot read I4H_AGENT_VL_API_KEY_FILE ({path}): {exc.strerror}") from None
+        if key:
+            return key, "I4H_AGENT_VL_API_KEY_FILE"
+    return None, ""
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--image", action="append", required=True, help="capture image path (repeatable)")
@@ -50,6 +68,8 @@ def main() -> int:
         help="max attempts (the hosted VL endpoint occasionally wedges a single request)",
     )
     a = ap.parse_args()
+    # Read the key before any request, so an unreadable key file fails without one (NVBug 7074720).
+    api_key, key_source = _api_key()
 
     content = [{"type": "text", "text": a.prompt}]
     for img in a.image:
@@ -63,7 +83,6 @@ def main() -> int:
         "temperature": 0,
     }
     headers = {"Content-Type": "application/json"}
-    api_key = os.environ.get("I4H_AGENT_VL_API_KEY")
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 
@@ -89,14 +108,20 @@ def main() -> int:
             if exc.code in (400, 401, 403, 404):  # deterministic — don't retry
                 hint = "; not retried"
                 if exc.code in (401, 403):
-                    # local-agent/config.env defaults the vision key to I4H_AGENT_API_KEY; run on its
-                    # own, this script reads only I4H_AGENT_VL_API_KEY.
-                    hint += (
-                        "; check I4H_AGENT_VL_API_KEY"
-                        if api_key
-                        else "; I4H_AGENT_VL_API_KEY is not set (outside the local agent, export it; "
-                        "vlcheck.py does not read I4H_AGENT_API_KEY)"
-                    )
+                    # local-agent/config.env defaults the vision key to I4H_AGENT_API_KEY, and run.sh agent
+                    # hands it over as a file; run on its own, this script never reads I4H_AGENT_API_KEY.
+                    if key_source == "I4H_AGENT_VL_API_KEY":
+                        hint += "; check I4H_AGENT_VL_API_KEY"
+                    elif key_source:
+                        hint += (
+                            "; check the key in I4H_AGENT_VL_API_KEY_FILE (run.sh agent writes it from "
+                            "I4H_AGENT_VL_API_KEY, else I4H_AGENT_API_KEY)"
+                        )
+                    else:
+                        hint += (
+                            "; I4H_AGENT_VL_API_KEY is not set (outside the local agent, export it; "
+                            "vlcheck.py does not read I4H_AGENT_API_KEY); I4H_AGENT_VL_API_KEY_FILE is unset or empty"
+                        )
                 break
         except Exception as exc:  # noqa: BLE001 — timeout / transport: retryable
             last_err = exc

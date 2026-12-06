@@ -193,3 +193,23 @@ def test_the_default_run_dir_stays_under_the_repository(tmp_path) -> None:
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"[e2e] run_dir={WORKFLOWS_ROOT}/runs/scissor_pick_and_place/" in result.stdout
+
+
+def test_the_visualizer_is_tracked_and_its_stop_command_printed(tmp_path) -> None:
+    """NVBug 7035709: the visualizer the run leaves serving was out of ./stop.sh's reach and its
+    stop command was not printed."""
+    result = _run(tmp_path, "scissor_pick_and_place")
+    assert result.returncode == 0, result.stdout + result.stderr
+    viz = _command(_dry_run(tmp_path, "scissor_pick_and_place"), "tools/dataset/scripts/viz.sh")
+    assert _option(viz, "--track") == "scissor_pick_and_place"
+    hints = [line for line in result.stdout.splitlines() if line.startswith("[e2e] the visualizer stays up")]
+    assert len(hints) == 1, result.stdout
+    assert "tools/dataset/scripts/viz.sh --stop --port <port>" in hints[0]
+    assert f"--state-dir {tmp_path / 'run' / 'viz-state'}" in hints[0]
+    assert hints[0].endswith("(or ./stop.sh scissor_pick_and_place)")
+
+
+def test_without_the_visualizer_no_stop_command_is_printed(tmp_path) -> None:
+    result = _run(tmp_path, "scissor_pick_and_place", "--skip-viz")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "viz.sh" not in result.stdout

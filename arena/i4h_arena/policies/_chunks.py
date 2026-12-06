@@ -46,6 +46,24 @@ class ChunkReplay:
             self._index[slice(None) if env_ids is None else env_ids.cpu()] = self.horizon
 
 
+def check_chunk_width(policy: str, layout: str, widths: dict[str, int], expected: int, endpoint: str) -> None:
+    """Refuse a served chunk whose action width is not the one this scene applies (NVBug 7048344).
+
+    A checkpoint for another robot can share this one's action keys at other widths, or be
+    served from outside this checkout, where no load-time check saw it. A narrower chunk
+    used to run zero-padded and a wider one failed on a tensor shape; either way the
+    message now names the checkpoint as the cause, before any action is applied.
+    """
+    total = sum(widths.values())
+    if total != expected:
+        groups = ", ".join(f"{key} {width}" for key, width in widths.items())
+        raise RuntimeError(
+            f"{policy} [{layout}] from the server at {endpoint}: the served checkpoint returned {total} "
+            f"action values per step ({groups}) but this scene applies {expected}. "
+            "The checkpoint does not match this scene; no action was applied."
+        )
+
+
 def to_lerobot(joints: np.ndarray, robot: str) -> np.ndarray:
     """Isaac Lab radians to the robot's calibrated LeRobot joint coordinates."""
     config = get_robot_config(robot)

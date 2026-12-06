@@ -20,7 +20,7 @@ import zmq
 from isaaclab_arena.assets.register import register_policy
 from isaaclab_arena.policy.policy_base import PolicyBase, PolicyCfg
 
-from i4h_arena.policies._chunks import ChunkReplay, from_lerobot, to_lerobot, uint8_image
+from i4h_arena.policies._chunks import ChunkReplay, check_chunk_width, from_lerobot, to_lerobot, uint8_image
 
 #: Per checkpoint: the observation group, its joint term, (camera term -> video key),
 #: (state key -> slice of the joints), the action keys in action order, how many leading
@@ -122,6 +122,13 @@ class Gr00tN15RemotePolicy(ChunkReplay, PolicyBase[Gr00tN15RemotePolicyCfg]):
         # (horizon, width) unbatched, or (horizon,) for a single value.
         parts = [torch.as_tensor(actions[key]).double() for key in layout["action"]]
         chunk = torch.cat([part.reshape(-1, part.shape[-1] if part.ndim > 1 else 1) for part in parts], dim=-1)
+        check_chunk_width(
+            "GR00T N1.5",
+            self.config.embodiment,
+            _widths(layout["action"], parts),
+            action_dim - layout["action_offset"],
+            f"{self.config.remote_host}:{self.config.remote_port}",
+        )
         if layout["lerobot_units"]:
             chunk = torch.from_numpy(from_lerobot(chunk.numpy(), layout["lerobot_units"]))
         chunk = chunk.float()
@@ -132,3 +139,11 @@ class Gr00tN15RemotePolicy(ChunkReplay, PolicyBase[Gr00tN15RemotePolicyCfg]):
     def close(self) -> None:
         self._socket.close(linger=0)
         self._context.term()
+
+
+def _widths(keys: tuple[str, ...], parts: list[torch.Tensor]) -> dict[str, int]:
+    """Each action group's width as served: the last axis, or 1 for a ``(horizon,)`` chunk."""
+    return {
+        key.removeprefix("action."): (part.shape[-1] if part.ndim > 1 else 1)
+        for key, part in zip(keys, parts, strict=True)
+    }

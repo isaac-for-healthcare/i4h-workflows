@@ -222,6 +222,107 @@ def test_notice_links_name_the_pinned_commits() -> None:
     assert not stale, "\n".join(stale)
 
 
+NOTICE = ROOT / "NOTICE.txt"
+GITHUB_REPO = r"https://github\.com/[\w.-]+/[\w.-]+"
+# NOTICE entries with no lockfile, apt or fetched-repo source, keyed by _norm(name): why each stays.
+NOTICE_DERIVED = {
+    "orbit-surgical": "the laparoscopic workflows derive from ORBIT-Surgical (docs/workflows/laparoscopic-robotics.md)",
+    "third-party-setup-sh": "the local dependency setup helper ships under third_party/LICENSE.setup (PR #349)",
+}
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")
+
+
+def _repos(text: str) -> set[str]:
+    return {u.removesuffix(".git").lower() for u in re.findall(GITHUB_REPO, text)}
+
+
+def _notice_entries() -> list[tuple[str, str]]:
+    """(name, header line) of each blank-line-separated block after 'uses the following open source software:'."""
+    text = NOTICE.read_text(encoding="utf-8")
+    assert "open source software:" in text, "NOTICE.txt lost its 'uses the following open source software:' line"
+    entries = []
+    for block in re.split(r"\n\s*\n", text.split("open source software:", 1)[1].strip()):
+        header = block.splitlines()[0]
+        m = re.match(r"(.+?)\s*\(", header)
+        assert m, f"NOTICE.txt entry header should read 'Name (url)': {header!r}"
+        entries.append((m.group(1).strip(), header))
+    return entries
+
+
+def _lock_files() -> list[Path]:
+    if (ROOT / ".git").exists():
+        out = subprocess.run(
+            ["git", "-C", str(ROOT), "ls-files", "-z", "--", "*uv.lock"], check=True, capture_output=True, text=True
+        ).stdout
+        locks = [ROOT / p for p in out.split("\0") if p]
+    else:  # e.g. inside the image, where .dockerignore drops .git
+        locks = []
+        for d, dirs, files in os.walk(ROOT):
+            dirs[:] = [x for x in dirs if not x.startswith(".") and x not in {"third_party", "node_modules"}]
+            locks += [Path(d) / f for f in files if f == "uv.lock"]
+    locks = [p for p in locks if "third_party" not in p.relative_to(ROOT).parts]
+    assert locks, "found no uv.lock files"
+    return locks
+
+
+def _lock_packages_and_repos() -> tuple[set[str], set[str]]:
+    pkgs, repos = set(), set()
+    for lock in _lock_files():
+        text = lock.read_text(encoding="utf-8")
+        pkgs |= {_norm(n) for n in re.findall(r'^\[\[package\]\]\nname = "([^"]+)"', text, re.M)}
+        repos |= _repos(" ".join(re.findall(r'git = "([^"]+)"', text)))
+    return pkgs, repos
+
+
+def _docker_apt_packages() -> set[str]:
+    pkgs = set()
+    for dockerfile in sorted((ROOT / "docker").glob("**/Dockerfile*")):
+        text = dockerfile.read_text(encoding="utf-8")
+        for block in re.findall(r"apt-get install[^\n]*\\\n((?:[ \t]+[\w.+-]+ \\\n)+)", text):
+            pkgs |= {_norm(t) for t in block.split() if t != "\\"}
+    assert pkgs, "found no 'apt-get install ... \\' package list under docker/; did the Dockerfile format change?"
+    return pkgs
+
+
+def _setup_repos() -> set[str]:
+    return _repos(THIRD_PARTY_SETUP.read_text(encoding="utf-8")) | {u.lower() for u in _setup_pins()}
+
+
+def test_notice_lists_only_components_the_release_uses() -> None:
+    pkgs, lock_repos = _lock_packages_and_repos()
+    names, repos = pkgs | _docker_apt_packages(), _setup_repos() | lock_repos
+    unused = []
+    for name, header in _notice_entries():
+        slugs = {_norm(name), *(_norm(p) for p in re.findall(r"pypi\.org/project/([^/)\s]+)", header))}
+        if slugs & names or _repos(header) & repos or _norm(name) in NOTICE_DERIVED:
+            continue
+        unused.append(name)
+    assert not unused, (
+        f"NOTICE.txt entries that no tracked uv.lock package, docker/ apt package or third_party/setup.sh "
+        f"repo provides: {unused}. Remove them from NOTICE.txt, or, if the release ships them another way, "
+        f"add the reason to NOTICE_DERIVED in tests/test_third_party_setup_script.py."
+    )
+
+
+def test_notice_lists_each_component_once() -> None:
+    keys = []
+    for name, header in _notice_entries():
+        keys.append(re.sub(r"[^a-z0-9]", "", name.lower()))
+        keys += [f"pypi:{_norm(p)}" for p in re.findall(r"pypi\.org/project/([^/)\s]+)", header)]
+    dupes = sorted({k for k in keys if keys.count(k) > 1})
+    assert not dupes, f"NOTICE.txt lists these components more than once: {dupes}"
+    # Repo URLs are deliberately not keys: the GR00T 1.5/1.6/1.7 and both Arena entries share a repo.
+
+
+def test_notice_covers_every_repo_setup_fetches() -> None:
+    listed = set().union(*(_repos(header) for _, header in _notice_entries()))
+    missing = sorted(_setup_repos() - listed)  # exact set match: isaaclab must not match isaaclab-arena
+    assert not missing, f"third_party/setup.sh fetches repos with no NOTICE.txt entry: {missing}"
+
+
 def _git(*args: str, cwd: Path) -> str:
     return subprocess.run(
         ["git", *args], cwd=cwd, env=GIT_ENV, capture_output=True, text=True, check=True

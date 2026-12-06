@@ -7,6 +7,7 @@ from __future__ import annotations
 import ctypes
 import logging
 import os
+from collections.abc import Mapping
 
 logger = logging.getLogger("i4h_tasks.openpi_pi0.runtime")
 
@@ -17,6 +18,37 @@ logger = logging.getLogger("i4h_tasks.openpi_pi0.runtime")
 #: architecture is known.
 XLA_KNOWN_BLACKWELL = frozenset({(10, 0), (10, 1), (12, 0)})
 TRITON_GEMM_FLAG = "--xla_gpu_enable_triton_gemm"
+
+#: ``CUDA_ERROR_NO_DEVICE``: the driver loaded, but CUDA_VISIBLE_DEVICES (or the host) leaves no GPU.
+CUDA_ERROR_NO_DEVICE = 100
+
+
+def visible_devices(num_gpus: int, environ: Mapping[str, str] = os.environ) -> str:
+    """The CUDA_VISIBLE_DEVICES a ``--num-gpus`` run trains with.
+
+    The caller's, even an empty one, else the first ``num_gpus`` GPUs.
+    """
+    if "CUDA_VISIBLE_DEVICES" in environ:
+        return environ["CUDA_VISIBLE_DEVICES"]
+    return ",".join(str(i) for i in range(num_gpus))
+
+
+def cuda_device_count() -> int | None:
+    """GPUs CUDA_VISIBLE_DEVICES leaves visible, asked of the driver without starting JAX.
+
+    None when there is no driver or it gives no answer; 0 when it sees no GPU.
+    """
+    try:
+        cuda = ctypes.CDLL("libcuda.so.1")
+    except OSError:
+        return None
+    error = cuda.cuInit(0)
+    if error == CUDA_ERROR_NO_DEVICE:
+        return 0
+    count = ctypes.c_int()
+    if error or cuda.cuDeviceGetCount(ctypes.byref(count)):
+        return None
+    return count.value
 
 
 def cuda_compute_capability() -> tuple[int, int] | None:

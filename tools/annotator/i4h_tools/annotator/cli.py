@@ -32,7 +32,7 @@ import io
 import logging
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
@@ -125,7 +125,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--base-url", default=os.environ.get("I4H_VLM_URL", "http://localhost:8000/v1"))
-    parser.add_argument("--api-key", default=os.environ.get("OPENAI_API_KEY", "EMPTY"))
+    key = parser.add_mutually_exclusive_group()
+    key.add_argument("--api-key", default=None, help="API key (default: OPENAI_API_KEY, else EMPTY)")
+    key.add_argument(
+        "--api-key-file",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help="read the API key from this file, so only its path appears on the command line "
+        "(default: OPENAI_API_KEY, else EMPTY)",
+    )
     parser.add_argument("--dry-run", action="store_true", help="sample frames and report, without calling the model")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -381,6 +390,25 @@ def _copy(src: h5py.Group, dst_parent: h5py.Group, name: str) -> h5py.Group:
     return dst
 
 
+def _resolve_api_key(args: argparse.Namespace, environ: Mapping[str, str]) -> str:
+    """``--api-key``, else the ``--api-key-file`` contents, else ``OPENAI_API_KEY``, else ``EMPTY``.
+
+    A key file that cannot be read or is empty is an error, never a silent ``EMPTY``; the
+    message names the path and never the contents (NVBug 7074720).
+    """
+    if args.api_key is not None:
+        return args.api_key
+    if args.api_key_file is not None:
+        try:
+            key = Path(args.api_key_file).read_text().strip()
+        except OSError as exc:
+            raise SystemExit(f"error: --api-key-file {args.api_key_file}: cannot read ({exc.strerror})") from None
+        if not key:
+            raise SystemExit(f"error: --api-key-file {args.api_key_file} is empty")
+        return key
+    return environ.get("OPENAI_API_KEY", "EMPTY")
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="[annotator] %(message)s")
@@ -399,7 +427,7 @@ def main(argv: list[str] | None = None) -> int:
             judge=args.judge,
             model=args.model,
             base_url=args.base_url,
-            api_key=args.api_key,
+            api_key="EMPTY" if args.dry_run else _resolve_api_key(args, os.environ),
             write=args.write,
             dry_run=args.dry_run,
         )

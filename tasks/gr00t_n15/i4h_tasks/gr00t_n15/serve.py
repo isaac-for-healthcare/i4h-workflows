@@ -19,6 +19,8 @@ from __future__ import annotations
 import argparse
 import io
 import logging
+import sys
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -58,15 +60,62 @@ def restrict_requests() -> None:
     service.TorchSerializer.from_bytes = staticmethod(lambda data: torch.load(io.BytesIO(data), weights_only=True))
 
 
+def _check(path: str | Path, task: str, data_config: Any, tag: str) -> None:
+    """Refuse a supplied checkpoint trained for another robot or camera set, before its weights load.
+
+    GR00T 1.5 records every dataset group in ``metadata.json``, so the data config's
+    keys need only be among the checkpoint's.
+    """
+    from i4h_common.checkpoint_fit import Modalities, gr00t_n15_modalities, require_fit, strip_prefix, tags_in
+
+    expected = Modalities(
+        tuple(map(strip_prefix, data_config.video_keys)),
+        dict.fromkeys(map(strip_prefix, data_config.state_keys)),
+        dict.fromkeys(map(strip_prefix, data_config.action_keys)),
+    )
+    require_fit(
+        str(path),
+        f"gr00t_n15/{task}",
+        gr00t_n15_modalities(Path(path), tag),
+        expected,
+        exact=False,
+        tags_found=tags_in(path),
+    )
+
+
+def _local_checkpoint(model_path: str) -> str:
+    """The folder ``Gr00tPolicy`` will load ``model_path`` from: as given, or its hub snapshot.
+
+    The same ``snapshot_download`` call and cache ``Gr00tPolicy`` makes first, so the
+    check downloads nothing the load would not.
+    """
+    if Path(model_path).expanduser().is_dir():
+        return str(Path(model_path).expanduser())
+    from huggingface_hub import snapshot_download
+    from huggingface_hub.errors import HFValidationError, RepositoryNotFoundError
+
+    try:
+        return snapshot_download(model_path, repo_type="model")
+    except (HFValidationError, RepositoryNotFoundError):
+        return model_path  # Gr00tPolicy falls back to the path as given, and so does the check.
+
+
 def load(task: str, model_path: str | None, *, device: str) -> Any:
+    """Build ``task``'s policy; a supplied ``model_path`` must fit the task (:class:`CheckpointMismatch`)."""
     from i4h_common.training import task_spec
 
     spec = task_spec(f"gr00t_n15/{task}")
     model = spec.model
     if task == "assemble_trocar":
-        from i4h_tasks.gr00t_n15.assemble_trocar.infer.policy import load_assemble_trocar_policy, resolve_model_path
+        from i4h_tasks.gr00t_n15.assemble_trocar.infer.policy import (
+            assemble_trocar_data_config,
+            load_assemble_trocar_policy,
+            resolve_model_path,
+        )
 
         path = resolve_model_path(model_path, model.get("repo"), model.get("revision"))
+        if model_path:
+            _check(path, task, assemble_trocar_data_config(), tag="new_embodiment")
         return load_assemble_trocar_policy(
             path, device=device, action_head_future_tokens=int(model.get("action_head_future_tokens", 32))
         )
@@ -80,6 +129,9 @@ def load(task: str, model_path: str | None, *, device: str) -> Any:
         cameras = list(spec.observation.get("cameras") or ())
         if cameras:
             data_config.video_keys = [f"video.{name}" for name in cameras]
+        tag = str(model.get("embodiment_tag", "new_embodiment"))
+        if model_path:
+            _check(_local_checkpoint(model_path), task, data_config, tag)
         return Gr00tPolicy(
             model_path=model_path or str(model["repo"]),
             modality_config=data_config.modality_config(),
@@ -106,7 +158,13 @@ def main(argv: list[str] | None = None) -> int:
 
     from gr00t.eval.robot import RobotInferenceServer
 
-    policy = load(args.task, args.model_path, device=args.device)
+    from i4h_common.checkpoint_fit import CheckpointMismatch
+
+    try:
+        policy = load(args.task, args.model_path, device=args.device)
+    except CheckpointMismatch as error:
+        print(error, file=sys.stderr)
+        return 1
     restrict_requests()
     RobotInferenceServer(TensorBridge(policy), host=args.host, port=args.port).run()
     return 0
