@@ -23,11 +23,12 @@ def test_the_live_session_is_stopped_only_when_the_user_says_so() -> None:
 
 
 def test_the_agent_is_told_not_to_print_api_keys() -> None:
-    # NVBug 7074720: every agent command can read I4H_AGENT_VL_API_KEY, and the agent echoed it into its session.
+    # NVBug 7074720: the agent echoed the vision key into its session; commands now get only its file.
     rules = [line for line in _section("Root layout and commands").splitlines() if "Never print" in line]
     assert len(rules) == 1, rules
-    assert "API key" in rules[0] and "`I4H_AGENT_VL_API_KEY`" in rules[0]
-    assert '`[ -n "$I4H_AGENT_VL_API_KEY" ]`' in rules[0]
+    for text in ("API key", "cat", "`opencode.json`", "`I4H_AGENT_VL_API_KEY_FILE`", "vlcheck.py"):
+        assert text in rules[0], text
+    assert '[ -n "$I4H_AGENT_VL_API_KEY" ]' not in rules[0]
 
 
 AGENTS = Path(__file__).resolve().parents[1] / "AGENTS.md"
@@ -65,3 +66,14 @@ def test_the_agent_never_deletes_earlier_runs() -> None:
     # NVBug 7187538: the agent ran rm -rf runs/surgical_reach_psm/20261202_* between retries.
     runs = _section("Run requests")
     assert "Never delete or overwrite earlier run directories under `runs/`" in runs
+
+
+SKILLS = Path(__file__).resolve().parents[1] / "skills"
+
+
+def test_every_skill_has_a_row_in_the_routing_table() -> None:
+    # NVBug 7191760: i4h-workflow-profile was added without a row, so profiling requests had no direct route.
+    table = _section("Load the matching skill first")
+    skills = sorted(path.parent.name for path in SKILLS.glob("*/SKILL.md"))
+    assert skills
+    assert [skill for skill in skills if f"| `{skill}` |" not in table] == []

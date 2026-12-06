@@ -177,3 +177,116 @@ def test_ping_still_answers(server) -> None:
     reply = torch.load(io.BytesIO(_request(port, _saved({"endpoint": "ping"}))), weights_only=True)
 
     assert reply["status"] == "ok"
+
+
+# A supplied checkpoint must fit the task before its weights load (NVBug 7048344).
+
+
+def _n15_checkpoint(root: Path, video: list[str], groups: dict[str, int]) -> Path:
+    """GR00T 1.5's ``experiment_cfg/metadata.json``, as the pinned checkpoints carry it."""
+    import json
+
+    shaped = {
+        name: {"absolute": True, "rotation_type": None, "shape": [width], "continuous": True}
+        for name, width in groups.items()
+    }
+    metadata = {
+        "new_embodiment": {
+            "statistics": {},
+            "modalities": {
+                "video": {name: {"resolution": [640, 480], "channels": 3, "fps": 30.0} for name in video},
+                "state": shaped,
+                "action": shaped,
+            },
+            "embodiment_tag": "new_embodiment",
+        }
+    }
+    (root / "experiment_cfg").mkdir(parents=True)
+    (root / "experiment_cfg" / "metadata.json").write_text(json.dumps(metadata))
+    return root
+
+
+def _trocar_checkpoint(root: Path) -> Path:
+    arms = {"left_arm": 7, "right_arm": 7, "left_hand": 7, "right_hand": 7}
+    return _n15_checkpoint(root, ["left_wrist_view", "right_wrist_view", "room_view"], arms)
+
+
+def _scissors_checkpoint(root: Path) -> Path:
+    return _n15_checkpoint(root, ["room", "wrist"], {"single_arm": 5, "gripper": 1})
+
+
+@pytest.fixture
+def constructed(monkeypatch) -> list[dict]:
+    """Replace GR00T's policy with a recorder of the arguments it was built with."""
+    from gr00t.model import policy
+
+    built: list[dict] = []
+    monkeypatch.setattr(policy, "Gr00tPolicy", lambda **kwargs: built.append(kwargs) or object())
+    return built
+
+
+def test_another_robots_checkpoint_is_refused_before_weights_load(tmp_path: Path, constructed) -> None:
+    from i4h_common.checkpoint_fit import CheckpointMismatch
+
+    ckpt = _trocar_checkpoint(tmp_path / "trocar")
+
+    with pytest.raises(CheckpointMismatch) as raised:
+        serve.load("scissor_pick_and_place", str(ckpt), device="cpu")
+
+    message = str(raised.value)
+    for part in (str(ckpt), "scissor_pick_and_place", "room_view", "does not match this scene"):
+        assert part in message
+    assert constructed == []
+
+
+def test_a_scissors_checkpoint_is_refused_by_the_trocar_task(tmp_path: Path, monkeypatch) -> None:
+    from i4h_common.checkpoint_fit import CheckpointMismatch
+    from i4h_tasks.gr00t_n15.assemble_trocar.infer import policy as trocar
+
+    loaded: list = []
+    monkeypatch.setattr(trocar, "load_assemble_trocar_policy", lambda *args, **kwargs: loaded.append(args) or object())
+    ckpt = _scissors_checkpoint(tmp_path / "scissors")
+
+    with pytest.raises(CheckpointMismatch, match=r"assemble_trocar: cameras: the task sends \[left_wrist_view"):
+        serve.load("assemble_trocar", str(ckpt), device="cpu")
+    assert loaded == []
+
+    serve.load("assemble_trocar", str(_trocar_checkpoint(tmp_path / "trocar")), device="cpu")
+    assert len(loaded) == 1
+
+
+def test_the_scissors_checkpoint_builds_the_policy(tmp_path: Path, constructed) -> None:
+    ckpt = _scissors_checkpoint(tmp_path / "scissors")
+
+    serve.load("scissor_pick_and_place", str(ckpt), device="cpu")
+
+    (kwargs,) = constructed
+    assert kwargs["model_path"] == str(ckpt)
+
+
+def test_the_pinned_checkpoint_is_not_inspected(constructed, monkeypatch) -> None:
+    """Without --model-path nothing is read or downloaded ahead of GR00T's own load."""
+    from i4h_common import checkpoint_fit
+
+    def refuse(*_args):
+        raise AssertionError("the default path read checkpoint metadata")
+
+    monkeypatch.setattr(checkpoint_fit, "gr00t_n15_modalities", refuse)
+
+    serve.load("scissor_pick_and_place", None, device="cpu")
+
+    (kwargs,) = constructed
+    assert kwargs["model_path"] == "nvidia/SO_ARM_Starter_Gr00t"
+
+
+def test_main_exits_1_with_the_message_and_no_traceback(tmp_path: Path, constructed, capsys) -> None:
+    ckpt = _trocar_checkpoint(tmp_path / "trocar")
+
+    code = serve.main(["scissor_pick_and_place", "--model-path", str(ckpt), "--device", "cpu"])
+
+    err = capsys.readouterr().err
+    assert code == 1
+    assert f"--checkpoint {ckpt} does not fit gr00t_n15/scissor_pick_and_place" in err
+    assert "The checkpoint does not match this scene" in err
+    assert "Traceback" not in err
+    assert constructed == []
