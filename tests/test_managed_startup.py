@@ -206,11 +206,14 @@ def test_a_stopped_run_stops_what_it_started_and_says_it_was_interrupted(tmp_pat
         # Wait for the server, and with a listening one for the simulator too.
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
-            recorded = pid_file.read_text().split() if pid_file.is_file() else []
+            recorded = launcher._read_pid_file(pid_file)[1] if pid_file.is_file() else []
             if len(recorded) == (2 if listens else 1) and marker.exists() == listens:
                 break
             time.sleep(0.1)
-        groups = [int(pid) for pid in recorded]
+        # Each record carries the start time that stop.sh checks before signalling it.
+        assert launcher._read_pid_file(pid_file)[0] == (child.pid, launcher._start_time(child.pid))
+        assert all(start == launcher._start_time(pid) for pid, start in recorded)
+        groups = [pid for pid, _ in recorded]
         stopped = time.monotonic()
         child.send_signal(signal.SIGTERM)
         _, err = child.communicate(timeout=60)

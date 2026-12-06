@@ -53,6 +53,13 @@ State/Control, host/task history and cached fluoroscopy observations. The file's
 and ``continuation_schema_version``; numerical replay requires matching provenance
 and this complete family.
 
+Every file the arena environments record, a run's ``metrics/`` files included, also
+carries ``physics_preset`` (the ``--presets`` value run.sh passed, None for the
+scene's default) and ``physics_backend`` (``"newton"`` or ``"physx"``, the backend
+the environment was built with) in ``data.attrs["env_args"]``. These are file-level
+values, shared by every demo in the file; Isaac Lab's merge tool keeps only the
+first file's ``env_args``.
+
 ``format_version`` on the file root is Isaac Lab's dataset format attribute
 (:data:`ISAACLAB_FORMAT_VERSION_ATTR`). Isaac Lab's ``HDF5DatasetFileHandler``
 reads a file without it as the legacy wxyz layout and rewrites every

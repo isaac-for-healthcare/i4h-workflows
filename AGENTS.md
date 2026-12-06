@@ -13,14 +13,16 @@ Every workflow runs as an IsaacLab-Arena environment: an i4h scene, exposed by `
 If a component environment is missing, run `./setup.sh`. Run a workflow with `./run.sh`; it runs rule-based, policy, and idle modes with Arena's policy runner, teleoperation with Isaac Lab's `record_demos.py`, and replay with `replay_demos.py`. A policy mode starts the checkpoint's server from its own stack, waits for it, and stops it after the run:
 
 ```bash
-./run.sh surgical_reach_psm --rule-based --episodes 1 --headless --record
-./run.sh scissor_pick_and_place --policy --episodes 1 --headless
+./run.sh surgical_reach_psm --rule-based --episodes 1
+./run.sh scissor_pick_and_place --policy --episodes 1
 ./run.sh show scissor_pick_and_place --policy
 ```
 
+`run.sh` opens the simulator window by default. Add `--headless`, `--record`, `--no-cameras`, or any other option only when the user asks for it or the loaded skill requires it, and say which option and why before launch.
+
 `./run.sh show` prints the server and Arena or Isaac Lab commands without running them; use it to explain or debug a run. Each run writes to `runs/<workflow>/<YYYYMMDD_HHMMSS>/` unless `--run-dir` names a directory, and prints how many episodes succeeded. A bare scene name runs too, for viewing, live editing, and replay.
 
-Stop a foreground run with Ctrl+C and a background one with `./stop.sh <workflow>`, which stops only the runs `run.sh` started in this checkout. Never stop a run by a tool or module name that other sessions may also be running. Stop a live scene session with `./local-agent/bridge.sh stop <scene>`.
+Stop a foreground run with Ctrl+C and a background one with `./stop.sh <workflow>`, and a background `./train.sh rl` run with `./stop.sh rl-<workflow>`; `stop.sh` stops only processes this checkout's launchers recorded that are still running as recorded. Never stop a run by a tool or module name that other sessions may also be running. Stop a live scene session with `./local-agent/bridge.sh stop <scene>`.
 
 Create a blank workflow with `./scripts/create_blank_environment.py <scene_id> --specialty <specialty>`; it writes the scene and its `workflows/<specialty>/<scene_id>.yaml` declaration. Pass `--dry-run` to preview the generated files or `--validate` to run its contract, scene, and declaration tests after creation.
 

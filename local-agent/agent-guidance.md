@@ -28,10 +28,11 @@ If no specialized row matches, invoke `i4h-workflow` for discovery and routing. 
 | Fine-tune GR00T or openpi | `i4h-workflow-finetune` |
 | Train, evaluate, or export an online-RL policy | `i4h-workflow-train-rl` |
 | Validate a policy or rule-based rollout | `i4h-workflow-validate` |
+| Profile step time with Nsight Systems and optimize it | `i4h-workflow-profile` |
 | Run the maintained end-to-end pipeline | `i4h-workflow-e2e` |
 | Inspect a converted LeRobot dataset | `i4h-lerobot-viz` |
 
-For `Stop all`, do not load a stage skill. Stop each workflow you started with `./stop.sh <workflow>`, any live session with `./local-agent/bridge.sh stop <scene>`, and anything else you started by the process ID you recorded, and report what stopped. Never stop processes by tool or module name: other sessions run the same tools.
+For `Stop all`, do not load a stage skill. Stop each workflow you started with `./stop.sh <workflow>`, a background trainer with `./stop.sh rl-<workflow>` (`stop.sh` stops only processes still recorded by this checkout), any live session with `./local-agent/bridge.sh stop <scene>`, and anything else you started by the process ID you recorded, and report what stopped. Never stop processes by tool or module name: other sessions run the same tools.
 
 ## Root layout and commands
 
@@ -42,7 +43,15 @@ For `Stop all`, do not load a stage skill. Stop each workflow you started with `
 - Never write scratch output to `/tmp`; use the active run directory or `.run/`.
 - Do not edit `third_party/` or copy upstream Isaac Sim skills into `skills/`.
 - Do not use destructive git commands. Undo your own work with targeted file edits.
-- Never print or echo an API key or token, such as `I4H_AGENT_VL_API_KEY`; test whether one is set with `[ -n "$I4H_AGENT_VL_API_KEY" ]`.
+- Never print, echo or cat an API key, token, key file or `opencode.json`. Under the Local Agent the vision key reaches commands only as the file named by `I4H_AGENT_VL_API_KEY_FILE`, which `vlcheck.py` and the annotator read themselves. To learn whether the vision model is usable, run `vlcheck.py` and report its error; do not inspect variables. An unset `I4H_AGENT_VL_API_KEY_FILE` is normal for a self-hosted vision server.
+
+## Run requests
+
+Run what the user asked for with the options the user and the loaded skill name, and nothing else. `run.sh` opens the simulator window by default: never add `--headless`, `--no-cameras`, `--presets`, `--renderer`, a wrapper such as `xvfb-run`, or a rendering environment variable on your own. If a documented constraint requires one, name the option and the constraint before launch.
+
+When a run fails, stop and report the command, the first error, and the run directory. Do not retry with other options, wrappers, or environment variables unless the user agrees to that change, and never report a run with changed options as the run the user asked for.
+
+Never delete or overwrite earlier run directories under `runs/`; each run writes its own timestamped directory. Remove one only when the user names it.
 
 ## Live scene editing
 
@@ -60,7 +69,7 @@ This coding model cannot inspect images itself. When a loaded skill requires a v
 
 ## Completion standard
 
-Run every verification required by the loaded skill. Static lint, dry-run, and compilation checks are not substitutes for simulator validation when the request requires a real build or visual result. Repair failures and rerun the relevant checks before reporting completion. State exactly what ran, what passed, and what remains unavailable.
+Run every verification required by the loaded skill. Static lint, dry-run, and compilation checks are not substitutes for simulator validation when the request requires a real build or visual result. Repair failures in what you changed and rerun the relevant checks before reporting completion; a run that fails in the environment (display, driver, missing input) is reported as described under Run requests, not worked around. State exactly what ran, what passed, and what remains unavailable.
 
 Do not manufacture a missing prerequisite with a different policy, an unattended interactive/teleop process, or a synthetic artifact. If a requested stage needs an input that does not exist and the loaded skill does not define a safe way to create it, report the missing input and the precise preceding stage that must produce it.
 

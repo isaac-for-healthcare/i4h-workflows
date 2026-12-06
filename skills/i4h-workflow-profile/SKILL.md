@@ -44,11 +44,11 @@ I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*:}"
 I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME%.git}"
 [ -n "$I4H_REPO_DIR_NAME" ] || { echo "Cannot derive a checkout name from I4H_WORKFLOWS_REPO_URL" >&2; exit 2; }
 ROOT="${I4H_WORKFLOWS:-$(git rev-parse --show-toplevel 2>/dev/null)}"
-if [ ! -d "$ROOT/workflows/i4h_workflows" ]; then
+if [ ! -d "$ROOT/arena/i4h_arena/scenes/manifest" ]; then
   ROOT="${I4H_WORKFLOWS:-$HOME/$I4H_REPO_DIR_NAME}"
-  [ -d "$ROOT/workflows/i4h_workflows" ] || git clone "$I4H_WORKFLOWS_REPO_URL" "$ROOT" || exit 2
+  [ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || git clone "$I4H_WORKFLOWS_REPO_URL" "$ROOT" || exit 2
 fi
-[ -d "$ROOT/workflows/i4h_workflows" ] && [ -x "$ROOT/run.sh" ] || { echo "Incomplete workflow checkout: $ROOT" >&2; exit 2; }
+[ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] && [ -x "$ROOT/run.sh" ] || { echo "Incomplete workflow checkout: $ROOT" >&2; exit 2; }
 export I4H_WORKFLOWS="$ROOT"
 cd "$ROOT" || exit 2
 git remote get-url origin || exit 2
@@ -71,7 +71,7 @@ nsys profile --output "$RUN_DIR/profile" --force-overwrite=true \
   --trace=cuda,nvtx --sample=none --cpuctxsw=none \
   --capture-range=cudaProfilerApi --capture-range-end=stop \
   ./run.sh <workflow> --<mode> --episodes 1 \
-  --run-dir "$RUN_DIR" --nsys-range --nsys-warmup=50
+  --run-dir "$RUN_DIR" --nsys-range --nsys-warmup=20
 ```
 
 The default warmup is 20 steps. Raise it when the first policy requests or the first sensor renders are still slow after that. Use the `--nsys-warmup=N` form so the value stays attached to the flag. Require `$RUN_DIR/profile.nsys-rep` and the `[i4h] nsys capture range opened` line in the run's output. Add `osrt` to `--trace` only when a CPU-bound phase needs OS-runtime evidence, because it enlarges the report.
@@ -123,6 +123,7 @@ Then run the same command without `nsys` and `--nsys-range` through `i4h-workflo
 ## Troubleshooting
 
 - **Empty report:** the run ended before warmup did. Lower `--nsys-warmup` or raise `--episodes`.
+- **Few captured steps:** `nvtx_pushpop_sum` shows fewer than about 20 `:env.step` instances, so the episode ended soon after warmup. Raise `--episodes` or lower `--nsys-warmup` and capture again.
 - **`--nsys-range needs a CUDA device`:** the simulator has no CUDA device; select one with `--device`.
 - **`--nsys-range captures Arena's policy runner`:** teleop and replay cannot be captured; profile a policy or rule-based mode.
 - **The whole run is captured:** `--capture-range=cudaProfilerApi` is missing from the `nsys` command.

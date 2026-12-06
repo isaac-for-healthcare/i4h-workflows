@@ -206,7 +206,8 @@ Treat the native trainer checkpoint as the training result and evaluate it befor
 
 ## Troubleshooting
 
-Report the first missing runtime dependency, checkpoint path, registration failure, observation/action mismatch, non-finite loss, CUDA memory error, distributed/Ray/FSDP error, environment construction failure, or missing success artifact. Preserve the failed run directory and exact command. Retry once with the same configuration only after a diagnosed transient or missing-dependency failure has been resolved within the task. If it persists, or the failure is a contract mismatch, non-finite loss, or resource exhaustion, stop and report the blocker and preserved artifacts. Do not change the scene objective or resource settings without user direction. Stop a policy server or trainer only by the PID you started it with.
+Report the first missing runtime dependency, checkpoint path, registration failure, observation/action mismatch, non-finite loss, CUDA memory error, distributed/Ray/FSDP error, environment construction failure, or missing success artifact. Preserve the failed run directory and exact command. Retry once with the same configuration only after a diagnosed transient or missing-dependency failure has been resolved within the task. If it persists, or the failure is a contract mismatch, non-finite loss, or resource exhaustion, stop and report the blocker and preserved artifacts. Do not change the scene objective or resource settings without user direction.
+Stop a foreground trainer with Ctrl+C and a background one with `./stop.sh rl-<workflow>`, and a policy server by the PID you started it with. Ctrl+Z suspends only `train.sh`'s tracker, not the trainer, which runs in its own session.
 
 ## Limitations
 

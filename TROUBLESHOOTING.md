@@ -36,6 +36,26 @@ those matrix multiplies to cuBLAS. An `XLA_FLAGS` you export that already sets t
 left as it is. The PI0 server also compiles its model with one inference while it loads, so
 the first request does not pay for compilation.
 
+## `does not fit ... The checkpoint does not match this scene`
+
+The checkpoint passed with `--checkpoint` (or a stack server's `--model-path`) was trained for
+another robot or camera set. The message names the checkpoint, the task, and each mismatch,
+for example `cameras: the task sends [room, wrist], the checkpoint was trained on
+[left_wrist_view, right_wrist_view, room_view]`.
+
+- From the policy server, in `server.log`: the server compared the cameras and state/action
+  groups the checkpoint records with the task's and exited 1 before loading its weights. The
+  simulator never started and no action was applied.
+- From the Arena client, as `... returned N action values per step ... but this scene applies
+  M`: the served checkpoint's action chunk has another width than the scene's robot. The run
+  stops at the first chunk, before it reaches the robot. This also covers a server reached
+  with `--policy-endpoint`.
+
+Pass a checkpoint trained for this scene. `./run.sh show <workflow> --policy` names the stack and
+task that serve it, and the task manifest under `tasks/<stack>/i4h_tasks/<stack>/manifest/`
+names the published checkpoint. If you are sure the checkpoint was trained for this scene,
+report the message as a bug: there is no option to skip the check.
+
 ## `You are trying to access a gated repo` in a policy server's output
 
 Some policy stacks pull a gated model. Request access on the model page, then export a token
@@ -82,8 +102,11 @@ these ways:
 - **Render on Vulkan.** Vulkan does not use NVRTC; it reads each frame back through the
   host, at roughly twice the time per frame.
 - **Install a CUDA Toolkit.** CUDA 12.x or 13.x works if it is no newer than the CUDA version
-  `nvidia-smi` reports: shaders that a newer NVRTC emits are rejected by an older driver. CUDA
-  12.1 with driver 580 and CUDA 13.2 with driver 610 are known to work. Slang looks under
+  `nvidia-smi` reports: shaders that a newer NVRTC emits are rejected by an older driver. For
+  NVRTC, CUDA 12.1 with driver 580 (standalone `xray-simulator` CLI only) and CUDA 13.2 with
+  driver 610 are known to work. Isaac Sim workflows, including endoluminal RL, also need the
+  driver in [Requirements](README.md#requirements) (`595.99.02` or a newer production-branch
+  driver), whatever toolkit you install. Slang looks under
   `CUDA_PATH` and `/usr/local/cuda*` and on the loader path; set `CUDA_PATH` to choose a
   toolkit when several are installed.
 
@@ -120,6 +143,27 @@ is not asked to find it in the last frame. Grade the same file by hand with `--c
 `--judge` and `--task` until the verdicts match what the frames show, then put those values in
 the manifest.
 
+## `PermissionError` under `~/.cache/huggingface` after serving a model
+
+An earlier `tools/annotator/scripts/vllm.sh` or `./local-agent/run.sh start` ran its model
+container as root, so the folders it created in your Hugging Face cache are root-owned and a
+later `from_pretrained`, `hf download` or fine-tune cannot write there. Confirm with:
+
+```bash
+find ~/.cache/huggingface ! -user "$(id -u)" | head
+```
+
+Repair the cache once:
+
+```bash
+sudo chown -R "$(id -u):$(id -g)" ~/.cache/huggingface
+```
+
+Both helpers now run the container as you. While the cache still has paths you cannot write,
+they warn, print this command and fall back to the image's default user (root) so the cached
+model still loads. To keep the old behaviour, set `I4H_ANNOTATOR_VLLM_DOCKER_USER=image` or
+`I4H_AGENT_DOCKER_USER=image`.
+
 ## Isaac Lab's dataset tools rotate a recording's object poses
 
 A recording that does not declare Isaac Lab's dataset `format_version` looks to Isaac Lab
@@ -154,7 +198,10 @@ W&B id to resume; pass `--overwrite` or a new `--output-dir` to start a logged r
 ## The same `--seed` produces a different outcome
 
 Episode outcomes can differ between runs at a fixed seed: PhysX contact and GPU scheduling
-are not bit-reproducible. Treat one run as an existence proof
+are not bit-reproducible. A camera-driven policy diverges from the first step: the cameras do
+not render the same frames twice, even from the same reset state, and a GR00T action head
+samples fresh noise on every inference, so two `assemble_trocar` runs at `--seed 0` start
+from the same state but act differently. Treat one run as an existence proof
 rather than a success rate: for anything you intend to report or compare, run several trials
 and quote the ratio.
 
@@ -176,7 +223,10 @@ applies to Arena.
 ## Processes or GPU memory left behind
 
 Stop a run with Ctrl+C, or a background one with `./stop.sh <workflow>`, which stops the
-simulator and policy server that `run.sh` started and recorded under `.run/pids.d/`. Stop
+simulator and policy server that `run.sh` started and recorded under `.run/pids.d/`. Stop a
+background `./train.sh rl` run with `./stop.sh rl-<workflow>`; `./stop.sh all` also stops
+trainers and the e2e visualizer. `stop.sh` stops only processes that are still the ones this
+checkout recorded, and reports and skips a recorded PID that now belongs to another process. Stop
 anything you started yourself by its process ID; matching on a tool or module name also stops
 other people's runs on a shared machine. Stop a live scene session with `./local-agent/bridge.sh stop <scene>`. To find what is
 holding a GPU, run `nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv`.
