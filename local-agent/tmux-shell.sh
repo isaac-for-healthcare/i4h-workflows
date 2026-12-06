@@ -22,21 +22,73 @@ done
 
 [[ -z "${cmd}" ]] && exec /usr/bin/env bash -l
 
-# Refuse git that discards uncommitted changes, also behind (, { or !, a wrapper such as env,
-# command or sudo, VAR=value, a path to git, or global options such as -C <dir>.
-git_start='(^|[;&|])[[:space:]]*([({!][[:space:]]*)*'
-git_arg='[^[:space:];&|()]+'
-git_assignment='[A-Za-z_][A-Za-z0-9_]*=[^[:space:];&|()]*'
-git_simple_wrap="(env|command|exec|nohup|time)([[:space:]]+(-[^[:space:];&|()]*|${git_assignment}))*"
-# Consume wrapper option arguments together, so an argument named git is not a command.
-git_nice='nice([[:space:]]+((-n|--adjustment)[[:space:]]+[-+]?[0-9]+|--adjustment=[-+]?[0-9]+|-n[-+]?[0-9]+|-[0-9]+|--))*'
-git_sudo_value='(-[CDghprtuRT]|--(close-from|chdir|group|host|prompt|role|type|user|chroot|command-timeout))'
-git_sudo="sudo([[:space:]]+(${git_sudo_value}[[:space:]]+${git_arg}|-[CDghprtuRT]${git_arg}|--[a-z-]+=${git_arg}|-[ABbEHiknPSsVv]+|--(askpass|background|bell|help|login|non-interactive|preserve-env|preserve-groups|remove-timestamp|reset-timestamp|set-home|shell|stdin|validate|version)|--))*"
-git_wrap="((${git_simple_wrap}|${git_nice}|${git_sudo}|${git_assignment})[[:space:]]+)*"
-git_word='([^[:space:];&|()]*/)?git'
-git_opts="([[:space:]]+(-C|-c|--git-dir|--work-tree|--namespace)[[:space:]]+${git_arg}|[[:space:]]+-[cC]${git_arg}|[[:space:]]+--${git_arg}|[[:space:]]+-[^[:space:];&|()cC-])*"
+# Refuse git that discards uncommitted changes, also after (, {, !, a reserved word such as then or do or the
+# time keyword, behind wrappers such as env, nice or sudo with their options (sudo -Eu root), VAR=value or git's
+# global options (-C <dir>), when git or a wrapper is named by a path or after one backslash (\git), and when a
+# backslash-newline splits the command or a quoted value or $(...) spans lines.
+# A shell word: plain characters, \-escapes, '...', "..." or $'...' strings, and $(...), $((...)) or `...`
+# without nesting.
+git_plain="[^[:space:];&|()\"'\`\\]"
+git_quoted="'[^']*'|\"([^\"\\]|\\\\.)*\"|\\\$'([^'\\]|\\\\.)*'"
+# shellcheck disable=SC2016 # $( and backticks are literal in the regex
+git_subst='\$\(\(?[^()]*\)?\)|`([^`\]|\\.)*`'
+git_unit="(${git_plain}|\\\\.|${git_quoted}|${git_subst})"
+git_val="[[:space:]]+${git_unit}+"
+# VAR=value, also VAR+=value and VAR[i]=value. env and sudo also take one quoted as a whole: env "PATH=$PATH" ...
+git_name='[A-Za-z_][A-Za-z0-9_]*'
+git_set="${git_name}(\[[^]]*\])?\+?=${git_unit}*"
+git_qset="(\"${git_name}=([^\"\\]|\\\\.)*\"|'${git_name}=[^']*')${git_unit}*"
+# A command starts a line or follows ; & |, or a ), } or ]] that then, elif, else, do or { follows.
+git_start='(^|[;&|]|([)}]|]])[[:space:]]*((then|elif|else|do)([[:space:]]|\()|\{))[[:space:]]*'
+# Before it may come (, {, !, coproc NAME before ( or {, a reserved word, fi, done or esac before then, elif, else
+# or do, for NAME do, and the time keyword (-p, --). Reserved words match in any case, like the rest.
+git_reserved='if|then|elif|else|do|while|until|coproc|(fi|done|esac)[[:space:]]+(then|elif|else|do)'
+git_reserved+="|(for|select)[[:space:]]+${git_name}[[:space:]]+do|time([[:space:]]+(-p|--))*"
+git_open="(([({!]|coproc[[:space:]]+${git_name}[[:space:]]*[({]|(${git_reserved})([[:space:]]|\())[[:space:]]*)*"
+# A wrapper skips -option and VAR=value words. Its value options also take the next word: alone, at the end
+# of a bundle of flags (env -iu FOO) or as a long name, abbreviated as getopt allows (env --uns FOO). They are
+# env -u NAME and -C DIR (not -S, whose value is the command), exec -a NAME, nice -n N, and GNU time -f FORMAT
+# and -o FILE.
+git_opt="[[:space:]]+(-${git_unit}*|${git_set})"
+git_env="env(${git_opt}|[[:space:]]+${git_qset}|[[:space:]]+(-[0iv]*[uC]|--[uc][a-z-]*)${git_val})*"
+git_exec="exec(${git_opt}|[[:space:]]+-[cl]*a${git_val})*"
+git_nice="nice(${git_opt}|[[:space:]]+(-n|--a[a-z-]*)${git_val})*"
+git_time="time(${git_opt}|[[:space:]]+(-[apqvV]*[of]|--[of][a-z-]*)${git_val})*"
+git_command="(command|nohup)(${git_opt})*"
+# sudo (+Aa:BbC:c:D:Eeg:Hh::iKklNnPp:R:r:SsT:t:U:u:Vv in 1.9.15) skips only its own flags, so the user in
+# sudo -u git reset is not the command. grep -i cannot tell -a, -h and -p, which take a value, from the flags
+# -A, -H and -P, so both readings count. Long names by their shortest unambiguous prefix: flags such as
+# --non-interactive or --preserve-env, and value options such as --user, --chdir or --prompt.
+git_sudo_flag='[ABbEHiknPSsVv]'
+git_sudo_val="-${git_sudo_flag}*[aCDghprtuRT]"
+git_sudo_long_flag='--((as|b|e|he|li|no|pre|re|s|v)[a-z-]*|login)'
+git_sudo_long_val='--(au|c|g|ho|login-|o|pro|ro|t|u)[a-z-]*'
+git_sudo_word="-${git_sudo_flag}+|${git_sudo_val}${git_unit}+|--|--[a-z-]+=${git_unit}*|${git_sudo_long_flag}"
+git_sudo_word+="|${git_set}|${git_qset}"
+git_sudo="sudo([[:space:]]+(${git_sudo_word})|[[:space:]]+(${git_sudo_val}|${git_sudo_long_val})${git_val})*"
+git_wrappers="${git_env}|${git_exec}|${git_nice}|${git_time}|${git_command}|${git_sudo}"
+# A path or one backslash may come before a wrapper or git: /usr/bin/env, \time, \git.
+git_path='\\?([^[:space:];&|()]*/)?'
+git_wrap="((${git_path}(${git_wrappers})|${git_set})[[:space:]]+)*"
+git_word="${git_path}git"
+# git's global options -C, -c, --git-dir, --work-tree, --namespace, --config-env, --attr-source and
+# --shallow-file take the next word (git 2.43 rejects abbreviations of them).
+git_opts="([[:space:]]+(-[cC]|--(git-dir|work-tree|namespace|config-env|attr-source|shallow-file))${git_val}"
+git_opts+="|[[:space:]]+(-[cC]|--)${git_unit}+|[[:space:]]+-[^[:space:];&|()cC-])*"
 git_verb='[[:space:]]+((checkout|restore|reset|stash|clean)|switch([[:space:]]+[^[:space:];&|()]+)*[[:space:]]+(-f|--force|--discard-changes))([[:space:];&|)]|$)'
-if printf '%s' "${cmd}" | grep -qiE "${git_start}${git_wrap}${git_word}${git_opts}${git_verb}"; then
+git_re="${git_start}${git_open}${git_wrap}${git_word}${git_opts}${git_verb}"
+# Check the command as written (a comment ends at its newline), then as one line: every backslash-newline joined
+# (bash joins them too, except in a comment, inside '...' or after an escaped backslash) and the other newlines
+# turned into ;, so a quoted value or $(...) may span lines. The C locale and splitting on IFS keep this and grep
+# fast on long commands. grep reads a here-string, not a pipe: grep -q stops reading at the first match, so on a
+# long command printf would die of SIGPIPE and pipefail would turn the match into a pass.
+git_text="${cmd}"$'\n'"$(
+    LC_ALL=C; set -f; IFS=$'\n'
+    # shellcheck disable=SC2206 # split on newlines on purpose; set -f stops globbing
+    git_lines=(${cmd//$'\\\n'/})
+    IFS=';'; printf '%s' "${git_lines[*]}"
+)"
+if LC_ALL=C grep -qiE "${git_re}" <<< "${git_text}"; then
     echo "tmux-shell: BLOCKED destructive git. Undo changes with targeted file edits." >&2
     exit 1
 fi
@@ -69,7 +121,9 @@ if ! tmux has-session -t "=${SESSION}" 2>/dev/null; then
     # Keep credentials out of pane text and scrollback. Only the private file's
     # path is sent to tmux; the shell removes the file immediately after loading.
     env_file="$(mktemp "${RUNDIR}/env.XXXXXX")"
-    for variable in I4H_LOCAL_AGENT I4H_WORKFLOWS REPO_ROOT I4H_AGENT_BASE_URL I4H_AGENT_VL_BASE_URL I4H_AGENT_VL_MODEL I4H_AGENT_VL_API_KEY CUDA_VISIBLE_DEVICES CUDA_DEVICE_ORDER DISPLAY XAUTHORITY PATH; do
+    # The vision key arrives only as its file path (NVBug 7074720): the pane never gets the value,
+    # even when the caller has it in its environment.
+    for variable in I4H_LOCAL_AGENT I4H_WORKFLOWS REPO_ROOT I4H_AGENT_BASE_URL I4H_AGENT_VL_BASE_URL I4H_AGENT_VL_MODEL I4H_AGENT_VL_API_KEY_FILE CUDA_VISIBLE_DEVICES CUDA_DEVICE_ORDER DISPLAY XAUTHORITY PATH; do
         [[ -n "${!variable:-}" ]] && printf 'export %s=%q\n' "${variable}" "${!variable}" >> "${env_file}"
     done
     # The pane's shell starts from an empty environment, so the env file is all

@@ -14,6 +14,8 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import sys
+from pathlib import Path
 
 logger = logging.getLogger("i4h_tasks.gr00t_n16.serve")
 
@@ -36,6 +38,33 @@ def resolve_model_path(path: str | None, repo: str | None, revision: str | None)
     return snapshot_download(repo_id=repo, revision=revision)
 
 
+def _check(path: str, task: str, tag: str) -> None:
+    """Refuse a supplied checkpoint whose processor declares other cameras or groups than the G1 locomanip ones.
+
+    ``ego_view`` because Arena's client (config/g1_locomanipulation.yaml) sends only the
+    head camera; verified equal to the pinned Rheo checkpoints' processor_config. A checkpoint
+    fine-tuned with locomanip/config_dualcam.py (``ego_view`` and ``room``) is refused, since that
+    client sends no room camera; add ``room`` here together with a client config that sends it.
+    """
+    from i4h_common.checkpoint_fit import Modalities, gr00t_processor_modalities, require_fit, tags_in
+    from i4h_tasks.gr00t_n16.locomanip.modality import g1_locomanip_config  # noqa: PLC0415
+
+    config = g1_locomanip_config(["ego_view"])
+    expected = Modalities(
+        tuple(config["video"].modality_keys),
+        dict.fromkeys(config["state"].modality_keys),
+        dict.fromkeys(config["action"].modality_keys),
+    )
+    require_fit(
+        path,
+        f"gr00t_n16/{task}",
+        gr00t_processor_modalities(Path(path), tag),
+        expected,
+        exact=True,
+        tags_found=tags_in(path),
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="i4h_tasks.gr00t_n16.serve", description=__doc__.split("\n\n")[0])
     parser.add_argument("task", choices=TASKS)
@@ -50,11 +79,18 @@ def main(argv: list[str] | None = None) -> int:
     from gr00t.eval.run_gr00t_server import ServerConfig  # noqa: PLC0415
     from gr00t.eval.run_gr00t_server import main as run_server  # noqa: PLC0415
 
+    from i4h_common.checkpoint_fit import CheckpointMismatch  # noqa: PLC0415
     from i4h_common.training import task_spec  # noqa: PLC0415
 
     model = task_spec(f"gr00t_n16/{args.task}").model
     path = resolve_model_path(args.model_path, model.get("repo"), model.get("revision"))
     tag = str(model.get("embodiment_tag", "new_embodiment"))
+    if args.model_path:
+        try:
+            _check(path, args.task, tag)
+        except CheckpointMismatch as error:
+            print(error, file=sys.stderr)
+            return 1
     run_server(
         ServerConfig(
             model_path=path,

@@ -26,6 +26,7 @@ from isaaclab_arena.utils.pose import Pose
 from isaaclab_physx.sim.schemas import PhysxArticulationRootPropertiesCfg, PhysxRigidBodyPropertiesCfg
 
 from i4h_arena.assets.constants import STAR_USD
+from i4h_arena.embodiments._star_newton import configure_star_articulation
 from i4h_arena.embodiments.recorders import action_state_recorders
 
 _ARM_NAMES = [
@@ -208,6 +209,7 @@ class StarEmbodiment(EmbodimentBase):
         sim_decimation: int = 1,
         render_interval: int | None = None,
         enable_material_randomization: bool = True,
+        newton: bool = False,
     ):
         super().__init__(enable_cameras=enable_cameras, initial_pose=initial_pose)
         self.action_device = action_device
@@ -217,6 +219,11 @@ class StarEmbodiment(EmbodimentBase):
         self.render_interval = sim_decimation if render_interval is None else render_interval
         self.enable_material_randomization = enable_material_randomization
         self.scene_config = _RobotSceneCfg()
+        if newton:
+            # Newton reads gravity per scene, not physxRigidBody:disableGravity, and steps drive
+            # stiffness explicitly, so the arm hung under gravity and its light wrist blew up
+            # (NVBug 7192060). See _star_newton.py; the gravity fix is the PSM's (NVBug 6928490).
+            configure_star_articulation(self.scene_config.robot)
         self.camera_config = _CameraSceneCfg()
         # Isaac Lab 3's Camera already renders tiled; TiledCameraCfg is deprecated.
         self.camera_config.set_use_tiled_camera(False)

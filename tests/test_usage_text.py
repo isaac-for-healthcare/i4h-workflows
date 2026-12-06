@@ -44,6 +44,9 @@ def test_vllm_help_exits_zero_but_an_unknown_mode_still_fails() -> None:
         shown = _run("tools/annotator/scripts/vllm.sh", option)
         assert shown.returncode == 0, option
         assert shown.stdout.startswith("usage: vllm.sh")
+        # NVBug 7035666: the cache mount and the container user are overridable.
+        assert "I4H_ANNOTATOR_VLLM_HF_CACHE=" in shown.stdout
+        assert "I4H_ANNOTATOR_VLLM_DOCKER_USER=auto" in shown.stdout
     unknown = _run("tools/annotator/scripts/vllm.sh", "restart")
     assert unknown.returncode == 1
     assert unknown.stdout.startswith("usage: vllm.sh")

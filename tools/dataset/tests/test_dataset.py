@@ -35,6 +35,143 @@ def test_viz_script_resolves_promoted_repository_root() -> None:
     assert (script.parent / relative).resolve() == Path(__file__).resolve().parents[3]
 
 
+#: Stands in for ``uv run python -m lerobot.scripts.visualize_dataset_html ... --port N``: serves
+#: the port with the same command line, as the real server's ``uv`` process has.
+FAKE_VIZ_UV = """#!/bin/bash
+port=""
+while [ $# -gt 0 ]; do [ "$1" = --port ] && port="$2"; shift; done
+python3 -m http.server --bind 127.0.0.1 "$port"
+"""
+
+
+def _free_port() -> int:
+    import socket
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def _listening(port: int) -> bool:
+    import socket
+
+    with socket.socket() as sock:
+        return sock.connect_ex(("127.0.0.1", port)) == 0
+
+
+def _viz_checkout(tmp_path):
+    """viz.sh, stop.sh and the launcher in a checkout of their own, a fake uv and a dataset."""
+    import os
+    import shutil
+
+    root = Path(__file__).resolve().parents[3]
+    checkout = tmp_path / "checkout"
+    for name in ("tools/dataset/scripts/viz.sh", "scripts/run_workflow.py", "stop.sh"):
+        (checkout / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(root / name, checkout / name)
+    (checkout / "tools/dataset/.venv").mkdir()
+    dataset = tmp_path / "data" / "demo"
+    (dataset / "meta").mkdir(parents=True)
+    binaries = tmp_path / "bin"
+    binaries.mkdir()
+    (binaries / "uv").write_text(FAKE_VIZ_UV)
+    (binaries / "uv").chmod(0o755)
+    env = {**os.environ, "PATH": f"{binaries}:{os.environ['PATH']}", "I4H_PID_DIR": str(tmp_path / "pids")}
+    return checkout, dataset, env
+
+
+def _viz(checkout, env, *args):
+    import subprocess
+
+    return subprocess.run(
+        ["bash", str(checkout / "tools/dataset/scripts/viz.sh"), *args],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+
+
+def _wait_closed(port: int) -> bool:
+    import time
+
+    deadline = time.monotonic() + 15
+    while _listening(port) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    return not _listening(port)
+
+
+def _alive(pid: int) -> bool:
+    stat = Path(f"/proc/{pid}/stat")
+    return stat.exists() and stat.read_text().rsplit(")", 1)[1].split()[0] != "Z"
+
+
+def _kill_group(pid: int) -> None:
+    import contextlib
+    import os
+    import signal
+
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(pid, signal.SIGKILL)
+
+
+@pytest.mark.parametrize("track", [True, False], ids=["tracked", "untracked"])
+def test_viz_sh_tracked_server_is_stopped_by_stop_sh(tmp_path, track) -> None:
+    """NVBug 7035709: ./stop.sh all left the e2e run's visualizer serving."""
+    import subprocess
+
+    checkout, dataset, env = _viz_checkout(tmp_path)
+    state, port = tmp_path / "state", _free_port()
+    tracking = ["--track", "e2e_wf"] if track else []
+    started = _viz(checkout, env, str(dataset), "--state-dir", str(state), "--port", str(port), *tracking)
+    assert started.returncode == 0, started.stdout + started.stderr
+    pid = int((state / f"lerobot-viz.{port}.pid").read_text())
+    try:
+        assert _listening(port)
+        entries = sorted(path.name for path in (tmp_path / "pids").glob("[!.]*"))
+        assert entries == ([f"e2e_wf.{pid}"] if track else [])
+        if track:
+            assert "stop.sh e2e_wf" in started.stdout
+        stopped = subprocess.run(
+            [str(checkout / "stop.sh"), "all"], env=env, capture_output=True, text=True, timeout=60, check=True
+        )
+        if track:
+            assert "stopped 1 process group(s)" in stopped.stdout
+            assert _wait_closed(port)
+            assert not _alive(pid)
+            assert not list((tmp_path / "pids").glob("[!.]*"))
+        else:
+            # Started by hand it is left alone, and viz.sh --stop still stops it.
+            assert _listening(port) and _alive(pid)
+            assert "stopped pid" in _viz(checkout, env, "--stop", "--port", str(port), "--state-dir", str(state)).stdout
+            assert _wait_closed(port)
+    finally:
+        _kill_group(pid)
+
+
+def test_viz_stop_refuses_a_reused_pid(tmp_path) -> None:
+    """A viz.sh pid file whose PID now belongs to another process must not get it killed."""
+    import subprocess
+    import sys
+
+    checkout, _, env = _viz_checkout(tmp_path)
+    state, port = tmp_path / "state", _free_port()
+    state.mkdir()
+    spawn = (
+        "import subprocess; print(subprocess.Popen(['sleep', '60'], start_new_session=True,"
+        " stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)"
+    )
+    unrelated = int(subprocess.run([sys.executable, "-c", spawn], capture_output=True, text=True, check=True).stdout)
+    try:
+        (state / f"lerobot-viz.{port}.pid").write_text(f"{unrelated}\n")
+        result = _viz(checkout, env, "--stop", "--port", str(port), "--state-dir", str(state))
+        assert "removing stale pid file" in result.stdout
+        assert _alive(unrelated)
+        assert not (state / f"lerobot-viz.{port}.pid").exists()
+    finally:
+        _kill_group(unrelated)
+
+
 def test_column_names_use_exact_descriptor() -> None:
     config = SimpleNamespace(name="arm", action_names=("a", "b"), state_names=("s",))
     assert _column_names(config, "action", 2) == ["a", "b"]
@@ -372,3 +509,160 @@ def test_actions_does_not_call_another_six_wide_controller_an_so101(tmp_path, ca
     output = capsys.readouterr().out
     assert "gripper" not in output and "arm_joints" not in output
     assert "no known layout for action_dim=6" in output
+
+
+# NVBug 7067136: ``i4h-dataset convert --repo-id`` was stored nowhere, and viz.sh labelled
+# every dataset directory local/<dir name>. The tests below import what they need locally so
+# that they merge cleanly with other changes to this file's imports.
+
+
+def _isolated_lerobot_home(monkeypatch, tmp_path) -> Path:
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("HF_LEROBOT_HOME", str(cache))
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    return cache
+
+
+def _info(dataset: Path) -> dict:
+    return json.loads((dataset / "meta" / "info.json").read_text())
+
+
+def test_convert_records_explicit_repo_id_in_info(tmp_path, monkeypatch, caplog) -> None:
+    _isolated_lerobot_home(monkeypatch, tmp_path)
+    target = tmp_path / "conv_repo"
+    with caplog.at_level(logging.INFO, logger="i4h_tools.dataset"):
+        written = convert([_six_wide_recording(tmp_path / "r.hdf5")], target, robot="so101", repo_id="qa/custom")
+
+    info = _info(target)
+    assert written == 1
+    assert info["repo_id"] == "qa/custom"
+    # LeRobot's own keys are intact alongside the recorded id.
+    assert info["fps"] == 30 and info["total_episodes"] == 1 and info["splits"] == {"train": "0:1"}
+    assert set(info["features"]) >= {"observation.state", "action"}
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("qa/custom" in m and f"openpi names it {tmp_path.name}/conv_repo" in m for m in warnings), warnings
+
+
+def test_convert_records_default_repo_id(tmp_path, monkeypatch, caplog) -> None:
+    cache = _isolated_lerobot_home(monkeypatch, tmp_path)
+    recording = _six_wide_recording(tmp_path / "r.hdf5")
+    outside, inside = tmp_path / "local" / "conv_default", cache / "ns" / "ds"
+    with caplog.at_level(logging.INFO, logger="i4h_tools.dataset"):
+        convert([recording], outside, robot="so101")
+        convert([recording], inside, robot="so101")
+
+    # The id viz.sh already showed for each directory, so default users see no change.
+    assert _info(outside)["repo_id"] == "local/conv_default"
+    assert _info(inside)["repo_id"] == "ns/ds"
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_normalize_and_default_repo_id(tmp_path, monkeypatch) -> None:
+    from i4h_tools.dataset.cli import _default_repo_id, _normalize_repo_id
+
+    _isolated_lerobot_home(monkeypatch, tmp_path)
+    assert _normalize_repo_id("foo") == "local/foo"
+    assert _normalize_repo_id("local/x_e2e.v1") == "local/x_e2e.v1"
+    for bad in ("a/b/c", "/x", "a/", "a b/c", "a#b/c", "a/../b", "-a/b", "a--b/c"):
+        with pytest.raises(ValueError, match="--repo-id"):
+            _normalize_repo_id(bad)
+
+    (tmp_path / "w").mkdir()
+    monkeypatch.chdir(tmp_path / "w")
+    assert _default_repo_id(Path("../x")) == "local/x"
+    assert _default_repo_id(Path("/x")) == "local/x"
+    assert _default_repo_id(tmp_path / "My Sets" / "foo") == "local/foo"
+    assert _default_repo_id(tmp_path / "my set") is None
+
+
+def test_convert_rejects_bad_repo_id_before_io(tmp_path, monkeypatch) -> None:
+    _isolated_lerobot_home(monkeypatch, tmp_path)
+    with pytest.raises(ValueError, match="--repo-id"):
+        convert([Path("missing.hdf5")], tmp_path / "out" / "ds", robot="so101", repo_id="a/b/c")
+    assert not (tmp_path / "out").exists()
+
+    # From the CLI it is a usage error, before any recording is looked at.
+    with pytest.raises(SystemExit) as raised:
+        build_parser().parse_args(["convert", "x.hdf5", "out", "--robot", "so101", "--repo-id", "a/b/c"])
+    assert raised.value.code == 2
+
+
+def test_convert_skips_invalid_default_repo_id(tmp_path, monkeypatch) -> None:
+    _isolated_lerobot_home(monkeypatch, tmp_path)
+    target = tmp_path / "my set"
+    assert convert([_six_wide_recording(tmp_path / "r.hdf5")], target, robot="so101") == 1
+    assert "repo_id" not in _info(target)
+
+
+def _viz_dry_run(tmp_path, *args):
+    import os
+    import subprocess
+
+    script = Path(__file__).resolve().parents[1] / "scripts" / "viz.sh"
+    env = {**os.environ, "HF_LEROBOT_HOME": str(tmp_path / "cache"), "LEROBOT_VIZ_STATE_DIR": str(tmp_path / "state")}
+    return subprocess.run(
+        ["bash", str(script), *args, "--dry-run"],
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+def _dataset_dir(path: Path, info: dict) -> Path:
+    (path / "meta").mkdir(parents=True)
+    (path / "meta" / "info.json").write_text(json.dumps(info))
+    return path
+
+
+@pytest.mark.parametrize(
+    ("info", "label"),
+    [
+        ({"repo_id": "qa/custom"}, "qa/custom"),
+        ({}, "local/conv_repo"),  # converted before the fix: today's label
+        ({"repo_id": "a/b/c"}, "local/conv_repo"),  # malformed: today's label
+    ],
+    ids=["stored", "unstored", "malformed"],
+)
+def test_viz_dry_run_shows_the_stored_repo_id(tmp_path, info, label) -> None:
+    dataset = _dataset_dir(tmp_path / "conv_repo", info)
+    result = _viz_dry_run(tmp_path, str(dataset))
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"repo-id:   {label}\n" in result.stdout
+    assert f"root:      {dataset}\n" in result.stdout
+    assert f"--repo-id {label} --root {dataset}" in result.stdout
+    # No <parent>/local/<name> symlink, and nothing started or written.
+    assert not (tmp_path / "local").exists()
+    assert not (tmp_path / "state").exists()
+
+
+def test_viz_dry_run_resolves_a_relative_dataset_dir(tmp_path) -> None:
+    dataset = _dataset_dir(tmp_path / "conv_repo", {"repo_id": "qa/custom"})
+    result = _viz_dry_run(tmp_path, "./conv_repo")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"root:      {dataset}\n" in result.stdout
+
+
+def test_viz_dry_run_keeps_a_typed_repo_id(tmp_path) -> None:
+    dataset = _dataset_dir(tmp_path / "cache" / "local" / "foo", {"repo_id": "qa/other"})
+    result = _viz_dry_run(tmp_path, "local/foo")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "repo-id:   local/foo\n" in result.stdout
+    assert f"root:      {dataset}\n" in result.stdout
+
+
+def test_viz_dry_run_shows_the_stored_id_of_the_newest_cache_dataset(tmp_path) -> None:
+    import os
+
+    older = _dataset_dir(tmp_path / "cache" / "local" / "older", {"repo_id": "qa/older"})
+    newest = _dataset_dir(tmp_path / "cache" / "local" / "newest", {"repo_id": "qa/custom"})
+    os.utime(older / "meta", (1_000_000, 1_000_000))
+    result = _viz_dry_run(tmp_path)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "repo-id:   qa/custom\n" in result.stdout
+    assert f"root:      {newest}\n" in result.stdout

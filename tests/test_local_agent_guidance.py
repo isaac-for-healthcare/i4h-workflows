@@ -23,11 +23,12 @@ def test_the_live_session_is_stopped_only_when_the_user_says_so() -> None:
 
 
 def test_the_agent_is_told_not_to_print_api_keys() -> None:
-    # NVBug 7074720: every agent command can read I4H_AGENT_VL_API_KEY, and the agent echoed it into its session.
+    # NVBug 7074720: the agent echoed the vision key into its session; commands now get only its file.
     rules = [line for line in _section("Root layout and commands").splitlines() if "Never print" in line]
     assert len(rules) == 1, rules
-    assert "API key" in rules[0] and "`I4H_AGENT_VL_API_KEY`" in rules[0]
-    assert '`[ -n "$I4H_AGENT_VL_API_KEY" ]`' in rules[0]
+    for text in ("API key", "cat", "`opencode.json`", "`I4H_AGENT_VL_API_KEY_FILE`", "vlcheck.py"):
+        assert text in rules[0], text
+    assert '[ -n "$I4H_AGENT_VL_API_KEY" ]' not in rules[0]
 
 
 AGENTS = Path(__file__).resolve().parents[1] / "AGENTS.md"
