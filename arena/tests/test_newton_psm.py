@@ -83,7 +83,67 @@ def test_surgical_scenes_select_newton_settings_from_the_preset() -> None:
         text, next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_embodiment")
     )
     assert 'shared["ik_body_offset"] = (0.0, 0.0, _psm_newton.GRASP_DEPTH_M)' in embodiment
-    assert 'shared["gripper_close"] = _psm_newton.NEEDLE_GRIPPER_CLOSE' in embodiment
+    # The needle closes to the scene's own pose under both backends (NVBug 7192053): closing
+    # fully under Newton drove the jaws through the wire.
+    assert "NEEDLE_GRIPPER_CLOSE" not in embodiment
+    assert not hasattr(_psm_newton, "NEEDLE_GRIPPER_CLOSE")
+
+
+def test_the_needle_gets_mujocos_stiffest_stable_contact_and_takes_precedence() -> None:
+    """At MuJoCo's default 20 ms the jaws pressed 1.2 mm into the 1.65 mm wire and it slipped out (NVBug 7192053)."""
+    from isaaclab_newton.sim.schemas import MujocoCollisionCfg
+
+    authored = object()
+    asset = SimpleNamespace(spawn=SimpleNamespace(collision_props=[authored]))
+
+    _psm_newton.stiffen_needle_contacts(asset, solver_dt=0.0025)
+
+    kept, contact = asset.spawn.collision_props
+    assert kept is authored
+    assert isinstance(contact, MujocoCollisionCfg)
+    # Two solver steps: shorter, MuJoCo's refsafe clamps it back to this.
+    assert contact.solref == pytest.approx((0.005, 1.0))
+    assert contact.priority > 0  # equal priorities would average in the jaws' 20 ms
+
+
+def _lift_env_cfg() -> SimpleNamespace:
+    obj = SimpleNamespace(
+        spawn=SimpleNamespace(rigid_props=SimpleNamespace(disable_gravity=False), collision_props=None)
+    )
+    # The lift scenes step at 200 Hz; Arena's Newton preset takes two solver substeps per step.
+    return SimpleNamespace(
+        scene=SimpleNamespace(object=obj), sim=SimpleNamespace(dt=1.0 / 200.0, physics=SimpleNamespace(num_substeps=2))
+    )
+
+
+@pytest.mark.parametrize(
+    ("scene_name", "presets", "stiffened"),
+    [
+        ("psm_needle", "newton", True),
+        ("psm_needle_organs", "newton", True),
+        ("psm_block", "newton", False),
+        ("psm_needle", "physx", False),
+    ],
+)
+def test_only_the_needle_scenes_stiffen_its_contacts_and_only_under_newton(
+    monkeypatch: pytest.MonkeyPatch, scene_name: str, presets: str, stiffened: bool
+) -> None:
+    import argparse
+
+    from i4h_arena.scenes.base import load_scene
+
+    monkeypatch.setattr(newton_meshes, "decompose_bodies", lambda *suffixes: None)
+    scene = load_scene(scene_name, argparse.Namespace(presets=presets), register_assets=False)
+    env_cfg = _lift_env_cfg()
+
+    scene.configure_env_cfg(env_cfg)
+
+    props = env_cfg.scene.object.spawn.collision_props
+    if stiffened:
+        (contact,) = props
+        assert contact.solref == pytest.approx((2 * (1.0 / 200.0) / 2, 1.0))
+    else:
+        assert props is None
 
 
 @pytest.mark.parametrize("newton", [False, True])
