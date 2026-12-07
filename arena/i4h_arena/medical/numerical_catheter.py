@@ -80,7 +80,8 @@ class NumericalCatheterAsset(XpbdCatheterAsset):
             if control.root_mode == "external_pose":
                 # Component is authored at the world origin; commands use that frame.
                 control.write_root_poses(positions, quat_to_xyzw(orientations).contiguous())
-            # Mounted rods retain rigid ownership. Only relative feed/twist/bend are commands.
+            # The native controller retains its configured root ownership;
+            # only relative feed/twist/bend are commands here.
             target = wp.to_torch(control.absolute_targets)
             target[:, 0] = self._data.insertion_m
             target[:, 1] = self._data.rotation_rad

@@ -266,7 +266,7 @@ docker run --rm -i ...
 
 [Warp issue #2426](https://github.com/NVIDIA/warp/issues/2426) tracks incorrect neighbor queries when a CUDA graph replays a captured `HashGrid.build()` after another grid build. Rebuilding one grid at different cell widths can also expose the defect. This is an upstream Warp issue, not a reason to require a private binary for all Workflows installations.
 
-Normal setup uses stock `warp-lang==1.17.0` from the package index. It does not require `I4H_WARP_WHEEL`, a local wheel file, or a particular native-library hash. `scripts/arena_stack_artifacts.py verify-native` reports the installed library and hash as provenance only. Historical qualification reports retain the patched binary hashes actually used in those runs; their results should not be relabeled as stock-Warp qualification.
+Normal setup uses stock `warp-lang==1.19.0` from the package index. It does not require `I4H_WARP_WHEEL`, a local wheel file, or a particular native-library hash. `scripts/arena_stack_artifacts.py verify-native` reports the installed library and hash as provenance only. Historical qualification reports retain the patched binary hashes actually used in those runs; their results should not be relabeled as stock-Warp qualification.
 
 The liver retraction fixture uses mesh/BVH contact and no fluids; its adapter discards Newton's unused particle grid. A workload that captures HashGrid builds, such as a fluid scene, needs its own correctness check. The physics repository retains the regression assertions as an explicit build diagnostic:
 
