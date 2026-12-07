@@ -358,6 +358,7 @@ start_server() {
         docker_args+=(-e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1)
     fi
 
+    [[ -z "${I4H_AGENT_GPU_UTIL_NOTE:-}" ]] || log "${I4H_AGENT_GPU_UTIL_NOTE}"
     log "starting ${I4H_AGENT_MODEL} profile=${I4H_AGENT_PROFILE} on GPU(s) ${I4H_AGENT_GPU}"
     docker "${docker_args[@]}" "${I4H_AGENT_IMAGE}" bash -lc "${launch_cmd}"
     wait_ready
