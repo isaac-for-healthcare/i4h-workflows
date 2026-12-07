@@ -1,7 +1,7 @@
 # Isaac for Healthcare - Workflows
 
 [![Isaac Sim](https://img.shields.io/badge/Isaac%20Sim-6.2.0-silver.svg)](https://docs.isaacsim.omniverse.nvidia.com/6.2.0/index.html)
-[![Python](https://img.shields.io/badge/Python-3.11%2B-blue.svg)](https://docs.python.org/3/)
+[![Python](https://img.shields.io/badge/Python-3.11%20%7C%203.12-blue.svg)](https://docs.python.org/3/)
 [![License](https://img.shields.io/badge/License-Apache--2.0-yellow.svg)](LICENSE)
 [![General Linting](https://github.com/isaac-for-healthcare/i4h-workflows/actions/workflows/pre-commit.yml/badge.svg?branch=main)](https://github.com/isaac-for-healthcare/i4h-workflows/actions/workflows/pre-commit.yml)
 
@@ -32,6 +32,12 @@ See [DESIGN.md](DESIGN.md) for detailed architecture and ownership rules.
 - Linux driver `595.99.02` or a compatible newer production-branch driver. On DGX Spark, install Ubuntu's `nvidia-driver-595-open` with the prebuilt `linux-modules-nvidia-595-open-$(uname -r)` module; driver `595.58.03` crashes Isaac Sim there with `ERROR_DEVICE_LOST`
 - Some training profiles require more VRAM or multiple GPUs; see the workflow-specific documentation
 - `uv` and `git`
+- Python 3.11 or 3.12. `./setup.sh` has `uv` install the right one per environment, so no system Python is needed:
+  - 3.12 for `arena` and `tools/patient_twin` (Isaac Sim 6.2)
+  - 3.11 for the GR00T and openpi policy stacks and the `annotator`, `dataset` and `mimic` tools
+  - either version for `common`, `rl` and `tools/cosmos`
+
+  Python 3.13 is not supported.
 - CUDA Toolkit 12.x or 13.x, no newer than the driver supports, for endoluminal RL (CUDA fluoroscopy by default) or the standalone `xray-simulator` CLI; the endoluminal environments otherwise render patient-CT fluoroscopy on Vulkan. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md#failed-to-create-device-from-slang-fluoroscopy)
 - Network access for Python packages, third-party checkouts, models, and assets
 - Tens of GB for dependencies, plus additional model-cache space (large checkpoints such as GR00T N1.7 can require several dozen GB)
@@ -42,6 +48,8 @@ See [DESIGN.md](DESIGN.md) for detailed architecture and ownership rules.
 Workflows are organized by clinical robotics specialty. Each specialty page lists its workflows' IsaacLab-Arena environments and commands.
 
 `✓` means available, `—` means unavailable, and “RL training required” means you must train and export a policy first.
+
+SO-ARM Starter, Telesurgery, the standalone Robotic Surgery and Robotic Ultrasound trees, the in-repo tutorials and the `./i4h` CLI were replaced or removed in 0.8.0; see the [CHANGELOG](CHANGELOG.md#080---unified-workflow-runtime-on-isaac-sim-6) for what replaced each.
 
 ### [Laparoscopic Robotics](docs/workflows/laparoscopic-robotics.md)
 
@@ -271,7 +279,8 @@ Run a workflow with `./run.sh <workflow>` and a mode. Every workflow runs as an 
 
 Teleoperation with `--teleop` runs without dataset capture. Add `--record` to save successful demonstrations to `demos.hdf5` in the run directory, or `--record <path>.hdf5` to choose a file. `--episodes N` stops after N successful episodes with or without recording; otherwise teleop stays open until stopped.
 
-Each run writes its outputs, recordings and policy-server log to `runs/<workflow>/<timestamp>/` and prints how many episodes succeeded. A policy mode starts the checkpoint's server from its own environment, runs the episodes once the server listens, and stops it afterwards. Each episode ends on its environment's success term or after the step budget its workflow was validated with. `./run.sh show <workflow> [mode] [options]` prints the Arena or Isaac Lab commands a run would execute; [`workflows/<specialty>/<workflow>.yaml`](workflows/) declares them. Stop a run with Ctrl+C or by closing its window, or a background one with `./stop.sh <workflow>`; `./stop.sh` stops every run `run.sh` started in this checkout. Run `./run.sh --help` for every option.
+Each run writes its outputs, recordings and policy-server log to `runs/<workflow>/<timestamp>/` and prints how many episodes succeeded. A policy mode starts the checkpoint's server from its own environment, runs the episodes once the server listens, and stops it afterwards. Each episode ends on its environment's success term or after the step budget its workflow was validated with. `./run.sh show <workflow> [mode] [options]` prints the Arena or Isaac Lab commands a run would execute; [`workflows/<specialty>/<workflow>.yaml`](workflows/) declares them.
+Stop a run with Ctrl+C or by closing its window, or a background one with `./stop.sh <workflow>`, and a background `./train.sh rl` run with `./stop.sh rl-<workflow>`; `./stop.sh` stops everything `run.sh`, `train.sh` and the e2e visualizer started in this checkout, and only while each process is still the one it recorded. Run `./run.sh --help` for every option.
 
 <!-- markdownlint-disable MD033 -->
 
@@ -427,11 +436,12 @@ From the command line, with [Nsight Systems](https://developer.nvidia.com/nsight
 ```bash
 RUN_DIR="$PWD/runs/surgical_reach_psm/$(date +%Y%m%d_%H%M%S)"
 mkdir -p "$RUN_DIR"
-nsys profile --output "$RUN_DIR/profile" --trace=cuda,nvtx --capture-range=cudaProfilerApi \
+nsys profile --output "$RUN_DIR/profile" --trace=cuda,nvtx \
+  --capture-range=cudaProfilerApi --capture-range-end=stop \
   ./run.sh surgical_reach_psm --rule-based --headless --episodes 1 --run-dir "$RUN_DIR" --nsys-range
 ```
 
-`--nsys-range` opens the capture after `--nsys-warmup` steps (default 20), so the report holds only warm steps. Each step's policy inference is marked as `tick`, its environment step as `env.step`, and Isaac Lab's recorder inside that step as `record`. Teleop and replay run Isaac Lab's own tools and cannot be captured this way. The skill's [analysis reference](skills/i4h-workflow-profile/references/nsys-analysis.md) turns the report into a per-step cost table.
+`--nsys-range` opens the capture after `--nsys-warmup` steps (default 20), so the report holds only warm steps. `--capture-range-end=stop` lets the run continue once the capture closes, so it still writes Arena's evaluation report; without it nsys stops the application at the end of the capture. Each step's policy inference is marked as `tick`, its environment step as `env.step`, and Isaac Lab's recorder inside that step as `record`. Teleop and replay run Isaac Lab's own tools and cannot be captured this way. The skill's [analysis reference](skills/i4h-workflow-profile/references/nsys-analysis.md) turns the report into a per-step cost table.
 
 ## Further Documentation
 

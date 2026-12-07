@@ -85,7 +85,7 @@ On success, inspect the printed summary and artifacts under the run directory:
 - expanded and filtered HDF5 (`data/expanded.hdf5`, `data/filtered.hdf5`) as applicable, with every annotate verdict and the pass count
 - visible replay result when enabled
 - LeRobot metadata, parquet, and videos under `lerobot/local/<workflow>_e2e`
-- visualizer URL/content when enabled
+- visualizer URL/content when enabled; the visualizer stays up after the run, so stop it when the user is done with the printed `tools/dataset/scripts/viz.sh --stop --port <port> --state-dir <run dir>/viz-state` command or `./stop.sh <workflow>`, which also stops the e2e visualizer, and report it in the cleanup state
 - training logs and the exact checkpoint under `checkpoints/` when trainable
 - checkpoint validation recording `validate/verify.hdf5`, its results under `validate/outputs/<time>/episode_results_rank0.jsonl`, and the `[e2e] <k>/<n> validation episodes succeeded` line; the stage passes when at least one episode succeeds, so report `k/n`
 

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-description: Lift, align, insert, place, and release a trocar with a Unitree G1.
+description: Lift, align, insert, and place a trocar with a Unitree G1.
 scene: g1_trocar
 modes:
   policy:

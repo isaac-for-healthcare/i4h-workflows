@@ -22,6 +22,9 @@ PhysX behaviours they relied on do not carry over (NVBug 6928490):
   object; the same 5 mm deeper fails every PhysX grasp, so the offset is
   Newton's alone.
 
+compensate_gravity_if_disabled also serves the STAR arm (NVBug 7192060) and
+the surgical manipulandum.
+
 Light on purpose: nothing here imports IsaacLab at module scope, so the
 values can be checked without Kit.
 """

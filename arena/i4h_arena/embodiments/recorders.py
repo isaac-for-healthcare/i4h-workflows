@@ -77,3 +77,29 @@ def with_joint_positions(recorders: Any, *, assets: tuple[str, ...] = ("robot",)
     terms.record_joint_pos.assets = tuple(assets)
     terms.record_joint_pos.joint_names = tuple(joint_names)
     return combine_configclass_instances("RecorderCfg", recorders, terms, bases=(RecorderManagerBaseCfg,))
+
+
+class PhysicsBackendRecorder(RecorderTerm):
+    """``physics_preset`` and ``physics_backend`` in the dataset's ``data.attrs["env_args"]``.
+
+    Isaac Lab creates each dataset file anew, so these file-level values hold for every demo in it.
+    """
+
+    def record_post_reset(self, env_ids) -> tuple[None, None]:
+        handlers = [
+            handler
+            for name in ("_dataset_file_handler", "_failed_episode_dataset_file_handler")
+            if (handler := getattr(self._env.recorder_manager, name, None)) is not None
+        ]
+        for handler in handlers:
+            handler.add_env_args({"physics_preset": self.cfg.preset, "physics_backend": self.cfg.backend})
+        return None, None
+
+
+@configclass
+class PhysicsBackendRecorderCfg(RecorderTermCfg):
+    class_type: type[RecorderTerm] = PhysicsBackendRecorder
+    #: The ``--presets`` value the runner was started with; None for the scene's default.
+    preset: str | None = None
+    #: ``"newton"`` or ``"physx"``: the backend the environment was built with.
+    backend: str | None = None

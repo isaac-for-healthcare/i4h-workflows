@@ -166,6 +166,8 @@ VERIFY_DIR="$RUN_DIR/validate"
 VIZ_STATE="$RUN_DIR/viz-state"
 VLLM_CONTAINER="${I4H_ANNOTATOR_VLLM_CONTAINER:-i4h-workflows-annotator-vllm}"
 VLLM_OWNED=0
+VIZ_STARTED=0
+VIZ_HINTED=0
 
 stage() { printf '\n========== %s ==========\n' "$1"; }
 run() {
@@ -189,9 +191,31 @@ print(f"[e2e] {successes}/{len(results)} validation episodes succeeded")
 raise SystemExit(0 if successes else 1)
 PY
 }
+# The visualizer stays up after the run, for the user to browse the dataset; say how to stop it.
+viz_hint() {
+  [ "$VIZ_HINTED" -eq 0 ] || return 0
+  VIZ_HINTED=1
+  local stop_all="(or ./stop.sh $ENV_ID)"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "[e2e] the visualizer stays up after the run; stop it with:" \
+      "tools/dataset/scripts/viz.sh --stop --port <port> --state-dir $VIZ_STATE $stop_all"
+    return 0
+  fi
+  local pid_file port
+  for pid_file in "$VIZ_STATE"/lerobot-viz.*.pid; do
+    [ -f "$pid_file" ] || continue
+    port="${pid_file##*/lerobot-viz.}"
+    port="${port%.pid}"
+    echo "[e2e] visualizer on port $port stays up; stop it with:" \
+      "tools/dataset/scripts/viz.sh --stop --port $port --state-dir $VIZ_STATE $stop_all"
+  done
+}
 cleanup() {
   if [ "$VLLM_OWNED" -eq 1 ]; then
     tools/annotator/scripts/vllm.sh stop >/dev/null 2>&1 || true
+  fi
+  if [ "$VIZ_STARTED" -eq 1 ]; then
+    viz_hint
   fi
 }
 trap cleanup EXIT INT TERM
@@ -251,7 +275,11 @@ run uv run --project tools/dataset i4h-dataset convert "$FILTERED" "$DATASET" \
   --robot "$ROBOT" --repo-id "local/${ENV_ID}_e2e" --successful-only --task "$TASK_DESCRIPTION"
 
 stage visualize
-[ "$SKIP_VIZ" -eq 1 ] || run tools/dataset/scripts/viz.sh "$DATASET" --state-dir "$VIZ_STATE"
+if [ "$SKIP_VIZ" -eq 0 ]; then
+  # Recorded as the workflow, so ./stop.sh <workflow> and ./stop.sh all stop it too.
+  run tools/dataset/scripts/viz.sh "$DATASET" --state-dir "$VIZ_STATE" --track "$ENV_ID"
+  VIZ_STARTED=1
+fi
 
 stage finetune
 if [ "$TRAINABLE" -eq 0 ]; then
