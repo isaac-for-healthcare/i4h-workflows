@@ -307,6 +307,16 @@ def test_a_scene_whose_task_times_out_keeps_its_own_terms(monkeypatch) -> None:
     assert vars(env_cfg.terminations) == {"timeout": own, "success": success}
 
 
+def test_a_task_that_ends_episodes_itself_gets_no_time_out(monkeypatch) -> None:
+    # liver_reach_retract passes timeout_s=None: its deadline is a task failure, not a truncation.
+    success = SimpleNamespace(func="success", time_out=False)
+    failure = SimpleNamespace(func="liver failure", time_out=False)
+
+    env_cfg = _budgeted_env_cfg(monkeypatch, SimpleNamespace(success=success, liver_failure=failure))
+
+    assert vars(env_cfg.terminations) == {"success": success, "liver_failure": failure}
+
+
 def _configured_env_cfg(
     monkeypatch, *, physics=None, demo_recorder_config="arena demo recorder", camera_obs=None, **flags
 ) -> SimpleNamespace:

@@ -176,17 +176,19 @@ class SceneEnvironment(ExampleEnvironmentBase):
 
 
 def _ensure_time_out(env_cfg: Any) -> None:
-    """Give ``env_cfg`` Isaac Lab's ``time_out`` termination if none of its terms is one.
+    """Give ``env_cfg`` Isaac Lab's ``time_out`` termination if it has no termination terms.
 
     An episode length only ends an episode through a ``time_out`` term. Arena adds one
     for a task that names ``timeout_s``, but a scene with no task (a new blank scene)
     gets Arena's ``NoTask`` and no terms at all, so its step budget would never end an
-    episode and a policy run would never finish.
+    episode and a policy run would never finish. A task that declares its own terms
+    keeps them as they are, even without a time-out: liver_reach_retract passes
+    ``timeout_s=None`` on purpose and ends its episodes through its own deadline.
     """
     terminations = getattr(env_cfg, "terminations", None)
     if terminations is None:
         return
-    if any(getattr(term, "time_out", False) for term in vars(terminations).values()):
+    if any(term is not None for term in vars(terminations).values()):
         return
     from isaaclab.envs import mdp  # noqa: PLC0415
     from isaaclab.managers import TerminationTermCfg  # noqa: PLC0415
