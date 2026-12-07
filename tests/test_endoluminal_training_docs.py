@@ -31,6 +31,13 @@ def test_finetune_states_the_measured_step_time_and_memory_on_a_named_gpu() -> N
     assert "not a guarantee" in section
 
 
+def test_rollout_says_catheter_post_training_uses_the_n17_base_and_no_checkpoint_is_published() -> None:
+    # NVBug 7203814: nothing said that GR00T N1.7 stands in for GR00T-H or that no checkpoint ships.
+    section = " ".join(_section("### Policy rollout").split())
+    assert "`nvidia/GR00T-N1.7-3B`), not from GR00T-H" in section
+    assert "No GR00T-H weights and no catheter-navigation SFT checkpoint are published" in section
+
+
 def test_links_to_the_finetune_section_resolve() -> None:
     slug = _github_slug(FINETUNE)
     links = re.findall(r"\]\(#([^)]+)\)", GUIDE.read_text(encoding="utf-8"))
