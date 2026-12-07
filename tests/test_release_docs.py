@@ -150,3 +150,16 @@ def test_local_agent_requirements_name_real_profiles_and_hosts() -> None:
     named = set(re.findall(r"`(nemotron-[^`]+)`", requirements))
     assert named, "no profile named in the Local Agent requirements"
     assert named <= profiles, named - profiles
+
+
+ENDOLUMINAL = ROOT / "docs" / "workflows" / "endoluminal-robotics.md"
+
+
+def test_endoluminal_fluoroscopy_devices_state_frame_time_and_agreement() -> None:
+    """The doc quotes the line the renderer prints, a measured ratio and an attenuation bound (NVBug 7048557)."""
+    section = _section(ENDOLUMINAL, "### Fluoroscopy device")
+    renderer = (ROOT / "arena" / "i4h_arena" / "medical" / "slang_fluoroscopy.py").read_text()
+    assert 'print(f"[fluoroscopy] {text}"' in renderer and 'f"frame time on {self.label}{when}: ' in renderer
+    assert "[fluoroscopy] frame time on cuda at close:" in section
+    assert "RTX PRO 6000" in section
+    assert re.search(r"mean absolute difference of at most \*\*[0-9.e-]+\*\*", section), "no attenuation bound"

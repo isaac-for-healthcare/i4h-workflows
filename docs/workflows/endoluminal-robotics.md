@@ -118,7 +118,23 @@ Pass the generated manifest to any command with `--patient-twin`:
 ./run.sh endoluminal_navigation --mode demo --patient-twin ./data/patient_twins/s0011_aorta/patient_twin.yaml
 ```
 
-With a twin, an episode succeeds when the catheter tip reaches the distal end of the vessel centerline and holds there, and times out after 600 steps. Patient-CT fluoroscopy renders with Slang on Vulkan.
+With a twin, an episode succeeds when the catheter tip reaches the distal end of the vessel centerline and holds there, and times out after 600 steps. Patient-CT fluoroscopy renders with Slang on CUDA or Vulkan; see [Fluoroscopy device](#fluoroscopy-device).
+
+### Fluoroscopy device
+
+Patient runs default to `--fluoro-device auto`, which renders on CUDA after a successful preflight and falls back to Vulkan otherwise; `--fluoro-device cuda` or `vulkan` picks one. CUDA needs the CUDA Toolkit's NVRTC on the host ([TROUBLESHOOTING.md](../../TROUBLESHOOTING.md#failed-to-create-device-from-slang-fluoroscopy)). The online RL profiles render on CUDA.
+
+Each run prints the renderer's frame time when the simulation stops, and every 500 frames during a long run. It leaves out the first 10 frames, which compile shaders and allocate. A frame is one render of every environment, timed until its pixels are complete on the simulation GPU; the navigation scenes render at 1024 px with DSA and the cinematic look, one frame every other control step:
+
+```text
+[fluoroscopy] frame time on cuda at close: 41.95 ms per frame (max 142.49 ms) over 88 frames of 1 env, after 10 warm-up frames
+```
+
+On an NVIDIA RTX PRO 6000 Blackwell Workstation Edition (driver 595.112.07, x86_64) with a 1-environment `--mode demo --seed 0` run of an NV-Generate patient twin, CUDA took 40.4 to 42.0 ms per frame and Vulkan 67.2 to 72.2 ms over three runs each, so Vulkan takes about **1.7 times** as long. Vulkan hands each frame to PyTorch through the host; CUDA keeps it on the GPU. The GPU was shared with other jobs during the measurement, so treat the absolute times as an upper bound and the ratio as approximate; other GPUs and hosts give other figures.
+
+The two devices do not produce bit-identical frames. When the catheter followed the same path (compare `diagnostics/tip_world_m` first), the `obs/fluoroscopy_attenuation` frames of a CUDA and a Vulkan recording differed by a per-frame mean absolute difference of at most 1.1e-7 and by at most 2.4e-4 in any pixel, on a signal that averages 0.14.
+Recordings on one device were bit-identical. Expect the two devices to agree within a per-frame mean absolute difference of at most **1e-4** and, along the same catheter path, a largest pixel difference of at most **1e-3**.
+When the catheter path differs within the [replay tolerance](#recording-and-replay), the pixels around the catheter change too: a CUDA run whose tip drifted by 0.037 mm differed from a Vulkan run by 6.9e-6 in per-frame mean and 1.2e-2 in a single pixel. A per-frame mean above 1e-4 is a renderer difference worth reporting.
 
 ### Keyboard teleoperation
 
