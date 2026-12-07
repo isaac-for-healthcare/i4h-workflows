@@ -101,7 +101,7 @@ Tools consume recordings or derived datasets in their own uv environments. They 
 | LeRobot viewer | `tools/dataset/scripts/viz.sh` | LeRobot dataset | Local HTML viewer |
 | Cosmos adapter | `uv run --project tools/cosmos i4h-cosmos` | HDF5 recording or augmented MP4 files | Per-camera MP4 exports or an HDF5 recording with imported visual variants |
 
-`tools/annotator/scripts/vllm.sh` manages the default local Qwen VLM container for annotation. `tools/cosmos/scripts/serve.sh` manages the optional local Cosmos service; it needs an `HF_TOKEN` whose account has been granted the gated Cosmos 3 and `nvidia/Cosmos-1.0-Guardrail` repositories, and passes it into the container when it is set.
+`tools/annotator/scripts/vllm.sh` manages the default local Qwen VLM container for annotation. `tools/cosmos/scripts/serve.sh` manages the optional local Cosmos service; it needs an `HF_TOKEN` whose account has been granted the gated Cosmos 3 and `nvidia/Cosmos-1.0-Guardrail` repositories, and passes it into the container when it is set. The round trip is `i4h-cosmos export`, one transfer request per clip to that service, then `i4h-cosmos import`; the header of `serve.sh` gives the request (endpoint, control hints, frame count and the resize back to the camera's size that import needs) and links the pinned upstream recipes.
 
 ### Imports
 
@@ -148,7 +148,7 @@ Each step stores the action beside the state and observations it was chosen from
 
 | Consumer | Use of the recording |
 | --- | --- |
-| Replay | `replay_demos.py` restores the initial state and reapplies the stored actions |
+| Replay | `replay_demos.py` restores the initial state and reapplies the stored actions; GPU physics keeps the result close to the recording but not bit-exact, and a scene's guide states how close (navigation replays print their tip deviation from `diagnostics/tip_world_m`; the endoluminal guide gives 0.1 mm for scripted recordings) |
 | Mimic | Perturbs whole episodes |
 | Annotation | Grades episodes against the scene's `annotate` criterion |
 | Dataset conversion | Converts arrays and embodiment labels into a LeRobot dataset |

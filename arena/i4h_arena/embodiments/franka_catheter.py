@@ -46,6 +46,7 @@ from isaaclab.utils import math as math_utils
 from isaaclab.utils.configclass import configclass
 
 from i4h_arena.assets.constants import FRANKA_PANDA_HAND_USD
+from i4h_arena.embodiments._action_guard import refuse_non_finite_action
 from i4h_arena.embodiments.catheter import (
     CArmOrbitAction,
     CArmOrbitActionCfg,
@@ -466,6 +467,8 @@ class ArmDrivenCatheterAction(ActionTerm):
         return self._processed_actions
 
     def process_actions(self, actions: torch.Tensor) -> None:
+        # A clamp passes NaN through to the rod solver, so refuse it here, at its step.
+        refuse_non_finite_action(self._env, "arm-driven catheter", actions)
         self._raw_actions.copy_(actions)
         self._processed_actions[:, 0] = torch.clamp(
             actions[:, 0], -float(self.cfg.max_insertion_velocity_mps), float(self.cfg.max_insertion_velocity_mps)

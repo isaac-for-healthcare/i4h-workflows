@@ -73,11 +73,16 @@ source "$HOME/.cloudxr/run/cloudxr.env"
 
 The teleop mode runs Isaac Lab's `record_demos.py`, which uses Isaac Teleop because
 the environment declares its retargeting configuration, and follows Isaac Lab's
-recording controls for starting, accepting and resetting a demonstration. CloudXR is
+recording controls for starting, accepting and resetting a demonstration. The scenes have
+no success term, so press `A` in the Kit window to accept the demonstration the operator
+just finished: it is saved to the dataset and counted, and the scene resets for the next
+one (`B` starts or resumes, `P` pauses, `R` resets without saving). `./setup.sh` installs
+this control with `third_party/isaaclab_teleop_accept.patch`. CloudXR is
 externally managed here; to have the script start it instead, pass
 `--cloudxr-env /absolute/path/to/handtracking.env`. The first start asks the
 operator to accept the CloudXR EULA. Teleop requires a visible Kit session.
-An episode times out after 3,600 steps for G1 and 9,000 for H2.
+An episode times out after 3,600 steps for G1 and 9,000 for H2; accept a demonstration
+before then, because a timed-out episode resets without being saved.
 
 ## Data and replay
 

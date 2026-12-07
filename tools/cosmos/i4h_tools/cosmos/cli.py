@@ -6,7 +6,8 @@ The adapter deliberately leaves model execution outside this dependency-light
 project. ``export`` writes each selected camera stream as MP4. After an
 augmentation service writes replacement clips, ``import`` copies the complete
 source demo and replaces only that camera. Actions, states, attributes, other
-cameras, and workflow segments remain unchanged.
+cameras, and workflow segments remain unchanged. ``tools/cosmos/scripts/serve.sh``
+documents the transfer request that produces the replacement clips.
 """
 
 from __future__ import annotations

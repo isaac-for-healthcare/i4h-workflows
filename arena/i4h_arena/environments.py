@@ -104,6 +104,7 @@ class SceneEnvironment(ExampleEnvironmentBase):
             # episode length up to whole steps, so half a step short lands exactly on the budget.
             steps = getattr(args_cli, "episode_steps", None) or scene.spec.max_steps
             env_cfg.episode_length_s = (steps - 0.5) * env_cfg.sim.dt * env_cfg.decimation
+            _ensure_time_out(env_cfg)
             if getattr(args_cli, "enable_cameras", False):
                 # Render the reset scene before the first observation, as Isaac Lab's camera
                 # tasks do; otherwise the first frames after a reset show the previous episode.
@@ -172,6 +173,27 @@ class SceneEnvironment(ExampleEnvironmentBase):
             help="Recorded dataset file name without .hdf5 (Arena default dataset_<time>_rank<r>).",
         )
         scene_class(cls.name).add_cli_args(parser)
+
+
+def _ensure_time_out(env_cfg: Any) -> None:
+    """Give ``env_cfg`` Isaac Lab's ``time_out`` termination if it has no termination terms.
+
+    An episode length only ends an episode through a ``time_out`` term. Arena adds one
+    for a task that names ``timeout_s``, but a scene with no task (a new blank scene)
+    gets Arena's ``NoTask`` and no terms at all, so its step budget would never end an
+    episode and a policy run would never finish. A task that declares its own terms
+    keeps them as they are, even without a time-out: liver_reach_retract passes
+    ``timeout_s=None`` on purpose and ends its episodes through its own deadline.
+    """
+    terminations = getattr(env_cfg, "terminations", None)
+    if terminations is None:
+        return
+    if any(term is not None for term in vars(terminations).values()):
+        return
+    from isaaclab.envs import mdp  # noqa: PLC0415
+    from isaaclab.managers import TerminationTermCfg  # noqa: PLC0415
+
+    terminations.time_out = TerminationTermCfg(func=mdp.time_out, time_out=True)
 
 
 def _class_name(scene: str) -> str:
