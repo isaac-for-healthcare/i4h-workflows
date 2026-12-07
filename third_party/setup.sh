@@ -34,10 +34,10 @@ ISAACSIM_SKILLS_DIR="IsaacSim-74a9356"
 # release defaults always name an immutable physics commit.
 I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-4b5722ed045ab3559822d7ad3c46bef1ff7b9511}"
 I4H_PHYSICS_SIM_DIR="i4h-physics-simulation"
-I4H_SENSOR_SIM_REF="${I4H_SENSOR_SIM_REF:-ccf0843180ce430ee8a0b3550e230abe5c991969}"
+I4H_SENSOR_SIM_REF="${I4H_SENSOR_SIM_REF:-107745265029f45db2aec0c9ce8b2908fa71f18c}"
 I4H_SENSOR_SIM_DIR="i4h-sensor-simulation"
 I4H_SENSOR_SIM_URL="${I4H_SENSOR_SIM_URL:-https://github.com/isaac-for-healthcare/i4h-sensor-simulation.git}"
-I4H_DIGITAL_TWIN_REF="${I4H_DIGITAL_TWIN_REF:-a1670716bd0db565eb1baeae4bccd100e94bdafd}"
+I4H_DIGITAL_TWIN_REF="${I4H_DIGITAL_TWIN_REF:-04de7a7240362e278766294bf5c70b8e672e4f2f}"
 I4H_DIGITAL_TWIN_DIR="i4h-digital-twin"
 I4H_DIGITAL_TWIN_URL="${I4H_DIGITAL_TWIN_URL:-https://github.com/isaac-for-healthcare/i4h-digital-twin.git}"
 
