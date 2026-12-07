@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import re
 import subprocess
 import sys
@@ -521,6 +522,140 @@ print(
     )
 
 
+VLCHECK = "local-agent/vlcheck.py"
+VLCHECK_SUFFIX = ".vlcheck.json"
+
+
+def _vlcheck_record(image: Path) -> Path:
+    return image.with_name(image.name + VLCHECK_SUFFIX)
+
+
+def _visual_check(args: argparse.Namespace) -> int:
+    """Judge a fresh capture with the vision model and keep the verdict beside it (NVBug 7184853).
+
+    The coding model cannot see images. Running ``vlcheck.py`` in the same call as the capture means a
+    visible check cannot be skipped between them, and the record is what ``export-scene`` looks for.
+    """
+    if not args.check:
+        return 0
+    image = Path(args.output_path)
+    result = subprocess.run(
+        [sys.executable, str(WORKFLOWS_ROOT / VLCHECK), "--image", str(image), "--prompt", args.check],
+        cwd=WORKFLOWS_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    deferred = result.returncode != 0 or not result.stdout.strip()
+    error = (result.stderr.strip().splitlines() or ["no verdict"])[-1] if deferred else ""
+    record = {
+        "image": str(image),
+        "rubric": args.check,
+        "status": "deferred" if deferred else "verdict",
+        "verdict": "" if deferred else result.stdout.strip(),
+        "error": error,
+    }
+    _vlcheck_record(image).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    if deferred:
+        print(f"visual validation deferred: {error}; report it as deferred, never as verified")
+    else:
+        print("vlcheck verdict: " + record["verdict"])
+    print(f"vlcheck_record={_vlcheck_record(image)}")
+    return 0
+
+
+def _require_visual_check(args: argparse.Namespace) -> None:
+    """Under the Local Agent, bake only a scene a capture was checked in (NVBug 7184853)."""
+    if os.environ.get("I4H_LOCAL_AGENT") != "1":
+        return
+    run_dir = Path(args.output_path).resolve().parent
+    if not any(run_dir.rglob("*" + VLCHECK_SUFFIX)):
+        raise SystemExit(
+            f"export-scene: no visual check in {run_dir}. Capture the live scene into this run directory with "
+            "`live_scene_edit.py capture-camera ... --check '<bounded rubric>'` (or capture-viewport) first; it "
+            "runs local-agent/vlcheck.py and records the verdict, or that visual validation is deferred."
+        )
+
+
+def _quaternion_angle_deg(first: list[float], second: list[float]) -> float:
+    dot = abs(sum(a * b for a, b in zip(first, second, strict=True)))
+    norm = math.sqrt(sum(a * a for a in first) * sum(b * b for b in second)) or 1.0
+    return math.degrees(2.0 * math.acos(min(1.0, dot / norm)))
+
+
+CAMERA_OPTICS = ("focal_length", "horizontal_aperture", "vertical_aperture", "clipping_range_m")
+
+
+def compare_snapshots(
+    expected: dict, actual: dict, *, position_m: float = 0.005, rotation_deg: float = 1.0, relative: float = 0.01
+) -> list[str]:
+    """Differences between the exported live scene and the reopened, baked one, one line each."""
+    reopened = {item["relative_prim_path"]: item for item in actual.get("items", [])}
+    mismatches = []
+    for item in expected.get("items", []):
+        path = item["relative_prim_path"]
+        other = reopened.get(path)
+        if other is None:
+            mismatches.append(f"{path}: missing from the reopened scene")
+            continue
+        offset = max(abs(a - b) for a, b in zip(item["position_m"], other["position_m"], strict=True))
+        if offset > position_m:
+            mismatches.append(f"{path}: position {other['position_m']} m, live {item['position_m']} m")
+        angle = _quaternion_angle_deg(item["rotation_xyzw"], other["rotation_xyzw"])
+        if angle > rotation_deg:
+            mismatches.append(f"{path}: rotation differs by {angle:.1f} deg (xyzw {other['rotation_xyzw']})")
+        for key in ("scale", *CAMERA_OPTICS):
+            if key not in item:
+                continue
+            live = item[key] if isinstance(item[key], list) else [item[key]]
+            baked = other.get(key)
+            baked = baked if isinstance(baked, list) else [baked]
+            if len(baked) != len(live) or any(
+                b is None or abs(a - b) > relative * max(abs(a), 1e-6) for a, b in zip(live, baked, strict=True)
+            ):
+                mismatches.append(f"{path}: {key} {other.get(key)}, live {item[key]}")
+    return mismatches
+
+
+def _verify_bake_paths(args: argparse.Namespace) -> tuple[Path, Path]:
+    snapshot = Path(args.snapshot).resolve()
+    return snapshot.with_name("reopened_scene.json"), snapshot.with_name("verify_bake.json")
+
+
+def _verify_bake_code(args: argparse.Namespace) -> str:
+    snapshot = Path(args.snapshot).resolve()
+    if not snapshot.is_file():
+        raise SystemExit(f"verify-bake: no snapshot at {snapshot}; export-scene writes it when baking")
+    reopened, _ = _verify_bake_paths(args)
+    export = argparse.Namespace(
+        workflow=args.workflow, root_path=None, baseline=str(snapshot), output_path=str(reopened)
+    )
+    return _export_scene_code(export)
+
+
+def _verify_bake(args: argparse.Namespace) -> int:
+    """Compare the reopened, baked scene with the live snapshot it was baked from (NVBug 7184853)."""
+    reopened, report = _verify_bake_paths(args)
+    expected = json.loads(Path(args.snapshot).read_text(encoding="utf-8"))
+    actual = json.loads(reopened.read_text(encoding="utf-8"))
+    mismatches = compare_snapshots(expected, actual, position_m=args.position_tolerance)
+    result = {
+        "snapshot": str(Path(args.snapshot).resolve()),
+        "reopened": str(reopened),
+        "items_checked": len(expected.get("items", [])),
+        "mismatches": mismatches,
+        "passed": not mismatches,
+    }
+    report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    for line in mismatches:
+        print("bake_mismatch " + line)
+    print(
+        f"verify_bake {'passed' if not mismatches else 'FAILED'} items={result['items_checked']} "
+        f"mismatches={len(mismatches)} report={report}"
+    )
+    return 0 if not mismatches else 1
+
+
 def _activate_camera_code(args: argparse.Namespace) -> str:
     return f"""
 import omni.usd
@@ -746,7 +881,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="environment root; required when the workflow has no authoring baseline",
     )
     export_scene.add_argument("--baseline")
-    export_scene.set_defaults(code_builder=_export_scene_code)
+    export_scene.set_defaults(code_builder=_export_scene_code, before=_require_visual_check)
+
+    verify = subparsers.add_parser(
+        "verify-bake",
+        help="on the reopened scene, compare every exported prim and camera with the live snapshot it was baked from",
+    )
+    verify.add_argument("--workflow", required=True)
+    verify.add_argument("--snapshot", required=True, help="the live_scene.json that export-scene wrote at bake time")
+    verify.add_argument("--position-tolerance", type=_positive_float, default=0.005, help="metres")
+    verify.set_defaults(code_builder=_verify_bake_code, after=_verify_bake)
 
     activate = subparsers.add_parser("activate-camera", help="show a camera in the active viewport")
     activate.add_argument("--prim-path", required=True)
@@ -758,14 +902,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     capture.add_argument("--prim-path", required=True)
     capture.add_argument("--output-path", required=True)
-    capture.set_defaults(code_builder=_capture_camera_code)
+    capture.add_argument("--check", metavar="RUBRIC", help="judge the capture with local-agent/vlcheck.py")
+    capture.set_defaults(code_builder=_capture_camera_code, after=_visual_check)
 
     capture_viewport = subparsers.add_parser(
         "capture-viewport",
         help="synchronously capture the currently active viewport",
     )
     capture_viewport.add_argument("--output-path", required=True)
-    capture_viewport.set_defaults(code_builder=_capture_viewport_code)
+    capture_viewport.add_argument("--check", metavar="RUBRIC", help="judge the capture with local-agent/vlcheck.py")
+    capture_viewport.set_defaults(code_builder=_capture_viewport_code, after=_visual_check)
 
     inspect = subparsers.add_parser("inspect", help="print one live prim's type and world bounds")
     inspect.add_argument("--prim-path", required=True)
@@ -781,8 +927,12 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if getattr(args, "size_xyz", None) is not None and any(value <= 0.0 for value in args.size_xyz):
         raise SystemExit("--size-xyz requires three positive values")
+    before = getattr(args, "before", None)
+    if before is not None:
+        before(args)
     _send(args.code_builder(args), args.timeout)
-    return 0
+    after = getattr(args, "after", None)
+    return after(args) if after is not None else 0
 
 
 if __name__ == "__main__":

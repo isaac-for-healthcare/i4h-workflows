@@ -138,3 +138,20 @@ def test_a_live_edit_is_baked_only_when_the_user_asks() -> None:
     export = guide[: guide.index("live_scene_edit.py export-scene")]
     assert re.split(r"\.\s+", export)[-1].startswith("Only when the user asks to bake, save, or persist"), export[-300:]
     assert "An edit request changes only the live stage" in guide
+
+
+def test_scene_edit_verification_names_the_tools_that_do_it() -> None:
+    # NVBug 7184853: the agent ran no vlcheck.py and no bake-vs-live check; the skill never named vlcheck.py
+    # and described the comparison as a manual stop, reopen, inspect and capture sequence.
+    visual = _section("Live scene editing")
+    for text in ('`--check "<bounded rubric>"`', "`<capture>.vlcheck.json`", "never call a scene visually verified"):
+        assert text in visual, text
+    assert "`live_scene_edit.py verify-bake`" in visual
+
+    scene_edit = (SKILLS / "i4h-workflow-scene-edit" / "SKILL.md").read_text()
+    assert "local-agent/vlcheck.py" in scene_edit
+    validate = scene_edit.split("\n## Validate\n", 1)[1].split("\n## ", 1)[0]
+    assert "live_scene_edit.py verify-bake --workflow <scene> --snapshot" in validate
+    gate = scene_edit.split("\n## Completion gate\n", 1)[1]
+    assert "`vlcheck` verdicts (or deferred)" in gate
+    assert "`verify-bake` result" in gate

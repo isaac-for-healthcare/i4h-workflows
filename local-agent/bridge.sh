@@ -82,7 +82,7 @@ env_ready() {
 }
 
 start_bridge() {
-    local workflow="$1" requested_run_dir="${2:-}" pid run_dir log deadline bridge_lock readiness
+    local workflow="$1" requested_run_dir="${2:-}" pid run_dir log deadline bridge_lock readiness previous
     shift 2 || shift $#
     validate_workflow "$workflow"
     exec {bridge_lock}>"$STATE_DIR/$workflow.start.lock"
@@ -112,6 +112,7 @@ start_bridge() {
     fi
     mkdir -p "$run_dir"
     log="$run_dir/local-agent-live.log"
+    previous="$(cat "$(run_file "$workflow")" 2>/dev/null || true)"
     echo "$run_dir" > "$(run_file "$workflow")"
     # run.sh --live holds the robot still, keeps the episode as long as the session so a
     # reset never undoes an edit, and opens Isaac Sim's Python server.
@@ -140,6 +141,14 @@ start_bridge() {
             # the Python server running, so an edit lands on a still scene.
             remote "import omni.timeline; omni.timeline.get_timeline_interface().pause()" >/dev/null
             echo "[bridge] READY — 127.0.0.1:$PORT (timeline paused)"
+            echo "[bridge] follow skills/i4h-workflow-scene-edit: one live_scene_edit.py operation per edit, check what" \
+                "it shows with capture-camera --check '<rubric>', bake only when the user asks (bridge.sh bake)"
+            # NVBug 7184853: the reopen after a bake is where the baked scene is compared with the live one.
+            if [[ -n "$previous" && "$previous" != "$run_dir" && -f "$previous/live_scene.json" \
+                && -f "$previous/bake_request.txt" && ! -f "$previous/verify_bake.json" ]]; then
+                echo "[bridge] the bake in $previous is not verified: run arena/.venv/bin/python" \
+                    "scripts/live_scene_edit.py verify-bake --workflow $workflow --snapshot $previous/live_scene.json"
+            fi
             return
         fi
         sleep 2
@@ -162,7 +171,7 @@ status_bridge() {
 }
 
 stop_bridge() {
-    local workflow="$1" pid
+    local workflow="$1" pid baked="" run_dir
     validate_workflow "$workflow"
     if ! pid="$(managed_pid "$workflow")" || ! kill -0 "$pid" 2>/dev/null; then
         rm -f "$(pid_file "$workflow")" "$(bake_file "$workflow")"
@@ -179,8 +188,15 @@ stop_bridge() {
         echo "bridge: $workflow did not stop cleanly (pid $pid)" >&2
         return 1
     fi
+    [[ -s "$(bake_file "$workflow")" ]] && baked=1
     rm -f "$(pid_file "$workflow")" "$(bake_file "$workflow")"
     echo "bridge: stopped scene=$workflow"
+    run_dir="$(cat "$(run_file "$workflow")" 2>/dev/null || true)"
+    if [[ -n "$baked" && -n "$run_dir" && -f "$run_dir/live_scene.json" ]]; then
+        echo "bridge: baked session; once its sources are edited and tested, reopen once with" \
+            "./local-agent/bridge.sh start $workflow and run arena/.venv/bin/python scripts/live_scene_edit.py" \
+            "verify-bake --workflow $workflow --snapshot $run_dir/live_scene.json"
+    fi
 }
 
 # Record that the user's own message asked to bake, save or persist the open session's live edits, so the

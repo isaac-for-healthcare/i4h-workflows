@@ -52,6 +52,8 @@ Agent shell commands share one tmux-backed session, so working-directory changes
 
 The shell adapter (`tmux-shell.sh`) refuses some commands before they run: git commands that discard uncommitted changes, stopping processes by name (`pkill`, `killall`, `kill $(pgrep ...)`; stop with `./local-agent/bridge.sh stop <scene>`, `./stop.sh <workflow>` or `kill <pid>`), and, while a live scene session from `bridge.sh start` is open, the bake steps `live_scene_edit.py export-scene` and `authoring_info.py snapshot` until `./local-agent/bridge.sh bake <scene> "<request>"` has recorded the user's words asking to bake, save or persist. `bridge.sh start` and `stop` clear that record, and `bake` keeps a copy in the run directory as `bake_request.txt`.
 
+Under the Local Agent, `live_scene_edit.py export-scene` also needs a capture in the run directory that `capture-camera` or `capture-viewport` checked with `--check "<rubric>"`, which runs `vlcheck.py` and records its verdict or that the check was deferred.
+
 ## Long sessions and the context window
 
 `run.sh agent --continue` and `--session` chains share one OpenCode session. OpenCode compacts (summarises) it once a request reaches about `I4H_AGENT_MAX_MODEL_LEN - I4H_AGENT_OUTPUT_LIMIT - I4H_AGENT_COMPACTION_RESERVED` tokens: 208896 for the Nemotron profiles and 153600 for `nvidia-hosted`.
