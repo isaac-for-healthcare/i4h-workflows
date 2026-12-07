@@ -56,8 +56,8 @@ def _function_source() -> str:
     return text[start:end] + "\n"
 
 
-def _env():
-    return SimpleNamespace(recorder_manager=_Recorder(), device="cuda:0")
+def _env(episode_length: int = 42):
+    return SimpleNamespace(recorder_manager=_Recorder(), device="cuda:0", episode_length_buf=[episode_length])
 
 
 def test_accept_exports_the_current_episode_as_successful():
@@ -82,6 +82,21 @@ def test_accept_exports_nothing_unless_it_applies(success_term, accept_requested
     env = _env()
     assert _load_helper(no_record)(env, success_term, accept_requested) is False
     assert env.recorder_manager.calls == []
+
+
+def test_accept_on_the_step_the_episode_timed_out_saves_nothing(capsys):
+    """The time-out already reset the episode, so the recorder holds the fresh, empty one."""
+    env = _env(episode_length=0)
+    assert _load_helper(no_record=False)(env, None, True) is False
+    assert env.recorder_manager.calls == []
+    assert "Accept ignored: the episode timed out on this step and was not saved" in capsys.readouterr().out
+
+
+def test_no_success_term_warning_points_at_the_accept_key():
+    patch = ACCEPT.read_text()
+    assert '-            " Will not be able to mark recorded demos as successful."' in patch
+    assert '+            " Press [A] in the Kit window to accept a demonstration as successful."' in patch
+    assert "timed-out episode resets without being saved" in GUIDE.read_text()
 
 
 def test_patch_binds_the_key_and_resets_after_an_accept():

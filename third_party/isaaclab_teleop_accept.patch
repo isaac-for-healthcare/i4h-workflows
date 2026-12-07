@@ -1,8 +1,17 @@
 diff --git a/scripts/tools/record_demos.py b/scripts/tools/record_demos.py
-index 8830395..3bc53fd 100644
+index 8830395..c05ac1b 100644
 --- a/scripts/tools/record_demos.py
 +++ b/scripts/tools/record_demos.py
-@@ -566,6 +566,29 @@ def process_success_condition(env: gym.Env, success_term: object | None, success
+@@ -342,7 +342,7 @@ def create_environment_config(
+     if success_term is None:
+         logger.warning(
+             "No success termination term was found in the environment."
+-            " Will not be able to mark recorded demos as successful."
++            " Press [A] in the Kit window to accept a demonstration as successful."
+         )
+ 
+     # XR-rendering setup is only needed for the Kit XR path. Without --xr,
+@@ -566,6 +566,34 @@ def process_success_condition(env: gym.Env, success_term: object | None, success
      return success_step_count, False
  
  
@@ -22,6 +31,11 @@ index 8830395..3bc53fd 100644
 +    """
 +    if not accept_requested or success_term is not None or args_cli.no_record:
 +        return False
++    if int(env.episode_length_buf[0]) == 0:
++        # The step that processed the accept also ended the episode at its time-out and reset it,
++        # so the recorder now holds the fresh episode; exporting it would save an empty demonstration.
++        print("Accept ignored: the episode timed out on this step and was not saved")
++        return False
 +    env.recorder_manager.record_pre_reset([0], force_export_or_skip=False)
 +    env.recorder_manager.set_success_to_episodes([0], torch.tensor([[True]], dtype=torch.bool, device=env.device))
 +    env.recorder_manager.export_episodes([0])
@@ -32,7 +46,7 @@ index 8830395..3bc53fd 100644
  def handle_reset(
      env: gym.Env,
      success_step_count: int,
-@@ -630,6 +653,7 @@ def run_simulation_loop(  # noqa: C901
+@@ -630,6 +658,7 @@ def run_simulation_loop(  # noqa: C901
      current_recorded_demo_count = 0
      success_step_count = 0
      should_reset_recording_instance = False
@@ -40,7 +54,7 @@ index 8830395..3bc53fd 100644
      # For Isaac Capture or XR, default to inactive until START is triggered. Without
      # --xr, recording is started locally (see ``request_start`` below) instead of by
      # a headset; it flows through the same state machine so keyboard/host pause/resume
-@@ -648,6 +672,18 @@ def run_simulation_loop(  # noqa: C901
+@@ -648,6 +677,18 @@ def run_simulation_loop(  # noqa: C901
          should_reset_recording_instance = True
          print("Teleoperation reset requested" if args_cli.no_record else "Recording instance reset requested")
  
@@ -59,7 +73,7 @@ index 8830395..3bc53fd 100644
      def start_recording_instance():
          nonlocal running_recording_instance
          running_recording_instance = True
-@@ -700,7 +736,8 @@ def run_simulation_loop(  # noqa: C901
+@@ -700,7 +741,8 @@ def run_simulation_loop(  # noqa: C901
              control_keyboard.add_callback("B", teleop_interface.request_start)
              control_keyboard.add_callback("P", teleop_interface.request_stop)
              control_keyboard.add_callback("R", lambda: teleop_interface.reset(pause=True))
@@ -69,7 +83,7 @@ index 8830395..3bc53fd 100644
          except Exception as e:
              logger.warning(f"Control keyboard unavailable ({e}); recording still auto-starts without --xr")
              control_keyboard = None
-@@ -713,7 +750,7 @@ def run_simulation_loop(  # noqa: C901
+@@ -713,7 +755,7 @@ def run_simulation_loop(  # noqa: C901
  
      def inner_loop():
          """Inner loop function with access to nonlocal variables."""
@@ -78,7 +92,7 @@ index 8830395..3bc53fd 100644
          nonlocal running_recording_instance, label_text
  
          # Reset before starting
-@@ -793,6 +830,9 @@ def run_simulation_loop(  # noqa: C901
+@@ -793,6 +835,9 @@ def run_simulation_loop(  # noqa: C901
                      if running_recording_instance else (success_step_count, False)
                  )
                  success_step_count = success_step_count_new

@@ -81,7 +81,8 @@ this control with `third_party/isaaclab_teleop_accept.patch`. CloudXR is
 externally managed here; to have the script start it instead, pass
 `--cloudxr-env /absolute/path/to/handtracking.env`. The first start asks the
 operator to accept the CloudXR EULA. Teleop requires a visible Kit session.
-An episode times out after 3,600 steps for G1 and 9,000 for H2.
+An episode times out after 3,600 steps for G1 and 9,000 for H2; accept a demonstration
+before then, because a timed-out episode resets without being saved.
 
 ## Data and replay
 
