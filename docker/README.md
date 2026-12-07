@@ -133,7 +133,7 @@ i4h-docker ./run.sh scissor_pick_and_place --policy --policy-endpoint 192.168.1.
 
 ### Supported arm64 policy targets
 
-The arm64 image serves policies on DGX Spark (GB10), DGX Station (GB300) and Jetson AGX Thor with JetPack 7. Its policy stacks lock generic aarch64 CUDA wheels built for these Blackwell and Thor GPUs.
+The arm64 image targets policy serving on DGX Spark (GB10), DGX Station (GB300) and Jetson AGX Thor with JetPack 7. The GR00T N1.5, N1.6 and N1.7 stacks lock a CUDA 13 aarch64 PyTorch and an aarch64 flash-attn wheel whose kernels cover these Blackwell and Thor GPUs. The openpi PI0 stack locks the generic aarch64 CUDA 12.6 PyTorch and JAX builds. Those builds were not made for these GPUs, and on DGX Spark they run through just-in-time compilation. On Thor, QA has tested GR00T N1.5 serving (WF-DEPLOY-012); PI0, N1.6 and N1.7 have not been tested there.
 
 Orin is not supported, in any mode: Jetson AGX Orin and IGX Orin on JetPack 6.x or IGX OS 1.x, with the integrated GPU or with IGX Orin's discrete GPU (NVBug 7084040). No policy in the image reaches ready there:
 

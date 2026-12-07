@@ -46,7 +46,7 @@ Entries describe the repository layout at the time of each release. Links to rem
   - TROUBLESHOOTING's CUDA Toolkit note points to the Isaac Sim driver floor.
   - The Local Agent requirements state each profile's GPU and how DGX hosts are picked.
   - Isaac Sim 6.2.0 (#292) with driver 595.99.02 or newer (#324) is the current stack.
-- **Supported arm64 policy targets are documented.** The Docker guide and README say the arm64 image serves policies on DGX Spark, DGX Station and Jetson AGX Thor (JetPack 7), and not on Jetson or IGX Orin (JetPack 6.x, IGX OS 1.x, integrated or discrete GPU), where the GR00T stacks need a CUDA 13 driver and their flash-attn and PI0's PyTorch and JAX builds have no Orin kernels; serve the policy from a supported host instead (NVBug 7084040).
+- **Supported arm64 policy targets are documented.** The Docker guide and README say the arm64 image targets policy serving on DGX Spark, DGX Station and Jetson AGX Thor (JetPack 7), with GR00T N1.5 the stack tested on Thor, and not Jetson or IGX Orin (JetPack 6.x, IGX OS 1.x, integrated or discrete GPU), where the GR00T stacks need a CUDA 13 driver and their flash-attn and PI0's PyTorch and JAX builds have no Orin kernels; serve the policy from a supported host instead (NVBug 7084040).
 - **Documentation moved.** Each specialty's workflows, environments, and commands are in `docs/workflows/<specialty>.md`.
 - **Authoring tools run on their own.** `local-agent/bridge.sh` opens a scene for live editing with `run.sh --live` and its timeline paused, `arena/scripts/robot_pd_tune.py` runs as an Isaac Lab script, and `scripts/create_blank_environment.py <scene> --specialty <specialty>` creates a scene that is an Arena environment by name, with its workflow declaration.
 
