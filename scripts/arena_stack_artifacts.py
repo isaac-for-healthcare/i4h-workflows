@@ -18,6 +18,17 @@ import json
 import sys
 from pathlib import Path
 
+RUNTIME_PINS = (
+    ("isaacsim", "isaacsim", "6.2.0.0"),
+    ("torch", "torch", "2.11.0"),
+    ("torchvision", "torchvision", "0.26.0"),
+    ("warp-lang", "warp", "1.19.0"),
+    ("mujoco-core", "mujoco", "4.1.0"),
+    ("mujoco-warp", "mujoco_warp", "4.1.0"),
+    ("newton", "newton", None),
+)
+NEWTON_COMMIT = "8cb799e785406b25c800de2a55a0599695e5d3a0"
+
 ROOT = Path(__file__).resolve().parents[1]
 ASSET_SHA256 = "b9eeaa91038c261ad10364e522837be3225c9432ad3740b45941f0676abde91c"
 sys.path.insert(0, str(ROOT / "common"))
@@ -82,22 +93,14 @@ def verify_runtime(numerical_root: Path | None = None) -> None:
         if installed != declared:
             raise ValueError(f"{package}: installed source {installed} differs from declared {declared}")
         versions[package] = {"source": str(installed)}
-    for distribution, module_name, expected in (
-        ("isaacsim", "isaacsim", "6.2.0.0"),
-        ("torch", "torch", "2.11.0"),
-        ("torchvision", "torchvision", "0.26.0"),
-        ("warp-lang", "warp", "1.17.0"),
-        ("mujoco-core", "mujoco", "4.0.1"),
-        ("mujoco-warp", "mujoco_warp", "4.0.1"),
-        ("newton", "newton", None),
-    ):
+    for distribution, module_name, expected in RUNTIME_PINS:
         version = importlib.metadata.version(distribution)
         module = importlib.import_module(module_name)
         if expected is not None and version.split("+")[0] != expected:
             raise ValueError(f"{distribution}: expected {expected}, received {version}")
         versions[distribution] = {"version": version, "path": module.__file__}
     newton_source = json.loads(importlib.metadata.distribution("newton").read_text("direct_url.json"))
-    if newton_source.get("vcs_info", {}).get("commit_id") != "b70ad54cfcaf7570907d3a3aad6c60acc7443c33":
+    if newton_source.get("vcs_info", {}).get("commit_id") != NEWTON_COMMIT:
         raise ValueError(f"Unexpected Newton source: {newton_source}")
     versions["newton"]["source"] = newton_source
     from i4h_isaaclab.newton_manager import host_api

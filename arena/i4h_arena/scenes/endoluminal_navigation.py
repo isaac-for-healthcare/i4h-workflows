@@ -184,6 +184,10 @@ class EndoluminalNavigationScene(Scene):
             from i4h_arena.envcfg.endoluminal_navigation.numerical import NumericalNavigationEnv
 
             environment.env_entry_point = NumericalNavigationEnv
+        else:
+            from i4h_arena.envcfg.endoluminal_navigation.legacy import LegacyNavigationEnv
+
+            environment.env_entry_point = LegacyNavigationEnv
         return environment
 
     def configure_env_cfg(self, env_cfg: Any) -> None:

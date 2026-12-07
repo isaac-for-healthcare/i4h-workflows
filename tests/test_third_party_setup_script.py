@@ -16,10 +16,6 @@ ROOT = Path(__file__).resolve().parent.parent
 THIRD_PARTY_SETUP = ROOT / "third_party" / "setup.sh"
 SOLVER_API = ("register_rod", "set_root_pose_gpu", "proximal_reaction")
 PER_ENV_ANATOMY_API = ("from_trees", "from_envs", "env_segment_lengths")
-COUPLED_MANAGER = (
-    "physics_simulation/endoluminal/catheter-vasculature-solver/src/catheter_vasculature_solver/"
-    "isaaclab_integration/coupled_manager.py"
-)
 BUILDER_PATCH = "i4h_physics_simulation_isaaclab3_builder.patch"
 # Real Git, isolated from the developer's config so signing or hooks cannot interfere.
 GIT_ENV = {
@@ -49,7 +45,6 @@ def _run_setup(
     solver_api: tuple[str, ...] = SOLVER_API + PER_ENV_ANATOMY_API,
     target: str = "arena",
     retired: tuple[str, ...] = (),
-    coupled_manager: str | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], str]:
     workspace = tmp_path / "workspace"
     third_party = workspace / "third_party"
@@ -69,10 +64,6 @@ def _run_setup(
         "\n\n".join(f"def {name}():\n    pass\n" for name in solver_api),
         encoding="utf-8",
     )
-    if coupled_manager is not None:
-        manager = third_party / "i4h-physics-simulation" / COUPLED_MANAGER
-        manager.parent.mkdir(parents=True)
-        manager.write_text(coupled_manager, encoding="utf-8")
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -173,24 +164,15 @@ def test_physics_checkout_without_per_env_anatomy_is_rejected(tmp_path: Path, mi
     assert "carries the per-environment anatomy solver contract" not in result.stdout
 
 
-@pytest.mark.parametrize(
-    ("coupled_manager", "patched"),
-    [
-        # physics v0.10.0-rc3 (4b0adf8) reads the drive-body names from the Newton Model; the patch no longer applies
-        ('    labels = getattr(model, "body_label", None)\n', False),
-        # older physics reads them from NewtonManager._builder, which Isaac Lab 3 no longer sets
-        ("    builder = NewtonManager._builder\n", True),
-    ],
-    ids=["model-labels", "builder-lookup"],
-)
-def test_builder_lookup_patch_only_for_physics_that_reads_the_builder(
-    tmp_path: Path, coupled_manager: str, patched: bool
-) -> None:
-    result, git_log = _run_setup(tmp_path, "", coupled_manager=coupled_manager)
+def test_setup_does_not_reference_the_removed_builder_lookup_patch(tmp_path: Path) -> None:
+    # The qualified physics pin already handles Model.body_label and shared-world masks.
+    # A merge must not restore setup's dependency on the deleted compatibility patch.
+    result, git_log = _run_setup(tmp_path, "")
 
     assert result.returncode == 0, result.stderr
-    assert (BUILDER_PATCH in git_log) is patched
-    assert ("ModelBuilder lookup patch not needed" in result.stdout) is not patched
+    assert not (ROOT / "third_party" / BUILDER_PATCH).exists()
+    assert BUILDER_PATCH not in THIRD_PARTY_SETUP.read_text(encoding="utf-8")
+    assert BUILDER_PATCH not in git_log
 
 
 def test_release_component_refs_are_fetched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

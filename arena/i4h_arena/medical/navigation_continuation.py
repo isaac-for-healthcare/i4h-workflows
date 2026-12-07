@@ -16,6 +16,8 @@ from isaaclab.managers import RecorderTerm
 
 from i4h_common.catheter_backend import CONTINUATION_SCHEMA
 
+from .navigation_settling import CONTROL_FIELDS, STATE_FIELDS, resolve_fields
+
 
 def tensor_bundle(bundle):
     return {
@@ -61,6 +63,7 @@ def _source_identity(env):
         "embodiments/franka_catheter.py",
         "envcfg/endoluminal_navigation/numerical.py",
         "medical/navigation_continuation.py",
+        "medical/navigation_settling.py",
         "medical/navigation_reward.py",
         "medical/navigation_goal.py",
         "medical/navigation_observation.py",
@@ -99,8 +102,19 @@ def configuration_identity(env):
     # override. It does not change the continuation layout or the torch RNG device.
     # Keep every image-formation setting and the complete source/anatomy hash checked.
     sensor_settings.pop("slang_device_type", None)
-    solver = getattr(getattr(getattr(getattr(env.cfg, "sim", None), "physics", None), "solver_cfg", None), "mounts", {})
-    settings = json.dumps({"sensor": sensor_settings, "mounts": solver}, sort_keys=True, default=str).encode()
+    solver = getattr(getattr(getattr(env.cfg, "sim", None), "physics", None), "solver_cfg", None)
+    coupling = {
+        name: getattr(solver, name, None)
+        for name in (
+            "mounts",
+            "coupling_mode",
+            "coupling_solver",
+            "coupling_iterations",
+            "coupling_relaxation",
+            "proxy_mode",
+        )
+    }
+    settings = json.dumps({"sensor": sensor_settings, "coupling": coupling}, sort_keys=True, default=str).encode()
     digest = hashlib.sha256(_source_identity(env).tobytes() + settings).hexdigest()
     return np.frombuffer(f"numerical:{CONTINUATION_SCHEMA}:{digest}".encode(), np.uint8).copy()
 
@@ -140,7 +154,7 @@ def host_arrays(env):
         ("drive", drive, ("_raw_actions", "_processed_actions", "_tip_bend_angle")),
         ("carm", carm, ("_raw_actions", "_processed_actions", "_angle_rad", "_root_position", "_root_orientation")),
         ("catheter", catheter._data, ("insertion_m", "rotation_rad", "command")),
-        ("rail", getattr(drive, "_rail", None), ("_arc_m", "_twist_rad")),
+        ("rail", getattr(drive, "_rail", None), ("_arc_m", "_twist_rad", "_seed", "_seeded", "_orientation")),
         ("introducer", getattr(drive, "_introducer", None), ("_depth_m", "_prev_flange_pos", "_primed")),
         (
             "approach",
@@ -162,17 +176,19 @@ def host_arrays(env):
                 result[f"{label}{name}"] = getattr(owner, name)
     coupled = env.i4h.physics.coupled
     if coupled is not None:
+        feedback = getattr(coupled, "feedback_state", None)
+        if feedback is not None:
+            for name, array in feedback().items():
+                result[f"feedback_{name}"] = wp.to_torch(array).view(env.num_envs, -1, *array.shape[1:])
         rigid = coupled.rigid
         for name in ("qacc_warmstart", "qfrc_applied", "xfrc_applied", "ctrl", "act", "time"):
             result[f"mj_{name}"] = wp.to_torch(getattr(rigid.mjw_data, name))
-        for family, container, names in (
-            ("rigid_state", env.i4h.physics.state, ("body_q", "body_qd", "body_f", "joint_q", "joint_qd")),
-            ("rigid_control", env.i4h.physics.control, ("joint_target_pos", "joint_target_vel", "joint_f")),
+        for family, container, groups in (
+            ("rigid_state", env.i4h.physics.state, STATE_FIELDS),
+            ("rigid_control", env.i4h.physics.control, CONTROL_FIELDS),
         ):
-            for name in names:
-                value = getattr(container, name, None)
-                if value is not None:
-                    result[f"{family}_{name}"] = wp.to_torch(value).view(env.num_envs, -1, *value.numpy().shape[1:])
+            for name, value in resolve_fields(container, groups):
+                result[f"{family}_{name}"] = wp.to_torch(value).view(env.num_envs, -1, *value.numpy().shape[1:])
         robot = env.scene["robot"]
         result["robot_joint_pos"] = robot.data.joint_pos.torch
         result["robot_joint_vel"] = robot.data.joint_vel.torch
@@ -304,6 +320,9 @@ def restore(env, bundle, env_ids=None):
             destination[device_ids] = torch.as_tensor(bundle["host"][key], device=destination.device)
         else:
             destination[ids] = bundle["host"][key]
+    rail = getattr(env.action_manager.get_term("catheter"), "_rail", None)
+    if rail is not None:
+        rail.request_seed()
     env.action_manager.get_term("carm_orbit")._write_pose()
     env.i4h.restore_continuation(bundle["numerical"], ids)
     env.i4h.order_inputs()
