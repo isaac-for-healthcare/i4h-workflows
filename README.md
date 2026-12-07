@@ -436,7 +436,8 @@ From the command line, with [Nsight Systems](https://developer.nvidia.com/nsight
 ```bash
 RUN_DIR="$PWD/runs/surgical_reach_psm/$(date +%Y%m%d_%H%M%S)"
 mkdir -p "$RUN_DIR"
-nsys profile --output "$RUN_DIR/profile" --trace=cuda,nvtx --capture-range=cudaProfilerApi \
+nsys profile --output "$RUN_DIR/profile" --trace=cuda,nvtx \
+  --capture-range=cudaProfilerApi --capture-range-end=stop \
   ./run.sh surgical_reach_psm --rule-based --headless --episodes 1 --run-dir "$RUN_DIR" --nsys-range
 ```
 
