@@ -191,7 +191,7 @@ class CenterlineVesselMotion:
                 "centerline"
             )
         # The match is made once on the host; every frame afterwards stays on the solver's device.
-        self._rest_rod = vessel.positions_per_env_torch
+        self._rest_rod = self._positions_on_current_stream()
         self._match_on_device = torch.as_tensor(self._match, dtype=torch.long, device=self._rest_rod.device)
         logger.info(
             "matched %d centerline nodes to %d solver nodes, worst gap %.2f mm",
@@ -209,7 +209,7 @@ class CenterlineVesselMotion:
         Raises:
             ValueError: If the solver is running a different number of environments.
         """
-        live = self._vessel.positions_per_env_torch
+        live = self._positions_on_current_stream()
         if len(live) != num_envs:
             raise ValueError(f"the deformable vessel has {len(live)} environments; expected {num_envs}")
         concentration = None
@@ -219,6 +219,21 @@ class CenterlineVesselMotion:
             displacement_world_m=(live - self._rest_rod)[:, self._match_on_device],
             concentration_mg_per_ml=concentration,
         )
+
+    def _positions_on_current_stream(self):
+        """Order Torch's reads after the runtime's snapshot copy on Warp's stream."""
+        values = self._vessel.positions_per_env_torch
+        if values.is_cuda:
+            import torch
+            import warp as wp
+
+            consumer = torch.cuda.current_stream(values.device)
+            producer = wp.stream_to_torch(wp.get_stream(str(values.device)))
+            consumer.wait_stream(producer)
+            # The runtime allocated the copy on the producer stream. Keep its storage
+            # alive until the consumer's queued subtraction/indexing has finished too.
+            values.record_stream(consumer)
+        return values
 
     def _tip_world_m(self, num_envs: int) -> np.ndarray | None:
         """Where the catheter is delivering contrast, or ``None`` when nothing is reading it."""

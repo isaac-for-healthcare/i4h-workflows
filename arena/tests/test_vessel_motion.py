@@ -107,3 +107,55 @@ def test_a_solver_with_another_batch_size_is_refused(tmp_path) -> None:
     _, _, _, motion = _setup(tmp_path, "cpu")
     with pytest.raises(ValueError, match="2 environments; expected 3"):
         motion.snapshot(3)
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_motion_waits_for_snapshots_on_the_warp_stream(tmp_path) -> None:
+    """The real runtime exports on Warp's stream, independently of Torch's consumer stream."""
+    wp = pytest.importorskip("warp")
+    wp.init()
+
+    class AsyncRuntime(_Runtime):
+        delayed = False
+
+        @property
+        def positions_per_env_torch(self):
+            consumer = torch.cuda.current_stream(self.wall.device)
+            producer = wp.stream_to_torch(wp.get_stream(str(self.wall.device)))
+            # Start with known stale data and delay the producer so a missing dependency
+            # cannot pass because the copy happened to finish before the subtraction.
+            result = torch.zeros_like(self.wall)
+            producer.wait_stream(consumer)
+            with torch.cuda.stream(producer):
+                if self.delayed:
+                    torch.cuda._sleep(1_000_000_000)
+                result.copy_(self.wall)
+            return result
+
+    points_mm = np.array([[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]])
+    runtime = AsyncRuntime(points_mm[None] * _MM_TO_M, "cuda:0")
+    consumer = torch.cuda.Stream()
+    consumer.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(consumer):
+        motion = CenterlineVesselMotion(_twin(tmp_path, points_mm), runtime)
+        # Warm the subtraction/index kernels and allocator before introducing the delay.
+        for _ in range(3):
+            motion.snapshot(1)
+        # Complete just the initial snapshot before changing the solver's wall.
+        consumer.wait_stream(wp.stream_to_torch(wp.get_stream("cuda:0")))
+        runtime.wall[..., 1] += 0.002
+        runtime.delayed = True
+        reads_at_setup = runtime.host_reads
+        previous_debug_mode = torch.cuda.get_sync_debug_mode()
+        torch.cuda.set_sync_debug_mode("error")
+        try:
+            displacement = motion.snapshot(1).displacement_world_m
+        finally:
+            torch.cuda.set_sync_debug_mode(previous_debug_mode)
+    consumer.synchronize()
+
+    expected = np.zeros((1, 2, 3), dtype=np.float32)
+    expected[..., 1] = 0.002
+    np.testing.assert_allclose(displacement.cpu().numpy(), expected, atol=1e-6)
+    assert runtime.host_reads == reads_at_setup == 1
