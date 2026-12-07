@@ -102,4 +102,6 @@ The visualizer does not accept raw HDF5 recordings or repair incomplete metadata
 
 ## Completion gate
 
+Before the final reply, check it against every item below: give each one, or say why it does not apply.
+
 Report dataset path, repo id, local URL, episode/camera/timeline observations, PID/state directory, and exact cleanup command.

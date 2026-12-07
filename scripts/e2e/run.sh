@@ -134,6 +134,8 @@ print((annotate and annotate.criterion) or prompt)
 print(",".join(annotate.cameras) if annotate else "")
 print(annotate.judge if annotate else "")
 print((annotate and annotate.frames) or "")
+print(annotate.state if annotate else "")
+print((annotate and annotate.min_fraction) or "")
 PY
 )
 readarray -t META <<<"$META_TEXT"
@@ -145,10 +147,16 @@ ANNOTATE_CRITERION="${META[3]}"
 ANNOTATE_CAMERAS="${META[4]:-}"
 ANNOTATE_JUDGE="${META[5]:-}"
 ANNOTATE_FRAMES="${META[6]:-}"
+ANNOTATE_STATE="${META[7]:-}"
+ANNOTATE_MIN_FRACTION="${META[8]:-}"
 ANNOTATE_ARGS=(--task "$ANNOTATE_CRITERION")
 [ -z "$ANNOTATE_CAMERAS" ] || ANNOTATE_ARGS+=(--camera "$ANNOTATE_CAMERAS")
 [ -z "$ANNOTATE_JUDGE" ] || ANNOTATE_ARGS+=(--judge "$ANNOTATE_JUDGE")
 [ -z "$ANNOTATE_FRAMES" ] || ANNOTATE_ARGS+=(--frames "$ANNOTATE_FRAMES")
+[ -z "$ANNOTATE_STATE" ] || ANNOTATE_ARGS+=(--state "$ANNOTATE_STATE")
+[ -z "$ANNOTATE_MIN_FRACTION" ] || ANNOTATE_ARGS+=(--min-fraction "$ANNOTATE_MIN_FRACTION")
+ANNOTATE_STATE_NOTE=""
+[ -z "$ANNOTATE_STATE" ] || ANNOTATE_STATE_NOTE=" state=\"$ANNOTATE_STATE\" min_fraction=${ANNOTATE_MIN_FRACTION:-default}"
 
 if [ -n "$RUN_DIR" ]; then
   case "$RUN_DIR" in /*) ;; *) RUN_DIR="$CALLER_CWD/$RUN_DIR" ;; esac
@@ -222,7 +230,7 @@ trap cleanup EXIT INT TERM
 
 cat <<EOF
 [e2e] env=$ENV_ID scene=$SCENE stack=$STACK task=$TASK_ID robot=$ROBOT trainable=$TRAINABLE
-[e2e] annotate: judge=${ANNOTATE_JUDGE:-terminal} cameras=${ANNOTATE_CAMERAS:-first} criterion="$ANNOTATE_CRITERION"
+[e2e] annotate: judge=${ANNOTATE_JUDGE:-terminal} cameras=${ANNOTATE_CAMERAS:-first} criterion="$ANNOTATE_CRITERION"$ANNOTATE_STATE_NOTE
 [e2e] run_dir=$RUN_DIR
 EOF
 

@@ -26,13 +26,27 @@ def unused_port():
 
 @pytest.mark.parametrize("exception", [False, True])
 def test_lease_cleanup_and_no_descriptor_inheritance(exception):
+    """A child started inside a lease does not keep it once that child has exec'd.
+
+    Popen goes through vfork, and the child holds a copy of the lease's descriptor until exec closes
+    it (O_CLOEXEC); the last close, which drops the flock, runs only as the child returns to user
+    space. The parent can wake, leave the lease and take it again inside that window, which is wide
+    on a DGX Station (NVBug 7209804). Wait until the child runs Python, so exec has finished; a
+    descriptor without close-on-exec would still be held then, and the second lease would fail.
+    """
     port = unused_port()
     try:
         with PortLease(port):
             with pytest.raises(PortUnavailable, match="reserved"):
                 PortLease(port)
             # Explicitly disable Popen's own fd closing to test close-on-exec.
-            child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], close_fds=False)
+            child = subprocess.Popen(
+                [sys.executable, "-c", "print('up', flush=True); import time; time.sleep(30)"],
+                close_fds=False,
+                stdout=subprocess.PIPE,
+                text=True,
+            )
+            assert child.stdout.readline() == "up\n"
             if exception:
                 raise ValueError("fixture")
     except ValueError:
@@ -43,6 +57,7 @@ def test_lease_cleanup_and_no_descriptor_inheritance(exception):
     finally:
         child.terminate()
         child.wait()
+        child.stdout.close()
 
 
 def test_cross_checkout_simultaneous_automatic_ports(tmp_path):

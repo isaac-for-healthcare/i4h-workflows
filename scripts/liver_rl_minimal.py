@@ -21,8 +21,10 @@ from __future__ import annotations
 import argparse
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
+import platform
 import shlex
 import signal
 import subprocess
@@ -332,6 +334,13 @@ def _environment(run_dir: Path) -> dict[str, str]:
     env.setdefault("OMNI_KIT_ACCEPT_EULA", "YES")
     roots = [str(ROOT / "rl"), str(ROOT / "common")]
     env["PYTHONPATH"] = os.pathsep.join([*roots, *([env["PYTHONPATH"]] if env.get("PYTHONPATH") else [])])
+    if platform.machine() == "aarch64":
+        # Kit exits at startup on aarch64 unless the system OpenMP is preloaded. run.sh and train.sh set this up
+        # for their stages; the stages that start arena/.venv/bin/python directly need it here.
+        spec = importlib.util.spec_from_file_location("i4h_rl_runtime", ROOT / "rl" / "i4h_rl" / "runtime.py")
+        runtime = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(runtime)
+        runtime.apply_arm_openmp_env(env)
     return env
 
 

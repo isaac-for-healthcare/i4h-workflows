@@ -104,4 +104,6 @@ Replay verifies stored actions in one environment; it does not evaluate a learne
 
 ## Completion gate
 
+Before the final reply, check it against every item below: give each one, or say why it does not apply.
+
 Report workflow, environment class and scene, options passed, HDF5 path, demo name and replay index, frame count, action width, the replay summary lines and exit status, and visible agreement or the first mismatch.
