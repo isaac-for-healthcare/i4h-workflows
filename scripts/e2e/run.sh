@@ -21,7 +21,7 @@ RECORD_EPISODES="${RECORD_EPISODES:-3}"
 MIMIC_EPISODES="${MIMIC_EPISODES:-3}"
 FINETUNE_STEPS="${FINETUNE_STEPS:-500}"
 FINETUNE_BATCH_SIZE="${FINETUNE_BATCH_SIZE:-32}"
-VALIDATE_EPISODES="${VALIDATE_EPISODES:-3}"
+VALIDATE_EPISODES="${VALIDATE_EPISODES:-10}"
 
 usage() {
   cat <<EOF
@@ -49,7 +49,7 @@ Environment:
   MIMIC_EPISODES         mimic variants generated from the successful recordings (default 3)
   FINETUNE_STEPS         fine-tuning steps (default 500)
   FINETUNE_BATCH_SIZE    fine-tuning batch size (default 32)
-  VALIDATE_EPISODES      episodes that validate the fine-tuned checkpoint (default 3)
+  VALIDATE_EPISODES      episodes that validate the fine-tuned checkpoint (default 10)
 EOF
 }
 
@@ -176,7 +176,8 @@ run() {
   printf '\n'
   [ "$DRY_RUN" -eq 1 ] || "$@"
 }
-# Fail the stage unless at least one episode of the run in $1 succeeded.
+# Fail the stage unless at least one episode of the run in $1 succeeded. The 500-step smoke
+# checkpoint wins about 40% of its episodes, so 3 episodes would all fail about 1 run in 5.
 require_success() {
   printf '+ require a successful episode under %q\n' "$1"
   [ "$DRY_RUN" -eq 1 ] && return
