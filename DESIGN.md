@@ -122,7 +122,7 @@ Manifests make facts available without importing the code or environment that ow
 | `arena/i4h_arena/embodiments/manifest/*.yaml` | Cross-process robot metadata such as state/action labels, joint names, calibration, and home pose | Devices, policy clients, dataset conversion |
 | `tasks/*/i4h_tasks/*/manifest/*.yaml` | A policy task's summary and optional prompt, embodiment, cameras, requirements, model, observation, and training configuration | The stack's `serve` and `train` modules, e2e |
 
-The scene manifest's `annotate` block tells the VLM annotator what success looks like on camera: the criterion, the cameras to show, and whether to judge the final state or the motion. It belongs to the scene because it holds for every recording of it, whichever controller, checkpoint, or operator produced it.
+The scene manifest's `annotate` block tells the VLM annotator what success looks like on camera: the criterion, the cameras to show, whether to judge the final state or the motion, and optionally a `state` that must hold at a `min_fraction` of evenly spaced instants, which the annotator counts from one yes/no question per instant rather than leaving to the model. It belongs to the scene because it holds for every recording of it, whichever controller, checkpoint, or operator produced it.
 
 ## Policies
 
