@@ -293,10 +293,19 @@ if [[ -d "${THIRD_PARTY_DIR}/${I4H_PHYSICS_SIM_DIR}/.git" ]]; then
   fi
   echo "[${LOG_PREFIX}] i4h-physics-simulation carries the per-environment anatomy solver contract"
   # Isaac Lab 3.0 no longer holds the finalized ModelBuilder on NewtonManager._builder, where
-  # the coupled arm manager reads drive-body names from; it lives in the backend registry.
-  apply_patch_once "i4h-physics-simulation Isaac Lab 3 ModelBuilder lookup" \
-    "${THIRD_PARTY_DIR}/${I4H_PHYSICS_SIM_DIR}" \
-    "${THIRD_PARTY_DIR}/i4h_physics_simulation_isaaclab3_builder.patch"
+  # the coupled arm manager of physics releases before v0.10.0-rc3 reads drive-body names from;
+  # it lives in the backend registry. From v0.10.0-rc3 (4b0adf8) the manager reads them from
+  # the Newton Model's body_label first and also accepts Isaac Lab's extra shared-world row in
+  # reset masks, so the patch is only for an older I4H_PHYSICS_SIM_REF; it does not apply to
+  # the rewritten coupled_manager.py, and git apply under set -e would stop setup there.
+  coupled_manager="${THIRD_PARTY_DIR}/${I4H_PHYSICS_SIM_DIR}/physics_simulation/endoluminal/catheter-vasculature-solver/src/catheter_vasculature_solver/isaaclab_integration/coupled_manager.py"
+  if grep -qs 'getattr(model, "body_label"' "${coupled_manager}"; then
+    echo "[${LOG_PREFIX}] i4h-physics-simulation reads drive-body names from the Newton Model; Isaac Lab 3 ModelBuilder lookup patch not needed"
+  else
+    apply_patch_once "i4h-physics-simulation Isaac Lab 3 ModelBuilder lookup" \
+      "${THIRD_PARTY_DIR}/${I4H_PHYSICS_SIM_DIR}" \
+      "${THIRD_PARTY_DIR}/i4h_physics_simulation_isaaclab3_builder.patch"
+  fi
 fi
 
 if [[ -d "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}/.git" ]]; then
