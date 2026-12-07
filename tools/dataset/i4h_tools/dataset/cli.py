@@ -10,6 +10,7 @@ import importlib.util
 import json
 import logging
 import os
+import platform
 import re
 from collections.abc import Sequence
 from pathlib import Path
@@ -48,6 +49,66 @@ def _video_backend() -> str | None:
     that fallback without the warning on DGX Station and Spark (NVBug 7211436).
     """
     return None if importlib.util.find_spec("torchcodec") else "pyav"
+
+
+#: x265 settings for hevc on hosts where its own thread-pool sizing can hang: no pools, a few frame
+#: threads. On a DGX Station (72 CPUs, NUMA nodes without CPUs) the x265 in PyAV's aarch64 wheel
+#: sometimes created a second pool of a garbage size and spawned threads until it was killed
+#: (NVBug 7067129); an encode without pools, which x265 itself sometimes falls back to there,
+#: finished in the usual time.
+X265_NO_POOLS = "pools=none:frame-threads=4"
+#: Overrides the x265 settings for hevc on any host; empty leaves x265 to size its own pools.
+X265_PARAMS_ENV = "I4H_X265_PARAMS"
+
+
+def _cpuless_numa_node(root: Path = Path("/sys/devices/system/node")) -> bool:
+    """Whether a NUMA node has memory but no CPUs, as on a DGX Station."""
+    for cpulist in root.glob("node[0-9]*/cpulist"):
+        with contextlib.suppress(OSError):
+            if not cpulist.read_text().strip():
+                return True
+    return False
+
+
+def _x265_params() -> str | None:
+    """The x265-params to encode hevc with, or None to keep LeRobot's encoder settings.
+
+    Pools are turned off on aarch64 hosts with more than 64 CPUs, x265's cap for one pool, or
+    with a NUMA node without CPUs; ``I4H_X265_PARAMS`` overrides that on any host.
+    """
+    if X265_PARAMS_ENV in os.environ:
+        return os.environ[X265_PARAMS_ENV].strip() or None
+    if platform.machine() == "aarch64" and ((os.cpu_count() or 0) > 64 or _cpuless_numa_node()):
+        return X265_NO_POOLS
+    return None
+
+
+def _encode_video_frames(imgs_dir: Path, video_path: Path, fps: int, vcodec: str, options: dict[str, str]) -> None:
+    """LeRobot's ``encode_video_frames`` with its defaults (yuv420p, g=2, crf=30) plus codec
+    ``options``, which LeRobot's helper cannot pass."""
+    import av
+    from PIL import Image
+
+    frames = sorted(Path(imgs_dir).glob("frame_" + "[0-9]" * 6 + ".png"), key=lambda path: int(path.stem[6:]))
+    if not frames:
+        raise FileNotFoundError(f"No images found in {imgs_dir}.")
+    width, height = Image.open(frames[0]).size
+    video_path = Path(video_path)
+    video_path.parent.mkdir(parents=True, exist_ok=True)
+    logging.getLogger("libav").setLevel(av.logging.ERROR)
+    try:
+        with av.open(str(video_path), "w") as output:
+            stream = output.add_stream(vcodec, fps, options={"g": "2", "crf": "30", **options})
+            stream.pix_fmt = "yuv420p"
+            stream.width = width
+            stream.height = height
+            for frame in frames:
+                output.mux(stream.encode(av.VideoFrame.from_image(Image.open(frame).convert("RGB"))))
+            output.mux(stream.encode())
+    finally:
+        av.logging.restore_default_callback()
+    if not video_path.exists():
+        raise OSError(f"Video encoding did not work. File not found: {video_path}.")
 
 
 def _normalize_repo_id(value: str) -> str:
@@ -117,7 +178,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--video-codec",
         choices=("h264", "hevc", "libsvtav1"),
         default="h264",
-        help="video codec; h264 is the default because GR00T's decord backend cannot read AV1 reliably",
+        help=(
+            "video codec; h264 is the default because GR00T's decord backend cannot read AV1 reliably. "
+            "On aarch64 hosts with more than 64 CPUs or CPU-less NUMA nodes (DGX Station) hevc runs x265 "
+            f"without thread pools ({X265_NO_POOLS}), where its own pool sizing can hang; "
+            f"{X265_PARAMS_ENV} overrides the x265 settings"
+        ),
     )
     convert_cmd.add_argument("--skip-frames", type=int, default=0, help="drop N leading frames per demo")
     convert_cmd.add_argument("--successful-only", action="store_true")
@@ -639,6 +705,7 @@ def convert(
         """Use the caller-selected codec instead of LeRobot's hard-coded AV1 default."""
 
         def encode_episode_videos(self, episode_index: int) -> dict:
+            x265_params = _x265_params() if video_codec == "hevc" else None
             video_paths = {}
             for key in self.meta.video_keys:
                 video_path = self.root / self.meta.get_video_file_path(episode_index, key)
@@ -650,6 +717,9 @@ def convert(
                     image_key=key,
                     frame_index=0,
                 ).parent
+                if x265_params:
+                    _encode_video_frames(image_dir, video_path, self.fps, video_codec, {"x265-params": x265_params})
+                    continue
                 encode_video_frames(
                     image_dir,
                     video_path,
