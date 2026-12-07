@@ -604,6 +604,7 @@ def _item(path: str, **overrides: object) -> dict:
 CAMERA = {
     "kind": "camera",
     "focal_length": 18.0,
+    "focus_distance": 1.5,
     "horizontal_aperture": 20.955,
     "vertical_aperture": 15.29,
     "clipping_range_m": [0.01, 100.0],
@@ -631,6 +632,7 @@ def test_compare_snapshots_names_each_difference() -> None:
         _item("Table"),
         _item("Tray", scale=[1.0, 1.0, 1.0]),
         _item("RoomCamera", **CAMERA),
+        _item("WristCamera", **CAMERA),
         _item("HeadCamera", **CAMERA),
     )
     baked = _snapshot(
@@ -638,16 +640,18 @@ def test_compare_snapshots_names_each_difference() -> None:
         _item("Table", rotation_xyzw=roll),
         _item("Tray", scale=[1.2, 1.0, 1.0]),
         _item("RoomCamera", **{**CAMERA, "focal_length": 24.0}),
+        _item("WristCamera", **{**CAMERA, "focus_distance": 0.4}),
     )
 
     mismatches = module.compare_snapshots(live, baked)
 
-    assert len(mismatches) == 5, mismatches
+    assert len(mismatches) == 6, mismatches
     assert mismatches[0].startswith("BlueCube: position")
     assert mismatches[1].startswith("Table: rotation differs by 90.0 deg")
     assert mismatches[2].startswith("Tray: scale")
     assert mismatches[3].startswith("RoomCamera: focal_length 24.0")
-    assert mismatches[4] == "HeadCamera: missing from the reopened scene"
+    assert mismatches[4].startswith("WristCamera: focus_distance 0.4")
+    assert mismatches[5] == "HeadCamera: missing from the reopened scene"
 
 
 @pytest.mark.parametrize("faithful", [True, False])

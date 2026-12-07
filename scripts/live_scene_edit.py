@@ -619,7 +619,7 @@ def _quaternion_angle_deg(first: list[float], second: list[float]) -> float:
     return math.degrees(2.0 * math.acos(min(1.0, dot / norm)))
 
 
-CAMERA_OPTICS = ("focal_length", "horizontal_aperture", "vertical_aperture", "clipping_range_m")
+CAMERA_OPTICS = ("focal_length", "focus_distance", "horizontal_aperture", "vertical_aperture", "clipping_range_m")
 
 
 def compare_snapshots(
