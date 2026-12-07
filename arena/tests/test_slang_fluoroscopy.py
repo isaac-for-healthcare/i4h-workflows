@@ -1523,3 +1523,23 @@ def test_stopping_the_simulation_logs_each_renderers_frame_time(tmp_path, monkey
 
     assert closed == renderers
     assert sensor._is_initialized is False
+
+
+def test_endoluminal_guide_quotes_the_frame_time_line_the_renderer_prints(capsys) -> None:
+    """The guide's example is the printed line with its own numbers (NVBug 7048557)."""
+    import re
+    from pathlib import Path
+
+    log = slang_fluoroscopy.FrameTimeLog("cuda", warmup=1, every=0)
+    log.add(0.5, 1)
+    log.add(0.04195, 1)
+    log.close()
+    printed = capsys.readouterr().out.strip()
+    assert printed.startswith("[fluoroscopy] frame time on cuda at close: ")
+    # The printed line with each number free: the doc's figures come from a real run.
+    pattern = r"\d+(?:\.\d+)?".join(re.escape(part) for part in re.split(r"\d+(?:\.\d+)?", printed))
+    guide = Path(__file__).resolve().parents[2] / "docs" / "workflows" / "endoluminal-robotics.md"
+    quoted = [line for line in guide.read_text().splitlines() if line.startswith("[fluoroscopy] frame time on ")]
+    assert quoted, "the guide quotes no frame time line"
+    for line in quoted:
+        assert re.fullmatch(pattern, line), (line, printed)

@@ -132,9 +132,21 @@ Each run prints the renderer's frame time when the simulation stops, and every 5
 
 On an NVIDIA RTX PRO 6000 Blackwell Workstation Edition (driver 595.112.07, x86_64) with a 1-environment `--mode demo --seed 0` run of an NV-Generate patient twin, CUDA took 40.4 to 42.0 ms per frame and Vulkan 67.2 to 72.2 ms over three runs each, so Vulkan takes about **1.7 times** as long. Vulkan hands each frame to PyTorch through the host; CUDA keeps it on the GPU. The GPU was shared with other jobs during the measurement, so treat the absolute times as an upper bound and the ratio as approximate; other GPUs and hosts give other figures.
 
-The two devices do not produce bit-identical frames. When the catheter followed the same path (compare `diagnostics/tip_world_m` first), the `obs/fluoroscopy_attenuation` frames of a CUDA and a Vulkan recording differed by a per-frame mean absolute difference of at most 1.1e-7 and by at most 2.4e-4 in any pixel, on a signal that averages 0.14.
-Recordings on one device were bit-identical. Expect the two devices to agree within a per-frame mean absolute difference of at most **1e-4** and, along the same catheter path, a largest pixel difference of at most **1e-3**.
-When the catheter path differs within the [replay tolerance](#recording-and-replay), the pixels around the catheter change too: a CUDA run whose tip drifted by 0.037 mm differed from a Vulkan run by 6.9e-6 in per-frame mean and 1.2e-2 in a single pixel. A per-frame mean above 1e-4 is a renderer difference worth reporting.
+The two devices do not produce bit-identical frames, and the catheter drawn into each frame changes it more than the device does, so compare the devices only along the same catheter path. Record the same scripted run on each device, for example `--mode demo --seed 0 --record` with `--fluoro-device cuda` and then `vulkan`, and check that the two recordings' `diagnostics/tip_world_m` are identical before comparing their `obs/fluoroscopy_attenuation` frames:
+
+```bash
+arena/.venv/bin/python - <cuda-run>/demos.hdf5 <vulkan-run>/demos.hdf5 <<'EOF'
+import sys, h5py, numpy as np
+a, b = (h5py.File(path)["data/demo_0"] for path in sys.argv[1:])
+print("same tip path:", np.array_equal(a["diagnostics/tip_world_m"], b["diagnostics/tip_world_m"]))
+x, y = a["obs/fluoroscopy_attenuation"][:], b["obs/fluoroscopy_attenuation"][:]
+d = np.abs(x - y).reshape(len(x), -1)
+print(f"largest per-frame mean {d.mean(axis=1).max():.2e}, largest pixel {d.max():.2e}")
+EOF
+```
+
+On pairs with the same tip path, a CUDA and a Vulkan recording differed by a per-frame mean absolute difference of at most 1.1e-7 and by at most 2.4e-4 in any pixel, on a signal that averages 0.14, and two recordings on one device were bit-identical. Along the same catheter path, expect the devices to agree within a per-frame mean absolute difference of at most **1e-4** and a largest pixel difference of at most **1e-3**; a larger difference there is a renderer difference worth reporting.
+These bounds do not apply when the tip paths differ, because the pixels around the catheter change with it: a CUDA run whose tip drifted by 0.037 mm differed from a Vulkan run by 6.9e-6 in per-frame mean but 1.2e-2 in a single pixel, and paths further apart differ more. Record such a pair again rather than judging the renderer by it.
 
 ### Keyboard teleoperation
 

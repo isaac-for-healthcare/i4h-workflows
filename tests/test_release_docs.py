@@ -164,10 +164,13 @@ def test_endoluminal_replay_states_a_tip_path_tolerance() -> None:
 
 
 def test_endoluminal_fluoroscopy_devices_state_frame_time_and_agreement() -> None:
-    """The doc quotes the line the renderer prints, a measured ratio and an attenuation bound (NVBug 7048557)."""
+    """The doc quotes the printed line, a measured ratio and an attenuation bound tied to the path (NVBug 7048557).
+
+    arena/tests/test_slang_fluoroscopy.py checks the quoted line against what the renderer prints.
+    """
     section = _section(ENDOLUMINAL, "### Fluoroscopy device")
-    renderer = (ROOT / "arena" / "i4h_arena" / "medical" / "slang_fluoroscopy.py").read_text()
-    assert 'print(f"[fluoroscopy] {text}"' in renderer and 'f"frame time on {self.label}{when}: ' in renderer
     assert "[fluoroscopy] frame time on cuda at close:" in section
+    assert "Along the same catheter path, expect" in section
+    assert "These bounds do not apply when the tip paths differ" in section
     assert "RTX PRO 6000" in section
     assert re.search(r"mean absolute difference of at most \*\*[0-9.e-]+\*\*", section), "no attenuation bound"
