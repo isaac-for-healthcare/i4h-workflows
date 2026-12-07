@@ -27,7 +27,7 @@ See [DESIGN.md](DESIGN.md) for detailed architecture and ownership rules.
 
 ## Requirements
 
-- Ubuntu 22.04 or 24.04 on `x86_64` or `aarch64`
+- Ubuntu 22.04 or 24.04 on `x86_64` or `aarch64`. On `aarch64`, the policies serve on DGX Spark, DGX Station and Jetson AGX Thor, not on Jetson or IGX Orin (see the [Docker guide](docker/README.md#supported-arm64-policy-targets))
 - RTX-capable NVIDIA GPU with 16 GB VRAM minimum for Isaac Sim; 48 GB recommended for i4h workflows
 - Linux driver `595.99.02` or a compatible newer production-branch driver. On DGX Spark, install Ubuntu's `nvidia-driver-595-open` with the prebuilt `linux-modules-nvidia-595-open-$(uname -r)` module; driver `595.58.03` crashes Isaac Sim there with `ERROR_DEVICE_LOST`
 - Some training profiles require more VRAM or multiple GPUs; see the workflow-specific documentation
