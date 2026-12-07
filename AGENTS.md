@@ -56,7 +56,7 @@ cd "$ROOT"
 
 To edit a scene live, open it with `./local-agent/bridge.sh start <scene>`, which runs `./run.sh <scene> --live` with its timeline paused and Isaac Sim's Python server open, then apply one edit at a time with `arena/.venv/bin/python scripts/live_scene_edit.py`. An edit request changes only the live stage: report the result and wait.
 
-Only when the user asks to bake, save, or persist, record their words with `./local-agent/bridge.sh bake <scene> "<request>"` (the Local Agent's shell refuses the export without it), then export confirmed edits with `scripts/live_scene_edit.py export-scene --workflow <scene> --root-path /World/envs/env_0 --output-path <run-dir>/live_scene.json` and resolve reusable facts with `arena/.venv/bin/python scripts/authoring_info.py snapshot <scene> <run-dir>/live_scene.json`. These utilities do not generate code; the coding agent patches the owning scene, asset source, and manifest while the snapshot remains a run artifact.
+Only when the user asks to bake, save, or persist, record their words with `./local-agent/bridge.sh bake <scene> "<request>"` (the Local Agent's shell refuses the export without it, and each bake needs its own request), then export confirmed edits with `scripts/live_scene_edit.py export-scene --workflow <scene> --root-path /World/envs/env_0 --output-path <run-dir>/live_scene.json` and resolve reusable facts with `arena/.venv/bin/python scripts/authoring_info.py snapshot <scene> <run-dir>/live_scene.json`. These utilities do not generate code; the coding agent patches the owning scene, asset source, and manifest while the snapshot remains a run artifact.
 
 Keep generated runtime artifacts under `runs/<workflow>/<YYYYMMDD_HHMMSS>/`, where `run.sh` puts them by default.
 

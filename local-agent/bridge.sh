@@ -27,9 +27,11 @@ validate_workflow() {
 
 pid_file() { printf '%s/%s.pid\n' "$STATE_DIR" "$1"; }
 run_file() { printf '%s/%s.run-dir\n' "$STATE_DIR" "$1"; }
-# Present while the user has asked to bake, save or persist this session's live edits; the Local Agent's
-# shell adapter refuses the bake steps of an open live session without it (NVBug 7083316).
+# Present while the model has quoted the user asking to bake, save or persist this session's live edits; the
+# Local Agent's shell adapter refuses the bake steps of an open live session without it and, once it lets the
+# snapshot step through, renames it to <scene>.baked so the next bake needs a new request (NVBug 7083316).
 bake_file() { printf '%s/%s.bake\n' "$STATE_DIR" "$1"; }
+baked_file() { printf '%s/%s.baked\n' "$STATE_DIR" "$1"; }
 
 port_ready() {
     PYTHONPATH="$ROOT/common${PYTHONPATH:+:$PYTHONPATH}" python3 - "$PORT" "${1:-}" <<'PYCODE'
@@ -92,7 +94,7 @@ start_bridge() {
         exit 1
     fi
     # A new session starts live-only, whatever an earlier session was allowed to bake.
-    rm -f "$(bake_file "$workflow")"
+    rm -f "$(bake_file "$workflow")" "$(baked_file "$workflow")"
     readiness=0
     port_ready || readiness=$?
     if [[ "$readiness" == 2 ]]; then exit 1; fi
@@ -174,7 +176,7 @@ stop_bridge() {
     local workflow="$1" pid baked="" run_dir
     validate_workflow "$workflow"
     if ! pid="$(managed_pid "$workflow")" || ! kill -0 "$pid" 2>/dev/null; then
-        rm -f "$(pid_file "$workflow")" "$(bake_file "$workflow")"
+        rm -f "$(pid_file "$workflow")" "$(bake_file "$workflow")" "$(baked_file "$workflow")"
         echo "bridge: no managed session for $workflow"
         return
     fi
@@ -188,8 +190,8 @@ stop_bridge() {
         echo "bridge: $workflow did not stop cleanly (pid $pid)" >&2
         return 1
     fi
-    [[ -s "$(bake_file "$workflow")" ]] && baked=1
-    rm -f "$(pid_file "$workflow")" "$(bake_file "$workflow")"
+    [[ -s "$(bake_file "$workflow")" || -s "$(baked_file "$workflow")" ]] && baked=1
+    rm -f "$(pid_file "$workflow")" "$(bake_file "$workflow")" "$(baked_file "$workflow")"
     echo "bridge: stopped scene=$workflow"
     run_dir="$(cat "$(run_file "$workflow")" 2>/dev/null || true)"
     if [[ -n "$baked" && -n "$run_dir" && -f "$run_dir/live_scene.json" ]]; then
@@ -200,17 +202,26 @@ stop_bridge() {
 }
 
 # Record that the user's own message asked to bake, save or persist the open session's live edits, so the
-# Local Agent may export them (NVBug 7083316). The quote must ask for it; it is kept in the run directory.
+# Local Agent may export them once (NVBug 7083316). The quote comes from the model, which this cannot check
+# against the user's messages: it is a keyword check that the quote asks for it (a verb no negation such as
+# "don't" or "no need to" comes just before), kept in the run directory as bake_request.txt.
 bake_bridge() {
-    local workflow="$1" request="$2" pid run_dir
-    local asks='(^|[^[:alpha:]])(bake|baked|baking|save|saved|saving|persist|persisted|persisting)([^[:alpha:]]|$)'
+    local workflow="$1" request="$2" pid run_dir remaining
+    local verbs='(bake|baked|baking|save|saved|saving|persist|persisted|persisting)'
+    local asks="(^|[^[:alpha:]])${verbs}([^[:alpha:]]|\$)"
+    local negated="(^|[^[:alpha:]])((do|does|did)n['’]?t|(do|does|did) not|no need to|not|never|without)"
+    negated+="[[:space:]]+([[:alpha:]]+[[:space:]]+)?${verbs}([^[:alpha:]]|\$)"
     validate_workflow "$workflow"
     if ! pid="$(managed_pid "$workflow")" || ! kill -0 "$pid" 2>/dev/null; then
         echo "bridge: no managed session for $workflow; there is no live edit to bake" >&2
         exit 1
     fi
     shopt -s nocasematch
-    if [[ ! "$request" =~ $asks ]]; then
+    remaining="$request"
+    while [[ "$remaining" =~ $negated ]]; do
+        remaining="${remaining/"${BASH_REMATCH[0]}"/ }"
+    done
+    if [[ ! "$remaining" =~ $asks ]]; then
         echo "bridge: give the user's own words that ask to bake, save or persist; without them the edits stay live-only" >&2
         exit 2
     fi

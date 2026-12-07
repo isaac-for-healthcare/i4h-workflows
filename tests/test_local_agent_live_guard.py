@@ -5,7 +5,8 @@
 "Add a blue cube" made the Local Agent export the live stage, resolve its authoring facts and patch the
 scene's sources in 2 of 3 runs, and a third run closed the session with ``pkill -f <scene>``. While a
 session ``bridge.sh`` started is open, the shell adapter refuses the bake steps until ``bridge.sh bake``
-has recorded the user's request, and it refuses stopping processes by name at any time.
+has recorded the user's request (quoted by the model; a keyword check, not proof), a request covers one bake,
+and the adapter refuses stopping processes by name at any time.
 
 As in ``test_local_agent_git_guard.py``, ``tmux`` is not on ``PATH``: a refused command exits 1 with the
 guard's message and any other command exits 127 ("install tmux"), so no command runs.
@@ -25,7 +26,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 ADAPTER = ROOT / "local-agent" / "tmux-shell.sh"
-TOOLS = ("bash", "id", "mkdir", "chmod", "grep")
+TOOLS = ("bash", "id", "mkdir", "chmod", "grep", "mv")
 
 pytestmark = pytest.mark.skipif(any(shutil.which(tool) is None for tool in TOOLS), reason="a shell tool is missing")
 
@@ -68,6 +69,10 @@ STOP_BY_NAME = [
     "kill -TERM $(/usr/bin/pgrep -f isaac)",
     "pgrep -f my_workflow | xargs kill",
     "pgrep -f my_workflow | xargs -r kill -9",
+    "pgrep -f my_workflow | grep -v 1 | xargs kill",
+    "timeout 5 pkill -f kit",
+    "timeout -s KILL 5 killall kit",
+    "sudo timeout --kill-after=2 10 pkill kit",
 ]
 
 STOP_BY_PID = [
@@ -79,6 +84,10 @@ STOP_BY_PID = [
     "echo never pkill or killall here",
     "grep -rn pkill docs/",
     "ps -o pid,cmd -p 12345",
+    "pgrep -f kit || kill 12345",
+    "pgrep -f kit && kill 12345",
+    "timeout 5 kill 12345",
+    "timeout 30 ./stop.sh my_workflow",
 ]
 
 
@@ -174,6 +183,30 @@ def test_a_bake_step_passes_without_a_live_session(checkout, command) -> None:
     assert _passes(_adapter(command, env))
 
 
+def test_a_bake_request_covers_one_bake(checkout, live_pid) -> None:
+    root, env = checkout
+    state = _open_session(root, live_pid)
+    (state / "my_workflow.bake").write_text("Bake it.\n")
+
+    # Export then snapshot, as the skill does: the export leaves the request, the snapshot uses it up.
+    assert _passes(_adapter(BAKE_STEPS[0], env))
+    assert (state / "my_workflow.bake").exists()
+    assert _passes(_adapter(SNAPSHOT, env))
+    assert not (state / "my_workflow.bake").exists()
+    assert (state / "my_workflow.baked").read_text() == "Bake it.\n"
+
+    # "Now move the cube 10 cm left": that edit stays live until the user asks to bake again.
+    for command in BAKE_STEPS[:2]:
+        result = _adapter(command, env)
+        assert result.returncode == 1, result.stderr
+        assert "its last bake request was used by the snapshot already taken" in result.stderr
+        assert "./local-agent/bridge.sh bake my_workflow" in result.stderr
+
+    (state / "my_workflow.bake").write_text("Save that too.\n")
+    assert _passes(_adapter(BAKE_STEPS[-1], env))
+    assert (state / "my_workflow.baked").read_text() == "Save that too.\n"
+
+
 def test_a_bake_request_for_another_scene_does_not_open_this_one(checkout, live_pid) -> None:
     root, env = checkout
     state = _open_session(root, live_pid)
@@ -228,7 +261,19 @@ def _bridge(root: Path, *args: str) -> subprocess.CompletedProcess:
     )
 
 
-@pytest.mark.parametrize("request_text", ["Add a blue cube to my_workflow.", "Stop.", "Looks good", "Bakery"])
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        "Add a blue cube to my_workflow.",
+        "Stop.",
+        "Looks good",
+        "Bakery",
+        "Don't save anything yet",
+        "No need to persist it, just move the cube",
+        "do NOT bake",
+        "Please don’t ever save this",
+    ],
+)
 def test_bake_needs_the_users_words_asking_for_it(bridge_checkout, live_pid, request_text) -> None:
     root, state, run_dir = bridge_checkout
     (state / "my_workflow.pid").write_text(f"{live_pid}\n")
@@ -240,7 +285,18 @@ def test_bake_needs_the_users_words_asking_for_it(bridge_checkout, live_pid, req
     assert not (state / "my_workflow.bake").exists()
 
 
-@pytest.mark.parametrize("request_text", ["Bake it.", "bake all changes and stop", "Save the scene", "PERSIST this"])
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        "Bake it.",
+        "bake all changes and stop",
+        "Save the scene",
+        "PERSIST this",
+        "Bake it but don't stop",
+        "Don't stop, just save it",
+        "Don't move anything else and save",
+    ],
+)
 def test_bake_records_the_request_for_the_open_session(bridge_checkout, live_pid, request_text) -> None:
     root, state, run_dir = bridge_checkout
     (state / "my_workflow.pid").write_text(f"{live_pid}\n")
@@ -275,12 +331,28 @@ def test_stop_clears_the_bake_request(bridge_checkout, live_pid) -> None:
     assert not _alive(live_pid)
 
 
+def test_stop_reports_a_used_bake_and_clears_it(bridge_checkout, live_pid) -> None:
+    root, state, run_dir = bridge_checkout
+    (state / "my_workflow.pid").write_text(f"{live_pid}\n")
+    (state / "my_workflow.baked").write_text("Bake it.\n")
+    (run_dir / "live_scene.json").write_text("{}\n")
+
+    result = _bridge(root, "stop", "my_workflow")
+
+    assert result.returncode == 0, result.stderr
+    assert "bridge: baked session" in result.stdout
+    assert "verify-bake --workflow my_workflow" in result.stdout
+    assert not (state / "my_workflow.baked").exists()
+
+
 def test_start_clears_a_bake_request_left_by_an_earlier_session(bridge_checkout) -> None:
     root, state, _ = bridge_checkout
     (state / "my_workflow.bake").write_text("Bake it.\n")
+    (state / "my_workflow.baked").write_text("Bake it.\n")
 
     # The copy has no run.sh, so the launch itself fails; the request is gone before it.
     result = _bridge(root, "start", "my_workflow")
 
     assert result.returncode == 1
     assert not (state / "my_workflow.bake").exists()
+    assert not (state / "my_workflow.baked").exists()
