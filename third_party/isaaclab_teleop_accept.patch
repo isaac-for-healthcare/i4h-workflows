@@ -1,5 +1,5 @@
 diff --git a/scripts/tools/record_demos.py b/scripts/tools/record_demos.py
-index 8830395..5e39189 100644
+index 8830395..3bc53fd 100644
 --- a/scripts/tools/record_demos.py
 +++ b/scripts/tools/record_demos.py
 @@ -566,6 +566,29 @@ def process_success_condition(env: gym.Env, success_term: object | None, success
@@ -67,6 +67,15 @@ index 8830395..5e39189 100644
          except Exception as e:
              logger.warning(f"Control keyboard unavailable ({e}); recording still auto-starts without --xr")
              control_keyboard = None
+@@ -713,7 +748,7 @@ def run_simulation_loop(  # noqa: C901
+ 
+     def inner_loop():
+         """Inner loop function with access to nonlocal variables."""
+-        nonlocal current_recorded_demo_count, success_step_count, should_reset_recording_instance
++        nonlocal current_recorded_demo_count, success_step_count, should_reset_recording_instance, accept_requested
+         nonlocal running_recording_instance, label_text
+ 
+         # Reset before starting
 @@ -793,6 +828,9 @@ def run_simulation_loop(  # noqa: C901
                      if running_recording_instance else (success_step_count, False)
                  )
