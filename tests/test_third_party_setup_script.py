@@ -53,6 +53,7 @@ def _run_setup(
     (workspace / "scripts").mkdir()
     shutil.copy2(ROOT / "scripts/apply_teleop_patch.py", workspace / "scripts/apply_teleop_patch.py")
     shutil.copy2(ROOT / "third_party/isaaclab_teleop_no_record.patch", third_party / "isaaclab_teleop_no_record.patch")
+    shutil.copy2(ROOT / "third_party/isaaclab_teleop_accept.patch", third_party / "isaaclab_teleop_accept.patch")
     for name in retired:
         (third_party / name).mkdir()
 

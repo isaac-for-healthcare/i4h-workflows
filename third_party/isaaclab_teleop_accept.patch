@@ -1,0 +1,79 @@
+diff --git a/scripts/tools/record_demos.py b/scripts/tools/record_demos.py
+index 8830395..5e39189 100644
+--- a/scripts/tools/record_demos.py
++++ b/scripts/tools/record_demos.py
+@@ -566,6 +566,29 @@ def process_success_condition(env: gym.Env, success_term: object | None, success
+     return success_step_count, False
+ 
+ 
++def process_accept_request(env: gym.Env, success_term: object | None, accept_requested: bool) -> bool:
++    """Export the current episode as a successful demonstration when the operator accepted it.
++
++    Scenes without a success term (the tablecloth workflows) have no automatic way to mark a
++    demonstration successful, so the operator's accept key stands in for it.
++
++    Args:
++        env: The environment instance to export from
++        success_term: The success termination object or None if not available
++        accept_requested: Whether the operator pressed the accept key since the last step
++
++    Returns:
++        bool: True when an episode was exported and the environment must reset
++    """
++    if not accept_requested or success_term is not None or args_cli.no_record:
++        return False
++    env.recorder_manager.record_pre_reset([0], force_export_or_skip=False)
++    env.recorder_manager.set_success_to_episodes([0], torch.tensor([[True]], dtype=torch.bool, device=env.device))
++    env.recorder_manager.export_episodes([0])
++    print("Demonstration accepted! Recording completed.")
++    return True
++
++
+ def handle_reset(
+     env: gym.Env,
+     success_step_count: int,
+@@ -630,6 +653,7 @@ def run_simulation_loop(  # noqa: C901
+     current_recorded_demo_count = 0
+     success_step_count = 0
+     should_reset_recording_instance = False
++    accept_requested = False
+     # For Isaac Capture or XR, default to inactive until START is triggered. Without
+     # --xr, recording is started locally (see ``request_start`` below) instead of by
+     # a headset; it flows through the same state machine so keyboard/host pause/resume
+@@ -648,6 +672,16 @@ def run_simulation_loop(  # noqa: C901
+         should_reset_recording_instance = True
+         print("Teleoperation reset requested" if args_cli.no_record else "Recording instance reset requested")
+ 
++    def accept_recording_instance():
++        nonlocal accept_requested
++        if success_term is not None or args_cli.no_record:
++            print("Accept ignored: this scene marks demonstrations successful itself")
++        elif not running_recording_instance:
++            print("Accept ignored: recording is paused")
++        else:
++            accept_requested = True
++            print("Demonstration accept requested")
++
+     def start_recording_instance():
+         nonlocal running_recording_instance
+         running_recording_instance = True
+@@ -700,7 +734,8 @@ def run_simulation_loop(  # noqa: C901
+             control_keyboard.add_callback("B", teleop_interface.request_start)
+             control_keyboard.add_callback("P", teleop_interface.request_stop)
+             control_keyboard.add_callback("R", lambda: teleop_interface.reset(pause=True))
+-            print("Isaac Capture control keys: [B] start/resume  [P] pause  [R] reset")
++            control_keyboard.add_callback("A", accept_recording_instance)
++            print("Isaac Capture control keys: [B] start/resume  [P] pause  [R] reset  [A] accept demonstration")
+         except Exception as e:
+             logger.warning(f"Control keyboard unavailable ({e}); recording still auto-starts without --xr")
+             control_keyboard = None
+@@ -793,6 +828,9 @@ def run_simulation_loop(  # noqa: C901
+                     if running_recording_instance else (success_step_count, False)
+                 )
+                 success_step_count = success_step_count_new
++                if running_recording_instance and process_accept_request(env, success_term, accept_requested):
++                    success_reset_needed = True
++                accept_requested = False
+                 if success_reset_needed:
+                     should_reset_recording_instance = True
+ 

@@ -327,6 +327,10 @@ if [[ -d "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}/.git" ]]; then
     "${THIRD_PARTY_DIR}/isaaclab_pink_ik_local_mesh_dir.patch"
   # Recognizes fresh, previous and current isaaclab_teleop_no_record.patch installations.
   python3 "${SCRIPT_DIR}/../scripts/apply_teleop_patch.py" "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}"
+  # Scenes without a success term (tablecloth) save a demonstration only when the operator presses [A].
+  apply_patch_once "Isaac Lab teleop accept control" \
+    "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}" \
+    "${THIRD_PARTY_DIR}/isaaclab_teleop_accept.patch"
   # Isaac Lab 3.0's replay_demos.py builds a keyboard for pause/resume unconditionally, which
   # fails without a Kit window; headless replays need it skipped.
   apply_patch_once "Isaac Lab headless replay_demos" \
