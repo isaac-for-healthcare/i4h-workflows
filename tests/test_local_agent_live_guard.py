@@ -262,6 +262,36 @@ def test_a_failed_bake_leaves_the_request_for_the_retry(shell, live_pid, step) -
     assert (state / "my_workflow.baked").read_text() == "Bake it.\n"
 
 
+def _skill_bake_block() -> str:
+    text = (ROOT / "skills" / "i4h-workflow-scene-edit" / "SKILL.md").read_text(encoding="utf-8")
+    blocks = [block.split("```", 1)[0] for block in text.split("```bash\n")[1:]]
+    (block,) = (block for block in blocks if "export-scene" in block and "authoring_info.py snapshot" in block)
+    return block.replace("<scene>", "my_workflow")
+
+
+def test_the_skill_bake_block_keeps_the_request_when_the_export_is_refused(shell, live_pid) -> None:
+    # The scene-edit skill's own block: a refused export must stop the snapshot, which would otherwise run on
+    # the live_scene.json an earlier bake left, exit 0 and use up the request the retry needs.
+    root, env = shell
+    state = _open_session(root, live_pid)
+    (state / "my_workflow.bake").write_text("Bake it.\n")
+    (root / "fail.export-scene").touch()
+    block = _skill_bake_block()
+
+    result = _adapter(block, env)
+    assert result.returncode == 1, result.stderr
+    assert "refused: export-scene" in result.stdout
+    assert "ran: snapshot" not in result.stdout
+    assert (state / "my_workflow.bake").read_text() == "Bake it.\n"
+    assert not (state / "my_workflow.baked").exists()
+
+    (root / "fail.export-scene").unlink()
+    result = _adapter(block, env)
+    assert result.returncode == 0, result.stderr
+    assert "ran: snapshot" in result.stdout
+    assert (state / "my_workflow.baked").read_text() == "Bake it.\n"
+
+
 def test_a_bake_request_is_checked_under_the_shell_lock(shell, live_pid) -> None:
     # Concurrent calls: a snapshot that waits for the shell sees the request as the call before it left it.
     root, env = shell

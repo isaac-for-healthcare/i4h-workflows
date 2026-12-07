@@ -121,8 +121,7 @@ I4H_RUN_DIR="$(./local-agent/bridge.sh rundir <scene>)"
 arena/.venv/bin/python scripts/live_scene_edit.py export-scene \
   --workflow <scene> \
   --root-path /World/envs/env_0 \
-  --output-path "$I4H_RUN_DIR/live_scene.json"
-
+  --output-path "$I4H_RUN_DIR/live_scene.json" &&
 arena/.venv/bin/python scripts/authoring_info.py snapshot \
   <scene> "$I4H_RUN_DIR/live_scene.json"
 ```

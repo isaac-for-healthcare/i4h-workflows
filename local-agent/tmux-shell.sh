@@ -136,8 +136,9 @@ trap release_lock EXIT INT TERM
 # authoring facts) until `bridge.sh bake <scene> "<the user's words>"` has recorded that the user asked to bake,
 # save or persist. A record covers one bake: once a command with a snapshot step exits 0, it becomes
 # <scene>.baked, so an edit asked for after that bake stays live until the user asks again. A failed command
-# (an export refused for a missing visual check, say) leaves the record for the retry. bridge.sh start and stop
-# clear both.
+# (an export refused for a missing visual check, say) leaves the record for the retry. A snapshot run after a
+# refused export fails too: under the Local Agent it refuses an export older than the last live edit, such as
+# the live_scene.json an earlier bake left. bridge.sh start and stop clear both.
 bake_used=()
 bake_snapshot=""
 bake_re='(live_scene_edit\.py[^;&|]*[[:space:]]export-scene|authoring_info\.py[^;&|]*[[:space:]]snapshot)([[:space:];&|)]|$)'

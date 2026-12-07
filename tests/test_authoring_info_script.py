@@ -8,6 +8,7 @@ import importlib.util
 import io
 import json
 import keyword
+import os
 import shutil
 import subprocess
 import sys
@@ -80,6 +81,34 @@ def test_snapshot_info_resolves_catalog_and_manifest_facts(tmp_path: Path, capsy
         "objects": ["table"],
         "robots": ["robot"],
     }
+
+
+def test_local_agent_snapshot_refuses_an_export_older_than_the_last_live_edit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    # NVBug 7083316: after a refused export, the live_scene.json an earlier bake left must not pass as this one.
+    module = _load_script("authoring_info.py")
+    monkeypatch.setattr(module, "WORKFLOWS_ROOT", tmp_path)
+    snapshot = tmp_path / "live_scene.json"
+    snapshot.write_text(json.dumps(_snapshot()), encoding="utf-8")
+    stamp = tmp_path / ".run" / "local-agent-bridge" / "live_edit.stamp"
+    stamp.parent.mkdir(parents=True)
+    stamp.touch()
+    os.utime(snapshot, ns=(stamp.stat().st_mtime_ns - 1_000_000,) * 2)
+
+    # Outside the Local Agent nothing stamps the live edits, so the file is taken as it is.
+    monkeypatch.delenv("I4H_LOCAL_AGENT", raising=False)
+    assert module.main(["snapshot", "fast_room", str(snapshot)]) == 0
+
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    with pytest.raises(SystemExit, match="exported before the last live edit"):
+        module.main(["snapshot", "fast_room", str(snapshot)])
+
+    # The export after the edit.
+    os.utime(snapshot, ns=(stamp.stat().st_mtime_ns + 1_000_000,) * 2)
+    capsys.readouterr()
+    assert module.main(["snapshot", "fast_room", str(snapshot)]) == 0
+    assert json.loads(capsys.readouterr().out)["snapshot"]["workflow"] == "fast_room"
 
 
 def test_snapshot_validation_rejects_noncanonical_robot_runtime_path(tmp_path: Path) -> None:
