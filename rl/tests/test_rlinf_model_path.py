@@ -56,7 +56,7 @@ def check_contract(env):
 
 
 @pytest.fixture
-def runtime(monkeypatch):
+def runtime(monkeypatch, two_gpus):
     seen = {}
 
     def preflight(_runtime, env, **_kwargs):
@@ -111,6 +111,7 @@ def test_preflight_and_launch_use_the_same_checkpoint(profile, checkpoint, runti
 
     class Simulator:
         def __init__(self, command, *, env, cwd):
+            assert env["CUDA_VISIBLE_DEVICES"] == "GPU-bbbb"
             assert check_contract(env) == runtime["preflight"]
             Path(command[command.index("--ready-file") + 1]).touch()
 
@@ -118,6 +119,7 @@ def test_preflight_and_launch_use_the_same_checkpoint(profile, checkpoint, runti
             return 0
 
     def run_model(command, *, env):
+        assert env["CUDA_VISIBLE_DEVICES"] == "GPU-aaaa"
         parsed = launcher._parser().parse_args(command[3:])
         cfg = compose_config(parsed.config, parsed.overrides)
         assert str(parsed.config) == env["RLINF_CONFIG_FILE"] == runtime["config_path"]
