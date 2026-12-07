@@ -38,6 +38,25 @@ def test_header_gives_the_transfer_request_for_an_exported_clip() -> None:
     subprocess.run(["bash", "-n"], input=_documented_command("ffmpeg "), text=True, check=True)
 
 
+def test_worked_commands_run_as_written_from_the_mounted_workdir(tmp_path: Path) -> None:
+    # curl -o and ffmpeg write into augmented/ and resized/, which export does not create.
+    header = [line[1:].strip() for line in _header()]
+    curl = _documented_command("curl ")
+    ffmpeg = _documented_command("ffmpeg ")
+    outputs = {Path(curl.split()[-1]).parent, Path(ffmpeg.split()[-1]).parent}
+    mkdir = next(line for line in header if line.startswith("mkdir -p "))
+    assert header.index(mkdir) < header.index(curl.splitlines()[0])
+    subprocess.run(["bash", "-c", mkdir], cwd=tmp_path, check=True)
+    assert all((tmp_path / out).is_dir() for out in outputs), outputs
+    # The run directory and /workspace are what serve.sh mounts, which COSMOS3_WORKDIR overrides.
+    script = SERVE.read_text(encoding="utf-8")
+    assert 'WORKDIR="${COSMOS3_WORKDIR:-$PWD}"' in script and '"${WORKDIR}:/workspace"' in script
+    text = " ".join(header)
+    assert "run from COSMOS3_WORKDIR (default: the directory serve.sh was started in)" in text
+    assert "<path relative to COSMOS3_WORKDIR>" in text
+    assert "$PWD is mounted" not in text
+
+
 def test_header_states_the_import_constraints_and_pins_its_references() -> None:
     header = " ".join(line[1:].strip() for line in _header())
     assert "control_path" in header and "control_reference" in header

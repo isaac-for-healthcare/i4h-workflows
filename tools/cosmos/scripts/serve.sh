@@ -23,12 +23,13 @@
 # transfer controls.
 #
 # Transfer request (the upstream recipe's; not yet run end to end against
-# i4h recordings). For a clip that `i4h-cosmos export` wrote, run from the
-# directory serve.sh was started in, with N the clip's frame count, which
-# import requires to equal the demo's action count (`ffprobe -v error
-# -count_frames -select_streams v:0 -show_entries stream=nb_read_frames
-# -of csv=p=0 out/demo_0__room.mp4` prints it):
+# i4h recordings). For a clip that `i4h-cosmos export` wrote, run from
+# COSMOS3_WORKDIR (default: the directory serve.sh was started in), with N the
+# clip's frame count, which import requires to equal the demo's action count
+# (`ffprobe -v error -count_frames -select_streams v:0 -show_entries
+# stream=nb_read_frames -of csv=p=0 out/demo_0__room.mp4` prints it):
 #
+#   mkdir -p augmented resized
 #   curl -sS -X POST "http://localhost:${COSMOS3_PORT:-8000}/v1/videos/sync" \
 #     -H 'Accept: video/mp4' \
 #     --form-string "model=${COSMOS3_MODEL:-nvidia/Cosmos3-Super}" \
@@ -40,8 +41,9 @@
 #
 # - Controls: "edge" and "blur" are computed from input_reference. A
 #   precomputed depth or segmentation video goes in as
-#   {"depth": {"control_path": "/workspace/<path relative to the start dir>"}}
-#   ($PWD is mounted at /workspace and --allowed-local-media-path / admits it),
+#   {"depth": {"control_path": "/workspace/<path relative to COSMOS3_WORKDIR>"}}
+#   (COSMOS3_WORKDIR, default the directory serve.sh was started in, is
+#   mounted at /workspace and --allowed-local-media-path / admits it),
 #   or is uploaded with -F control_reference=@<file>.
 # - Frame count: `i4h-cosmos import` refuses a clip whose frame count differs
 #   from the demo's actions. Transfer runs in chunks of
