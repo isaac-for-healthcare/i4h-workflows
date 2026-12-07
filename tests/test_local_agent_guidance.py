@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 GUIDANCE = Path(__file__).resolve().parents[1] / "local-agent" / "agent-guidance.md"
@@ -114,3 +115,26 @@ def test_every_skill_stays_under_the_nv_base_size_limit() -> None:
     # NVBug 7177307: nv-base counts a SKILL.md as len(text) // 4 tokens and fails one of 5000 or more.
     sizes = {path.parent.name: len(path.read_text()) // 4 for path in SKILLS.glob("*/SKILL.md")}
     assert {name: tokens for name, tokens in sizes.items() if tokens >= 5000} == {}
+
+
+def test_a_live_edit_is_baked_only_when_the_user_asks() -> None:
+    # NVBug 7083316: "Add a blue cube" exported the live stage and patched the scene's sources in 2 of 3 runs.
+    live = _section("Live scene editing")
+    for text in ("never run `live_scene_edit.py export-scene`", "`authoring_info.py snapshot`", "report the live"):
+        assert text in live, text
+    assert "./local-agent/bridge.sh bake <scene>" in live
+    assert "never with `pkill`, `killall`" in live
+
+    create = (SKILLS / "i4h-workflow-create" / "SKILL.md").read_text()
+    assert "then bake the confirmed scene" not in create
+    assert "bake the confirmed scene only when the user asks to bake, save, or persist" in create
+
+    scene_edit = (SKILLS / "i4h-workflow-scene-edit" / "SKILL.md").read_text()
+    bake = scene_edit.split("\n## Iterate live, then let the coding agent bake\n", 1)[1].split("```", 1)[0]
+    assert "report it and wait" in bake
+    assert "./local-agent/bridge.sh bake <scene>" in bake
+
+    guide = AGENTS.read_text()
+    export = guide[: guide.index("live_scene_edit.py export-scene")]
+    assert re.split(r"\.\s+", export)[-1].startswith("Only when the user asks to bake, save, or persist"), export[-300:]
+    assert "An edit request changes only the live stage" in guide

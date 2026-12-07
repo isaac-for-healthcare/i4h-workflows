@@ -50,6 +50,8 @@ The model server listens on `127.0.0.1:8001` (`I4H_AGENT_PORT`) and takes no API
 
 Agent shell commands share one tmux-backed session, so working-directory changes and exported variables remain available to later commands in the same agent workflow. The session starts with only `PATH`, `REPO_ROOT`, the `I4H_*` agent and vision settings (the vision key only as `I4H_AGENT_VL_API_KEY_FILE`, the path of a file that holds it), `CUDA_VISIBLE_DEVICES`, `CUDA_DEVICE_ORDER`, `DISPLAY` and `XAUTHORITY` from the agent's environment; the coding-model key and any other variable (for example `HF_TOKEN`) are not passed, so export what a command needs inside the agent workflow.
 
+The shell adapter (`tmux-shell.sh`) refuses some commands before they run: git commands that discard uncommitted changes, stopping processes by name (`pkill`, `killall`, `kill $(pgrep ...)`; stop with `./local-agent/bridge.sh stop <scene>`, `./stop.sh <workflow>` or `kill <pid>`), and, while a live scene session from `bridge.sh start` is open, the bake steps `live_scene_edit.py export-scene` and `authoring_info.py snapshot` until `./local-agent/bridge.sh bake <scene> "<request>"` has recorded the user's words asking to bake, save or persist. `bridge.sh start` and `stop` clear that record, and `bake` keeps a copy in the run directory as `bake_request.txt`.
+
 ## Long sessions and the context window
 
 `run.sh agent --continue` and `--session` chains share one OpenCode session. OpenCode compacts (summarises) it once a request reaches about `I4H_AGENT_MAX_MODEL_LEN - I4H_AGENT_OUTPUT_LIMIT - I4H_AGENT_COMPACTION_RESERVED` tokens: 208896 for the Nemotron profiles and 153600 for `nvidia-hosted`.

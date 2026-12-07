@@ -93,6 +93,44 @@ if LC_ALL=C grep -qiE "${git_re}" <<< "${git_text}"; then
     exit 1
 fi
 
+# Never stop processes by name: other sessions run the same tools (NVBug 7083316, where a live scene was closed
+# with pkill -f <scene>). Refuse pkill and killall where a command starts, as for git above, and kill fed by
+# pgrep or pidof.
+kill_name_re="${git_start}${git_open}${git_wrap}${git_path}(pkill|killall)([[:space:];&|)]|$)"
+kill_name_re+='|(pgrep|pidof)[^;&]*\|[[:space:]]*(xargs([[:space:]]+-[^[:space:];&|]+)*[[:space:]]+)?kill([[:space:];&|)]|$)'
+# shellcheck disable=SC2016 # $( and backticks are literal in the regex
+kill_name_re+='|(^|[^[:alnum:]_.-])kill[[:space:]][^;&|]*(\$\(|`)[[:space:]]*([^[:space:];&|()]*/)?(pgrep|pidof)([[:space:]]|$)'
+if LC_ALL=C grep -qE "${kill_name_re}" <<< "${git_text}"; then
+    echo "tmux-shell: BLOCKED stop by name. Stop a live scene with ./local-agent/bridge.sh stop <scene>, a run" \
+        "with ./stop.sh <workflow>, and anything else you started with kill <pid>: other sessions run the same tools." >&2
+    exit 1
+fi
+
+# An edit request changes only the live stage (NVBug 7083316). While a live scene session that
+# ./local-agent/bridge.sh started is open, refuse the bake steps (exporting the live stage and resolving its
+# authoring facts) until `bridge.sh bake <scene> "<the user's words>"` has recorded that the user asked to bake,
+# save or persist. bridge.sh start and stop clear that record.
+bake_re='(live_scene_edit\.py[^;&|]*[[:space:]]export-scene|authoring_info\.py[^;&|]*[[:space:]]snapshot)([[:space:];&|)]|$)'
+if LC_ALL=C grep -qE "${bake_re}" <<< "${git_text}"; then
+    bridge_dir="${REPO_ROOT}/.run/local-agent-bridge"
+    for pid_path in "${bridge_dir}"/*.pid; do
+        [[ -s "${pid_path}" ]] || continue
+        scene="${pid_path##*/}"
+        scene="${scene%.pid}"
+        live_pid=""
+        read -r live_pid < "${pid_path}" || true
+        if [[ ! "${live_pid}" =~ ^[0-9]+$ ]] || ! kill -0 "${live_pid}" 2>/dev/null; then
+            continue
+        fi
+        [[ -s "${bridge_dir}/${scene}.bake" ]] && continue
+        echo "tmux-shell: BLOCKED bake: scene ${scene} is open live and the user has not asked to bake, save or" \
+            "persist. An edit request changes only the live stage: report the live result and wait. Only when the" \
+            "user's own message asks to bake, save or persist, run ./local-agent/bridge.sh bake ${scene}" \
+            "\"<their words>\" first." >&2
+        exit 1
+    done
+fi
+
 command -v tmux >/dev/null 2>&1 || { echo "tmux-shell: install tmux" >&2; exit 127; }
 
 # OpenCode may issue shell tools concurrently. One tmux pane cannot safely accept

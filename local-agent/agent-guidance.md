@@ -55,13 +55,13 @@ Never delete or overwrite earlier run directories under `runs/`; each run writes
 
 ## Live scene editing
 
-An edit request is live-only unless the user explicitly asks to bake, save, or persist it.
+An edit request is live-only unless the user explicitly asks to bake, save, or persist it. Until the user's own message says so, never run `live_scene_edit.py export-scene` or `authoring_info.py snapshot`, never edit the scene's sources under `arena/` or `tasks/`, and never lint them: report the live result and wait. During a live session the shell refuses those bake steps until `./local-agent/bridge.sh bake <scene> "<the user's words>"` has recorded the request.
 
 1. Start the scene with `./local-agent/bridge.sh start <scene>`. It launches the scene as an IsaacLab-Arena environment in a Kit window, pauses its timeline so nothing moves while you edit, and prints the run directory.
 2. Apply one observable operation at a time with `arena/.venv/bin/python scripts/live_scene_edit.py ...`. Use `--help` to select `add-known-asset`, `set-transform`, `set-view`, `camera-from-view`, `capture-camera`, `inspect`, `export-scene`, or another supported operation.
 3. Keep scripts, exports, captures, and logs in the run directory printed by `bridge.sh`.
-4. Bake only when explicitly requested, following `i4h-workflow-scene-edit` and validating the resulting source with its tests and a fresh simulator launch.
-5. When the user says stop or exit, stop the managed live session with `./local-agent/bridge.sh stop <scene>`. Until then, leave the simulator and bridge running when you return control. Baking does not imply stop.
+4. Bake only when explicitly requested: record the request with `./local-agent/bridge.sh bake <scene> "<the user's words>"`, then follow `i4h-workflow-scene-edit` and validate the resulting source with its tests and a fresh simulator launch.
+5. When the user says stop or exit, stop the managed live session with `./local-agent/bridge.sh stop <scene>`, never with `pkill`, `killall` or a kill by name; without a bake, report that the live-only edits were discarded and source is unchanged. Until then, leave the simulator and bridge running when you return control. Baking does not imply stop.
 
 Opening a workflow is not permission to modify it. If the user asks only to open it, start the live session, report readiness, and wait for an explicit edit.
 

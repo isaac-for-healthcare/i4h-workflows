@@ -1,0 +1,286 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""The live-session guards of ``local-agent/tmux-shell.sh`` and ``bridge.sh bake`` (NVBug 7083316).
+
+"Add a blue cube" made the Local Agent export the live stage, resolve its authoring facts and patch the
+scene's sources in 2 of 3 runs, and a third run closed the session with ``pkill -f <scene>``. While a
+session ``bridge.sh`` started is open, the shell adapter refuses the bake steps until ``bridge.sh bake``
+has recorded the user's request, and it refuses stopping processes by name at any time.
+
+As in ``test_local_agent_git_guard.py``, ``tmux`` is not on ``PATH``: a refused command exits 1 with the
+guard's message and any other command exits 127 ("install tmux"), so no command runs.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import shutil
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+ADAPTER = ROOT / "local-agent" / "tmux-shell.sh"
+TOOLS = ("bash", "id", "mkdir", "chmod", "grep")
+
+pytestmark = pytest.mark.skipif(any(shutil.which(tool) is None for tool in TOOLS), reason="a shell tool is missing")
+
+PY = "arena/.venv/bin/python"
+EXPORT = f"{PY} scripts/live_scene_edit.py export-scene --workflow my_workflow --root-path /World/envs/env_0"
+SNAPSHOT = f'{PY} scripts/authoring_info.py snapshot my_workflow "$I4H_RUN_DIR/live_scene.json"'
+
+BAKE_STEPS = [
+    EXPORT + ' --output-path "$I4H_RUN_DIR/live_scene.json"',
+    SNAPSHOT,
+    f"{PY} scripts/live_scene_edit.py --timeout 60 export-scene --workflow my_workflow --output-path x.json",
+    f"{PY} scripts/live_scene_edit.py export-scene \\\n  --workflow my_workflow \\\n  --output-path x.json",
+    'I4H_RUN_DIR="$(./local-agent/bridge.sh rundir my_workflow)"\n' + EXPORT + " --output-path x.json",
+    "cd . && python3 scripts/authoring_info.py snapshot my_workflow x.json > facts.json",
+    f"{EXPORT} --output-path x.json && {SNAPSHOT}",
+]
+
+LIVE_STEPS = [
+    f"{PY} scripts/live_scene_edit.py add-cube --prim-path /World/envs/env_0/BlueCube --color 0,0,1",
+    f"{PY} scripts/live_scene_edit.py inspect --prim-path /World/envs/env_0/BlueCube",
+    f"{PY} scripts/live_scene_edit.py capture-camera --prim-path /World/envs/env_0/Cam --output-path c.png",
+    f"{PY} scripts/authoring_info.py asset g1",
+    f"{PY} scripts/live_scene_edit.py --help",
+    "grep -rn export-scene skills/",
+    "./local-agent/bridge.sh status my_workflow",
+    "./local-agent/bridge.sh bake my_workflow 'Bake it.'",
+    "./local-agent/bridge.sh stop my_workflow",
+]
+
+STOP_BY_NAME = [
+    'pkill -f "my_workflow"',
+    "pkill -f run_workflow.py",
+    "killall python3",
+    "sudo pkill kit",
+    "/usr/bin/pkill -f isaac",
+    "cd . && pkill -9 -f my_workflow",
+    "echo stopping; killall -q kit",
+    "kill $(pgrep -f my_workflow)",
+    "kill -9 `pidof kit`",
+    "kill -TERM $(/usr/bin/pgrep -f isaac)",
+    "pgrep -f my_workflow | xargs kill",
+    "pgrep -f my_workflow | xargs -r kill -9",
+]
+
+STOP_BY_PID = [
+    "kill 12345",
+    "kill -TERM -- -12345",
+    "./local-agent/bridge.sh stop my_workflow",
+    "./stop.sh my_workflow",
+    "pgrep -af my_workflow",
+    "echo never pkill or killall here",
+    "grep -rn pkill docs/",
+    "ps -o pid,cmd -p 12345",
+]
+
+
+@pytest.fixture
+def checkout(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for tool in TOOLS:
+        (bin_dir / tool).symlink_to(shutil.which(tool))
+    root = tmp_path / "checkout"
+    (root / ".run" / "local-agent-bridge").mkdir(parents=True)
+    env = dict(os.environ, PATH=str(bin_dir), I4H_AGENT_REPO_ROOT=str(root), I4H_TMUX_SESSION="i4h-live-guard")
+    return root, env
+
+
+@pytest.fixture
+def live_pid():
+    """A session leader standing in for the live scene; not this test's child, so it is reaped once stopped."""
+    code = "import os, time; os.setsid(); time.sleep(60)"
+    started = subprocess.run(
+        ["bash", "-c", f'"$0" -c "{code}" </dev/null >/dev/null 2>&1 & echo $!', sys.executable],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    pid = int(started.stdout)
+    yield pid
+    with contextlib.suppress(ProcessLookupError):
+        os.kill(pid, signal.SIGKILL)
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def _open_session(root: Path, pid: int, scene: str = "my_workflow") -> Path:
+    state = root / ".run" / "local-agent-bridge"
+    (state / f"{scene}.pid").write_text(f"{pid}\n")
+    return state
+
+
+def _adapter(command: str, env: dict[str, str]) -> subprocess.CompletedProcess:
+    return subprocess.run([str(ADAPTER), "-c", command], env=env, capture_output=True, text=True, timeout=30)
+
+
+def _passes(result: subprocess.CompletedProcess) -> bool:
+    return result.returncode == 127 and "install tmux" in result.stderr and "BLOCKED" not in result.stderr
+
+
+@pytest.mark.parametrize("command", BAKE_STEPS)
+def test_a_bake_step_is_refused_while_a_live_session_has_no_bake_request(checkout, live_pid, command) -> None:
+    root, env = checkout
+    _open_session(root, live_pid)
+
+    result = _adapter(command, env)
+
+    assert result.returncode == 1, result.stderr
+    assert "BLOCKED bake: scene my_workflow is open live" in result.stderr
+    assert "report the live result and wait" in result.stderr
+    assert "./local-agent/bridge.sh bake my_workflow" in result.stderr
+
+
+@pytest.mark.parametrize("command", LIVE_STEPS)
+def test_live_edits_and_inspection_pass_during_a_live_session(checkout, live_pid, command) -> None:
+    root, env = checkout
+    _open_session(root, live_pid)
+
+    assert _passes(_adapter(command, env))
+
+
+@pytest.mark.parametrize("command", BAKE_STEPS)
+def test_a_bake_step_passes_once_the_user_asked_to_bake(checkout, live_pid, command) -> None:
+    root, env = checkout
+    state = _open_session(root, live_pid)
+    (state / "my_workflow.bake").write_text("Bake it.\n")
+
+    assert _passes(_adapter(command, env))
+
+
+@pytest.mark.parametrize("command", BAKE_STEPS[:2])
+def test_a_bake_step_passes_without_a_live_session(checkout, command) -> None:
+    root, env = checkout
+    # No session, then a pid file whose process has exited (and one with no pid): nothing is live.
+    assert _passes(_adapter(command, env))
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait()
+    state = _open_session(root, dead.pid)
+    (state / "other.pid").write_text("")
+    assert _passes(_adapter(command, env))
+
+
+def test_a_bake_request_for_another_scene_does_not_open_this_one(checkout, live_pid) -> None:
+    root, env = checkout
+    state = _open_session(root, live_pid)
+    (state / "other_scene.bake").write_text("Bake it.\n")
+
+    result = _adapter(BAKE_STEPS[0], env)
+
+    assert result.returncode == 1, result.stderr
+    assert "BLOCKED bake" in result.stderr
+
+
+@pytest.mark.parametrize("command", STOP_BY_NAME)
+def test_stopping_by_name_is_refused(checkout, command) -> None:
+    _, env = checkout
+
+    result = _adapter(command, env)
+
+    assert result.returncode == 1, result.stderr
+    assert "BLOCKED stop by name" in result.stderr
+    assert "./local-agent/bridge.sh stop <scene>" in result.stderr
+
+
+@pytest.mark.parametrize("command", STOP_BY_PID)
+def test_stopping_by_pid_or_launcher_passes(checkout, command) -> None:
+    _, env = checkout
+
+    assert _passes(_adapter(command, env))
+
+
+# bridge.sh bake, start and stop, in a copy of the checkout whose session is a plain sleeping process.
+
+
+@pytest.fixture
+def bridge_checkout(tmp_path):
+    (tmp_path / "local-agent").mkdir()
+    shutil.copy2(ROOT / "local-agent" / "bridge.sh", tmp_path / "local-agent" / "bridge.sh")
+    state = tmp_path / ".run" / "local-agent-bridge"
+    state.mkdir(parents=True)
+    run_dir = tmp_path / "runs" / "my_workflow" / "20261207_120000"
+    run_dir.mkdir(parents=True)
+    (state / "my_workflow.run-dir").write_text(f"{run_dir}\n")
+    return tmp_path, state, run_dir
+
+
+def _bridge(root: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["bash", str(root / "local-agent" / "bridge.sh"), *args],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env={k: v for k, v in os.environ.items() if k != "PYTHONPATH"},
+    )
+
+
+@pytest.mark.parametrize("request_text", ["Add a blue cube to my_workflow.", "Stop.", "Looks good", "Bakery"])
+def test_bake_needs_the_users_words_asking_for_it(bridge_checkout, live_pid, request_text) -> None:
+    root, state, run_dir = bridge_checkout
+    (state / "my_workflow.pid").write_text(f"{live_pid}\n")
+
+    result = _bridge(root, "bake", "my_workflow", request_text)
+
+    assert result.returncode == 2, result.stderr
+    assert "the edits stay live-only" in result.stderr
+    assert not (state / "my_workflow.bake").exists()
+
+
+@pytest.mark.parametrize("request_text", ["Bake it.", "bake all changes and stop", "Save the scene", "PERSIST this"])
+def test_bake_records_the_request_for_the_open_session(bridge_checkout, live_pid, request_text) -> None:
+    root, state, run_dir = bridge_checkout
+    (state / "my_workflow.pid").write_text(f"{live_pid}\n")
+
+    result = _bridge(root, "bake", "my_workflow", request_text)
+
+    assert result.returncode == 0, result.stderr
+    assert (state / "my_workflow.bake").read_text() == request_text + "\n"
+    assert (run_dir / "bake_request.txt").read_text() == request_text + "\n"
+
+
+def test_bake_needs_an_open_session(bridge_checkout) -> None:
+    root, state, _ = bridge_checkout
+
+    result = _bridge(root, "bake", "my_workflow", "Bake it.")
+
+    assert result.returncode == 1
+    assert "no managed session for my_workflow" in result.stderr
+    assert not (state / "my_workflow.bake").exists()
+
+
+def test_stop_clears_the_bake_request(bridge_checkout, live_pid) -> None:
+    root, state, _ = bridge_checkout
+    (state / "my_workflow.pid").write_text(f"{live_pid}\n")
+    assert _bridge(root, "bake", "my_workflow", "Bake it.").returncode == 0
+
+    result = _bridge(root, "stop", "my_workflow")
+
+    assert result.returncode == 0, result.stderr
+    assert "stopped scene=my_workflow" in result.stdout
+    assert not (state / "my_workflow.bake").exists()
+    assert not _alive(live_pid)
+
+
+def test_start_clears_a_bake_request_left_by_an_earlier_session(bridge_checkout) -> None:
+    root, state, _ = bridge_checkout
+    (state / "my_workflow.bake").write_text("Bake it.\n")
+
+    # The copy has no run.sh, so the launch itself fails; the request is gone before it.
+    result = _bridge(root, "start", "my_workflow")
+
+    assert result.returncode == 1
+    assert not (state / "my_workflow.bake").exists()

@@ -15,6 +15,7 @@ mkdir -p "$STATE_DIR"
 usage() {
     echo "usage: ./local-agent/bridge.sh start <scene> [run-dir] [-- run.sh-options...]" >&2
     echo "       ./local-agent/bridge.sh <status|stop|rundir> <scene>" >&2
+    echo "       ./local-agent/bridge.sh bake <scene> \"<the user's words asking to bake, save or persist>\"" >&2
 }
 
 validate_workflow() {
@@ -26,6 +27,9 @@ validate_workflow() {
 
 pid_file() { printf '%s/%s.pid\n' "$STATE_DIR" "$1"; }
 run_file() { printf '%s/%s.run-dir\n' "$STATE_DIR" "$1"; }
+# Present while the user has asked to bake, save or persist this session's live edits; the Local Agent's
+# shell adapter refuses the bake steps of an open live session without it (NVBug 7083316).
+bake_file() { printf '%s/%s.bake\n' "$STATE_DIR" "$1"; }
 
 port_ready() {
     PYTHONPATH="$ROOT/common${PYTHONPATH:+:$PYTHONPATH}" python3 - "$PORT" "${1:-}" <<'PYCODE'
@@ -87,6 +91,8 @@ start_bridge() {
         echo "bridge: $workflow already managed by pid $pid" >&2
         exit 1
     fi
+    # A new session starts live-only, whatever an earlier session was allowed to bake.
+    rm -f "$(bake_file "$workflow")"
     readiness=0
     port_ready || readiness=$?
     if [[ "$readiness" == 2 ]]; then exit 1; fi
@@ -159,7 +165,7 @@ stop_bridge() {
     local workflow="$1" pid
     validate_workflow "$workflow"
     if ! pid="$(managed_pid "$workflow")" || ! kill -0 "$pid" 2>/dev/null; then
-        rm -f "$(pid_file "$workflow")"
+        rm -f "$(pid_file "$workflow")" "$(bake_file "$workflow")"
         echo "bridge: no managed session for $workflow"
         return
     fi
@@ -173,8 +179,32 @@ stop_bridge() {
         echo "bridge: $workflow did not stop cleanly (pid $pid)" >&2
         return 1
     fi
-    rm -f "$(pid_file "$workflow")"
+    rm -f "$(pid_file "$workflow")" "$(bake_file "$workflow")"
     echo "bridge: stopped scene=$workflow"
+}
+
+# Record that the user's own message asked to bake, save or persist the open session's live edits, so the
+# Local Agent may export them (NVBug 7083316). The quote must ask for it; it is kept in the run directory.
+bake_bridge() {
+    local workflow="$1" request="$2" pid run_dir
+    local asks='(^|[^[:alpha:]])(bake|baked|baking|save|saved|saving|persist|persisted|persisting)([^[:alpha:]]|$)'
+    validate_workflow "$workflow"
+    if ! pid="$(managed_pid "$workflow")" || ! kill -0 "$pid" 2>/dev/null; then
+        echo "bridge: no managed session for $workflow; there is no live edit to bake" >&2
+        exit 1
+    fi
+    shopt -s nocasematch
+    if [[ ! "$request" =~ $asks ]]; then
+        echo "bridge: give the user's own words that ask to bake, save or persist; without them the edits stay live-only" >&2
+        exit 2
+    fi
+    shopt -u nocasematch
+    printf '%s\n' "$request" > "$(bake_file "$workflow")"
+    run_dir="$(cat "$(run_file "$workflow")" 2>/dev/null || true)"
+    if [[ -n "$run_dir" && -d "$run_dir" ]]; then
+        printf '%s\n' "$request" > "$run_dir/bake_request.txt"
+    fi
+    echo "bridge: bake authorized for scene=$workflow by: $request"
 }
 
 show_rundir() {
@@ -218,6 +248,10 @@ case "$command" in
     rundir)
         [[ "$#" -eq 2 ]] || { usage; exit 2; }
         show_rundir "$workflow"
+        ;;
+    bake)
+        [[ "$#" -eq 3 ]] || { usage; exit 2; }
+        bake_bridge "$workflow" "$3"
         ;;
     *) usage; exit 2 ;;
 esac

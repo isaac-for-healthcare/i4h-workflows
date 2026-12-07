@@ -113,7 +113,7 @@ Read `references/isaacsim-skill-routing.md`, then load only the upstream skills 
 
 ## Iterate live, then let the coding agent bake
 
-Apply requested changes through port 8226 first; do not preemptively patch files merely because their eventual owner is known. When explicitly asked to bake/save/persist, export the confirmed live values into the session's run directory and resolve the reusable catalog facts without launching another simulator:
+Apply requested changes through port 8226 first; do not preemptively patch files merely because their eventual owner is known. An edit request ends at the live result: report it and wait. Only when the user's own message asks to bake, save, or persist, record it with `./local-agent/bridge.sh bake <scene> "<their words>"` (the Local Agent refuses export without it), then export the confirmed live values into the session's run directory and resolve the reusable catalog facts without launching another simulator:
 
 ```bash
 I4H_RUN_DIR="$(./local-agent/bridge.sh rundir <scene>)"
