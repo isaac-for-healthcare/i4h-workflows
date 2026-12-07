@@ -249,6 +249,30 @@ resolve_container_user() {
     container_user_args+=(-e HOME=/tmp -e "USER=${USER:-i4h}" -e "LOGNAME=${USER:-i4h}")
 }
 
+# A server run as you cannot write inside the image (NVBug 7208602). The SGLang image ships
+# flashinfer's kernels in a root-owned flashinfer_cubin/cubins, and on GB300 the first MoE call
+# creates a link there. Printed shell, run in the container before the server: when that folder
+# is not writable it serves a copy of the package whose folders are yours and whose files link
+# to the image's, put first on PYTHONPATH. flashinfer prefers the installed package over
+# FLASHINFER_CUBIN_DIR, so that variable alone does not help. A no-op without flashinfer_cubin.
+# Keep in sync with the copy in tools/annotator/scripts/vllm.sh.
+writable_flashinfer_cubin() {
+    cat <<'SH'
+i4h_d="$(python3 -c 'import importlib.util as u, os; s = u.find_spec("flashinfer_cubin"); print(os.path.dirname(s.origin) if s and s.origin else "")' 2>/dev/null || true)"
+if [ -n "${i4h_d}" ] && [ -d "${i4h_d}/cubins" ] && [ ! -w "${i4h_d}/cubins" ]; then
+    i4h_shadow="${TMPDIR:-/tmp}/i4h_pyshadow"
+    rm -rf "${i4h_shadow}/flashinfer_cubin"
+    if mkdir -p "${i4h_shadow}" && cp -rs "${i4h_d}" "${i4h_shadow}/" \
+        && find "${i4h_shadow}/flashinfer_cubin" -type d -exec chmod u+w {} +; then
+        export PYTHONPATH="${i4h_shadow}${PYTHONPATH:+:${PYTHONPATH}}"
+        echo "i4h: ${i4h_d}/cubins is read-only for uid $(id -u); flashinfer uses a writable copy in ${i4h_shadow} (NVBug 7208602)" >&2
+    else
+        echo "i4h: warning: could not copy ${i4h_d} to ${i4h_shadow}; flashinfer may fail to write its cubins" >&2
+    fi
+fi
+SH
+}
+
 start_server() {
     remote_guard start
     need docker
@@ -316,14 +340,6 @@ start_server() {
         launch_args+=(--cuda-graph-max-bs-decode "${I4H_AGENT_CUDA_GRAPH_MAX_BS_DECODE}")
     fi
 
-    local launch_cmd
-    launch_cmd="$(printf '%q ' "${launch_args[@]}")"
-    if [[ -n "${I4H_AGENT_PRELAUNCH:-}" ]]; then
-        launch_cmd="${I4H_AGENT_PRELAUNCH}; exec ${launch_cmd}"
-    else
-        launch_cmd="exec ${launch_cmd}"
-    fi
-
     local model_cache_dir="${I4H_AGENT_HF_CACHE}/hub/models--${I4H_AGENT_MODEL//\//--}" offline=0
     if [[ "${I4H_AGENT_HF_OFFLINE}" == "1" ]] \
         || { [[ "${I4H_AGENT_HF_OFFLINE}" == "auto" && -d "${model_cache_dir}" ]] && model_cache_complete "${model_cache_dir}"; }; then
@@ -339,6 +355,16 @@ start_server() {
         hf_args=(-v "${I4H_AGENT_HF_CACHE}:/hf-home" -e HF_HOME=/hf-home "${container_user_args[@]}")
     else
         hf_args=(-v "${I4H_AGENT_HF_CACHE}:/root/.cache/huggingface" -e HF_HOME=/root/.cache/huggingface)
+    fi
+
+    local launch_cmd
+    launch_cmd="exec $(printf '%q ' "${launch_args[@]}")"
+    if [[ -n "${I4H_AGENT_PRELAUNCH:-}" ]]; then
+        launch_cmd="${I4H_AGENT_PRELAUNCH}; ${launch_cmd}"
+    fi
+    if (( ${#container_user_args[@]} )); then
+        launch_cmd="$(writable_flashinfer_cubin)
+${launch_cmd}"
     fi
 
     local -a docker_args
