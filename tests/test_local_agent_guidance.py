@@ -77,3 +77,40 @@ def test_every_skill_has_a_row_in_the_routing_table() -> None:
     skills = sorted(path.parent.name for path in SKILLS.glob("*/SKILL.md"))
     assert skills
     assert [skill for skill in skills if f"| `{skill}` |" not in table] == []
+
+
+GATE_CHECK = "Before the final reply, check it against every item below: give each one, or say why it does not apply."
+
+
+def test_the_final_reply_is_checked_against_the_completion_gate() -> None:
+    # NVBug 7074730: final replies left out gate items; the only closing rule asked for a "concise" outcome.
+    done = _section("Completion standard")
+    for text in ("`## Completion gate`", "item by item", "why it does not apply", "never drop a gate item"):
+        assert text in done, text
+    assert "If no skill was loaded, say so." in done
+    assert "concise user-facing outcome" not in done
+
+
+def test_the_agent_guide_has_the_same_final_report_rule() -> None:
+    # NVBug 7074730: Claude Code, Codex and Cursor read AGENTS.md, not the Local Agent guidance.
+    report = AGENTS.read_text().split("\n## Final Report\n", 1)[1].split("\n## ", 1)[0]
+    for text in ("`## Completion gate`", "item by item", "why it does not apply", "Never drop a gate item"):
+        assert text in report, text
+
+
+def test_every_skill_gate_starts_with_the_reply_check() -> None:
+    # NVBug 7074730: the gate sits at the end of a long skill, read many tool calls before the reply.
+    skills = sorted(SKILLS.glob("*/SKILL.md"))
+    assert skills
+    missing = []
+    for path in skills:
+        gate = path.read_text().split("\n## Completion gate\n", 1)
+        if len(gate) != 2 or not gate[1].lstrip().startswith(GATE_CHECK):
+            missing.append(path.parent.name)
+    assert missing == []
+
+
+def test_every_skill_stays_under_the_nv_base_size_limit() -> None:
+    # NVBug 7177307: nv-base counts a SKILL.md as len(text) // 4 tokens and fails one of 5000 or more.
+    sizes = {path.parent.name: len(path.read_text()) // 4 for path in SKILLS.glob("*/SKILL.md")}
+    assert {name: tokens for name, tokens in sizes.items() if tokens >= 5000} == {}

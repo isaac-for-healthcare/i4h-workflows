@@ -107,4 +107,6 @@ Require `./setup.sh` to have built `common/.venv` and `arena/.venv`, a display f
 
 ## Completion gate
 
+Before the final reply, check it against every item below: give each one, or say why it does not apply.
+
 Report workflow, environment class and scene, device, options, and controls, requested and saved demo counts, HDF5 path, inspected frames, action width, and cameras, the visual result, how the session ended, and whether a human operator completed the task.

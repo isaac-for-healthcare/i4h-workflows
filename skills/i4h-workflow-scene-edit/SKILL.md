@@ -185,4 +185,6 @@ Use `i4h-workflow-create` for a new workflow. A paused live session validates st
 
 ## Completion gate
 
+Before the final reply, check it against every item below: give each one, or say why it does not apply.
+
 Report upstream skills used, live session/bridge status, edits applied live, whether persistence was authorized, owning sources changed only during bake, static tests, live and persisted visible observations, camera checks, dynamic rollout results including collision-negative evidence when applicable, clean stop status, and any unresolved mismatch.

@@ -93,6 +93,10 @@ For generic Isaac Sim physics, cameras, USD, rendering, or spatial authoring, ro
 - Use `skills/i4h-workflow-profile/` for Nsight Systems profiling and measured step-time optimization.
 - Use `skills/i4h-workflow-e2e/` only for the full maintained data-to-policy pipeline and `skills/i4h-lerobot-viz/` for browser inspection of converted data.
 
+## Final Report
+
+Before the final reply, re-read the loaded skill's `## Completion gate` and go through it item by item: give each item, or say why it does not apply. Never drop a gate item to keep the reply short.
+
 ## Skill Validation
 
 After changing `skills/`, skill routing, or skill-backed examples, run the Recommended Local Validation and Eval Dataset Schema Check in `TESTING.md`. Treat that file as the validation source of truth; lighter checks do not replace its NV-BASE report.

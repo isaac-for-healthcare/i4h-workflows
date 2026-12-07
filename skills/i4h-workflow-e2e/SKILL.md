@@ -109,4 +109,6 @@ The pipeline supports only `scissor_pick_and_place` and `ultrasound_liver_scan`;
 
 ## Completion gate
 
+Before the final reply, check it against every item below: give each one, or say why it does not apply.
+
 Report workflow, scene, stack/task/embodiment/trainability, dry-run result, run directory, every stage outcome and skip, dataset/visualizer/checkpoint/verification artifacts, validation successes out of episodes, final exit status, and cleanup state.

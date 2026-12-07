@@ -120,4 +120,6 @@ This router does not install, author, simulate, process data, train, or evaluate
 
 ## Completion gate
 
+Before the final reply, check it against every item below: give each one, or say why it does not apply.
+
 Answer with the live workflow list (workflow id → environment), a short architecture summary, and one concrete next skill. If the requested workflow, policy, or device is absent from the `docs/workflows/` pages and scene manifests, say it is unsupported instead of inventing a command.

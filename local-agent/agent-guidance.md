@@ -73,4 +73,6 @@ Run every verification required by the loaded skill. Static lint, dry-run, and c
 
 Do not manufacture a missing prerequisite with a different policy, an unattended interactive/teleop process, or a synthetic artifact. If a requested stage needs an input that does not exist and the loaded skill does not define a safe way to create it, report the missing input and the precise preceding stage that must produce it.
 
-After the final tool result, always return a concise user-facing outcome. Never end a turn on raw command output or an unfinished investigation.
+Before the final reply, re-read the loaded skill's `## Completion gate` and go through it item by item: give each item, or say in a few words why it does not apply (not requested, stage skipped, unavailable). If no skill was loaded, say so. Keep the reply brief otherwise, but never drop a gate item to keep it short.
+
+After the final tool result, always return that user-facing outcome. Never end a turn on raw command output or an unfinished investigation.

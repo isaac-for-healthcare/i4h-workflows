@@ -129,4 +129,6 @@ The blank scene is intentionally useful before behavior exists: Arena's zero-act
 
 ## Completion gate
 
+Before the final reply, check it against every item below: give each one, or say why it does not apply.
+
 Report the created scene id and environment class, the specialty, the five files, that `./run.sh list` lists the workflow, that the scene is blank (no embodiment or success termination), and the static validation results. Do not commit unless explicitly asked.
