@@ -299,7 +299,7 @@ if [[ -d "${THIRD_PARTY_DIR}/${I4H_PHYSICS_SIM_DIR}/.git" ]]; then
   # reset masks, so the patch is only for an older I4H_PHYSICS_SIM_REF; it does not apply to
   # the rewritten coupled_manager.py, and git apply under set -e would stop setup there.
   coupled_manager="${THIRD_PARTY_DIR}/${I4H_PHYSICS_SIM_DIR}/physics_simulation/endoluminal/catheter-vasculature-solver/src/catheter_vasculature_solver/isaaclab_integration/coupled_manager.py"
-  if grep -q 'getattr(model, "body_label"' "${coupled_manager}"; then
+  if grep -qs 'getattr(model, "body_label"' "${coupled_manager}"; then
     echo "[${LOG_PREFIX}] i4h-physics-simulation reads drive-body names from the Newton Model; Isaac Lab 3 ModelBuilder lookup patch not needed"
   else
     apply_patch_once "i4h-physics-simulation Isaac Lab 3 ModelBuilder lookup" \
