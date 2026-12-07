@@ -68,7 +68,7 @@ Require exit status 0 and inspect every printed command and artifact path. The d
 ./scripts/e2e/run.sh --env <workflow>
 ```
 
-Use `--run-dir` only when the caller needs a specific location; the default is `runs/<workflow>/<YYYYMMDD_HHMMSS>/`. `--headless` runs the record and replay stages without the viewport; checkpoint validation always runs headless. Apply `--skip-mimic`, `--skip-annotate`, `--skip-replay`, or `--skip-viz` only when the user explicitly omits that optional stage or a documented smoke profile requires it. Set `RECORD_EPISODES`, `MIMIC_EPISODES`, `FINETUNE_STEPS`, `FINETUNE_BATCH_SIZE`, or `VALIDATE_EPISODES` (defaults 3, 3, 500, 32, 3) only to honor a requested value.
+Use `--run-dir` only when the caller needs a specific location; the default is `runs/<workflow>/<YYYYMMDD_HHMMSS>/`. `--headless` runs the record and replay stages without the viewport; checkpoint validation always runs headless. Apply `--skip-mimic`, `--skip-annotate`, `--skip-replay`, or `--skip-viz` only when the user explicitly omits that optional stage or a documented smoke profile requires it. Set `RECORD_EPISODES`, `MIMIC_EPISODES`, `FINETUNE_STEPS`, `FINETUNE_BATCH_SIZE`, or `VALIDATE_EPISODES` (defaults 3, 3, 500, 32, 10) only to honor a requested value.
 
 Fine-tuning needs no Weights & Biases account. The PI0 trainer logs there only with `--wandb` or `train.wandb: true` in its task manifest; the driver passes neither, and the environment does not turn it on.
 

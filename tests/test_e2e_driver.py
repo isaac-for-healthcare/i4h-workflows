@@ -231,3 +231,14 @@ def test_without_the_visualizer_no_stop_command_is_printed(tmp_path) -> None:
     result = _run(tmp_path, "scissor_pick_and_place", "--skip-viz")
     assert result.returncode == 0, result.stdout + result.stderr
     assert "viz.sh" not in result.stdout
+
+
+def test_the_checkpoint_is_validated_over_enough_episodes_that_a_sound_run_does_not_exit_1(
+    tmp_path, monkeypatch
+) -> None:
+    # NVBug 7198619: the smoke checkpoint wins about 40% of its episodes; with 3 episodes all fail about 1 run in 5.
+    monkeypatch.delenv("VALIDATE_EPISODES", raising=False)  # test the default, not a developer's exported value
+    validate = _run_sh(_dry_run(tmp_path, "scissor_pick_and_place"), "--policy", occurrence=1)
+
+    episodes = int(_option(validate, "--episodes"))
+    assert 0.6**episodes < 0.01
