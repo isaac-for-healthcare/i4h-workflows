@@ -54,7 +54,7 @@ def test_invalid_checkpoint_metadata(profile, checkpoint, contents):
         rlinf.validate_launch(launch_args(checkpoint), profile, ROOT)
 
 
-def test_default_64_env_config_accepts_compatible_metadata(profile, checkpoint, monkeypatch):
+def test_default_64_env_config_accepts_compatible_metadata(profile, checkpoint, monkeypatch, two_gpus):
     monkeypatch.delenv("I4H_RL_MODEL_GPU", raising=False)
     monkeypatch.delenv("I4H_RL_SIM_GPU", raising=False)
     args = launch_args(checkpoint)
@@ -70,7 +70,7 @@ def test_original_2048_batch_fails_in_preflight(profile, checkpoint, prefix):
         )
 
 
-def test_batch_override_and_environment_override_are_respected(profile, checkpoint):
+def test_batch_override_and_environment_override_are_respected(profile, checkpoint, two_gpus):
     args = launch_args(checkpoint, num_envs=128, overrides=["actor.global_batch_size=2048"])
     rlinf.validate_launch(args, profile, ROOT)
     rlinf.validate_launch(launch_args(checkpoint, overrides=["actor.global_batch_size=1024"]), profile, ROOT)
@@ -95,7 +95,7 @@ def test_timeout_default_and_override(profile, monkeypatch):
         rlinf._runtime_env(ROOT, profile)
 
 
-def test_n17_keeps_its_existing_checkpoint_contract(tmp_path, monkeypatch):
+def test_n17_keeps_its_existing_checkpoint_contract(tmp_path, monkeypatch, two_gpus):
     profile = RLProfile.load(ROOT / "rl/profiles/endoluminal_navigation.yaml")
     monkeypatch.delenv("I4H_RL_MODEL_GPU", raising=False)
     monkeypatch.delenv("I4H_RL_SIM_GPU", raising=False)
