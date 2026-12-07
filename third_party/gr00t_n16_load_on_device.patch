@@ -1,0 +1,72 @@
+diff --git a/gr00t/policy/gr00t_policy.py b/gr00t/policy/gr00t_policy.py
+index 227b2ea..6a63ca5 100644
+--- a/gr00t/policy/gr00t_policy.py
++++ b/gr00t/policy/gr00t_policy.py
+@@ -5,8 +5,10 @@ This module provides the core policy classes for running Gr00t models:
+ - Gr00tSimPolicyWrapper: Wrapper for compatibility with existing Gr00t simulation environments
+ """
+ 
++import os
+ from pathlib import Path
+-from typing import Any
++import platform
++from typing import Any, Optional, Union
+ 
+ import numpy as np
+ import torch
+@@ -18,6 +20,38 @@ from gr00t.data.types import MessageType, ModalityConfig, VLAStepData
+ 
+ from .policy import BasePolicy, PolicyWrapper
+ 
++#: Load the model straight onto its GPU in bfloat16 (1) or on the CPU first (0) (NVBug 7083331).
++LOAD_ON_DEVICE_ENV = "I4H_GR00T_LOAD_ON_DEVICE"
++
++
++def load_on_device(device: Union[int, str, torch.device]) -> Optional[torch.device]:
++    """The GPU to build and load the model on directly, or None to load it on the CPU first.
++
++    Loading on the CPU and then converting and copying the weights tensor by tensor
++    with model.to() took 25-126 s, varying several-fold per start, on DGX Station
++    (GB300, aarch64), against 16-21 s on x86 (NVBug 7083331). Building the modules
++    on the GPU and reading the shards straight into its memory leaves model.to()
++    nothing to do. It reserves up to 2 GiB more GPU memory, so it is the default
++    only on an aarch64 host with a discrete GPU; I4H_GR00T_LOAD_ON_DEVICE=1 or 0
++    chooses it anywhere.
++    """
++    target = torch.device(device)
++    if target.type != "cuda":
++        return None
++    if target.index is None:
++        # transformers reads the shards into GPU memory only for an indexed device.
++        target = torch.device("cuda", torch.cuda.current_device())
++    choice = os.environ.get(LOAD_ON_DEVICE_ENV, "").strip().lower()
++    if choice in ("1", "true", "yes", "on"):
++        return target
++    if choice in ("0", "false", "no", "off"):
++        return None
++    if choice:
++        raise ValueError(f"{LOAD_ON_DEVICE_ENV} must be 1 or 0, got {choice!r}")
++    if platform.machine() == "aarch64" and not torch.cuda.get_device_properties(target).is_integrated:
++        return target
++    return None
++
+ 
+ def _rec_to_dtype(x: Any, dtype: torch.dtype) -> Any:
+     """Recursively convert all floating point tensors in a nested structure to the given dtype.
+@@ -79,7 +113,15 @@ class Gr00tPolicy(BasePolicy):
+         model_dir = Path(model_path)
+ 
+         # Load the pretrained model and move to target device with bfloat16 precision
+-        model = AutoModel.from_pretrained(model_dir)
++        target = load_on_device(device)
++        if target is None:
++            model = AutoModel.from_pretrained(model_dir)
++        else:
++            # The modules' throwaway random initialization runs on the GPU too.
++            with torch.device(target):
++                model = AutoModel.from_pretrained(
++                    model_dir, torch_dtype=torch.bfloat16, device_map={"": target}
++                )
+         model.eval()  # Set model to evaluation mode
+         model.to(device=device, dtype=torch.bfloat16)
+         self.model = model
