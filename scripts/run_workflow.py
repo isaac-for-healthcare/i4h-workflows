@@ -90,13 +90,16 @@ STARTUP_CRASH_CODES = (139, -signal.SIGSEGV)
 #: How many times the startup guard starts a simulator again.
 STARTUP_RETRIES = 1
 #: On DGX Spark about one Kit start in ten deadlocks in carb's plugin pre-startup: the process
-#: then sits with two threads, both in futex waits, and never ends (NVBug 7042290). A started Kit
-#: runs dozens of threads and keeps them until it exits, so a simulator that stays at
-#: ``STALLED_THREADS`` or fewer for ``I4H_KIT_STARTUP_TIMEOUT_S`` seconds is stopped, and the
-#: startup guard starts it again.
+#: then sits with two threads, both in futex waits, and never ends (NVBug 7042290). A simulator
+#: that stays at ``STALLED_THREADS`` or fewer for ``I4H_KIT_STARTUP_TIMEOUT_S`` seconds while Kit
+#: starts is stopped, and the startup guard starts it again. Only the startup is watched: once
+#: the Kit-ready marker exists, or the simulator has run more than ``STARTED_THREADS`` threads
+#: (a started Kit runs dozens; the deadlock happens before carb starts any), it is past the
+#: deadlock and is waited for to the end, however few threads it keeps while it shuts down.
 STARTUP_TIMEOUT = "I4H_KIT_STARTUP_TIMEOUT_S"
 STARTUP_TIMEOUT_S = 180.0
 STALLED_THREADS = 2
+STARTED_THREADS = 8
 #: How often the startup guard looks at the simulator, in seconds.
 STARTUP_POLL_S = 1.0
 #: Long enough that a live or idle session never resets under an edit.
@@ -1215,9 +1218,11 @@ def _thread_count(pid: int) -> int | None:
         return None
 
 
-def _wait_for_simulator(process: subprocess.Popen, stall_s: float | None) -> int | None:
+def _wait_for_simulator(process: subprocess.Popen, stall_s: float | None, ready: Path | None = None) -> int | None:
     """Wait for the simulator to end and return its exit code; or, with ``stall_s``, return None
-    once it has run ``STALLED_THREADS`` threads or fewer for that long (NVBug 7042290)."""
+    once it has run ``STALLED_THREADS`` threads or fewer for that long while Kit starts (NVBug
+    7042290). Kit has started once ``ready`` exists or the simulator has run more than
+    ``STARTED_THREADS`` threads; from then on it is only waited for."""
     if stall_s is None:
         return process.wait()
     since = time.monotonic()
@@ -1226,6 +1231,8 @@ def _wait_for_simulator(process: subprocess.Popen, stall_s: float | None) -> int
         if returncode is not None:
             return returncode
         threads = _thread_count(process.pid)
+        if (threads is not None and threads > STARTED_THREADS) or (ready is not None and ready.exists()):
+            return process.wait()
         now = time.monotonic()
         if threads is None or threads > STALLED_THREADS:
             since = now
@@ -1326,7 +1333,7 @@ def run(plan: Plan) -> int:
             if plan.mode == "live":
                 _wait_for_port(8226, tool, plan.run_dir / "launcher.log")
                 print("==> live listener ready on port 8226 (ownership verified)", flush=True)
-            returncode = _wait_for_simulator(tool, stall_s)
+            returncode = _wait_for_simulator(tool, stall_s, ready if retry_crash else None)
             if returncode is None:
                 _stop_group(tool.pid, process=tool)
                 if retries >= STARTUP_RETRIES or _file_state(plan.record) != record_before:

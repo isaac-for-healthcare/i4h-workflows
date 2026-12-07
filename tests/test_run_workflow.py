@@ -1609,7 +1609,7 @@ def test_every_recording_child_gets_the_metadata_path(tmp_path):
 # -- the startup guard (NVBugs 7049218 and 7042290) ------------------------------------------------
 
 FAKE_SIMULATOR = """
-import os, pathlib, sys, time
+import os, pathlib, sys, threading, time
 state = pathlib.Path(sys.argv[1])
 attempt = len(state.read_text().splitlines()) + 1 if state.exists() else 1
 script = sys.argv[2].split(",")
@@ -1617,9 +1617,22 @@ action = script[min(attempt, len(script)) - 1]
 with state.open("a") as stream:
     stream.write(f"{attempt} {os.environ.get('I4H_KIT_READY_FILE', '')}\\n")
 ready = os.environ.get("I4H_KIT_READY_FILE")
-if action.startswith("ready-") and ready:
-    pathlib.Path(ready).touch()
+if action.startswith("ready-"):
+    if ready:
+        pathlib.Path(ready).touch()
     action = action[len("ready-"):]
+if action.startswith("busy-"):
+    # A started Kit: many threads, which it may end before it exits.
+    workers = [threading.Thread(target=time.sleep, args=(0.5,)) for _ in range(12)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join()
+    action = action[len("busy-"):]
+if action not in ("hang", "quiet"):
+    # Only a stuck start stays at one thread, so a slow interpreter start is not taken for one.
+    for _ in range(2):
+        threading.Thread(target=time.sleep, args=(60,), daemon=True).start()
 if action == "record":
     pathlib.Path(sys.argv[3]).write_text("partial")
     action = "crash"
@@ -1629,13 +1642,9 @@ if action == "segv":
     os.kill(os.getpid(), 11)
 if action == "hang":
     time.sleep(60)
-if action == "busy":
-    import threading
-    workers = [threading.Thread(target=time.sleep, args=(1.5,)) for _ in range(4)]
-    for worker in workers:
-        worker.start()
-    for worker in workers:
-        worker.join()
+if action == "quiet":
+    # One thread for longer than the watchdog waits, then a clean exit, as a Kit shutting down.
+    time.sleep(2.5 * float(os.environ["I4H_KIT_STARTUP_TIMEOUT_S"]))
     action = "0"
 sys.exit(int(action))
 """
@@ -1745,7 +1754,7 @@ def test_the_environments_module_marks_that_kit_has_started() -> None:
 @pytest.fixture
 def quick_watchdog(monkeypatch):
     monkeypatch.setenv("I4H_KIT_STARTUP_GUARD", "1")
-    monkeypatch.setenv("I4H_KIT_STARTUP_TIMEOUT_S", "0.5")
+    monkeypatch.setenv("I4H_KIT_STARTUP_TIMEOUT_S", "2")
     monkeypatch.setattr(run_workflow, "STARTUP_POLL_S", 0.05)
 
 
@@ -1766,11 +1775,28 @@ def test_a_second_stuck_start_is_stopped_and_reported(fake_simulator, quick_watc
     assert "again made no progress" in capsys.readouterr().err
 
 
-def test_a_simulator_that_runs_threads_is_never_stopped(fake_simulator, quick_watchdog, monkeypatch) -> None:
-    # Kit runs dozens of threads once it has started; a long run is not a stuck start.
-    monkeypatch.setenv("I4H_KIT_STARTUP_TIMEOUT_S", "1")  # room for the interpreter to start its threads
-    returncode, starts = fake_simulator("busy")
+@pytest.mark.parametrize(
+    "actions,argv",
+    [
+        # Arena has imported i4h's environments, so Kit has started.
+        ("ready-quiet", ()),
+        # Kit has run its threads; teleop has no marker to go by.
+        ("busy-quiet", ("scissor_pick_and_place", "--teleop")),
+        ("busy-quiet", ()),
+    ],
+)
+def test_a_started_simulator_with_few_threads_is_never_stopped(fake_simulator, quick_watchdog, actions, argv) -> None:
+    # Only Kit's startup is watched: a run that ends its threads while it shuts down, or waits
+    # with few of them, is not a stuck start and is not run a second time.
+    returncode, starts = fake_simulator(actions, *argv)
     assert (returncode, len(starts)) == (0, 1)
+
+
+def test_a_simulator_that_runs_threads_is_waited_for_without_polling(monkeypatch) -> None:
+    process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(1)"])
+    counts = iter([run_workflow.STARTED_THREADS + 1])
+    monkeypatch.setattr(run_workflow, "_thread_count", lambda pid: next(counts))
+    assert run_workflow._wait_for_simulator(process, 0.01) == 0
 
 
 def test_without_the_guard_a_stuck_start_is_waited_for(monkeypatch) -> None:

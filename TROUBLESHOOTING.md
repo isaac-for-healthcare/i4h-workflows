@@ -262,10 +262,12 @@ the simulator process has two threads, both waiting in `futex`, inside Kit's plu
 (`carbOnPluginPreStartup` in `libcarb.dictionary.plugin.so`), before any workflow code runs
 (NVBug 7042290). The same command runs when started again.
 
-On aarch64, `run.sh` stops a simulator that keeps two threads or fewer for 180 seconds,
-prints `made no progress ... starting it once more`, and starts it again; a second stuck
-start is stopped and the run exits with code 124. A started Kit runs dozens of threads, so
-a long run is never stopped. `I4H_KIT_STARTUP_TIMEOUT_S` sets the wait, and
+On aarch64, `run.sh` stops a simulator that keeps two threads or fewer for 180 seconds
+while Kit starts, prints `made no progress ... starting it once more`, and starts it again;
+a second stuck start is stopped and the run exits with code 124. Only the startup is
+watched: once Arena has loaded the workflow's environment, or the simulator has run more
+than eight threads, as a started Kit does, it is waited for to the end, however few threads
+it keeps while it shuts down. `I4H_KIT_STARTUP_TIMEOUT_S` sets the wait, and
 `I4H_KIT_STARTUP_GUARD=0` turns the watchdog off, with the restart above. `./train.sh rl`
 starts are not watched: stop a stuck trainer with `./stop.sh rl-<workflow>` and start it
 again.
