@@ -564,14 +564,50 @@ def _visual_check(args: argparse.Namespace) -> int:
     return 0
 
 
-def _require_visual_check(args: argparse.Namespace) -> None:
-    """Under the Local Agent, bake only a scene a capture was checked in (NVBug 7184853)."""
+def _bridge_state() -> Path:
+    return WORKFLOWS_ROOT / ".run" / "local-agent-bridge"
+
+
+def _live_edit_stamp() -> Path:
+    """Touched by every edit to the live stage under the Local Agent; one bridge session serves port 8226."""
+    return _bridge_state() / "live_edit.stamp"
+
+
+def _mark_live_edit(args: argparse.Namespace) -> None:
     if os.environ.get("I4H_LOCAL_AGENT") != "1":
         return
-    run_dir = Path(args.output_path).resolve().parent
-    if not any(run_dir.rglob("*" + VLCHECK_SUFFIX)):
+    stamp = _live_edit_stamp()
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.touch()
+
+
+def _visual_check_dir(args: argparse.Namespace) -> Path:
+    """The run directory of the scene's bridge session, or else the directory the export is written to."""
+    recorded = _bridge_state() / f"{args.workflow}.run-dir"
+    try:
+        text = recorded.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        text = ""
+    if text and Path(text).is_dir():
+        return Path(text).resolve()
+    return Path(args.output_path).resolve().parent
+
+
+def _require_visual_check(args: argparse.Namespace) -> None:
+    """Under the Local Agent, bake only a scene a capture was checked in since its last edit (NVBug 7184853)."""
+    if os.environ.get("I4H_LOCAL_AGENT") != "1":
+        return
+    run_dir = _visual_check_dir(args)
+    # The run directory and its direct subdirectories only: never a walk of the whole checkout.
+    records = [*run_dir.glob("*" + VLCHECK_SUFFIX), *run_dir.glob("*/*" + VLCHECK_SUFFIX)]
+    try:
+        last_edit = _live_edit_stamp().stat().st_mtime_ns
+    except OSError:
+        last_edit = 0
+    if not any(record.stat().st_mtime_ns >= last_edit for record in records):
+        found = "only checks older than the last live edit" if records else "no visual check"
         raise SystemExit(
-            f"export-scene: no visual check in {run_dir}. Capture the live scene into this run directory with "
+            f"export-scene: {found} in {run_dir}. Capture the live scene into this run directory with "
             "`live_scene_edit.py capture-camera ... --check '<bounded rubric>'` (or capture-viewport) first; it "
             "runs local-agent/vlcheck.py and records the verdict, or that visual validation is deferred."
         )
@@ -816,7 +852,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_usd.add_argument("--name")
     add_usd.add_argument("--physics", choices=("static", "rigid"), default="static")
     add_usd.add_argument("--mass", type=_positive_float)
-    add_usd.set_defaults(code_builder=_add_usd_code)
+    add_usd.set_defaults(code_builder=_add_usd_code, before=_mark_live_edit)
 
     known = subparsers.add_parser("add-known-asset", help="add one asset with its canonical scale")
     known.add_argument("--asset", choices=sorted(AUTHORING_ASSETS), required=True)
@@ -824,19 +860,19 @@ def build_parser() -> argparse.ArgumentParser:
     known.add_argument("--position", type=_vec3, default=(0.0, 0.0, 0.0))
     known.add_argument("--rotation", type=_vec3)
     known.add_argument("--name")
-    known.set_defaults(code_builder=_add_known_asset_code)
+    known.set_defaults(code_builder=_add_known_asset_code, before=_mark_live_edit)
 
     transform = subparsers.add_parser("set-transform", help="change one live prim transform")
     transform.add_argument("--prim-path", required=True)
     transform.add_argument("--position", type=_vec3)
     transform.add_argument("--rotation", type=_vec3)
     transform.add_argument("--scale", type=_vec3)
-    transform.set_defaults(code_builder=_transform_code)
+    transform.set_defaults(code_builder=_transform_code, before=_mark_live_edit)
 
     scale_by = subparsers.add_parser("scale-by", help="multiply one live prim's current scale")
     scale_by.add_argument("--prim-path", required=True)
     scale_by.add_argument("--factor", type=_positive_float, required=True)
-    scale_by.set_defaults(code_builder=_scale_by_code)
+    scale_by.set_defaults(code_builder=_scale_by_code, before=_mark_live_edit)
 
     add_cube = subparsers.add_parser("add-cube", help="add one colored collision box")
     add_cube.add_argument("--prim-path", required=True)
@@ -851,7 +887,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_cube.add_argument("--name")
     add_cube.add_argument("--physics", choices=("static", "rigid"), default="static")
     add_cube.add_argument("--mass", type=_positive_float)
-    add_cube.set_defaults(code_builder=_add_cube_code)
+    add_cube.set_defaults(code_builder=_add_cube_code, before=_mark_live_edit)
 
     set_view = subparsers.add_parser("set-view", help="move and activate the perspective camera")
     set_view.add_argument("--eye", type=_vec3, required=True)
@@ -868,7 +904,7 @@ def build_parser() -> argparse.ArgumentParser:
     camera.add_argument("--alias")
     camera.add_argument("--width", type=int, default=640)
     camera.add_argument("--height", type=int, default=480)
-    camera.set_defaults(code_builder=_camera_from_view_code)
+    camera.set_defaults(code_builder=_camera_from_view_code, before=_mark_live_edit)
 
     export_scene = subparsers.add_parser(
         "export-scene",
@@ -919,7 +955,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     remove = subparsers.add_parser("remove", help="remove one live prim")
     remove.add_argument("--prim-path", required=True)
-    remove.set_defaults(code_builder=_remove_code)
+    remove.set_defaults(code_builder=_remove_code, before=_mark_live_edit)
     return parser
 
 

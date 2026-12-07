@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import math
+import os
 import re
 from pathlib import Path
 from types import ModuleType
@@ -510,6 +511,73 @@ def test_local_agent_export_needs_a_visual_check_in_the_run_directory(tmp_path, 
     (run_dir / "captures" / "room.png.vlcheck.json").write_text('{"status": "deferred"}\n')
     assert module.main(_export_argv(run_dir)) == 0
     assert len(sent) == 1
+
+
+def _check_capture(module: ModuleType, image: Path) -> None:
+    image.parent.mkdir(parents=True, exist_ok=True)
+    image.write_bytes(b"png")
+    assert module.main(["capture-viewport", "--output-path", str(image), "--check", "Is the cube visible?"]) == 0
+
+
+def test_local_agent_export_needs_a_visual_check_newer_than_the_last_live_edit(tmp_path, monkeypatch) -> None:
+    module = _load_script()
+    sent = _fake_checkout(tmp_path, module, monkeypatch)
+    run_dir = tmp_path / "runs" / "my_workflow" / "20261207_120000"
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    _check_capture(module, run_dir / "room.png")
+
+    # "Now move the cube": the check above shows the scene before this edit.
+    cube = ["--prim-path", "/World/envs/env_0/BlueCube"]
+    assert module.main(["set-transform", *cube, "--position=-0.1,0,0.8"]) == 0
+    stamp = tmp_path / ".run" / "local-agent-bridge" / "live_edit.stamp"
+    assert stamp.is_file()
+    record = run_dir / "room.png.vlcheck.json"
+    os.utime(record, ns=(stamp.stat().st_mtime_ns - 1_000_000,) * 2)
+    sent.clear()
+
+    with pytest.raises(SystemExit, match="only checks older than the last live edit"):
+        module.main(_export_argv(run_dir))
+    assert sent == []
+
+    _check_capture(module, run_dir / "room-after-move.png")
+    sent.clear()
+    assert module.main(_export_argv(run_dir)) == 0
+    assert len(sent) == 1
+
+
+def test_local_agent_export_looks_for_the_check_in_the_bridge_run_directory(tmp_path, monkeypatch) -> None:
+    module = _load_script()
+    sent = _fake_checkout(tmp_path, module, monkeypatch)
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    monkeypatch.chdir(tmp_path)
+    run_dir = tmp_path / "runs" / "my_workflow" / "20261207_120000"
+    run_dir.mkdir(parents=True)
+    state = tmp_path / ".run" / "local-agent-bridge"
+    state.mkdir(parents=True)
+    (state / "my_workflow.run-dir").write_text(f"{run_dir}\n")
+    # A check from an earlier session, deep under the checkout, is not one of this session's.
+    _check_capture(module, tmp_path / "runs" / "my_workflow" / "20261201_090000" / "captures" / "room.png")
+    sent.clear()
+    argv = [*_export_argv(run_dir)[:-1], "x.json"]
+
+    with pytest.raises(SystemExit, match=f"no visual check in {run_dir}"):
+        module.main(argv)
+    assert sent == []
+
+    _check_capture(module, run_dir / "captures" / "room.png")
+    sent.clear()
+    assert module.main(argv) == 0
+    assert len(sent) == 1
+
+
+def test_live_edits_outside_the_local_agent_leave_no_stamp(tmp_path, monkeypatch) -> None:
+    module = _load_script()
+    _fake_checkout(tmp_path, module, monkeypatch)
+    monkeypatch.delenv("I4H_LOCAL_AGENT", raising=False)
+
+    assert module.main(["add-cube", "--prim-path", "/World/envs/env_0/BlueCube"]) == 0
+
+    assert not (tmp_path / ".run").exists()
 
 
 def test_export_outside_the_local_agent_needs_no_visual_check(tmp_path, monkeypatch) -> None:
