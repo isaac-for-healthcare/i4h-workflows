@@ -11,21 +11,27 @@ from pathlib import Path
 
 import pytest
 
-PATCH = Path(__file__).resolve().parents[1] / "third_party/isaaclab_arena_wbc_onnx_threads.patch"
+ROOT = Path(__file__).resolve().parents[1]
+PATCH = ROOT / "third_party/isaaclab_arena_wbc_onnx_threads.patch"
 TARGET = "isaaclab_arena_embodiments/isaaclab_arena_g1/g1_whole_body_controller/wbc_policy/utils/onnx_utils.py"
+# Complete, unmodified TARGET from isaac-sim/IsaacLab-Arena at this revision,
+# exported with git show REV:TARGET. Keep independent of the patch under test.
+ARENA_REV = "67f5b19fd604859fecbe1aa91a6361b815e80f5c"
+FIXTURE = ROOT / "tests/fixtures/wbc_onnx_threads/onnx_utils.py.txt"
 
 
 def _preimage(root: Path) -> None:
-    """Rebuild the patched file's pinned text from the patch's context and removed lines."""
-    lines: list[str] = []
-    for hunk in re.split(r"(?m)^@@ ", PATCH.read_text())[1:]:
-        header, body = hunk.split("\n", 1)
-        start = int(re.match(r"-(\d+)", header)[1])
-        lines.extend(["# padding\n"] * (start - 1 - len(lines)))
-        lines.extend(line[1:] for line in body.splitlines(keepends=True) if line.startswith((" ", "-")))
+    """Copy the pinned upstream file to its real path, without consulting the patch."""
     target = root / TARGET
     target.parent.mkdir(parents=True)
-    target.write_text("".join(lines))
+    target.write_bytes(FIXTURE.read_bytes())
+
+
+def test_the_fixture_matches_the_setup_arena_revision() -> None:
+    setup = (ROOT / "third_party/setup.sh").read_text()
+    pin = re.search(r'^ISAACLAB_ARENA_REV="([0-9a-f]{40})"$', setup, re.MULTILINE)
+    assert pin is not None
+    assert pin[1] == ARENA_REV, "refresh the independent ONNX fixture from the new Arena pin"
 
 
 class _Session:
@@ -47,7 +53,9 @@ def onnx_utils(tmp_path, monkeypatch):
     fake.InferenceSession = _Session
     fake.SessionOptions = type("SessionOptions", (), {"intra_op_num_threads": 0, "inter_op_num_threads": 0})
     monkeypatch.setitem(sys.modules, "onnxruntime", fake)
-    monkeypatch.setitem(sys.modules, "numpy", types.ModuleType("numpy"))
+    numpy = types.ModuleType("numpy")
+    numpy.ndarray = type("ndarray", (), {})
+    monkeypatch.setitem(sys.modules, "numpy", numpy)
     spec = importlib.util.spec_from_file_location("patched_onnx_utils", tmp_path / TARGET)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
