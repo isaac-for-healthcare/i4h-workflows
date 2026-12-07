@@ -39,7 +39,14 @@ def tool_namespace(no_record):
     )
     return functions(
         ROOT / "third_party/IsaacLab-3939445/scripts/tools/record_demos.py",
-        {"setup_output_directories", "process_success_condition", "handle_reset", "run_simulation_loop"},
+        # process_accept_request is the tablecloth accept control's (isaaclab_teleop_accept.patch).
+        {
+            "setup_output_directories",
+            "process_success_condition",
+            "process_accept_request",
+            "handle_reset",
+            "run_simulation_loop",
+        },
         dict(args_cli=args, torch=torch, contextlib=contextlib, time=SimpleNamespace(time=lambda: 0)),
     )
 

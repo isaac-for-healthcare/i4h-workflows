@@ -88,6 +88,8 @@ def test_patch_binds_the_key_and_resets_after_an_accept():
     added = _added(ACCEPT.read_text())
     assert 'control_keyboard.add_callback("A", accept_recording_instance)' in added
     assert "[A] accept demonstration" in added
+    # Each refusal names its own reason: teleoperation without recording is not a success-term scene.
+    assert "Accept ignored: this session does not record (--no_record)" in added
     assert re.search(
         r"if running_recording_instance and process_accept_request\(env, success_term, accept_requested\):\n"
         r"\s+success_reset_needed = True",

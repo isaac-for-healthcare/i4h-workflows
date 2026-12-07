@@ -325,7 +325,8 @@ if [[ -d "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}/.git" ]]; then
   apply_patch_once "Isaac Lab Pink IK local mesh directory" \
     "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}" \
     "${THIRD_PARTY_DIR}/isaaclab_pink_ik_local_mesh_dir.patch"
-  # Recognizes fresh, previous and current isaaclab_teleop_no_record.patch installations.
+  # Recognizes fresh, previous and current isaaclab_teleop_no_record.patch installations, also
+  # under the accept patch below, which it lifts while it checks and then puts back.
   python3 "${SCRIPT_DIR}/../scripts/apply_teleop_patch.py" "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}"
   # Scenes without a success term (tablecloth) save a demonstration only when the operator presses [A].
   apply_patch_once "Isaac Lab teleop accept control" \

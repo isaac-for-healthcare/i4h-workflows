@@ -40,13 +40,15 @@ index 8830395..3bc53fd 100644
      # For Isaac Capture or XR, default to inactive until START is triggered. Without
      # --xr, recording is started locally (see ``request_start`` below) instead of by
      # a headset; it flows through the same state machine so keyboard/host pause/resume
-@@ -648,6 +672,16 @@ def run_simulation_loop(  # noqa: C901
+@@ -648,6 +672,18 @@ def run_simulation_loop(  # noqa: C901
          should_reset_recording_instance = True
          print("Teleoperation reset requested" if args_cli.no_record else "Recording instance reset requested")
  
 +    def accept_recording_instance():
 +        nonlocal accept_requested
-+        if success_term is not None or args_cli.no_record:
++        if args_cli.no_record:
++            print("Accept ignored: this session does not record (--no_record)")
++        elif success_term is not None:
 +            print("Accept ignored: this scene marks demonstrations successful itself")
 +        elif not running_recording_instance:
 +            print("Accept ignored: recording is paused")
@@ -57,7 +59,7 @@ index 8830395..3bc53fd 100644
      def start_recording_instance():
          nonlocal running_recording_instance
          running_recording_instance = True
-@@ -700,7 +734,8 @@ def run_simulation_loop(  # noqa: C901
+@@ -700,7 +736,8 @@ def run_simulation_loop(  # noqa: C901
              control_keyboard.add_callback("B", teleop_interface.request_start)
              control_keyboard.add_callback("P", teleop_interface.request_stop)
              control_keyboard.add_callback("R", lambda: teleop_interface.reset(pause=True))
@@ -67,7 +69,7 @@ index 8830395..3bc53fd 100644
          except Exception as e:
              logger.warning(f"Control keyboard unavailable ({e}); recording still auto-starts without --xr")
              control_keyboard = None
-@@ -713,7 +748,7 @@ def run_simulation_loop(  # noqa: C901
+@@ -713,7 +750,7 @@ def run_simulation_loop(  # noqa: C901
  
      def inner_loop():
          """Inner loop function with access to nonlocal variables."""
@@ -76,7 +78,7 @@ index 8830395..3bc53fd 100644
          nonlocal running_recording_instance, label_text
  
          # Reset before starting
-@@ -793,6 +828,9 @@ def run_simulation_loop(  # noqa: C901
+@@ -793,6 +830,9 @@ def run_simulation_loop(  # noqa: C901
                      if running_recording_instance else (success_step_count, False)
                  )
                  success_step_count = success_step_count_new
