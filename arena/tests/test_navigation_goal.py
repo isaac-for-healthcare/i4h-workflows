@@ -121,11 +121,12 @@ def test_endoluminal_navigation_uses_the_demonstration_arrival_tolerance():
 
     cfg = navigation_terminations_cfg(TARGET)
 
-    assert ENDOLUMINAL_DEFAULT_ARRIVAL_TOLERANCE_M == pytest.approx(0.008)
+    assert ENDOLUMINAL_DEFAULT_ARRIVAL_TOLERANCE_M == pytest.approx(0.012)
     # Against the resolved value rather than the literal, because the
     # termination has to follow an override and the test must not assert that
     # it does not.
     assert cfg.success.params["tolerance_m"] == pytest.approx(ENDOLUMINAL_ARRIVAL_TOLERANCE_M)
+    assert cfg.success.params["hold_steps"] == 15
 
 
 def test_a_missing_polyline_never_counts_as_arrival():
