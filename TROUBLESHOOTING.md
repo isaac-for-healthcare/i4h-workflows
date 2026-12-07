@@ -25,6 +25,17 @@ Each client waits a bounded time for a reply:
 
 A server on another machine is reached with `--remote_host`.
 
+## A GR00T N1.5 or N1.6 policy server takes minutes to load
+
+On DGX Station (GB300, aarch64) the stock load, which builds the model on the CPU and then
+copies it to the GPU tensor by tensor, took 25-126 s per start. On an aarch64 host with a
+discrete GPU the N1.5 and N1.6 servers therefore read the checkpoint straight into GPU memory
+in bfloat16. `I4H_GR00T_LOAD_ON_DEVICE=1` chooses this load on any host, and `0` restores the
+stock one; in the container, add `-e I4H_GR00T_LOAD_ON_DEVICE=1 \` to the `docker run`
+command. Any other value stops the server at load with
+`ValueError: I4H_GR00T_LOAD_ON_DEVICE must be 1 or 0`. On x86 both loads return the same
+actions. The N1.6 GPU load keeps about 2 GiB more GPU memory reserved; the N1.5 one does not.
+
 ## A policy server stops during inference
 
 Look at the end of the server's output. If it stops at a native error, such as

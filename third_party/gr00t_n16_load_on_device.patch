@@ -29,9 +29,9 @@ index 227b2ea..6a63ca5 100644
 +    with model.to() took 25-126 s, varying several-fold per start, on DGX Station
 +    (GB300, aarch64), against 16-21 s on x86 (NVBug 7083331). Building the modules
 +    on the GPU and reading the shards straight into its memory leaves model.to()
-+    nothing to do. It reserves up to 2 GiB more GPU memory, so it is the default
-+    only on an aarch64 host with a discrete GPU; I4H_GR00T_LOAD_ON_DEVICE=1 or 0
-+    chooses it anywhere.
++    nothing to do. It keeps about 2 GiB more GPU memory reserved (1.9 GiB for the
++    tray checkpoint on x86), so it is the default only on an aarch64 host with a
++    discrete GPU; I4H_GR00T_LOAD_ON_DEVICE=1 or 0 chooses it anywhere.
 +    """
 +    target = torch.device(device)
 +    if target.type != "cuda":

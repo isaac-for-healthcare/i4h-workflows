@@ -4,8 +4,8 @@
 
 On DGX Station (GB300) the stock load, float32 or bfloat16 on the CPU and then
 ``model.to()`` tensor by tensor, took 25-126 s per start. The two third_party
-patches build the model on the GPU and read the shards into its memory there,
-by default only on an aarch64 host with a discrete GPU. These tests exercise the
+patches read the shards straight into GPU memory, by default only on an aarch64
+host with a discrete GPU. These tests exercise the
 patched decision without torch or a GPU, and check that setup applies both
 patches once, also on a checkout that already has them.
 """
@@ -121,12 +121,26 @@ def test_a_malformed_override_is_refused(tmp_path, stack) -> None:
         choose("cuda")
 
 
-@pytest.mark.parametrize("stack", sorted(PATCHES))
-def test_the_gpu_load_reads_the_shards_onto_the_gpu_in_bfloat16(tmp_path, stack) -> None:
-    source = preimage(tmp_path, PATCHES[stack]).read_text()
+def test_the_n15_gpu_load_reads_the_shards_onto_the_gpu_and_builds_buffers_on_the_cpu(tmp_path) -> None:
+    """N1.5 passes device_map alone: buffers built under torch.device(gpu) move the Trocar actions.
+
+    The rotary inv_freq computed on the GPU differs by 2e-9 from the CPU's and
+    moved the Trocar checkpoint's actions by up to 4e-3; with device_map alone
+    both loads returned bitwise-identical actions on x86.
+    """
+    source = preimage(tmp_path, PATCHES["Isaac-GR00T-1.5"]).read_text()
+
+    assert "with torch.device(" not in source
+    assert '**({} if target is None else {"device_map": {"": target}}),' in source
+    assert "torch_dtype=COMPUTE_DTYPE," in source
+
+
+def test_the_n16_gpu_load_builds_the_model_on_the_gpu_in_bfloat16(tmp_path) -> None:
+    """N1.6 builds under torch.device(gpu) too: without it the load is no faster than the stock one."""
+    source = preimage(tmp_path, PATCHES["Isaac-GR00T-1.6"]).read_text()
 
     assert "with torch.device(target):" in source
-    assert 'device_map={"": target}' in source
+    assert 'model_dir, torch_dtype=torch.bfloat16, device_map={"": target}' in source
     # The stock CPU load stays the path when load_on_device returns None.
     assert "if target is None:" in source
 

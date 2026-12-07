@@ -1,5 +1,5 @@
 diff --git a/gr00t/model/policy.py b/gr00t/model/policy.py
-index 36a9812..a4353b4 100644
+index 36a9812..5c6a1cb 100644
 --- a/gr00t/model/policy.py
 +++ b/gr00t/model/policy.py
 @@ -14,6 +14,8 @@
@@ -11,7 +11,7 @@ index 36a9812..a4353b4 100644
  from abc import ABC, abstractmethod
  from pathlib import Path
  from typing import Any, Dict, Optional, Union
-@@ -31,6 +33,38 @@ from gr00t.model.gr00t_n1 import GR00T_N1_5
+@@ -31,6 +33,37 @@ from gr00t.model.gr00t_n1 import GR00T_N1_5
  
  COMPUTE_DTYPE = torch.bfloat16
  
@@ -24,11 +24,10 @@ index 36a9812..a4353b4 100644
 +
 +    Loading on the CPU and then converting and copying the weights tensor by tensor
 +    with model.to() took 25-126 s, varying several-fold per start, on DGX Station
-+    (GB300, aarch64), against 16-21 s on x86 (NVBug 7083331). Building the modules
-+    on the GPU and reading the shards straight into its memory leaves model.to()
-+    nothing to do. It reserves up to 2 GiB more GPU memory, so it is the default
-+    only on an aarch64 host with a discrete GPU; I4H_GR00T_LOAD_ON_DEVICE=1 or 0
-+    chooses it anywhere.
++    (GB300, aarch64), against 16-21 s on x86 (NVBug 7083331). Reading the shards
++    straight into GPU memory leaves model.to() nothing to do. It is the default
++    only on an aarch64 host with a discrete GPU, where the stock load is slow;
++    I4H_GR00T_LOAD_ON_DEVICE=1 or 0 chooses it anywhere.
 +    """
 +    target = torch.device(device)
 +    if target.type != "cuda":
@@ -50,31 +49,19 @@ index 36a9812..a4353b4 100644
  
  class BasePolicy(ABC):
      @abstractmethod
-@@ -231,11 +265,22 @@ class Gr00tPolicy(BasePolicy):
+@@ -231,10 +264,15 @@ class Gr00tPolicy(BasePolicy):
          return True
  
      def _load_model(self, model_path):
--        model = GR00T_N1_5.from_pretrained(
--            model_path,
--            torch_dtype=COMPUTE_DTYPE,
--            action_head_future_tokens=self.action_head_future_tokens,
--        )
 +        target = load_on_device(self.device)
-+        if target is None:
-+            model = GR00T_N1_5.from_pretrained(
-+                model_path,
-+                torch_dtype=COMPUTE_DTYPE,
-+                action_head_future_tokens=self.action_head_future_tokens,
-+            )
-+        else:
-+            # The modules' throwaway random initialization runs on the GPU too.
-+            with torch.device(target):
-+                model = GR00T_N1_5.from_pretrained(
-+                    model_path,
-+                    torch_dtype=COMPUTE_DTYPE,
-+                    action_head_future_tokens=self.action_head_future_tokens,
-+                    device_map={"": target},
-+                )
++        # device_map alone, without a torch.device(target) context, so the modules still
++        # compute their buffers on the CPU, as in training: the rotary inv_freq computed
++        # on the GPU differs by 2e-9 and moves the Trocar actions by up to 4e-3.
+         model = GR00T_N1_5.from_pretrained(
+             model_path,
+             torch_dtype=COMPUTE_DTYPE,
+             action_head_future_tokens=self.action_head_future_tokens,
++            **({} if target is None else {"device_map": {"": target}}),
+         )
          model.eval()  # Set model to eval mode
          model.to(device=self.device)  # type: ignore
- 
