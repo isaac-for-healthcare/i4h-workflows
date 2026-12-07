@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import importlib.util
 import json
 import logging
 import os
@@ -37,6 +38,16 @@ _REPO_ID_RE = re.compile(rf"{_REPO_ID_PART}/{_REPO_ID_PART}")
 
 def _is_valid_repo_id(value: str) -> bool:
     return bool(_REPO_ID_RE.fullmatch(value)) and "--" not in value and ".." not in value
+
+
+def _video_backend() -> str | None:
+    """LeRobot's decoder for the dataset: its own choice where torchcodec is installed, else PyAV.
+
+    LeRobot depends on torchcodec only off aarch64, and when it is missing its default choice logs a
+    root-logger warning before falling back to PyAV. convert() only encodes, so naming PyAV keeps
+    that fallback without the warning on DGX Station and Spark (NVBug 7211436).
+    """
+    return None if importlib.util.find_spec("torchcodec") else "pyav"
 
 
 def _normalize_repo_id(value: str) -> str:
@@ -764,6 +775,7 @@ def convert(
             root=target,
             features=features,
             use_videos=bool(cameras),
+            video_backend=_video_backend(),
         )
         if recorded_id is not None:
             # LeRobot v2.1's info.json has no repo-id field. Record it in meta.info so

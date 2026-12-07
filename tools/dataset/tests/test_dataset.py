@@ -3,6 +3,7 @@
 
 import json
 import logging
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -543,7 +544,12 @@ def test_convert_records_explicit_repo_id_in_info(tmp_path, monkeypatch, caplog)
     assert any("qa/custom" in m and f"openpi names it {tmp_path.name}/conv_repo" in m for m in warnings), warnings
 
 
-def test_convert_records_default_repo_id(tmp_path, monkeypatch, caplog) -> None:
+@pytest.mark.parametrize("torchcodec", [True, False], ids=["torchcodec", "no-torchcodec"])
+def test_convert_records_default_repo_id(tmp_path, monkeypatch, caplog, torchcodec) -> None:
+    # NVBug 7211436: aarch64 has no torchcodec (LeRobot's marker), and LeRobot then warned on
+    # every conversion; without it here the run must stay as quiet as on x86.
+    if not torchcodec:
+        monkeypatch.setitem(sys.modules, "torchcodec", None)
     cache = _isolated_lerobot_home(monkeypatch, tmp_path)
     recording = _six_wide_recording(tmp_path / "r.hdf5")
     outside, inside = tmp_path / "local" / "conv_default", cache / "ns" / "ds"
@@ -666,3 +672,11 @@ def test_viz_dry_run_shows_the_stored_id_of_the_newest_cache_dataset(tmp_path) -
     assert result.returncode == 0, result.stdout + result.stderr
     assert "repo-id:   qa/custom\n" in result.stdout
     assert f"root:      {newest}\n" in result.stdout
+
+
+@pytest.mark.parametrize("installed,expected", [(True, None), (False, "pyav")])
+def test_the_video_backend_is_named_only_without_torchcodec(monkeypatch, installed, expected) -> None:
+    from i4h_tools.dataset import cli
+
+    monkeypatch.setattr(cli.importlib.util, "find_spec", lambda name: object() if installed else None)
+    assert cli._video_backend() == expected
