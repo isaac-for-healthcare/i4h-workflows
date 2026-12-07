@@ -22,7 +22,7 @@ writer.writerows(rows)
 PY
 ```
 
-`nsys stats` writes one `nsys/stats_<report>.csv` per report and leaves `profile.sqlite` beside the report. `nsys analyze` writes one `nsys/rule_<rule>.csv` per rule, and an empty file means the rule found nothing. [`gpu_by_process.sql`](gpu_by_process.sql) totals kernel time per process and labels the process that emitted the i4h ranges as `simulator`. Name the comparison capture's directory differently, for example `nsys-after/`.
+`nsys stats` writes one `nsys/stats_<report>.csv` per report and leaves `profile.sqlite` beside the report. `nsys analyze` writes one `nsys/rule_<rule>.csv` per rule, and an empty file means the rule found nothing. [`gpu_by_process.sql`](gpu_by_process.sql) totals kernel time per process and labels the process that emitted the i4h ranges as `simulator`. Each capture uses a fresh run directory containing its own report and `profile.json`; export its analysis under that directory's `nsys/` subdirectory.
 
 ## Read the reports
 

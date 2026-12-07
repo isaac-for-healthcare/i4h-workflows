@@ -1297,6 +1297,31 @@ def test_nsys_range_runs_arenas_policy_runner_through_the_capture(tmp_path):
     assert warm.env["I4H_NSYS_WARMUP"] == "50"
 
 
+@pytest.mark.parametrize("warmup", [None, 0, 20, 50])
+def test_profile_identity_is_saved_without_recording(tmp_path, warmup):
+    args = ["surgical_reach_psm", "--rule-based", "--nsys-range", "--run-dir", str(tmp_path / "capture")]
+    if warmup is not None:
+        args += [f"--nsys-warmup={warmup}"]
+    built = _plan(*args)
+    assert built.record is None
+    run_workflow._reserve_run_directory(built)
+    run_workflow._write_profile_metadata(built)
+    assert json.loads((built.run_dir / "profile.json").read_text()) == {
+        "workflow": "surgical_reach_psm",
+        "mode": "rule-based",
+        "warmup_steps": 20 if warmup is None else warmup,
+    }
+    assert not (built.run_dir / "run.json").exists()
+    with pytest.raises(run_workflow.UsageError, match="choose a new --run-dir"):
+        run_workflow._write_profile_metadata(built)
+
+
+def test_ordinary_runs_do_not_write_profile_metadata(tmp_path):
+    built = _plan("surgical_reach_psm", "--rule-based", "--run-dir", str(tmp_path))
+    run_workflow._write_profile_metadata(built)
+    assert not (tmp_path / "profile.json").exists()
+
+
 def test_nsys_warmup_matches_the_capture_default():
     source = (ROOT / "arena" / "i4h_arena" / "profiling.py").read_text()
     assert f"DEFAULT_WARMUP_STEPS = {run_workflow.NSYS_WARMUP_STEPS}\n" in source
