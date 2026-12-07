@@ -39,6 +39,7 @@ Entries describe the repository layout at the time of each release. Links to rem
   The `viz.sh` newest-dataset test dates the dataset directories it compares, so it no longer fails when two directories get the same mtime on a coarse-clock filesystem (NVBug 7211438).
   The endoluminal guide gives the GR00T N1.7 catheter fine-tune's measured step time and GPU memory on an RTX PRO 6000 Blackwell (0.325 s per step, about 39 GB), so a return of the slow patch-embed path can be spotted (NVBug 7048504).
   The endoluminal guide says catheter navigation is post-trained from the GR00T N1.7 base model, not GR00T-H, and that no GR00T-H or catheter-navigation SFT checkpoint is published (NVBug 7203814).
+  `tools/cosmos/scripts/serve.sh` documents the transfer request its service accepts for a clip from `i4h-cosmos export` (endpoint, control hints, frame count, the resize back to the camera's size that import needs, and the GPU caveat), with links to the upstream vLLM-Omni recipes pinned to a revision; `DESIGN.md` points to it (NVBug 7067142).
 - **Documentation moved.** Each specialty's workflows, environments, and commands are in `docs/workflows/<specialty>.md`.
 - **Authoring tools run on their own.** `local-agent/bridge.sh` opens a scene for live editing with `run.sh --live` and its timeline paused, `arena/scripts/robot_pd_tune.py` runs as an Isaac Lab script, and `scripts/create_blank_environment.py <scene> --specialty <specialty>` creates a scene that is an Arena environment by name, with its workflow declaration.
 
