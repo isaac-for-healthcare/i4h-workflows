@@ -67,15 +67,94 @@ def test_sweep_moves_through_the_phantom_waypoints_on_the_task_graph_schedule(mo
     assert torch.equal(policy.get_action(env, None), torch.zeros(1, 6))
 
 
-def test_a_move_waits_for_the_probe_to_arrive(monkeypatch) -> None:
+def test_a_move_waits_for_the_probe_to_arrive_until_its_settle_budget(monkeypatch) -> None:
     env = _ProbeEnv()
     monkeypatch.setattr(scan, "tcp_pose_in_root", lambda _env, _frame, _robot: (env.tcp_pos, env.tcp_quat))
     policy = scan.ProbeSweepPolicy(scan.ProbeSweepPolicyCfg())
 
-    for _ in range(100):
-        policy.get_action(env, None)  # the probe never moves
+    # The probe never moves. Locate takes one step, the approach eases for 30 and settles for 20.
+    phases = []
+    for _ in range(1 + 30 + 20):
+        policy.get_action(env, None)
+        phases.append(int(policy._phase[0]))
 
-    assert int(policy._phase[0]) == scan.FIRST_MOVE
+    assert phases[-2] == scan.FIRST_MOVE
+    assert phases[-1] == scan.FIRST_MOVE + 1
+
+
+class _SurfaceProbeEnv(_ProbeEnv):
+    """A probe that cannot go below the phantom surface, 6 cm above the contact and sweep targets."""
+
+    surface_z = 0.02 + 0.0863 + 0.06
+
+    def apply(self, action: torch.Tensor) -> None:
+        super().apply(action)
+        self.tcp_pos[:, 2] = self.tcp_pos[:, 2].clamp_min(self.surface_z)
+
+
+def test_a_probe_stalled_on_the_surface_still_sweeps_before_the_scan_gate(monkeypatch) -> None:
+    env = _SurfaceProbeEnv()
+    monkeypatch.setattr(scan, "tcp_pose_in_root", lambda _env, _frame, _robot: (env.tcp_pos, env.tcp_quat))
+    policy = scan.ProbeSweepPolicy(scan.ProbeSweepPolicyCfg())
+
+    phases = []
+    for _ in range(245):
+        env.apply(policy.get_action(env, None))
+        phases.append(int(policy._phase[0]))
+
+    # Each move on the phantom stops 6 cm from its target, past the 5 cm arrival, so each
+    # intermediate one uses its settle budget: contact 30 + 20 steps, the first sweep 50 + 20.
+    last = scan.HOLD - 1
+    assert phases.index(last) == 1 + 30 + (30 + 20) + (50 + 20) - 1
+    # The last move keeps commanding its goal rather than holding short of it.
+    assert phases[-1] == last
+    phantom = torch.tensor([0.45, 0.05, 0.02])
+    final, contact = phantom + torch.tensor(scan.WAYPOINTS[-1]), phantom + torch.tensor(scan.WAYPOINTS[1])
+    torch.testing.assert_close(env.tcp_pos[0, :2], final[:2])
+    # The scene's success term needs 10 cm of sweep in the phantom's plane.
+    assert (env.tcp_pos[0, :2] - contact[:2]).norm() > 0.10
+
+
+class _StuckProbeEnv(_ProbeEnv):
+    """A probe that friction holds in place on the phantom once the first sweep starts, until it is lifted."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.held_at: torch.Tensor | None = None
+
+    def apply(self, action: torch.Tensor) -> None:
+        super().apply(action)
+        if self.held_at is not None:
+            self.tcp_pos[:, :2] = self.held_at[:, :2]
+
+
+def test_a_probe_held_by_friction_has_its_press_eased_until_it_slides(monkeypatch) -> None:
+    env = _StuckProbeEnv()
+    monkeypatch.setattr(scan, "tcp_pose_in_root", lambda _env, _frame, _robot: (env.tcp_pos, env.tcp_quat))
+    cfg = scan.ProbeSweepPolicyCfg()
+    policy = scan.ProbeSweepPolicy(cfg)
+
+    for _ in range(1 + 30 + 30):
+        env.apply(policy.get_action(env, None))
+    assert int(policy._phase[0]) == scan.FIRST_MOVE + 2
+    env.held_at = env.tcp_pos.clone()
+    contact_z = float(env.tcp_pos[0, 2])
+
+    lifts = []
+    for _ in range(50):
+        env.apply(policy.get_action(env, None))
+        lifts.append(float(env.tcp_pos[0, 2]) - contact_z)
+
+    # The first sweep's target drops 6 mm; it is raised by the lag beyond 4 cm, at most 4 cm.
+    assert lifts[0] < 0.0
+    assert max(lifts) > 0.0
+    assert max(lifts) <= cfg.max_lift
+    # Released, the probe follows the sweep and the press returns.
+    env.held_at = None
+    for _ in range(1 + 50 + 10):
+        env.apply(policy.get_action(env, None))
+    phantom = torch.tensor([0.45, 0.05, 0.02])
+    torch.testing.assert_close(env.tcp_pos[0], phantom + torch.tensor(scan.WAYPOINTS[-1]), atol=1e-5, rtol=0)
 
 
 @pytest.mark.parametrize(
