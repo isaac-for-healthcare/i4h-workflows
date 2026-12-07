@@ -34,7 +34,7 @@ Entries describe the repository layout at the time of each release. Links to rem
   - TROUBLESHOOTING's CUDA Toolkit note points to the Isaac Sim driver floor.
   - The Local Agent requirements state each profile's GPU and how DGX hosts are picked.
   - Isaac Sim 6.2.0 (#292) with driver 595.99.02 or newer (#324) is the current stack.
-- **QA fixes for setup, tests and documentation.** `./setup.sh clean` reads its keep-list from the `!` lines of `third_party/.gitignore`, so it keeps the tracked `third_party/LICENSE.setup` that `NOTICE.txt` points to (NVBug 7208349).
+- **QA fixes for setup, tests and documentation.** `./setup.sh clean` reads its keep-list from the `!` lines of `third_party/.gitignore`, so it keeps the tracked `third_party/LICENSE.setup` that `NOTICE.txt` points to (NVBug 7208349). `run_tests.py --coverage` measures `tasks/gr00t_n17`, whose tests the light suite runs, and a CPU test checks that every task and tool package a suite tests is in `.coveragerc` (NVBug 7208955).
 - **Documentation moved.** Each specialty's workflows, environments, and commands are in `docs/workflows/<specialty>.md`.
 - **Authoring tools run on their own.** `local-agent/bridge.sh` opens a scene for live editing with `run.sh --live` and its timeline paused, `arena/scripts/robot_pd_tune.py` runs as an Isaac Lab script, and `scripts/create_blank_environment.py <scene> --specialty <specialty>` creates a scene that is an Arena environment by name, with its workflow declaration.
 
