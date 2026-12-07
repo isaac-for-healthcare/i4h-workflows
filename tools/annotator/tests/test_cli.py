@@ -796,3 +796,45 @@ def test_the_fewest_instants_keep_a_last_frame_only_touchdown_a_failure(tmp_path
     assert (verdict.success, verdict.state_fraction) == (False, 1 / 4)
     assert verdict.reason == "the state held at 1/4 sampled instants, under the required 50%."
     assert contact_vlm.whole == []
+
+
+@pytest.mark.parametrize("frames", [1, 2, 3, 4])
+@pytest.mark.parametrize("node", [None, "scan"])
+def test_state_requires_enough_actual_instants(tmp_path, contact_vlm, frames, node) -> None:
+    from i4h_common.episode import Segment, write_segments
+
+    length = 20 if node else frames
+    path = _recording(tmp_path / "r.hdf5", {"demo_0": {"wrist": _touching_from(length, 0)}})
+    attribute = f"vlm_success_{node}" if node else "vlm_success"
+    with h5py.File(path, "a") as handle:
+        demo = handle["data/demo_0"]
+        if node:
+            write_segments(demo, [Segment(node, "scan/task", 5, 5 + frames)])
+        # A failed re-grade must also clear an earlier measured fraction.
+        demo.attrs[f"{attribute}_state_fraction"] = 1.0
+
+    (verdict,) = cli.annotate(path, task="Scan", state=STATE, node=node, write=True)
+
+    enough = frames >= cli.MIN_STATE_SAMPLES
+    assert verdict.success is enough
+    assert verdict.state_fraction == (1.0 if enough else None)
+    assert len(contact_vlm.instants) == (frames if enough else 0)
+    assert len(contact_vlm.whole) == int(enough)
+    if not enough:
+        assert verdict.reason == f"only {frames} sampled instants available for the state; at least 4 required."
+    with h5py.File(path, "r") as handle:
+        attrs = handle["data/demo_0"].attrs
+        assert bool(attrs[attribute]) is enough
+        assert attrs[f"{attribute}_reason"] == verdict.reason
+        assert (f"{attribute}_state_fraction" in attrs) is enough
+
+
+def test_state_requires_enough_instants_from_every_camera(tmp_path, contact_vlm) -> None:
+    path = _recording(tmp_path / "r.hdf5", {"demo_0": {"room": _video(20, 200), "wrist": _video(3, 200)}})
+
+    (verdict,) = cli.annotate(path, task="Scan", state=STATE, camera="room,wrist")
+
+    assert not verdict.success
+    assert verdict.state_fraction is None
+    assert verdict.reason == "only 3 sampled instants available for the state; at least 4 required."
+    assert contact_vlm.instants == contact_vlm.whole == []

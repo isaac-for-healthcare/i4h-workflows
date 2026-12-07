@@ -437,11 +437,21 @@ def annotate(
             source = graded.get(fingerprint)
             if source is None:
                 fraction, counted = None, ""
-                if state:
+                available_instants = min(len(v) for v in instants.values()) if state else 0
+                insufficient = bool(state) and available_instants < MIN_STATE_SAMPLES
+                if state and not insufficient:
                     held, asked = _count_state(client, model, state, instants, base_url)
                     fraction = held / asked if asked else 0.0
                     counted = f"the state held at {held}/{asked} sampled instants"
-                if fraction is not None and fraction < min_fraction:
+                if insufficient:
+                    success, justification = (
+                        False,
+                        (
+                            f"only {available_instants} sampled instants available for the state; "
+                            f"at least {MIN_STATE_SAMPLES} required."
+                        ),
+                    )
+                elif fraction is not None and fraction < min_fraction:
                     # Too brief to be the task, whatever one look at all the frames would say.
                     success, justification = False, f"{counted}, under the required {min_fraction:.0%}."
                 else:
