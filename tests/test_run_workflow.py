@@ -1505,6 +1505,55 @@ def test_the_kit_settings_reach_an_argparse_launcher_intact(monkeypatch, argv) -
     assert _kit_args(command) == [parsed.kit_args]
 
 
+@pytest.fixture
+def any_cuda_device(monkeypatch):
+    from i4h_common import gpu
+
+    monkeypatch.setattr(gpu, "validate_cuda_device", lambda device, python: None)
+    monkeypatch.setattr(run_workflow, "_gpu_compute_capabilities", lambda: [])
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("scissor_pick_and_place", "--policy", "--episodes", "1"),
+        ("surgical_reach_psm", "--rule-based", "--headless"),
+        ("scissor_pick_and_place", "--teleop"),
+    ],
+)
+@pytest.mark.parametrize("index", [1, 3])
+def test_a_non_zero_cuda_device_keeps_the_renderer_on_that_gpu(any_cuda_device, argv, index) -> None:
+    # NVBug 7044031: on a two-GPU host, --device cuda:1 left Kit's renderer spanning both GPUs
+    # (busy on GPU 0) while physics and the cameras ran on GPU 1; a windowed policy run stalled.
+    command = _plan(*argv, "--device", f"cuda:{index}").command
+    assert _kit_args(command) == [f"--/renderer/multiGpu/enabled=false --/renderer/multiGpu/activeCudaGpus={index},"]
+    assert command[command.index("--device") + 1] == f"cuda:{index}"
+
+
+@pytest.mark.parametrize("device", [None, "cuda", "cuda:0", "cpu"])
+def test_the_default_gpu_renders_as_before(any_cuda_device, device) -> None:
+    # A single-GPU host, and cuda:0 on any host, launch Kit unchanged.
+    argv = ["scissor_pick_and_place", "--policy"] + (["--device", device] if device else [])
+    assert _kit_args(_plan(*argv).command) == []
+
+
+def test_the_single_gpu_renderer_sits_between_the_denoiser_and_the_callers_kit_args(any_cuda_device, monkeypatch):
+    monkeypatch.setattr(run_workflow, "_gpu_compute_capabilities", lambda: ["10.3"])
+    caller = "--/renderer/multiGpu/enabled=true"
+    command = _plan("psm_reach", "--live", "--device", "cuda:1", "--", "--kit_args", caller).command
+    assert _kit_args(command) == [
+        " ".join(
+            [
+                run_workflow.DL_DENOISER_OFF,
+                "--/renderer/multiGpu/enabled=false",
+                "--/renderer/multiGpu/activeCudaGpus=1,",
+                run_workflow.LIVE_KIT_ARGS,
+                caller,  # last, so a caller can still turn multi-GPU rendering back on
+            ]
+        )
+    ]
+
+
 def test_without_nvidia_smi_nothing_is_added(monkeypatch) -> None:
     def missing(*args, **kwargs):
         raise FileNotFoundError("nvidia-smi")

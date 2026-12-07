@@ -224,6 +224,17 @@ demo recorded after a reset or a retry can still drift. The rebuild comes from
 `third_party/isaaclab_arena_fresh_physics_per_episode.patch`, which `third_party/setup.sh`
 applies to Arena.
 
+## A run on a second GPU stalls or uses GPU 0
+
+On a host with several GPUs, Isaac Sim renders on all of them unless told otherwise. For
+`--device cuda:N` with N other than 0, `run.sh` keeps the renderer on GPU N
+(`--/renderer/multiGpu/enabled=false --/renderer/multiGpu/activeCudaGpus=N,` in the
+command `./run.sh show` prints), so the window, the cameras and physics share one GPU. The
+default device and `cuda:0` keep Isaac Sim's multi-GPU rendering. Kit settings you pass
+after `--` with `--kit_args` come last and override these. If a run on GPU N still
+stalls, start it with `CUDA_VISIBLE_DEVICES=N` and without `--device`, so the simulator sees
+only that GPU.
+
 ## Processes or GPU memory left behind
 
 Stop a run with Ctrl+C, or a background one with `./stop.sh <workflow>`, which stops the

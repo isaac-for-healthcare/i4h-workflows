@@ -68,6 +68,14 @@ LIVE_KIT_ARGS = (
 DL_DENOISER_OFF = "--/rtx-transient/dldenoiser/enabled=false"
 #: Compute capability majors whose GPUs cannot create the DL denoiser (NVBug 6938872).
 NO_DL_DENOISER_MAJORS = ("10",)
+#: Isaac Sim renders on every GPU it sees unless told otherwise, and Isaac Lab keeps Kit's
+#: renderer on the simulation GPU only for its distributed ranks. With ``--device cuda:1`` on a
+#: two-GPU host the windowed renderer then ran on GPU 0 while physics and the camera tensors
+#: were on GPU 1, and a camera policy run stalled after its first action chunk (NVBug 7044031).
+#: For an explicit non-zero CUDA device this run's renderer is kept on that GPU, as Isaac Lab
+#: does for a distributed rank; ``{index}`` is the CUDA index, the trailing comma keeps the
+#: value a string for Kit.
+SINGLE_GPU_RENDERER = ("--/renderer/multiGpu/enabled=false", "--/renderer/multiGpu/activeCudaGpus={index},")
 #: Long enough that a live or idle session never resets under an edit.
 UNBOUNDED_STEPS = "1000000000"
 #: i4h_arena.profiling.DEFAULT_WARMUP_STEPS, which this launcher cannot import.
@@ -328,6 +336,15 @@ def _needs_dl_denoiser_off() -> bool:
     return any(cap.split(".", 1)[0] in NO_DL_DENOISER_MAJORS for cap in _gpu_compute_capabilities())
 
 
+def _single_gpu_renderer(device: str | None) -> list[str]:
+    """Kit settings that keep the renderer on ``device`` when it names a CUDA GPU other than 0
+    (NVBug 7044031); none for the default device, ``cuda``, ``cuda:0`` or ``cpu``."""
+    match = re.fullmatch(r"cuda:([0-9]+)", device or "")
+    if match is None or int(match[1]) == 0:
+        return []
+    return [setting.format(index=int(match[1])) for setting in SINGLE_GPU_RENDERER]
+
+
 def _take_kit_args(args: list[str]) -> tuple[list[str], list[str]]:
     """Split ``--kit_args VALUE`` and ``--kit_args=VALUE`` out of ``args``: (the other args, the values)."""
     rest: list[str] = []
@@ -527,6 +544,7 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
     extra, caller_kit_args = _take_kit_args(extra)
     if _needs_dl_denoiser_off():
         kit_args.insert(0, DL_DENOISER_OFF)
+    kit_args += _single_gpu_renderer(args.device)
     if mode == "live":
         kit_args.append(LIVE_KIT_ARGS)
     kit_args += caller_kit_args
