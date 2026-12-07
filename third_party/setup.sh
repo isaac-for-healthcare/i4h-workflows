@@ -349,6 +349,12 @@ if [[ -d "${THIRD_PARTY_DIR}/${ISAACLAB_ARENA_DIR}/.git" ]]; then
     "${THIRD_PARTY_DIR}/${ISAACLAB_ARENA_DIR}" \
     "${THIRD_PARTY_DIR}/isaaclab_arena_wbc_default_base_height.patch"
 
+  # The G1 whole-body controller's ONNX sessions take I4H_ORT_INTRA_OP_THREADS, which run.sh
+  # sets on aarch64: a thread per core slowed every step on a 72-core DGX Station (NVBug 7198525).
+  apply_patch_once "IsaacLab-Arena G1 WBC ONNX thread cap" \
+    "${THIRD_PARTY_DIR}/${ISAACLAB_ARENA_DIR}" \
+    "${THIRD_PARTY_DIR}/isaaclab_arena_wbc_onnx_threads.patch"
+
   # Numerical components own construction/reset and must use their custom host in every runner.
   apply_patch_once "IsaacLab-Arena custom numerical host entry point" \
     "${THIRD_PARTY_DIR}/${ISAACLAB_ARENA_DIR}" \

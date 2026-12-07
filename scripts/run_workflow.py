@@ -793,10 +793,18 @@ def show(plan: Plan) -> None:
     print(f"{env + ' ' if env else ''}{_quote(native_command(plan))}")
 
 
+#: ONNX Runtime threads per G1 whole-body-controller session on aarch64. By default ONNX Runtime
+#: starts one per physical core, 72 per session on a DGX Station, for two small MLPs run on every
+#: environment step; there push_cart stepped about 3x slower than on x86 (NVBug 7198525). The
+#: patched Arena reads it (third_party/isaaclab_arena_wbc_onnx_threads.patch); an exported value wins.
+ARM_ORT_INTRA_OP_THREADS = "4"
+
+
 def _arena_env(extra: dict[str, str]) -> dict[str, str]:
     env = {key: value for key, value in os.environ.items() if key != "VIRTUAL_ENV"}
     env.update(extra)
     if platform.machine() == "aarch64":
+        env.setdefault("I4H_ORT_INTRA_OP_THREADS", ARM_ORT_INTRA_OP_THREADS)
         spec = importlib.util.spec_from_file_location("i4h_rl_runtime", ROOT / "rl" / "i4h_rl" / "runtime.py")
         runtime = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(runtime)

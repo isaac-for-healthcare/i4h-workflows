@@ -1789,3 +1789,21 @@ def test_an_unreadable_startup_timeout_is_a_usage_error(monkeypatch, value) -> N
 def test_the_startup_timeout_defaults_to_three_minutes(monkeypatch) -> None:
     monkeypatch.delenv("I4H_KIT_STARTUP_TIMEOUT_S", raising=False)
     assert run_workflow._startup_timeout() == 180.0
+
+
+@pytest.mark.parametrize(
+    "machine,exported,expected", [("aarch64", None, "4"), ("aarch64", "16", "16"), ("x86_64", None, None)]
+)
+def test_the_g1_controller_onnx_threads_are_capped_only_on_aarch64(monkeypatch, machine, exported, expected) -> None:
+    # NVBug 7198525: ONNX Runtime's thread per core (72 per session on GB300) slowed every push_cart step.
+    monkeypatch.setattr(run_workflow.platform, "machine", lambda: machine)
+    if exported is None:
+        monkeypatch.delenv("I4H_ORT_INTRA_OP_THREADS", raising=False)
+    else:
+        monkeypatch.setenv("I4H_ORT_INTRA_OP_THREADS", exported)
+    assert run_workflow._arena_env({}).get("I4H_ORT_INTRA_OP_THREADS") == expected
+
+
+def test_setup_applies_the_onnx_thread_patch() -> None:
+    setup = (ROOT / "third_party" / "setup.sh").read_text()
+    assert '"${THIRD_PARTY_DIR}/isaaclab_arena_wbc_onnx_threads.patch"' in setup
