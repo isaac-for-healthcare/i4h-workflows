@@ -1629,6 +1629,14 @@ if action == "segv":
     os.kill(os.getpid(), 11)
 if action == "hang":
     time.sleep(60)
+if action == "busy":
+    import threading
+    workers = [threading.Thread(target=time.sleep, args=(1.5,)) for _ in range(4)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join()
+    action = "0"
 sys.exit(int(action))
 """
 
@@ -1732,3 +1740,52 @@ def test_an_unreadable_startup_guard_setting_is_a_usage_error(monkeypatch) -> No
 def test_the_environments_module_marks_that_kit_has_started() -> None:
     source = (ROOT / "arena" / "i4h_arena" / "environments.py").read_text()
     assert f'os.environ.get("{run_workflow.KIT_READY_FILE}")' in source
+
+
+@pytest.fixture
+def quick_watchdog(monkeypatch):
+    monkeypatch.setenv("I4H_KIT_STARTUP_GUARD", "1")
+    monkeypatch.setenv("I4H_KIT_STARTUP_TIMEOUT_S", "0.5")
+    monkeypatch.setattr(run_workflow, "STARTUP_POLL_S", 0.05)
+
+
+@pytest.mark.parametrize("argv", [(), ("scissor_pick_and_place", "--teleop")])
+def test_a_simulator_stuck_in_kit_plugin_startup_is_stopped_and_started_again(
+    fake_simulator, quick_watchdog, capsys, argv
+) -> None:
+    # NVBug 7042290: about one DGX Spark start in ten deadlocks in carbOnPluginPreStartup with two
+    # threads and never ends; the same command then runs. Teleop starts hung the same way.
+    returncode, starts = fake_simulator("hang,0", *argv)
+    assert (returncode, len(starts)) == (0, 2)
+    assert "NVBug 7042290" in capsys.readouterr().err
+
+
+def test_a_second_stuck_start_is_stopped_and_reported(fake_simulator, quick_watchdog, capsys) -> None:
+    returncode, starts = fake_simulator("hang,hang,0")
+    assert (returncode, len(starts)) == (124, 2)
+    assert "again made no progress" in capsys.readouterr().err
+
+
+def test_a_simulator_that_runs_threads_is_never_stopped(fake_simulator, quick_watchdog, monkeypatch) -> None:
+    # Kit runs dozens of threads once it has started; a long run is not a stuck start.
+    monkeypatch.setenv("I4H_KIT_STARTUP_TIMEOUT_S", "1")  # room for the interpreter to start its threads
+    returncode, starts = fake_simulator("busy")
+    assert (returncode, len(starts)) == (0, 1)
+
+
+def test_without_the_guard_a_stuck_start_is_waited_for(monkeypatch) -> None:
+    process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(1)"])
+    monkeypatch.setattr(run_workflow, "_thread_count", lambda pid: pytest.fail("no watchdog without the guard"))
+    assert run_workflow._wait_for_simulator(process, None) == 0
+
+
+@pytest.mark.parametrize("value", ["0", "-5", "soon"])
+def test_an_unreadable_startup_timeout_is_a_usage_error(monkeypatch, value) -> None:
+    monkeypatch.setenv("I4H_KIT_STARTUP_TIMEOUT_S", value)
+    with pytest.raises(run_workflow.UsageError, match="I4H_KIT_STARTUP_TIMEOUT_S must be a positive number"):
+        run_workflow._startup_timeout()
+
+
+def test_the_startup_timeout_defaults_to_three_minutes(monkeypatch) -> None:
+    monkeypatch.delenv("I4H_KIT_STARTUP_TIMEOUT_S", raising=False)
+    assert run_workflow._startup_timeout() == 180.0

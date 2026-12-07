@@ -89,6 +89,16 @@ KIT_READY_FILE = "I4H_KIT_READY_FILE"
 STARTUP_CRASH_CODES = (139, -signal.SIGSEGV)
 #: How many times the startup guard starts a simulator again.
 STARTUP_RETRIES = 1
+#: On DGX Spark about one Kit start in ten deadlocks in carb's plugin pre-startup: the process
+#: then sits with two threads, both in futex waits, and never ends (NVBug 7042290). A started Kit
+#: runs dozens of threads and keeps them until it exits, so a simulator that stays at
+#: ``STALLED_THREADS`` or fewer for ``I4H_KIT_STARTUP_TIMEOUT_S`` seconds is stopped, and the
+#: startup guard starts it again.
+STARTUP_TIMEOUT = "I4H_KIT_STARTUP_TIMEOUT_S"
+STARTUP_TIMEOUT_S = 180.0
+STALLED_THREADS = 2
+#: How often the startup guard looks at the simulator, in seconds.
+STARTUP_POLL_S = 1.0
 #: Long enough that a live or idle session never resets under an edit.
 UNBOUNDED_STEPS = "1000000000"
 #: i4h_arena.profiling.DEFAULT_WARMUP_STEPS, which this launcher cannot import.
@@ -1179,6 +1189,43 @@ def _file_state(path: Path | None) -> tuple[int, int] | None:
     return (stat.st_size, stat.st_mtime_ns) if stat else None
 
 
+def _startup_timeout() -> float:
+    value = os.environ.get(STARTUP_TIMEOUT, "").strip()
+    try:
+        timeout = float(value) if value else STARTUP_TIMEOUT_S
+    except ValueError:
+        timeout = 0.0
+    if not timeout > 0:
+        raise UsageError(f"{STARTUP_TIMEOUT} must be a positive number of seconds, not {value!r}")
+    return timeout
+
+
+def _thread_count(pid: int) -> int | None:
+    try:
+        return len(os.listdir(f"/proc/{pid}/task"))
+    except OSError:
+        return None
+
+
+def _wait_for_simulator(process: subprocess.Popen, stall_s: float | None) -> int | None:
+    """Wait for the simulator to end and return its exit code; or, with ``stall_s``, return None
+    once it has run ``STALLED_THREADS`` threads or fewer for that long (NVBug 7042290)."""
+    if stall_s is None:
+        return process.wait()
+    since = time.monotonic()
+    while True:
+        returncode = process.poll()
+        if returncode is not None:
+            return returncode
+        threads = _thread_count(process.pid)
+        now = time.monotonic()
+        if threads is None or threads > STALLED_THREADS:
+            since = now
+        elif now - since >= stall_s:
+            return None
+        time.sleep(STARTUP_POLL_S)
+
+
 def run(plan: Plan) -> int:
     from i4h_common.port_lease import reserve_port
 
@@ -1205,6 +1252,7 @@ def run(plan: Plan) -> int:
             raise UsageError(f"I4H_SERVER_TIMEOUT_S must be a number of seconds, not {timeout!r}") from None
     # A live session's listener is waited for on the first simulator; it is not restarted.
     guard = _startup_guard() and plan.mode != "live"
+    stall_s = _startup_timeout() if guard else None
     _reserve_run_directory(plan)
     _write_profile_metadata(plan)
     _write_recording_metadata(plan)
@@ -1270,7 +1318,29 @@ def run(plan: Plan) -> int:
             if plan.mode == "live":
                 _wait_for_port(8226, tool, plan.run_dir / "launcher.log")
                 print("==> live listener ready on port 8226 (ownership verified)", flush=True)
-            returncode = tool.wait()
+            returncode = _wait_for_simulator(tool, stall_s)
+            if returncode is None:
+                _stop_group(tool.pid, process=tool)
+                if retries >= STARTUP_RETRIES or _file_state(plan.record) != record_before:
+                    print(
+                        f"!! the simulator {'again ' if retries else ''}made no progress for {stall_s:g} s after it "
+                        "started; stopped it. "
+                        "See TROUBLESHOOTING.md, 'Isaac Sim hangs while it starts'",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    returncode = 124
+                    break
+                retries += 1
+                print(
+                    f"!! the simulator made no progress for {stall_s:g} s after it started, with "
+                    f"{STALLED_THREADS} threads or fewer: the intermittent Kit plugin startup deadlock on "
+                    "DGX Spark (NVBug 7042290); stopped it, starting it once more",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                forget(tool)
+                continue
             crashed_in_startup = (
                 retry_crash
                 and returncode in STARTUP_CRASH_CODES

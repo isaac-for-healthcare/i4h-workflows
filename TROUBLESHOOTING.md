@@ -241,6 +241,22 @@ already wrote to `--record`, is the run's own and ends it. Teleoperation and rep
 restarted. Set `I4H_KIT_STARTUP_GUARD=0` to turn the restart off, or `1` to turn it on on
 another host.
 
+## Isaac Sim hangs while it starts
+
+On DGX Spark (GB10), about one Isaac Sim start in ten, headless or windowed, stops after
+`Loading experience file: .../isaaclab.python[.headless].rendering.kit` and never continues:
+the simulator process has two threads, both waiting in `futex`, inside Kit's plugin startup
+(`carbOnPluginPreStartup` in `libcarb.dictionary.plugin.so`), before any workflow code runs
+(NVBug 7042290). The same command runs when started again.
+
+On aarch64, `run.sh` stops a simulator that keeps two threads or fewer for 180 seconds,
+prints `made no progress ... starting it once more`, and starts it again; a second stuck
+start is stopped and the run exits with code 124. A started Kit runs dozens of threads, so
+a long run is never stopped. `I4H_KIT_STARTUP_TIMEOUT_S` sets the wait, and
+`I4H_KIT_STARTUP_GUARD=0` turns the watchdog off, with the restart above. `./train.sh rl`
+starts are not watched: stop a stuck trainer with `./stop.sh rl-<workflow>` and start it
+again.
+
 ## A run on a second GPU stalls or uses GPU 0
 
 On a host with several GPUs, Isaac Sim renders on all of them unless told otherwise. For
