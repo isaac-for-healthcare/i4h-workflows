@@ -91,9 +91,10 @@ def test_surgical_scenes_select_newton_settings_from_the_preset() -> None:
 
 def test_the_needle_gets_mujocos_stiffest_stable_contact_and_takes_precedence() -> None:
     """At MuJoCo's default 20 ms the jaws pressed 1.2 mm into the 1.65 mm wire and it slipped out (NVBug 7192053)."""
+    from isaaclab.sim.schemas import UsdPhysicsCollisionCfg
     from isaaclab_newton.sim.schemas import MujocoCollisionCfg
 
-    authored = object()
+    authored = UsdPhysicsCollisionCfg(collision_enabled=True)
     asset = SimpleNamespace(spawn=SimpleNamespace(collision_props=[authored]))
 
     _psm_newton.stiffen_needle_contacts(asset, solver_dt=0.0025)
@@ -104,6 +105,44 @@ def test_the_needle_gets_mujocos_stiffest_stable_contact_and_takes_precedence() 
     # Two solver steps: shorter, MuJoCo's refsafe clamps it back to this.
     assert contact.solref == pytest.approx((0.005, 1.0))
     assert contact.priority > 0  # equal priorities would average in the jaws' 20 ms
+
+
+def test_the_needle_contact_joins_every_form_isaac_lab_accepts_for_collision_props() -> None:
+    """A bare fragment or a pattern mapping keeps its fragments; a legacy cfg is refused, not mangled."""
+    from isaaclab.sim.schemas import CollisionPropertiesCfg, UsdPhysicsCollisionCfg
+    from isaaclab_newton.sim.schemas import MujocoCollisionCfg
+
+    authored = UsdPhysicsCollisionCfg(collision_enabled=True)
+
+    bare = SimpleNamespace(spawn=SimpleNamespace(collision_props=authored))
+    _psm_newton.stiffen_needle_contacts(bare, solver_dt=0.0025)
+    kept, contact = bare.spawn.collision_props
+    assert kept is authored and isinstance(contact, MujocoCollisionCfg)
+
+    mapping = SimpleNamespace(spawn=SimpleNamespace(collision_props={"/.*": [authored], "": []}))
+    _psm_newton.stiffen_needle_contacts(mapping, solver_dt=0.0025)
+    props = mapping.spawn.collision_props
+    assert set(props) == {"/.*", ""}
+    assert props["/.*"][0] is authored
+    assert all(isinstance(fragments[-1], MujocoCollisionCfg) for fragments in props.values())
+
+    legacy = SimpleNamespace(spawn=SimpleNamespace(collision_props=CollisionPropertiesCfg()))
+    with pytest.raises(TypeError, match="legacy CollisionPropertiesCfg"):
+        _psm_newton.stiffen_needle_contacts(legacy, solver_dt=0.0025)
+
+
+def test_the_needle_scene_needs_the_newton_substep_count() -> None:
+    """Falling back to one substep would silently halve the needle's contact stiffness."""
+    import argparse
+
+    from i4h_arena.scenes.base import load_scene
+
+    scene = load_scene("psm_needle", argparse.Namespace(presets="newton"), register_assets=False)
+    env_cfg = _lift_env_cfg()
+    env_cfg.sim.physics = SimpleNamespace()
+
+    with pytest.raises(AttributeError, match="num_substeps"):
+        scene.configure_env_cfg(env_cfg)
 
 
 def _lift_env_cfg() -> SimpleNamespace:

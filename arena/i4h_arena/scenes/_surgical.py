@@ -115,8 +115,10 @@ class SurgicalScene(Scene):
         if manipulandum is not None:
             compensate_gravity_if_disabled(manipulandum)
             if self.asset_mode in ("lift_needle", "lift_needle_organs"):
-                substeps = getattr(env_cfg.sim.physics, "num_substeps", 1)
-                stiffen_needle_contacts(manipulandum, solver_dt=env_cfg.sim.dt / substeps)
+                # Newton-only branch: a cfg without num_substeps should fail here, not
+                # silently halve the needle's contact stiffness.
+                solver_dt = env_cfg.sim.dt / env_cfg.sim.physics.num_substeps
+                stiffen_needle_contacts(manipulandum, solver_dt=solver_dt)
             if self.asset_mode != "reach_psm":
                 from i4h_arena.newton_meshes import decompose_bodies  # noqa: PLC0415
 

@@ -21,14 +21,16 @@ PhysX behaviours they relied on do not carry over (NVBug 6928490):
   contacts are exact, and there the jaws only bite 5 mm further onto the
   object; the same 5 mm deeper fails every PhysX grasp, so the offset is
   Newton's alone.
-- MuJoCo's contacts are soft, and how far a squeeze pushes into a body grows
-  as the body gets lighter. The suture needle weighs 0.13 g and its wire is
-  1.65 mm thick: at MuJoCo's default 20 ms contact time constant the jaws met
-  it at about 30 N/m and pressed up to 1.2 mm into the wire, and the needle
-  slipped out as the tool rose (NVBug 7192053). Its contacts get the stiffest
-  time constant MuJoCo allows, two solver steps. The jaws then stop on the
-  wire at about +-0.1 rad, so the needle closes to the scene's own 0.09, as
-  under PhysX; closing fully, as Newton did before, drives them through it.
+
+The suture needle also needs stiffer contacts under Newton (NVBug 7192053).
+MuJoCo's contacts are soft, and how far a squeeze pushes into a body grows as
+the body gets lighter. The needle weighs 0.13 g and its wire is 1.65 mm
+thick: at MuJoCo's default 20 ms contact time constant the jaws met it at
+about 30 N/m and pressed up to 1.2 mm into the wire, and the needle slipped
+out as the tool rose. Its contacts get the stiffest time constant MuJoCo
+allows, two solver steps. The jaws then stop on the wire at about +-0.1 rad,
+so the needle closes to the scene's own 0.09, as under PhysX; closing fully,
+as Newton did before, drives them through it.
 
 compensate_gravity_if_disabled also serves the STAR arm (NVBug 7192060) and
 the surgical manipulandum.
@@ -100,5 +102,27 @@ def stiffen_needle_contacts(asset_cfg: Any, solver_dt: float) -> None:
         solref=(NEEDLE_CONTACT_SOLVER_STEPS * solver_dt, NEEDLE_CONTACT_DAMPING_RATIO),
         priority=1,
     )
-    existing = asset_cfg.spawn.collision_props
-    asset_cfg.spawn.collision_props = [*(existing or ()), contact]
+    asset_cfg.spawn.collision_props = _with_fragment(asset_cfg.spawn.collision_props, contact)
+
+
+def _with_fragment(collision_props: Any, fragment: Any) -> Any:
+    """Return a spawn's ``collision_props`` with ``fragment`` appended, in any of its fragment forms.
+
+    Isaac Lab takes no props, a bare fragment, a list of them, or a mapping from
+    target pattern to a list; the fragment joins every entry of a mapping. A
+    legacy ``CollisionPropertiesCfg`` cannot be combined with fragments.
+    """
+    from isaaclab.sim.schemas.schemas_cfg import SchemaFragment  # noqa: PLC0415
+
+    if collision_props is None:
+        return [fragment]
+    if isinstance(collision_props, SchemaFragment):
+        return [collision_props, fragment]
+    if isinstance(collision_props, (list, tuple)):
+        return [*collision_props, fragment]
+    if isinstance(collision_props, dict):
+        return {pattern: [*fragments, fragment] for pattern, fragments in collision_props.items()}
+    raise TypeError(
+        f"cannot add {type(fragment).__name__} to collision_props given as a legacy "
+        f"{type(collision_props).__name__}; author it as collision fragments instead"
+    )
