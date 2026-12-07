@@ -356,6 +356,8 @@ arena/.venv/bin/python -m pytest arena/tests/test_scene.py -q
 ./run.sh my_workflow --rule-based --episodes 1
 ```
 
+A scene with no success termination yet, such as a fresh blank scene, still ends each episode at its step budget, and the run reports `1 episode(s) ran; the scene has no success term`.
+
 ### Author New Workflow with an RL Policy from the Command Line
 
 Online RL trains a policy against a scene's environment, then returns the verified checkpoint for policy evaluation under Arena's policy runner. Author and validate the scene before adding RL.

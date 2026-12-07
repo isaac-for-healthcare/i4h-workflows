@@ -273,6 +273,40 @@ def test_environment_times_out_after_the_validated_step_budget(monkeypatch, epis
     assert math.ceil(env_cfg.episode_length_s / step_dt) == expected
 
 
+def _budgeted_env_cfg(monkeypatch, terminations) -> SimpleNamespace:
+    scene = SimpleNamespace(
+        spec=SimpleNamespace(max_steps=600),
+        arena_environment=lambda: SimpleNamespace(env_cfg_callback=lambda cfg: cfg),
+        configure_env_cfg=lambda _cfg: None,
+    )
+    monkeypatch.setattr(environments, "load_scene", lambda _name, _args: scene)
+    arena_env = environments.PsmReach().get_env(argparse.Namespace())
+    env_cfg = SimpleNamespace(
+        sim=SimpleNamespace(dt=1 / 60), decimation=2, episode_length_s=5.0, terminations=terminations
+    )
+    return arena_env.env_cfg_callback(env_cfg)
+
+
+def test_a_scene_with_no_task_still_ends_at_its_step_budget(monkeypatch) -> None:
+    from isaaclab.envs import mdp
+
+    # Arena's NoTask, which a new blank scene gets, builds terminations with no terms.
+    env_cfg = _budgeted_env_cfg(monkeypatch, SimpleNamespace())
+
+    term = env_cfg.terminations.time_out
+    assert term.func is mdp.time_out
+    assert term.time_out is True
+
+
+def test_a_scene_whose_task_times_out_keeps_its_own_terms(monkeypatch) -> None:
+    own = SimpleNamespace(func="task time-out", time_out=True)
+    success = SimpleNamespace(func="success", time_out=False)
+
+    env_cfg = _budgeted_env_cfg(monkeypatch, SimpleNamespace(timeout=own, success=success))
+
+    assert vars(env_cfg.terminations) == {"timeout": own, "success": success}
+
+
 def _configured_env_cfg(
     monkeypatch, *, physics=None, demo_recorder_config="arena demo recorder", camera_obs=None, **flags
 ) -> SimpleNamespace:
