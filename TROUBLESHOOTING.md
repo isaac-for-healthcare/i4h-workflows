@@ -100,7 +100,14 @@ pip wheels ship only the versioned `libnvrtc.so.N`, so they are not enough. Fix 
 these ways:
 
 - **Render on Vulkan.** Vulkan does not use NVRTC; it reads each frame back through the
-  host, at roughly twice the time per frame.
+  host. How much that costs depends on the host. On an x86 host with a discrete GPU, Vulkan
+  takes roughly twice CUDA's time per rendered frame (RTX PRO 5000: 61.6 ms against 30.1 ms).
+  On Grace Blackwell systems, where host reads are cheap, the two are close: CUDA's time is
+  about 0.82 of Vulkan's on DGX Station (GB300: 44.1 ms against 53.5 ms) and about 0.95 on DGX
+  Spark (GB10) (NVBug 7202940). Compare devices on the time per rendered frame, the
+  `fluoroscopy.update` total over the `fluoroscopy.display` instances in an `--nsys-range`
+  capture, not on single ranges: NVTX ranges time the host, and most of the CUDA path's queued render
+  is charged to `fluoroscopy.display`, the first range that waits for it.
 - **Install a CUDA Toolkit.** CUDA 12.x or 13.x works if it is no newer than the CUDA version
   `nvidia-smi` reports: shaders that a newer NVRTC emits are rejected by an older driver. For
   NVRTC, CUDA 12.1 with driver 580 (standalone `xray-simulator` CLI only) and CUDA 13.2 with
