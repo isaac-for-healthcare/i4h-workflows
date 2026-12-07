@@ -105,7 +105,7 @@ def test_a_resume_with_wandb_of_a_run_trained_without_it_does_not_crash(monkeypa
     monkeypatch.delenv("WANDB_MODE", raising=False)
     monkeypatch.setenv("WANDB_DIR", str(tmp_path))
     checkpoints = tmp_path / "checkpoints" / "robotic_ultrasound" / train.EXP_NAME
-    (checkpoints / "100").mkdir(parents=True)
+    (checkpoints / "100" / "train_state").mkdir(parents=True)
 
     cfg = _finetune(monkeypatch, tmp_path, "--wandb")
 

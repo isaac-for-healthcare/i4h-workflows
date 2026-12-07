@@ -165,19 +165,31 @@ def saved_steps(checkpoint_dir: Path) -> list[int]:
     return sorted(int(path.name) for path in checkpoint_dir.iterdir() if path.is_dir() and path.name.isdigit())
 
 
-def _unresumable(checkpoint_dir: Path, *, overwrite: bool) -> str | None:
-    """Why a low-memory run cannot start in ``checkpoint_dir``, if it cannot.
+def _unresumable(checkpoint_dir: Path, *, overwrite: bool, low_memory: bool | None) -> str | None:
+    """Why a run cannot start in ``checkpoint_dir``, if it cannot.
 
-    openpi resumes from a saved step past 0 unless ``--overwrite`` wipes it.
-    A low-memory checkpoint holds no optimizer state to resume from, and a full
-    one was trained with EMA weights the low-memory mode does not keep.
+    openpi resumes from its latest saved step past 0 unless ``--overwrite``
+    wipes it, and its resume fails only after the data loader and train state
+    are built. A low-memory run resumes nothing: a low-memory checkpoint holds
+    no optimizer state, and a full one was trained with EMA weights the
+    low-memory mode does not keep. Any run refuses a latest step that holds no
+    ``train_state``, which is what a low-memory run saves. ``low_memory`` is
+    None while the GPU has not decided the mode yet.
     """
-    if overwrite or saved_steps(checkpoint_dir) in ([], [0]):
+    steps = saved_steps(checkpoint_dir)
+    if overwrite or steps in ([], [0]):
         return None
-    return (
-        f"{checkpoint_dir} holds a checkpoint, and the low-memory mode cannot resume one; "
-        "pass --overwrite to replace it or a new --output-dir"
-    )
+    if low_memory:
+        return (
+            f"{checkpoint_dir} holds a checkpoint, and the low-memory mode cannot resume one; "
+            "pass --overwrite to replace it or a new --output-dir"
+        )
+    if not (checkpoint_dir / str(steps[-1]) / "train_state").is_dir():
+        return (
+            f"{checkpoint_dir} holds a low-memory checkpoint (step {steps[-1]} has only the inference params), "
+            "which cannot be resumed; pass --overwrite to replace it or a new --output-dir"
+        )
+    return None
 
 
 def save_params_only(checkpoint_manager: Any, state: Any, data_loader: Any, step: int) -> None:
@@ -201,6 +213,24 @@ def save_params_only(checkpoint_manager: Any, state: Any, data_loader: Any, step
     with at.disable_typechecking():
         _train_state, params = checkpoints._split_params(state)
     checkpoint_manager.save(step, {"assets": save_assets, "params": {"params": params}})
+
+
+def install_params_only_save(openpi_train: Any, openpi_checkpoints: Any) -> None:
+    """Make openpi's train loop save with :func:`save_params_only`.
+
+    The loop calls ``_checkpoints.save_state`` through its module alias at each
+    save, so replacing the module attribute is enough. An openpi that saves any
+    other way would keep writing the full train state, the save that does not
+    fit on a GPU sharing the host's memory, so refuse to train with it.
+    """
+    if getattr(openpi_train, "_checkpoints", None) is not openpi_checkpoints or not all(
+        callable(getattr(openpi_checkpoints, name, None)) for name in ("save_state", "_split_params")
+    ):
+        raise RuntimeError(
+            "this openpi does not save through openpi.training.checkpoints.save_state and _split_params, "
+            "so the low-memory mode cannot replace its save; update save_params_only for it or pass --no-low-memory"
+        )
+    openpi_checkpoints.save_state = save_params_only
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -280,7 +310,7 @@ def main(argv: list[str] | None = None) -> int:
         "low_memory": low_memory,
         "low_memory_reason": low_memory_reason,
     }
-    if low_memory and (problem := _unresumable(checkpoint_dir, overwrite=args.overwrite)):
+    if problem := _unresumable(checkpoint_dir, overwrite=args.overwrite, low_memory=low_memory):
         print(f"error: {problem}", file=sys.stderr)
         return 2
     if args.dry_run:
@@ -331,7 +361,7 @@ def main(argv: list[str] | None = None) -> int:
     configure_memory(integrated)
     if low_memory is None:
         low_memory, low_memory_reason = low_memory_mode(args.low_memory, integrated)
-        if low_memory and (problem := _unresumable(checkpoint_dir, overwrite=args.overwrite)):
+        if low_memory and (problem := _unresumable(checkpoint_dir, overwrite=args.overwrite, low_memory=True)):
             print(f"error: {problem}", file=sys.stderr)
             return 2
     if low_memory:
@@ -362,8 +392,7 @@ def main(argv: list[str] | None = None) -> int:
     if low_memory:
         # The EMA weights are a second full copy of the model on the device and in every save.
         overrides["ema_decay"] = None
-        # openpi's train loop looks save_state up on its checkpoints module at each save.
-        openpi_checkpoints.save_state = save_params_only
+        install_params_only_save(openpi_train, openpi_checkpoints)
     cfg = dataclasses.replace(
         get_config(name=config_name, repo_id=repo_id, exp_name=EXP_NAME),
         **overrides,

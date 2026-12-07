@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -56,11 +57,14 @@ def test_a_non_boolean_manifest_value_is_rejected() -> None:
         train.wandb_enabled(None, {"wandb": "yes"}, {})
 
 
-def _checkpoints(root: Path, *steps: int, wandb_id: bool = False) -> Path:
+def _checkpoints(root: Path, *steps: int, wandb_id: bool = False, train_state: bool = True) -> Path:
+    """openpi's checkpoint layout; ``train_state=False`` is what a low-memory run saves."""
     directory = root / "robotic_ultrasound" / train.EXP_NAME
     directory.mkdir(parents=True)
     for step in steps:
-        (directory / str(step)).mkdir()
+        (directory / str(step) / "params").mkdir(parents=True)
+        if train_state:
+            (directory / str(step) / "train_state").mkdir()
     (directory / f"{max(steps, default=0)}.orbax-checkpoint-tmp-1").mkdir()
     if wandb_id:
         (directory / "wandb_id.txt").write_text("abc123")
@@ -176,8 +180,57 @@ def test_a_low_memory_run_refuses_to_resume_a_checkpoint(monkeypatch, tmp_path, 
     assert train.main([*argv, "--no-low-memory"]) == 0
 
 
+@pytest.mark.parametrize("mode", [["--no-low-memory"], []])
+def test_no_run_resumes_a_low_memory_checkpoint(monkeypatch, tmp_path, capsys, mode) -> None:
+    """A checkpoint without train_state fails openpi's resume late, so a full-memory run refuses it too."""
+    monkeypatch.delenv("I4H_PI0_LOW_MEMORY", raising=False)
+    _checkpoints(tmp_path / "out", 20, train_state=False)
+    dataset = tmp_path / "lerobot" / "local" / "demo"
+    dataset.mkdir(parents=True)
+    argv = ["--task", TASK, "--dataset", str(dataset), "--output-dir", str(tmp_path / "out"), "--dry-run", *mode]
+
+    assert train.main(argv) == 2
+    assert "step 20 has only the inference params), which cannot be resumed; pass --overwrite" in (
+        capsys.readouterr().err
+    )
+    assert train.main([*argv, "--overwrite"]) == 0
+
+
+def test_only_the_latest_step_decides_the_resume(tmp_path) -> None:
+    """openpi resumes the latest step, so an older params-only step does not matter, and step 0 alone is no resume."""
+    full = _checkpoints(tmp_path / "full", 10, 20)
+    (full / "30" / "params").mkdir(parents=True)
+    assert "step 30" in train._unresumable(full, overwrite=False, low_memory=False)
+    (full / "30" / "train_state").mkdir()
+    assert train._unresumable(full, overwrite=False, low_memory=False) is None
+    assert (
+        train._unresumable(_checkpoints(tmp_path / "zero", 0, train_state=False), overwrite=False, low_memory=None)
+        is None
+    )
+
+
 def test_a_partial_save_is_not_a_saved_step(tmp_path) -> None:
     """A trainer killed in its save leaves ``<step>.orbax-checkpoint-tmp-*``, which openpi does not resume."""
     assert train.saved_steps(_checkpoints(tmp_path / "killed")) == []
     assert train.saved_steps(_checkpoints(tmp_path / "saved", 0, 20)) == [0, 20]
     assert train.saved_steps(tmp_path / "missing") == []
+
+
+def test_the_params_only_save_replaces_the_one_openpi_calls() -> None:
+    """openpi's loop calls _checkpoints.save_state; an openpi that saves otherwise is refused, not silently kept."""
+    checkpoints = SimpleNamespace(save_state=lambda *args: None, _split_params=lambda state: state)
+    openpi_train = SimpleNamespace(_checkpoints=checkpoints)
+
+    train.install_params_only_save(openpi_train, checkpoints)
+
+    assert openpi_train._checkpoints.save_state is train.save_params_only
+    for renamed in (
+        SimpleNamespace(_checkpoints=SimpleNamespace(save_state=None, _split_params=None)),
+        SimpleNamespace(save_state=checkpoints.save_state),
+    ):
+        with pytest.raises(RuntimeError, match="the low-memory mode cannot replace its save"):
+            train.install_params_only_save(renamed, checkpoints)
+    with pytest.raises(RuntimeError, match="cannot replace its save"):
+        train.install_params_only_save(
+            SimpleNamespace(_checkpoints=(split_gone := SimpleNamespace(save_state=print))), split_gone
+        )
