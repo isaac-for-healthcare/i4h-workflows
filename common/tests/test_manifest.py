@@ -180,6 +180,17 @@ def test_a_scene_declares_a_state_that_must_hold_for_much_of_the_attempt(tmp_pat
     assert spec.annotate.min_fraction == 0.5
 
 
+def test_an_empty_state_key_declares_no_state(tmp_path):
+    """YAML reads ``state:`` with no value as null, which must not become the statement "None"."""
+    body = PHANTOM_SCENE + "annotate:\n  criterion: The probe scans.\n  state:\n"
+    spec = load_scene_spec(_write(tmp_path, body, "panda_phantom.yaml"))
+
+    assert spec.annotate.state == ""
+    assert spec.annotate.min_fraction == 0.0
+    with pytest.raises(ValueError, match="needs a state"):
+        load_scene_spec(_write(tmp_path, body + "  min_fraction: 0.6\n", "panda_phantom.yaml"))
+
+
 @pytest.mark.parametrize(
     ("annotate", "message"),
     [

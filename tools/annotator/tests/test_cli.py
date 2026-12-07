@@ -645,9 +645,9 @@ def test_an_attempt_that_only_touches_down_at_the_end_fails_however_the_whole_at
 def test_each_instant_is_one_question_with_every_cameras_frame_of_it(tmp_path, contact_vlm) -> None:
     path = _recording(tmp_path / "r.hdf5", {"demo_0": {"room": _video(30, 200), "wrist": _video(30, 200)}})
 
-    cli.annotate(path, task="Scan", camera="room,wrist", judge="trajectory", state=STATE, state_samples=3)
+    cli.annotate(path, task="Scan", camera="room,wrist", judge="trajectory", state=STATE, state_samples=4)
 
-    assert len(contact_vlm.instants) == 3
+    assert len(contact_vlm.instants) == 4
     for content in contact_vlm.instants:
         assert content[0]["text"] == cli.build_state_prompt(STATE, cameras=2)
         assert [item.get("text") for item in content[1:] if item["type"] == "text"] == ["Camera room:", "Camera wrist:"]
@@ -759,7 +759,9 @@ def test_main_passes_the_state_check(tmp_path, contact_vlm, capsys) -> None:
         (["--state-samples", "4"], "need --state"),
         (["--state", STATE, "--min-fraction", "0"], "above 0 and at most 1"),
         (["--state", STATE, "--min-fraction", "1.5"], "above 0 and at most 1"),
-        (["--state", STATE, "--state-samples", "0"], "at least 1"),
+        (["--state", STATE, "--state-samples", "0"], "at least 4"),
+        (["--state", STATE, "--state-samples", "1"], "at least 4"),
+        (["--state", STATE, "--state-samples", "3"], "at least 4"),
     ],
 )
 def test_state_options_are_checked_before_any_call(tmp_path, contact_vlm, capsys, argv, message) -> None:
@@ -780,3 +782,17 @@ def _annotate_kwargs(argv: list[str]) -> dict:
     types = {"state": str, "min_fraction": float, "state_samples": int}
     pairs = dict(zip(argv[::2], argv[1::2], strict=True))
     return {names[key]: types[names[key]](value) for key, value in pairs.items()}
+
+
+def test_the_fewest_instants_keep_a_last_frame_only_touchdown_a_failure(tmp_path, contact_vlm) -> None:
+    """Review of NVBug 7066075: one sample was the last frame, so a touchdown there counted 1/1. The instants
+    run from the first frame to the last, and at the minimum of 4 a last-frame-only state counts 1/4."""
+    assert cli.MIN_STATE_SAMPLES == 4
+    assert cli._sample_indices(40, 4) == [0, 13, 26, 39]
+    path = _recording(tmp_path / "r.hdf5", {"demo_0": {"wrist": _touching_from(40, 39)}})
+
+    (verdict,) = cli.annotate(path, task="Scan", state=STATE, state_samples=cli.MIN_STATE_SAMPLES)
+
+    assert (verdict.success, verdict.state_fraction) == (False, 1 / 4)
+    assert verdict.reason == "the state held at 1/4 sampled instants, under the required 50%."
+    assert contact_vlm.whole == []

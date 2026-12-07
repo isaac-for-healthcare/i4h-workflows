@@ -60,7 +60,7 @@ Use the user's explicit success criterion when supplied. Otherwise read the scen
 
 Choose `--judge terminal` (the default) when success is a state the final frames show, such as an object in a tray. Choose `--judge trajectory` when success is a motion, such as a probe sweep, whose end looks much like its start. Repeat `--camera`, or pass a comma-separated list, when no single camera shows the task; without it the annotator grades only the first camera by name.
 
-When success needs a state to last, such as a probe on a phantom for most of a scan, pass it as `--state`: the annotator asks a yes/no question about it at `--state-samples` instants (default 8) and fails an episode where it holds at fewer than `--min-fraction` of them (default 0.5) before asking the whole-attempt question.
+When success needs a state to last, such as a probe on a phantom for most of a scan, pass it as `--state`: the annotator asks a yes/no question about it at `--state-samples` evenly spaced instants from the first frame to the last (default 8, at least 4) and fails an episode where it holds at fewer than `--min-fraction` of them (default 0.5) before asking the whole-attempt question.
 
 ## Resolve the endpoint
 
@@ -136,7 +136,7 @@ The annotator warns about demos that predate `recording_version` 1 only in recor
 
 ## Troubleshooting
 
-Check camera sampling before endpoint/authentication errors. Never accept partial writes or a filtered file with an unexplained zero count. When simulator-successful episodes all fail, dump the sampled frames from each camera before changing the criterion: a tiny or occluded subject calls for another `--camera`, and a motion task graded on its end state calls for `--judge trajectory`. A camera scene recorded without `--enable_cameras` has no frames to grade; endoluminal recordings keep `obs/fluoroscopy` either way.
+Check camera sampling before endpoint/authentication errors. Never accept partial writes or a filtered file with an unexplained zero count. When simulator-successful episodes all fail, dump the sampled frames from each camera before changing the criterion: a tiny or occluded subject calls for another `--camera`, and a motion task graded on its end state calls for `--judge trajectory`. When the reasons say the state held at k/N sampled instants, under the required fraction, check the `state` wording against those instants' frames, when the recordings reach the state (a slower approach leaves fewer instants), and `--min-fraction` before changing the criterion. A camera scene recorded without `--enable_cameras` has no frames to grade; endoluminal recordings keep `obs/fluoroscopy` either way.
 
 ## Prerequisites
 

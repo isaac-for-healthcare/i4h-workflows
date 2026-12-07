@@ -20,9 +20,11 @@ scene declares these choices in its manifest's ``annotate`` block, and
 A task whose success needs a state to last, such as a probe resting on a
 phantom for most of a scan, names that state with ``--state``. The model is
 then asked a yes/no question about it at ``--state-samples`` evenly spaced
-instants, each shown from every camera, and an attempt where it holds at fewer
-than ``--min-fraction`` of them is a FAILURE without the whole-attempt question
-being asked. One question over all the frames left "for most of the attempt" to
+instants from the first frame to the last, each shown from every camera, and an
+attempt where it holds at fewer than ``--min-fraction`` of them is a FAILURE
+without the whole-attempt question being asked. With N instants, a state first
+reached at the fraction t of the attempt holds at about N - ceil(t (N - 1))
+of them. One question over all the frames left "for most of the attempt" to
 the model, which passed probes that touch down only at the very end (NVBug
 7066075); the count is now the code's.
 
@@ -71,6 +73,9 @@ MAX_PROMPT_IMAGES = 8
 #: Instants asked about when ``--state`` is given and ``--state-samples`` is not. Each is its own
 #: prompt with one image per camera, so the prompt image budget does not limit them.
 DEFAULT_STATE_SAMPLES = 8
+#: Fewest instants ``--state-samples`` accepts. The instants include the last frame, so a state that shows
+#: only there counts 1 of N; at 4 or more that stays at most 25%, not a pass at the default fraction.
+MIN_STATE_SAMPLES = 4
 #: Fraction of those instants the state must hold at when ``--min-fraction`` is not given.
 DEFAULT_MIN_FRACTION = 0.5
 #: Shorter side, in pixels, a state question's frames are enlarged to (by a whole factor, bicubic).
@@ -161,7 +166,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--state",
         default="",
         help="a statement about one instant that must hold for much of the attempt, such as the probe touching "
-        "the phantom; asked as a yes/no question at evenly spaced instants",
+        "the phantom; asked as a yes/no question at evenly spaced instants from the first frame to the last",
     )
     parser.add_argument(
         "--min-fraction",
@@ -173,7 +178,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--state-samples",
         type=int,
         default=None,
-        help=f"instants --state is asked about, each a prompt of one image per camera (default {DEFAULT_STATE_SAMPLES})",
+        help=f"instants --state is asked about, each a prompt of one image per camera; at least {MIN_STATE_SAMPLES} "
+        f"(default {DEFAULT_STATE_SAMPLES})",
     )
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--base-url", default=os.environ.get("I4H_VLM_URL", "http://localhost:8000/v1"))
@@ -366,8 +372,8 @@ def annotate(
         raise ValueError(f"min_fraction must be above 0 and at most 1, got {min_fraction}")
     if state_samples is None:
         state_samples = DEFAULT_STATE_SAMPLES
-    if state_samples < 1:
-        raise ValueError(f"state_samples must be at least 1, got {state_samples}")
+    if state_samples < MIN_STATE_SAMPLES:
+        raise ValueError(f"state_samples must be at least {MIN_STATE_SAMPLES}, got {state_samples}")
     requested = camera_list(camera)
     if frames is None and len(requested) > MAX_PROMPT_IMAGES:
         raise ValueError(
@@ -552,8 +558,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--min-fraction and --state-samples need --state")
     if args.min_fraction is not None and not 0 < args.min_fraction <= 1:
         parser.error(f"--min-fraction must be above 0 and at most 1, got {args.min_fraction}")
-    if args.state_samples is not None and args.state_samples < 1:
-        parser.error(f"--state-samples must be at least 1, got {args.state_samples}")
+    if args.state_samples is not None and args.state_samples < MIN_STATE_SAMPLES:
+        parser.error(f"--state-samples must be at least {MIN_STATE_SAMPLES}, got {args.state_samples}")
     logging.basicConfig(level=logging.INFO, format="[annotator] %(message)s")
 
     cameras = camera_list(args.camera)

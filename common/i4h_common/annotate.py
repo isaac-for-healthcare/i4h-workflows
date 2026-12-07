@@ -69,7 +69,8 @@ class Annotate:
             raise ValueError(f"annotate judge {self.judge!r} is not one of {list(JUDGES)}")
         if isinstance(self.frames, bool) or not isinstance(self.frames, int) or self.frames < 0:
             raise ValueError(f"annotate frames must be a frame count, or 0 for the default; got {self.frames!r}")
-        object.__setattr__(self, "state", " ".join(str(self.state).split()))
+        # An empty ``state:`` key is YAML null: no state, not the statement "None".
+        object.__setattr__(self, "state", " ".join(str(self.state or "").split()))
         fraction = self.min_fraction
         if isinstance(fraction, bool) or not isinstance(fraction, int | float) or not 0 <= fraction <= 1:
             raise ValueError(
