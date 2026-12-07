@@ -8,19 +8,40 @@ ones the light CI suite can run without it.
 
 from __future__ import annotations
 
+import dataclasses
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from i4h_tasks.openpi_pi0 import train
+from i4h_tasks.openpi_pi0 import runtime, train
 
 
-def _finetune(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *argv: str) -> object:
-    """Run the shim up to openpi's training loop and return the config it would train with."""
+def _finetune(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *argv: str,
+    integrated: bool | None = False,
+    environ: dict[str, str] | None = None,
+) -> object:
+    """Run the shim up to openpi's training loop and return the config it would train with.
+
+    ``integrated`` is what the driver answers when asked whether the GPU shares the host's memory.
+    """
     from openpi import train as openpi_train
+    from openpi.training import checkpoints
 
     from i4h_tasks.openpi_pi0.ultrasound import utils
+
+    # The low-memory mode replaces openpi's save_state, and allocator variables are set for an integrated GPU.
+    monkeypatch.setattr(checkpoints, "save_state", checkpoints.save_state)
+    for name in (*runtime.XLA_ALLOCATOR_VARIABLES, "I4H_PI0_LOW_MEMORY"):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+    for name, value in (environ or {}).items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(train, "cuda_device_integrated", lambda: integrated)
 
     captured: list[object] = []
     monkeypatch.setattr(openpi_train, "main", captured.append)
@@ -129,3 +150,84 @@ def test_base_weights_come_from_the_public_gcs_bucket(monkeypatch, tmp_path) -> 
     params = "gs://openpi-assets/checkpoints/pi0_base/params"
     assert requested == [(params, {"gs": {"token": "anon"}}), (params, {})]
     assert loaded == {"params": tmp_path}
+
+
+def test_a_gpu_with_its_own_memory_trains_as_before(monkeypatch, tmp_path) -> None:
+    from openpi.training import checkpoints
+
+    openpi_save_state = checkpoints.save_state
+    cfg = _finetune(monkeypatch, tmp_path, integrated=False)
+
+    assert cfg.ema_decay == 0.99
+    assert checkpoints.save_state is openpi_save_state
+    assert "XLA_PYTHON_CLIENT_PREALLOCATE" not in os.environ
+
+
+def test_an_integrated_gpu_trains_in_the_low_memory_mode(monkeypatch, tmp_path, caplog) -> None:
+    """DGX Spark's GB10 shares the host's memory, and the full save was OOM-killed there (NVBug 7010646)."""
+    from openpi.training import checkpoints
+
+    with caplog.at_level("INFO"):
+        cfg = _finetune(monkeypatch, tmp_path, integrated=True)
+
+    assert cfg.ema_decay is None
+    assert checkpoints.save_state is train.save_params_only
+    # JAX allocates on demand instead of reserving 75% of the host's memory (NVBug 7074718).
+    assert os.environ["XLA_PYTHON_CLIENT_PREALLOCATE"] == "false"
+    assert "low-memory mode (the GPU shares the host's memory)" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("argv", "environ", "integrated", "expected"),
+    [
+        (("--low-memory",), {}, False, True),
+        (("--no-low-memory",), {}, True, False),
+        ((), {"I4H_PI0_LOW_MEMORY": "1"}, False, True),
+        ((), {"I4H_PI0_LOW_MEMORY": "0"}, True, False),
+    ],
+)
+def test_the_low_memory_mode_can_be_forced_either_way(monkeypatch, tmp_path, argv, environ, integrated, expected):
+    from openpi.training import checkpoints
+
+    openpi_save_state = checkpoints.save_state
+    cfg = _finetune(monkeypatch, tmp_path, *argv, integrated=integrated, environ=environ)
+
+    assert (cfg.ema_decay is None) is expected
+    assert (checkpoints.save_state is train.save_params_only) is expected
+    assert (checkpoints.save_state is openpi_save_state) is not expected
+
+
+@dataclasses.dataclass(frozen=True)
+class _State:
+    """The two fields of openpi's TrainState that its save splits."""
+
+    params: dict
+    ema_params: dict | None
+    opt_state: dict
+
+
+def test_the_low_memory_save_writes_only_what_the_server_loads(tmp_path) -> None:
+    """A real Orbax save on the CPU: params and assets, no train_state, and openpi's restore_params reads it."""
+    import jax.numpy as jnp
+    import numpy as np
+    from openpi.models import model as openpi_model
+    from openpi.shared import normalize
+    from openpi.training import checkpoints
+
+    manager, resuming = checkpoints.initialize_checkpoint_dir(
+        tmp_path / "finetune", keep_period=None, overwrite=False, resume=True
+    )
+    assert not resuming
+    weights = {"layer": {"kernel": jnp.arange(6, dtype=jnp.float32).reshape(2, 3)}}
+    state = _State(params=weights, ema_params=None, opt_state={"mu": jnp.ones((2, 3))})
+    stats = {"state": normalize.NormStats(mean=np.zeros(2), std=np.ones(2))}
+    loader = SimpleNamespace(data_config=lambda: SimpleNamespace(norm_stats=stats, asset_id="local/demo"))
+
+    train.save_params_only(manager, state, loader, 19)
+    manager.wait_until_finished()
+
+    step = tmp_path / "finetune" / "19"
+    assert sorted(path.name for path in step.iterdir() if path.is_dir()) == ["assets", "params"]
+    assert (step / "assets" / "local" / "demo" / "norm_stats.json").is_file()
+    restored = openpi_model.restore_params(step / "params", restore_type=np.ndarray)
+    np.testing.assert_array_equal(restored["layer"]["kernel"], np.arange(6).reshape(2, 3))

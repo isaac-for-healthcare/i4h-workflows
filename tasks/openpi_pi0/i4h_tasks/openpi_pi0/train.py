@@ -35,13 +35,25 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from i4h_tasks.openpi_pi0.runtime import configure_xla, cuda_compute_capability, cuda_device_count, visible_devices
+from i4h_tasks.openpi_pi0.runtime import (
+    configure_memory,
+    configure_xla,
+    cuda_compute_capability,
+    cuda_device_count,
+    cuda_device_integrated,
+    visible_devices,
+)
 
 logger = logging.getLogger("i4h_tasks.openpi_pi0.train")
 
 #: openpi's experiment name for every fine-tune this shim starts; checkpoints
 #: land in ``<output_dir>/<config>/<EXP_NAME>``.
 EXP_NAME = "finetune"
+
+#: Environment override of the low-memory mode, for runs started by a driver such as scripts/e2e/run.sh.
+LOW_MEMORY_ENV = "I4H_PI0_LOW_MEMORY"
+_TRUE = ("1", "true", "yes", "on")
+_FALSE = ("0", "false", "no", "off")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -71,6 +83,13 @@ def build_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=None,
         help="log to Weights & Biases (default: the task manifest's train.wandb, else off)",
+    )
+    parser.add_argument(
+        "--low-memory",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=f"train without an EMA copy of the weights and save only the inference params, which cannot be resumed "
+        f"(default: {LOW_MEMORY_ENV} if set, else on for a GPU that shares the host's memory, such as DGX Spark)",
     )
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
@@ -109,10 +128,79 @@ def resumes_without_wandb_run(checkpoint_dir: Path, *, overwrite: bool) -> bool:
     reads the W&B run id from ``wandb_id.txt``, which it writes only when W&B
     is on. Turning W&B on for such a resume fails with ``FileNotFoundError``.
     """
-    if overwrite or not checkpoint_dir.is_dir():
+    if overwrite:
         return False
-    steps = sorted(int(path.name) for path in checkpoint_dir.iterdir() if path.is_dir() and path.name.isdigit())
-    return steps not in ([], [0]) and not (checkpoint_dir / "wandb_id.txt").is_file()
+    return saved_steps(checkpoint_dir) not in ([], [0]) and not (checkpoint_dir / "wandb_id.txt").is_file()
+
+
+def low_memory_mode(
+    flag: bool | None, integrated: bool | None, environ: Mapping[str, str] = os.environ
+) -> tuple[bool | None, str]:
+    """Whether to train in the low-memory mode, and what decided it (NVBug 7010646).
+
+    ``--low-memory``/``--no-low-memory`` wins, then ``I4H_PI0_LOW_MEMORY``, then
+    the GPU: on for one that shares the host's memory. None while the GPU is
+    not yet known (``integrated`` is None and nothing else decided).
+    """
+    if flag is not None:
+        return flag, ("--low-memory" if flag else "--no-low-memory")
+    value = environ.get(LOW_MEMORY_ENV, "").strip().lower()
+    if value in _TRUE:
+        return True, f"{LOW_MEMORY_ENV}={value}"
+    if value in _FALSE:
+        return False, f"{LOW_MEMORY_ENV}={value}"
+    if value:
+        raise ValueError(f"{LOW_MEMORY_ENV} must be 1 or 0, got {environ[LOW_MEMORY_ENV]!r}")
+    if integrated:
+        return True, "the GPU shares the host's memory"
+    if integrated is None:
+        return None, "on if the GPU shares the host's memory"
+    return False, "the GPU has its own memory"
+
+
+def saved_steps(checkpoint_dir: Path) -> list[int]:
+    """Steps openpi saved under ``checkpoint_dir``; a partial ``<step>.orbax-checkpoint-tmp-*`` save is not one."""
+    if not checkpoint_dir.is_dir():
+        return []
+    return sorted(int(path.name) for path in checkpoint_dir.iterdir() if path.is_dir() and path.name.isdigit())
+
+
+def _unresumable(checkpoint_dir: Path, *, overwrite: bool) -> str | None:
+    """Why a low-memory run cannot start in ``checkpoint_dir``, if it cannot.
+
+    openpi resumes from a saved step past 0 unless ``--overwrite`` wipes it.
+    A low-memory checkpoint holds no optimizer state to resume from, and a full
+    one was trained with EMA weights the low-memory mode does not keep.
+    """
+    if overwrite or saved_steps(checkpoint_dir) in ([], [0]):
+        return None
+    return (
+        f"{checkpoint_dir} holds a checkpoint, and the low-memory mode cannot resume one; "
+        "pass --overwrite to replace it or a new --output-dir"
+    )
+
+
+def save_params_only(checkpoint_manager: Any, state: Any, data_loader: Any, step: int) -> None:
+    """openpi's ``save_state`` without the ``train_state`` item (NVBug 7010646).
+
+    Orbax copies every saved array to host memory before it writes any. The
+    ``train_state`` item holds the optimizer state, twice the size of the
+    weights, and on a GPU that shares the host's memory that copy does not fit
+    next to the live device state. The inference server reads only ``params``
+    and ``assets``.
+    """
+    from openpi.shared import array_typing as at  # noqa: PLC0415
+    from openpi.shared import normalize  # noqa: PLC0415
+    from openpi.training import checkpoints  # noqa: PLC0415
+
+    def save_assets(directory: Any) -> None:
+        data_config = data_loader.data_config()
+        if data_config.norm_stats is not None and data_config.asset_id is not None:
+            normalize.save(directory / data_config.asset_id, data_config.norm_stats)
+
+    with at.disable_typechecking():
+        _train_state, params = checkpoints._split_params(state)
+    checkpoint_manager.save(step, {"assets": save_assets, "params": {"params": params}})
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -151,6 +239,11 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         print(f"error: {args.task}: {exc}", file=sys.stderr)
         return 2
+    try:
+        low_memory, low_memory_reason = low_memory_mode(args.low_memory, None)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     checkpoint_dir = output_dir / config_name / EXP_NAME
     if use_wandb and resumes_without_wandb_run(checkpoint_dir, overwrite=args.overwrite):
         logger.warning(
@@ -184,7 +277,12 @@ def main(argv: list[str] | None = None) -> int:
         "cuda_visible_devices": gpus,
         "wandb": use_wandb,
         "wandb_reason": wandb_reason,
+        "low_memory": low_memory,
+        "low_memory_reason": low_memory_reason,
     }
+    if low_memory and (problem := _unresumable(checkpoint_dir, overwrite=args.overwrite)):
+        print(f"error: {problem}", file=sys.stderr)
+        return 2
     if args.dry_run:
         for key, value in resolved.items():
             print(f"  {key} = {value!r}")
@@ -228,7 +326,22 @@ def main(argv: list[str] | None = None) -> int:
             )
     logger.info("training on CUDA_VISIBLE_DEVICES=%s (fsdp_devices=%d)", gpus, args.num_gpus)
     configure_xla(cuda_compute_capability())
+    integrated = cuda_device_integrated()
+    # JAX reserves 75% of an integrated GPU's memory, which is the host's, unless told otherwise (NVBug 7074718).
+    configure_memory(integrated)
+    if low_memory is None:
+        low_memory, low_memory_reason = low_memory_mode(args.low_memory, integrated)
+        if low_memory and (problem := _unresumable(checkpoint_dir, overwrite=args.overwrite)):
+            print(f"error: {problem}", file=sys.stderr)
+            return 2
+    if low_memory:
+        logger.info(
+            "low-memory mode (%s): no EMA weights, and checkpoints hold only the inference params, "
+            "so this run cannot be resumed",
+            low_memory_reason,
+        )
     from openpi import train as openpi_train  # noqa: PLC0415
+    from openpi.training import checkpoints as openpi_checkpoints  # noqa: PLC0415
     from openpi.training.config import DataConfigFactory  # noqa: PLC0415
 
     from i4h_tasks.openpi_pi0.ultrasound.config import get_config  # noqa: PLC0415
@@ -246,6 +359,11 @@ def main(argv: list[str] | None = None) -> int:
     }
     if args.save_steps is not None:
         overrides.update(save_interval=args.save_steps, keep_period=None)
+    if low_memory:
+        # The EMA weights are a second full copy of the model on the device and in every save.
+        overrides["ema_decay"] = None
+        # openpi's train loop looks save_state up on its checkpoints module at each save.
+        openpi_checkpoints.save_state = save_params_only
     cfg = dataclasses.replace(
         get_config(name=config_name, repo_id=repo_id, exp_name=EXP_NAME),
         **overrides,

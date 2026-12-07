@@ -106,3 +106,78 @@ def test_wandb_stays_off_when_resuming_a_run_trained_without_it(monkeypatch, tmp
     assert "wandb = False" in out
     assert "resuming a run trained without W&B" in out
     assert "no W&B run to resume" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("flag", "integrated", "environ", "expected"),
+    [
+        # A GPU that shares the host's memory (DGX Spark's GB10) trains in the low-memory mode (NVBug 7010646).
+        (None, True, {}, True),
+        # A GPU with its own memory keeps openpi's defaults; an unknown one is decided once CUDA answers.
+        (None, False, {}, False),
+        (None, None, {}, None),
+        # The flag, then I4H_PI0_LOW_MEMORY, override the GPU either way.
+        (True, False, {}, True),
+        (False, True, {}, False),
+        (None, False, {"I4H_PI0_LOW_MEMORY": "1"}, True),
+        (None, None, {"I4H_PI0_LOW_MEMORY": " On"}, True),
+        (None, True, {"I4H_PI0_LOW_MEMORY": "0"}, False),
+        (False, False, {"I4H_PI0_LOW_MEMORY": "1"}, False),
+        (None, True, {"I4H_PI0_LOW_MEMORY": ""}, True),
+    ],
+)
+def test_the_low_memory_mode_follows_the_gpu_unless_overridden(flag, integrated, environ, expected) -> None:
+    enabled, _reason = train.low_memory_mode(flag, integrated, environ)
+
+    assert enabled is expected
+
+
+def test_the_low_memory_decision_names_what_made_it() -> None:
+    assert train.low_memory_mode(None, True, {})[1] == "the GPU shares the host's memory"
+    assert train.low_memory_mode(True, False, {})[1] == "--low-memory"
+    assert train.low_memory_mode(None, False, {"I4H_PI0_LOW_MEMORY": "1"})[1] == "I4H_PI0_LOW_MEMORY=1"
+
+
+def test_a_malformed_low_memory_override_is_rejected(monkeypatch, tmp_path, capsys) -> None:
+    with pytest.raises(ValueError, match="I4H_PI0_LOW_MEMORY must be 1 or 0"):
+        train.low_memory_mode(None, True, {"I4H_PI0_LOW_MEMORY": "maybe"})
+
+    monkeypatch.setenv("I4H_PI0_LOW_MEMORY", "maybe")
+    dataset = tmp_path / "lerobot" / "local" / "demo"
+    dataset.mkdir(parents=True)
+    code = train.main(["--task", TASK, "--dataset", str(dataset), "--output-dir", str(tmp_path / "out"), "--dry-run"])
+
+    assert code == 2
+    assert "I4H_PI0_LOW_MEMORY must be 1 or 0" in capsys.readouterr().err
+
+
+def test_dry_run_reports_the_low_memory_decision(monkeypatch, tmp_path, capsys) -> None:
+    monkeypatch.delenv("I4H_PI0_LOW_MEMORY", raising=False)
+
+    # The dry run starts no CUDA, so the GPU decides only at training time.
+    assert "low_memory = None" in _dry_run(tmp_path, capsys)
+    assert "low_memory = True" in _dry_run(tmp_path, capsys, "--low-memory")
+    monkeypatch.setenv("I4H_PI0_LOW_MEMORY", "0")
+    assert "low_memory = False" in _dry_run(tmp_path, capsys)
+
+
+def test_a_low_memory_run_refuses_to_resume_a_checkpoint(monkeypatch, tmp_path, capsys) -> None:
+    """A low-memory checkpoint has no optimizer state; openpi's resume would fail after loading the data."""
+    monkeypatch.delenv("I4H_PI0_LOW_MEMORY", raising=False)
+    _checkpoints(tmp_path / "out", 20)
+    dataset = tmp_path / "lerobot" / "local" / "demo"
+    dataset.mkdir(parents=True)
+    argv = ["--task", TASK, "--dataset", str(dataset), "--output-dir", str(tmp_path / "out"), "--dry-run"]
+
+    assert train.main([*argv, "--low-memory"]) == 2
+    assert "the low-memory mode cannot resume one; pass --overwrite" in capsys.readouterr().err
+    # --overwrite wipes it, and a full-memory run resumes it as before.
+    assert train.main([*argv, "--low-memory", "--overwrite"]) == 0
+    assert train.main([*argv, "--no-low-memory"]) == 0
+
+
+def test_a_partial_save_is_not_a_saved_step(tmp_path) -> None:
+    """A trainer killed in its save leaves ``<step>.orbax-checkpoint-tmp-*``, which openpi does not resume."""
+    assert train.saved_steps(_checkpoints(tmp_path / "killed")) == []
+    assert train.saved_steps(_checkpoints(tmp_path / "saved", 0, 20)) == [0, 20]
+    assert train.saved_steps(tmp_path / "missing") == []
