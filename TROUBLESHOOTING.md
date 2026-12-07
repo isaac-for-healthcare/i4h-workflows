@@ -209,6 +209,12 @@ from the same state but act differently. Treat one run as an existence proof
 rather than a success rate: for anything you intend to report or compare, run several trials
 and quote the ratio.
 
+Results are not the same across hosts either: GPU PhysX contact differs between GPU
+architectures (for example an x86 A40 and a DGX Station GB300), so the same seed can succeed on
+one host and fail on another. The rule-based needle lift fails a different seed or two of
+seeds 0 to 19 on each (NVBug 7089506). Compare success rates over many seeds across hosts,
+not one seed's outcome.
+
 ## A G1 recording made on a retry drifts on replay
 
 A loco-manipulation demo (`locomanip_push_cart`, `locomanip_tray_pick_and_place`) recorded on
