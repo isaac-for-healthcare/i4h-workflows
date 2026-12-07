@@ -155,6 +155,14 @@ def test_local_agent_requirements_name_real_profiles_and_hosts() -> None:
 ENDOLUMINAL = ROOT / "docs" / "workflows" / "endoluminal-robotics.md"
 
 
+def test_endoluminal_replay_states_a_tip_path_tolerance() -> None:
+    """QA judges a replay against a stated bound, not against bit-exactness (NVBug 7048574)."""
+    section = _section(ENDOLUMINAL, "### Recording and replay")
+    assert "diagnostics/tip_world_m" in section
+    assert "not bit-exact" in section
+    assert re.search(r"within \*\*[0-9.]+ mm\*\*", section), "no tip-path tolerance in mm"
+
+
 def test_endoluminal_fluoroscopy_devices_state_frame_time_and_agreement() -> None:
     """The doc quotes the line the renderer prints, a measured ratio and an attenuation bound (NVBug 7048557)."""
     section = _section(ENDOLUMINAL, "### Fluoroscopy device")

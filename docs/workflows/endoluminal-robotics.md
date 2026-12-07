@@ -180,6 +180,11 @@ Replay a recording with Isaac Lab's `replay_demos.py`, against the patient twin 
   --patient-twin ./data/patient_twins/s0011_aorta/patient_twin.yaml
 ```
 
+Replay restores the recorded initial state, so its first step matches the recording exactly, and then reapplies the stored actions. It is not bit-exact: GPU float atomics in either catheter solver can change a step by a fraction of a micrometre, and contact can amplify that for a few steps before it settles.
+On the same checkout, patient twin and host, the replayed tip (the point a recording stores as `diagnostics/tip_world_m`) stays within **0.1 mm** of the recording at every step; a larger deviation is a replay regression, not noise. Across checkouts, dependency pins or hosts no bound is promised, and a numerical recording refuses to replay on another revision (see [Catheter solver](#catheter-solver)).
+
+The bound comes from 192-step `--mode demo --seed 0` recordings of an NV-Generate patient twin on an NVIDIA RTX PRO 6000 Blackwell Workstation Edition (driver 595.112.07, x86_64), each replayed several times with `replay_demos.py` while the tip was sampled before every step. Five of nine replays were bit-exact. The largest deviations were 0.037 mm (numerical, two of six replays) and 0.002 mm (legacy, one of three); a fresh recording of the same demo differed from the first by the same 0.037 mm. Replay writes no recording (`--record` does not apply to `--replay`), so checking a replay against this bound needs the tip sampled during the replay.
+
 ### Policy rollout
 
 Roll out a finetuned GR00T N1.7 checkpoint against the same goal the demonstrations were terminated on. [`gr00t_n17/catheter_navigation`](../../tasks/gr00t_n17/i4h_tasks/gr00t_n17/manifest/catheter_navigation.yaml) declares no published checkpoint, so pass one with `--checkpoint`.

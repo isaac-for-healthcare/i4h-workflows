@@ -148,7 +148,7 @@ Each step stores the action beside the state and observations it was chosen from
 
 | Consumer | Use of the recording |
 | --- | --- |
-| Replay | `replay_demos.py` restores the initial state and reapplies the stored actions |
+| Replay | `replay_demos.py` restores the initial state and reapplies the stored actions; GPU physics keeps the result close to the recording but not bit-exact, and a scene's guide states how close (the endoluminal guide gives 0.1 mm of tip path) |
 | Mimic | Perturbs whole episodes |
 | Annotation | Grades episodes against the scene's `annotate` criterion |
 | Dataset conversion | Converts arrays and embodiment labels into a LeRobot dataset |
