@@ -7,7 +7,7 @@
     "expected_behavior": [
       "routes to i4h-workflow-profile",
       "confirms the workflow and rule-based mode with ./run.sh list",
-      "wraps ./run.sh surgical_reach_psm --rule-based in nsys profile --capture-range=cudaProfilerApi with --nsys-range and an explicit --nsys-warmup",
+      "wraps ./run.sh surgical_reach_psm --rule-based in nsys profile --capture-range=cudaProfilerApi --capture-range-end=stop with --nsys-range and an explicit --nsys-warmup",
       "chooses the run directory first and writes the report there with --run-dir and nsys --output",
       "keeps the profiled launch in the foreground",
       "exports nvtx_pushpop_sum and nvtx_gpu_proj_sum with nsys stats",
