@@ -18,17 +18,17 @@ pytestmark = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is no
 
 @pytest.fixture(autouse=True)
 def isolated_tmux(tmp_path, monkeypatch):
-    """Use an independent Bash server, unaffected by the user's tmux config."""
+    """Let each test start its own Bash server without a shutdown/restart race."""
     executable = shutil.which("tmux")
     socket = f"i4h-test-{uuid.uuid4().hex}"
     wrapper_dir = tmp_path / "tmux-bin"
     wrapper_dir.mkdir()
     wrapper = wrapper_dir / "tmux"
-    wrapper.write_text(f'#!/bin/sh\nexec {executable} -L {socket} -f /dev/null "$@"\n')
+    config = tmp_path / "tmux.conf"
+    config.write_text("set-option -g default-shell /bin/bash\n")
+    wrapper.write_text(f'#!/bin/sh\nexec {executable} -L {socket} -f "{config}" "$@"\n')
     wrapper.chmod(0o755)
     monkeypatch.setenv("PATH", f"{wrapper_dir}:{os.environ['PATH']}")
-    subprocess.run(["tmux", "new-session", "-d", "-s", "bootstrap", "sleep 120"], check=True)
-    subprocess.run(["tmux", "set-option", "-g", "default-shell", "/bin/bash"], check=True)
     try:
         yield
     finally:
@@ -85,7 +85,6 @@ def test_the_pane_gets_the_key_file_not_the_key(tmp_path):
 def test_agent_closes_its_tmux_session(tmp_path, termination):
     # NVBug 7074720: neither key reaches the agent's commands or the tmux server OpenCode starts,
     # and the vision key file run.sh writes lasts exactly as long as the run.
-    subprocess.run(["tmux", "kill-server"], capture_output=True)  # the adapter starts it from OpenCode's env
     canary = "canary-coding-key"  # config.env makes it the vision key too
     key_dir = tmp_path / f"i4h-agent-sessions-{os.getuid()}"
     seen = tmp_path / "seen"
@@ -296,7 +295,6 @@ def test_agent_shell_gets_only_the_allowlisted_environment(tmp_path, server):
     Neither the coding-model key and other variables of the adapter's caller nor those
     of the shell that started an existing server may reach the agent shell.
     """
-    subprocess.run(["tmux", "kill-server"], capture_output=True)
     canaries = {"I4H_AGENT_API_KEY": "canary-coding-key", "HF_TOKEN": "canary-hf-token"}
     if server == "started_by_user_with_keys":
         subprocess.run(
@@ -388,7 +386,6 @@ def test_the_annotate_skill_passes_the_key_file_in_the_persistent_pane(tmp_path)
 
 def test_tmux_server_started_by_agent_does_not_keep_reservation(tmp_path):
     # The agent's first shell starts the tmux server, which must not inherit the lock.
-    subprocess.run(["tmux", "kill-server"], capture_output=True)
     agent_dir = tmp_path / "local-agent"
     shutil.copytree(ROOT / "local-agent", agent_dir, ignore=shutil.ignore_patterns("opencode.json", ".run"))
     bin_dir = tmp_path / "bin"
