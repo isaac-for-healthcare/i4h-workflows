@@ -248,6 +248,24 @@ def test_solver_motion_arrives_in_volume_millimetres(tube_patient) -> None:
     )
 
 
+def test_solver_motion_on_the_device_composites_like_host_motion(tube_patient) -> None:
+    """A torch displacement stays on its device and lands where the numpy one does (NVBug 7187506)."""
+    torch = pytest.importorskip("torch")
+    patient = tube_patient()
+    renderer = _renderer(patient, vessel_contrast=True)
+    rest = renderer._vessel.rest_state
+    displacement = np.zeros((2, rest.points_mm.shape[1], 3))
+    displacement[0, ..., 1] = 0.002
+    displacement[1, ..., 0] = -0.0015
+    on_host = renderer.vessel_state(VesselMotion(displacement_world_m=displacement))
+    device = "cuda:0" if torch.cuda.is_available() else "cpu"
+
+    state = renderer.vessel_state(VesselMotion(displacement_world_m=torch.as_tensor(displacement, device=device)))
+
+    assert state.on_device and state.points_mm.device == torch.device(device)
+    np.testing.assert_allclose(state.points_mm.cpu().numpy(), on_host.points_mm, atol=1e-4)
+
+
 def test_contrast_rendering_needs_a_centerline(tube_patient) -> None:
     patient = tube_patient(with_centerline=False)
     with pytest.raises(ValueError, match="centerline"):

@@ -42,12 +42,13 @@ class VesselMotion:
     Args:
         displacement_world_m: Movement from rest, ``(envs, nodes, 3)``, in world metres. Rest is
             whatever the renderer already holds, so an all-zero displacement renders the
-            undeformed vessel.
+            undeformed vessel. A torch tensor when it comes from a solver on the GPU, so the
+            renderer can use it there without a host round trip.
         concentration_mg_per_ml: Iodine at each node, ``(envs, nodes)`` or ``(nodes,)``. ``None``
             leaves the vessel at the scan's own contrast.
     """
 
-    displacement_world_m: np.ndarray
+    displacement_world_m: Any
     concentration_mg_per_ml: np.ndarray | None = None
 
 
@@ -155,7 +156,9 @@ class CenterlineVesselMotion:
 
         Args:
             twin: The patient whose centerline the renderer is indexed by.
-            vessel: The solver runtime, read through ``positions_per_env``.
+            vessel: The solver runtime, read through ``positions_per_env_torch`` every frame so
+                the wall stays on the solver's device, and through ``positions_per_env`` once
+                here to match the nodes.
             contrast: Runs a bolus down the tree, so the rendered lumen carries contrast rather
                 than whatever the scan happened to be acquired with. ``None`` leaves it at the
                 scan's own, which on an unenhanced study is close to invisible.
@@ -167,6 +170,7 @@ class CenterlineVesselMotion:
             ValueError: If the twin carries no centerline, or if a twin node has no rod node
                 within :data:`_MATCH_TOLERANCE_M`, which means the two are not the same vessel.
         """
+        import torch
         from scipy.spatial import cKDTree
 
         points = twin.artifacts.get("centerline_points")
@@ -186,6 +190,9 @@ class CenterlineVesselMotion:
                 "the deformable vessel; the solver and the renderer are not holding the same "
                 "centerline"
             )
+        # The match is made once on the host; every frame afterwards stays on the solver's device.
+        self._rest_rod = vessel.positions_per_env_torch
+        self._match_on_device = torch.as_tensor(self._match, dtype=torch.long, device=self._rest_rod.device)
         logger.info(
             "matched %d centerline nodes to %d solver nodes, worst gap %.2f mm",
             len(rest_twin_m),
@@ -196,17 +203,20 @@ class CenterlineVesselMotion:
     def snapshot(self, num_envs: int) -> VesselMotion:
         """Displacement of every twin node, taken from the rod node matched to it.
 
+        The wall is read and differenced on the solver's device, so a renderer on the same GPU
+        gets it without a device-to-host copy per frame (NVBug 7187506).
+
         Raises:
             ValueError: If the solver is running a different number of environments.
         """
-        live = np.asarray(self._vessel.positions_per_env, dtype=np.float64)
+        live = self._vessel.positions_per_env_torch
         if len(live) != num_envs:
             raise ValueError(f"the deformable vessel has {len(live)} environments; expected {num_envs}")
         concentration = None
         if self._contrast is not None:
             concentration = self._contrast.advance(self._tip_world_m(num_envs))
         return VesselMotion(
-            displacement_world_m=(live - self._rest_rod_m)[:, self._match],
+            displacement_world_m=(live - self._rest_rod)[:, self._match_on_device],
             concentration_mg_per_ml=concentration,
         )
 

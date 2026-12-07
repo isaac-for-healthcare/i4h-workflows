@@ -157,6 +157,13 @@ def _contrast_bolus_mask(patient: PatientVolume) -> np.ndarray:
 
 def _broadcast_vessel(state: VesselState, num_envs: int) -> VesselState:
     """Repeat a single-environment vessel across a batch that shares one anatomy."""
+    if isinstance(state.points_mm, torch.Tensor):
+        return VesselState(
+            points_mm=state.points_mm.expand(num_envs, -1, -1),
+            edges=state.edges,
+            radii_mm=state.radii_mm.expand(num_envs, -1),
+            mu_per_mm=state.mu_per_mm.expand(num_envs, -1),
+        )
     return VesselState(
         points_mm=np.repeat(state.points_mm, num_envs, axis=0),
         edges=state.edges,
@@ -367,6 +374,7 @@ class SlangFluoroscopyRenderer:
         # frame, and every frame's contrast is composited on top of it. That is the whole reason
         # a bolus can wash in and a wall can move: neither is in the voxels any more.
         self._vessel: VesselContrast | None = None
+        self._world_to_volume_linear_cache: dict[str, torch.Tensor] = {}
         self._dsa_display: DisplaySettings | None = None
         render_volume = patient.mu_volume
         if vessel_contrast:
@@ -786,10 +794,32 @@ class SlangFluoroscopyRenderer:
         """
         if self._vessel is None:
             raise RuntimeError("this renderer was built without vessel_contrast; there is no vessel to move")
+        if isinstance(motion.displacement_world_m, torch.Tensor):
+            # On the solver's device, a displacement is mapped by the transform's linear part and
+            # stays there: the renderer composites it without a host round trip (NVBug 7187506).
+            displacement = motion.displacement_world_m
+            linear = self._world_to_volume_linear(displacement.device)
+            shift_mm = displacement.reshape(-1, 3).to(linear.dtype) @ linear
+            return self._vessel.state(shift_mm.reshape(displacement.shape), motion.concentration_mg_per_ml)
         displacement = np.asarray(motion.displacement_world_m, dtype=np.float64)
         origin = self._patient.world_to_volume_mm(np.zeros((1, 3)))
         shift_mm = self._patient.world_to_volume_mm(displacement.reshape(-1, 3)) - origin
         return self._vessel.state(shift_mm.reshape(displacement.shape), motion.concentration_mg_per_ml)
+
+    def _world_to_volume_linear(self, device: torch.device) -> torch.Tensor:
+        """World metres to volume millimetres for a displacement, as ``rows @ linear``, cached per device.
+
+        The transform is affine, so a displacement takes only its linear part: each row is where
+        a unit world axis lands, less where the origin does.
+        """
+        cache = self._world_to_volume_linear_cache
+        linear = cache.get(str(device))
+        if linear is None:
+            origin = self._patient.world_to_volume_mm(np.zeros((1, 3)))
+            rows = self._patient.world_to_volume_mm(np.eye(3)) - origin
+            linear = torch.as_tensor(rows, dtype=torch.float32, device=device)
+            cache[str(device)] = linear
+        return linear
 
     def _catheter_transmission(
         self, catheter: CatheterState, projections: list[ProjectionGeometry]
