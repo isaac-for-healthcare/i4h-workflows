@@ -223,3 +223,74 @@ def test_reconstruction_scratch_does_not_read_unbound_articulation_views(device)
     )
     rebuild(action, None)
     assert action._arm_targets is not previous
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda:0"])
+def test_holder_tracking_errors_use_xyzw_and_do_not_move_the_patient_route(device):
+    if device.startswith("cuda") and not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+    math, _ = load_math_and_ik()
+    source = ROOT / "arena/i4h_arena/embodiments/franka_catheter.py"
+    cls = next(
+        n
+        for n in ast.parse(source.read_text()).body
+        if isinstance(n, ast.ClassDef) and n.name == "ArmDrivenCatheterAction"
+    )
+    method = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "apply_actions")
+    namespace = dict(torch=torch, math_utils=math)
+    exec(compile(ast.Module(body=[method], type_ignores=[]), str(source), "exec"), namespace)
+
+    def tensor(values):
+        return torch.tensor(values, dtype=torch.float32, device=device)
+
+    import math as scalar_math
+
+    s, c = scalar_math.sin(0.1), scalar_math.cos(0.1)
+    sx, cx = scalar_math.sin(0.25), scalar_math.cos(0.25)
+    desired = tensor([[0, 0, 0, 1]] * 3 + [[sx, 0, 0, cx]])
+    actual = tensor([[0, 0, 0, 1], [0, 0, s, c], [0, 0, -s, -c], [sx, 0, 0, cx]])
+    displacement = tensor([[0, 0, 0], [0.002, 0, 0], [0, 0.005, 0], [0, 0, 0]])
+    route_position = tensor([[0.1, 0.2, 0.3]] * 4)
+    route_orientation = tensor([[1, 0, 0, 0]] * 4)  # Host route API is WXYZ.
+    zero = torch.zeros(4, device=device)
+    captured = {}
+
+    def place(position, orientation, commands, dt):
+        captured.update(position=position.clone(), orientation=orientation.clone(), commands=commands.clone(), dt=dt)
+
+    action = SimpleNamespace(
+        _env=SimpleNamespace(physics_dt=1 / 120),
+        device=device,
+        cfg=SimpleNamespace(max_tip_bend_rad=1.5),
+        _flange_pose_world=lambda: (displacement, actual),
+        _proximal_frame=lambda: (route_position, route_orientation, tensor([[0, 0, 1]] * 4)),
+        _approach=SimpleNamespace(
+            pending=torch.zeros(4, dtype=torch.bool, device=device),
+            command_pos=torch.zeros((4, 3), device=device),
+            command_quat=desired,
+            advance=lambda dt: None,
+        ),
+        _servo_arm=lambda *args: None,
+        _hold_the_grip=lambda: None,
+        mount_position_error=torch.empty((4, 3), device=device),
+        mount_rotation_error=torch.empty((4, 3), device=device),
+        _rail=SimpleNamespace(
+            needs_seed=lambda: True,
+            seed_orientation=lambda q: None,
+            advance=lambda *args: (zero, zero),
+            root_target=lambda: (route_position, route_orientation),
+        ),
+        _processed_actions=torch.zeros((4, 3), device=device),
+        _tip_bend_angle=zero.clone(),
+        _asset=SimpleNamespace(place_proximal=place, set_tip_bend=lambda angle: None),
+    )
+    namespace["apply_actions"](action)
+    torch.testing.assert_close(action.mount_position_error, displacement, rtol=0, atol=1e-8)
+    torch.testing.assert_close(
+        action.mount_rotation_error,
+        tensor([[0, 0, 0], [0, 0, 0.2], [0, 0, 0.2], [0, 0, 0]]),
+        rtol=0,
+        atol=2 * torch.finfo(torch.float32).eps,
+    )
+    torch.testing.assert_close(captured["position"], route_position, rtol=0, atol=0)
+    torch.testing.assert_close(captured["orientation"], route_orientation, rtol=0, atol=0)

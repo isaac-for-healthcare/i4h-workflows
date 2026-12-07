@@ -312,7 +312,7 @@ Remaining distance is measured along an ordered 3-D centerline polyline, includi
 
 The wall cost approximates the lumen with route points and local radii; it is not a tissue-damage model. If radii are absent, both lateral and penetration weights are zero. No approach bonus, arrival bonus, fold flag penalty, or action-rate penalty is configured. Reward is feedback used during training, rather than another observation passed to GR00T.
 
-Success is a separate [termination criterion](../../arena/i4h_arena/medical/navigation_goal.py): the tip must stay within the configured straight-line target tolerance for 15 consecutive control steps (about 0.5 seconds). The endoluminal default is **8 mm**, overridable with `I4H_CATHETER_ARRIVAL_MM`; the generic medical helper defaults to 5 mm. Keep the same tolerance when collecting, training, and comparing evaluations. The 600-step budget is a timeout/truncation, not success. High route progress alone cannot establish arrival or safe navigation.
+Success is a separate [termination criterion](../../arena/i4h_arena/medical/navigation_goal.py): the tip must stay within the configured straight-line target tolerance for 15 consecutive control steps (about 0.5 seconds). The endoluminal default is **12 mm**, overridable with `I4H_CATHETER_ARRIVAL_MM`; the generic medical helper defaults to 5 mm. Keep the same tolerance when collecting, training, and comparing evaluations. The 600-step budget is a timeout/truncation, not success. High route progress alone cannot establish arrival or safe navigation.
 
 ### Monitoring in TensorBoard and Weights & Biases
 
@@ -712,3 +712,132 @@ Ray marching uses `FluoroscopySensorCfg.step_mm = 1.0` against the twin's 1.5 mm
 `./run.sh endoluminal_aorta_fluoroscopy --mode demo` runs the preserved 115-command normalized catheter sweep through Arena's policy runner. Its declaration selects Newton and a fixed synthetic XY detector. This diagnostic sweep is unscored; it does not establish navigation success. The scene uses the same Numerical Sim dependency and custom-host entry-point support as the liver workflow.
 
 `endoluminal_navigation` runs on this same Numerical Sim solver by default; see [Catheter solver](#catheter-solver) for when they need the legacy one.
+
+### Settled episode starts
+
+Numerical and legacy navigation (with or without the arm) settle once on the first
+whole-batch reset after construction. Controls remain at their reset values while
+the catheter and vessel relax; material rest curvature is unchanged. Preparation
+requires two consecutive one-second windows below 0.001 mm movement per physics
+step, after at least five simulated seconds, and fails if this is not reached
+within 30 seconds or the state becomes non-finite. This preparation does not call
+the environment's policy step, reward calculation or demo recorder.
+
+This is a one-time startup cost: the first `reset()` simulates between 6 and 30
+seconds (720 to 3,600 physics steps at the 1/120 s navigation step) before the
+first episode starts, so it takes correspondingly longer than later resets.
+Progress is logged at INFO by `i4h_arena.medical.navigation_settling`, once per
+simulated second. Later resets do not step the simulation.
+
+Later resets restore the saved rod, vessel and, when present, arm/feedback
+history of the worlds that start an episode; with an episode limit these are
+only the worlds Arena actually started. Other worlds do not advance during
+reset. A solver rebuild invalidates the cached start and requires a
+whole-batch reset. Recreate the scene after changing physical parameters or
+anatomy; the snapshot represents the configuration that was settled. Numerical replay still restores the recording's
+complete state after the ordinary reset, rather than substituting the settled
+start. The separate static-aorta diagnostic retains its existing initialization.
+
+Use this together with the physics checkout containing
+`i4h_endoluminal.settling`; the existing editable `i4h-endoluminal` dependency
+provides the shared preparation routine.
+
+### Routed-root review fixes
+
+This integration pins physics commit
+`4b5722ed045ab3559822d7ad3c46bef1ff7b9511`, including physics PR18 and PR49.
+Its dependency target is Newton 1.9.0rc1 at
+`8cb799e785406b25c800de2a55a0599695e5d3a0`, Warp 1.19.0 and MuJoCo
+Core/Warp 4.1.0. Isaac Lab `3939445` and Arena `67f5b19` retain their
+maintained setup patches. This checkpoint does not adopt Lab 3.1 or Arena 0.4.
+Selected-reset and recorded-action qualification must use these installed
+sources and preserve the original arrival criterion. Proxy coupling remains
+opt-in; this pin does not establish a difficult-load stability advantage.
+
+See the [rc1 qualification report](endoluminal-rc1-qualification.md) for the
+installed-stack checks, reset matrix, unchanged-recording results and retained
+limitations. The original recording still fails its arrival criterion.
+
+Routed catheter orientation uses parallel transport from the authored root
+frame, preserving roll through bends. Explicit axial rotation is composed in
+the material frame. Complete orientation changes are capped at 2*pi rad/s, so
+the frame briefly lags a sharp route corner. Axial rotation the cap holds back
+is dropped rather than caught up later: the reported rotation rate and the
+accumulated twist are what the root achieved, as insertion reports the feed the
+route allowed. Numerical controls cache route lengths/frames before stepping; host route drivers use the same frame and speed
+conventions without adding a cross-package dependency.
+
+With a route, both numerical and legacy arm workflows keep the root and guide
+fixed to the patient. Arm displacement does not tow the wire off its guide.
+Numerical `mount_position_error` and `mount_rotation_error` state products report
+holder error in component axes; the legacy action exposes equivalent position
+and axis-angle error tensors relative to its commanded flange pose in world
+axes. These have units metres and radians, respectively. Scenes without a
+route retain their previous flange-relative feed.
+
+Insertion targets stop at the route endpoints and reverse immediately. Arm
+routes also retain their configured roller travel limit. Host
+per-environment routes remain supported. Angular history and authored-roll
+latches participate in continuation and selected settled resets.
+
+The unchanged recorded-action replay still misses the original 8 mm / 15-step
+arrival criterion and retains residual distal contact. These changes do not
+qualify that recording as successful expert data. See the physics package's
+`endoluminal/routed-root-qualification.md` for review coverage and measurements.
+
+### Experimental iterated numerical coupling
+
+The numerical arm's coupling is configured on `CatheterRodSpec`:
+`coupling_solver` (`sequential`, the default, or the opt-in `proxy`),
+`coupling_iterations` (repeated solves per physics step, default 2) and
+`coupling_relaxation` (`fixed`, the default, or `aitken`, which uses separate
+weights per environment). Invalid values are rejected when the spec is built.
+Keep `--catheter-backend numerical` explicit; these settings do not change the
+workflow's solver default.
+
+For experiments without editing the scene, `I4H_CATHETER_COUPLING`,
+`I4H_CATHETER_COUPLING_ITERATIONS` and `I4H_CATHETER_COUPLING_RELAXATION`
+override the three fields. A malformed override fails when the environment is
+configured, naming the variable, rather than inside the solver. Non-default
+settings require the integrated physics changes from PRs #18 and #49, a
+compatible Newton/Warp environment, and a fresh scene after configuration
+changes. Dependency pins are not changed by this trial.
+
+Routed numerical and legacy workflows retain patient-owned root commands.
+Legacy `drive_root_sync` and `drive_proxy_mass` are rejected for these routes;
+freely carried catheters can use body-owned control in a separate configuration.
+Routed legacy feedback explicitly translates the moment from the actual root,
+matching numerical feedback. This preserves the full reported root wrench as
+an equivalent arm load; it does not introduce a separate model of how hardware
+and the patient share that load.
+
+Proxy feedback is saved with selected settled resets and continuation snapshots.
+Changing coupling settings invalidates a continuation's configuration identity.
+The iterated solver remains an opt-in candidate until navigation, difficult
+coupling loads and performance pass their qualification gates. Legacy remains
+available for comparison and older recordings; its removal and the numerical
+arm default change are gated separately.
+
+### Coupling configuration and routed rotation readback
+
+For numerical arm navigation, `CatheterRodSpec.coupling_solver` (`sequential` or
+`proxy`), `coupling_iterations` (a positive integer), and `coupling_relaxation`
+(`fixed` or `aitken`) select the coupling settings. Defaults remain sequential,
+two iterations and fixed relaxation. `I4H_CATHETER_COUPLING`,
+`I4H_CATHETER_COUPLING_ITERATIONS` and `I4H_CATHETER_COUPLING_RELAXATION` are
+process-wide diagnostic overrides; invalid values fail during configuration.
+Environments sharing a solver share these settings. They cannot select different
+solver algorithms independently within that batch.
+
+The host route limits the complete root rotation and drops axial twist withheld
+by that limit.
+The virtual rotation joint integrates the **applied axial component**, excluding
+turning along the route. When the orientation limit saturates, the root temporarily
+lags the route tangent and can continue completing that bend after rotation input
+stops; withheld axial twist is not banked.
+Recording the requested rate would incorrectly claim motion that had not occurred.
+
+Only worlds whose episodes Arena actually restarted receive the settled restore.
+The first reset still prepares the whole physical batch. Settling costs wall time
+and synchronizes positions each physics step; a 30-second limit is simulated time,
+not a wall-clock startup guarantee. Large RL batches require their own qualification.
