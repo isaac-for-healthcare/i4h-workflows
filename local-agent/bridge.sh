@@ -28,8 +28,8 @@ validate_workflow() {
 pid_file() { printf '%s/%s.pid\n' "$STATE_DIR" "$1"; }
 run_file() { printf '%s/%s.run-dir\n' "$STATE_DIR" "$1"; }
 # Present while the model has quoted the user asking to bake, save or persist this session's live edits; the
-# Local Agent's shell adapter refuses the bake steps of an open live session without it and, once it lets the
-# snapshot step through, renames it to <scene>.baked so the next bake needs a new request (NVBug 7083316).
+# Local Agent's shell adapter refuses the bake steps of an open live session without it and, once a snapshot
+# step has succeeded, renames it to <scene>.baked so the next bake needs a new request (NVBug 7083316).
 bake_file() { printf '%s/%s.bake\n' "$STATE_DIR" "$1"; }
 baked_file() { printf '%s/%s.baked\n' "$STATE_DIR" "$1"; }
 

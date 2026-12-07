@@ -108,11 +108,38 @@ if LC_ALL=C grep -qE "${kill_name_re}" <<< "${git_text}"; then
     exit 1
 fi
 
+# OpenCode may issue shell tools concurrently. One tmux pane cannot safely accept
+# interleaved commands, so serialize each complete command while preserving the
+# pane's working directory and exported environment between calls. The bake guard below
+# runs under the lock too, so a concurrent call cannot use a bake request between its check and its use.
+lock_dir="${RUNDIR}/session.lock.d"
+while ! mkdir "${lock_dir}" 2>/dev/null; do
+    owner="$(sed -n '1p' "${lock_dir}/owner" 2>/dev/null || true)"
+    if [[ -n "${owner}" ]] && ! kill -0 "${owner}" 2>/dev/null; then
+        rm -f "${lock_dir}/owner"
+        rmdir "${lock_dir}" 2>/dev/null || true
+        continue
+    fi
+    sleep 0.1
+done
+printf '%s\n' "$$" > "${lock_dir}/owner"
+env_file=""
+release_lock() {
+    [[ -z "${env_file}" ]] || rm -f "${env_file}"
+    rm -f "${lock_dir}/owner"
+    rmdir "${lock_dir}" 2>/dev/null || true
+}
+trap release_lock EXIT INT TERM
+
 # An edit request changes only the live stage (NVBug 7083316). While a live scene session that
 # ./local-agent/bridge.sh started is open, refuse the bake steps (exporting the live stage and resolving its
 # authoring facts) until `bridge.sh bake <scene> "<the user's words>"` has recorded that the user asked to bake,
-# save or persist. A record covers one bake: once a snapshot step is let through, it becomes <scene>.baked, so
-# an edit asked for after that bake stays live until the user asks again. bridge.sh start and stop clear both.
+# save or persist. A record covers one bake: once a command with a snapshot step exits 0, it becomes
+# <scene>.baked, so an edit asked for after that bake stays live until the user asks again. A failed command
+# (an export refused for a missing visual check, say) leaves the record for the retry. bridge.sh start and stop
+# clear both.
+bake_used=()
+bake_snapshot=""
 bake_re='(live_scene_edit\.py[^;&|]*[[:space:]]export-scene|authoring_info\.py[^;&|]*[[:space:]]snapshot)([[:space:];&|)]|$)'
 if LC_ALL=C grep -qE "${bake_re}" <<< "${git_text}"; then
     bridge_dir="${REPO_ROOT}/.run/local-agent-bridge"
@@ -144,37 +171,13 @@ if LC_ALL=C grep -qE "${bake_re}" <<< "${git_text}"; then
             "\"<their words>\" first." >&2
         exit 1
     done
-    # The snapshot is the last bake step: it uses up the request.
+    # The snapshot is the last bake step: it uses up the request once the command succeeds.
     if (( ${#bake_used[@]} )) && LC_ALL=C grep -qE "${snapshot_re}" <<< "${git_text}"; then
-        for scene in "${bake_used[@]}"; do
-            mv -f "${bridge_dir}/${scene}.bake" "${bridge_dir}/${scene}.baked"
-        done
+        bake_snapshot=1
     fi
 fi
 
 command -v tmux >/dev/null 2>&1 || { echo "tmux-shell: install tmux" >&2; exit 127; }
-
-# OpenCode may issue shell tools concurrently. One tmux pane cannot safely accept
-# interleaved commands, so serialize each complete command while preserving the
-# pane's working directory and exported environment between calls.
-lock_dir="${RUNDIR}/session.lock.d"
-while ! mkdir "${lock_dir}" 2>/dev/null; do
-    owner="$(sed -n '1p' "${lock_dir}/owner" 2>/dev/null || true)"
-    if [[ -n "${owner}" ]] && ! kill -0 "${owner}" 2>/dev/null; then
-        rm -f "${lock_dir}/owner"
-        rmdir "${lock_dir}" 2>/dev/null || true
-        continue
-    fi
-    sleep 0.1
-done
-printf '%s\n' "$$" > "${lock_dir}/owner"
-env_file=""
-release_lock() {
-    [[ -z "${env_file}" ]] || rm -f "${env_file}"
-    rm -f "${lock_dir}/owner"
-    rmdir "${lock_dir}" 2>/dev/null || true
-}
-trap release_lock EXIT INT TERM
 
 if ! tmux has-session -t "=${SESSION}" 2>/dev/null; then
     # Keep credentials out of pane text and scrollback. Only the private file's
@@ -240,6 +243,11 @@ while [[ ! -f "${rc_file}" ]]; do
 done
 
 code="$(sed -n '1p' "${rc_file}" 2>/dev/null || echo 1)"
+if [[ -n "${bake_snapshot}" && "${code}" == 0 ]]; then
+    for scene in "${bake_used[@]}"; do
+        [[ -e "${bridge_dir}/${scene}.bake" ]] && mv -f "${bridge_dir}/${scene}.bake" "${bridge_dir}/${scene}.baked"
+    done
+fi
 [[ -f "${output_file}" ]] && sed -n '1,100000p' "${output_file}"
 rm -f "${cmd_file}" "${output_file}" "${rc_file}" "${started_file}"
 exit "${code:-1}"

@@ -8,8 +8,9 @@ session ``bridge.sh`` started is open, the shell adapter refuses the bake steps 
 has recorded the user's request (quoted by the model; a keyword check, not proof), a request covers one bake,
 and the adapter refuses stopping processes by name at any time.
 
-As in ``test_local_agent_git_guard.py``, ``tmux`` is not on ``PATH``: a refused command exits 1 with the
-guard's message and any other command exits 127 ("install tmux"), so no command runs.
+As in ``test_local_agent_git_guard.py``, ``tmux`` is usually not on ``PATH``: a refused command exits 1 with
+the guard's message and any other command exits 127 ("install tmux"), so no command runs. The tests of when a
+bake request is used up run commands through a stand-in ``tmux`` and ``arena/.venv/bin/python`` instead.
 """
 
 from __future__ import annotations
@@ -20,13 +21,15 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 ADAPTER = ROOT / "local-agent" / "tmux-shell.sh"
-TOOLS = ("bash", "id", "mkdir", "chmod", "grep", "mv")
+# The guard and the session lock; touch runs the command line a stand-in tmux is sent.
+TOOLS = ("bash", "id", "mkdir", "chmod", "grep", "mv", "rm", "rmdir", "sed", "sleep", "touch")
 
 pytestmark = pytest.mark.skipif(any(shutil.which(tool) is None for tool in TOOLS), reason="a shell tool is missing")
 
@@ -141,6 +144,33 @@ def _passes(result: subprocess.CompletedProcess) -> bool:
     return result.returncode == 127 and "install tmux" in result.stderr and "BLOCKED" not in result.stderr
 
 
+# A tmux that runs the adapter's command line at once in the checkout, and a Python that exits 1 when the
+# checkout holds fail.<one of its arguments> (fail.export-scene: the export refuses for a missing visual check).
+FAKE_TMUX = """#!{bash}
+[[ $1 == send-keys && ${{@: -1}} == Enter && ${{@: -2:1}} == *started.* ]] || exit 0
+cd "$I4H_AGENT_REPO_ROOT" && exec {bash} -c "${{@: -2:1}}"
+"""
+FAKE_PYTHON = """#!{bash}
+for arg; do [[ -e fail.$arg ]] && {{ echo "refused: $arg"; exit 1; }}; done
+echo "ran: $2"
+"""
+
+
+@pytest.fixture
+def shell(checkout):
+    """The checkout with a stand-in tmux on PATH, so the adapter runs commands and reports their status."""
+    root, env = checkout
+    bash = shutil.which("bash")
+    tmux = Path(env["PATH"]) / "tmux"
+    tmux.write_text(FAKE_TMUX.format(bash=bash))
+    tmux.chmod(0o755)
+    python = root / PY
+    python.parent.mkdir(parents=True)
+    python.write_text(FAKE_PYTHON.format(bash=bash))
+    python.chmod(0o755)
+    return root, env
+
+
 @pytest.mark.parametrize("command", BAKE_STEPS)
 def test_a_bake_step_is_refused_while_a_live_session_has_no_bake_request(checkout, live_pid, command) -> None:
     root, env = checkout
@@ -183,28 +213,81 @@ def test_a_bake_step_passes_without_a_live_session(checkout, command) -> None:
     assert _passes(_adapter(command, env))
 
 
-def test_a_bake_request_covers_one_bake(checkout, live_pid) -> None:
-    root, env = checkout
+def test_a_bake_request_covers_one_bake(shell, live_pid) -> None:
+    root, env = shell
     state = _open_session(root, live_pid)
     (state / "my_workflow.bake").write_text("Bake it.\n")
 
     # Export then snapshot, as the skill does: the export leaves the request, the snapshot uses it up.
-    assert _passes(_adapter(BAKE_STEPS[0], env))
+    assert _adapter(BAKE_STEPS[0], env).returncode == 0
     assert (state / "my_workflow.bake").exists()
-    assert _passes(_adapter(SNAPSHOT, env))
+    result = _adapter(SNAPSHOT, env)
+    assert result.returncode == 0, result.stderr
+    assert "ran: snapshot" in result.stdout
     assert not (state / "my_workflow.bake").exists()
     assert (state / "my_workflow.baked").read_text() == "Bake it.\n"
 
     # "Now move the cube 10 cm left": that edit stays live until the user asks to bake again.
-    for command in BAKE_STEPS[:2]:
+    for command in (BAKE_STEPS[0], SNAPSHOT):
         result = _adapter(command, env)
         assert result.returncode == 1, result.stderr
         assert "its last bake request was used by the snapshot already taken" in result.stderr
         assert "./local-agent/bridge.sh bake my_workflow" in result.stderr
+        assert "ran:" not in result.stdout
 
     (state / "my_workflow.bake").write_text("Save that too.\n")
-    assert _passes(_adapter(BAKE_STEPS[-1], env))
+    assert _adapter(BAKE_STEPS[-1], env).returncode == 0
     assert (state / "my_workflow.baked").read_text() == "Save that too.\n"
+
+
+@pytest.mark.parametrize("step", ["export-scene", "snapshot"])
+def test_a_failed_bake_leaves_the_request_for_the_retry(shell, live_pid, step) -> None:
+    # An export refused for a missing visual check, or a failed snapshot, did not bake: once the agent has
+    # taken the capture, the retry runs on the same request.
+    root, env = shell
+    state = _open_session(root, live_pid)
+    (state / "my_workflow.bake").write_text("Bake it.\n")
+    (root / f"fail.{step}").touch()
+
+    result = _adapter(BAKE_STEPS[-1], env)
+    assert result.returncode == 1, result.stderr
+    assert f"refused: {step}" in result.stdout
+    assert (state / "my_workflow.bake").read_text() == "Bake it.\n"
+    assert not (state / "my_workflow.baked").exists()
+
+    (root / f"fail.{step}").unlink()
+    result = _adapter(BAKE_STEPS[-1], env)
+    assert result.returncode == 0, result.stderr
+    assert "ran: snapshot" in result.stdout
+    assert (state / "my_workflow.baked").read_text() == "Bake it.\n"
+
+
+def test_a_bake_request_is_checked_under_the_shell_lock(shell, live_pid) -> None:
+    # Concurrent calls: a snapshot that waits for the shell sees the request as the call before it left it.
+    root, env = shell
+    state = _open_session(root, live_pid)
+    (state / "my_workflow.bake").write_text("Bake it.\n")
+    lock = root / ".run" / f"local-agent-tmux.{os.getuid()}" / "session.lock.d"
+    lock.mkdir(parents=True)
+    (lock / "owner").write_text(f"{live_pid}\n")
+
+    waiting = subprocess.Popen(
+        [str(ADAPTER), "-c", SNAPSHOT], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    )
+    try:
+        time.sleep(0.5)
+        assert waiting.poll() is None, waiting.communicate()
+        # The call holding the shell bakes and uses the request up, then lets go.
+        (state / "my_workflow.bake").rename(state / "my_workflow.baked")
+        (lock / "owner").unlink()
+        lock.rmdir()
+        _, stderr = waiting.communicate(timeout=30)
+    finally:
+        if waiting.poll() is None:
+            waiting.kill()
+
+    assert waiting.returncode == 1, stderr
+    assert "its last bake request was used by the snapshot already taken" in stderr
 
 
 def test_a_bake_request_for_another_scene_does_not_open_this_one(checkout, live_pid) -> None:
