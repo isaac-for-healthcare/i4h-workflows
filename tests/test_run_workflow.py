@@ -288,6 +288,67 @@ def test_a_negative_episode_step_cap_is_refused_but_zero_and_the_budget_are_kept
 
 
 @pytest.mark.parametrize(
+    "options",
+    [
+        ["--episode-steps", "151"],
+        ["--timesteps", "100000"],
+        ["--", "--episode_steps", "151"],
+        ["--", "--episode_steps=151"],
+    ],
+)
+def test_above_budget_cap_is_refused_before_any_run_directory_exists(tmp_path, capsys, options):
+    output = tmp_path / "must-not-exist"
+    result = run_workflow.main(["surgical_reach_psm", "--rule-based", "--dry-run", "--run-dir", str(output), *options])
+    assert result == 2
+    assert "150-step budget" in capsys.readouterr().err
+    assert not output.exists()
+
+
+def test_replay_can_match_a_recording_longer_than_the_scene_budget(tmp_path):
+    recording = tmp_path / "long.hdf5"
+    recording.touch()
+    built = _plan("surgical_reach_psm", "--replay", str(recording), "--episode-steps", "1000")
+    assert built.command[built.command.index("--episode_steps") + 1] == "1000"
+
+
+@pytest.mark.parametrize("device", ["cuda", "cuda:0", "cuda:9"])
+def test_show_prints_explicit_cuda_device_without_arena(monkeypatch, tmp_path, capsys, device):
+    from i4h_common import gpu
+
+    def unexpected_probe(*args):
+        pytest.fail("show must not probe hardware")
+
+    monkeypatch.setattr(gpu, "validate_cuda_device", unexpected_probe)
+    monkeypatch.setattr(run_workflow, "ARENA_PYTHON", tmp_path / "missing-arena-python")
+    output = tmp_path / "must-not-exist"
+    assert (
+        run_workflow.main(["show", "surgical_reach_psm", "--rule-based", "--device", device, "--run-dir", str(output)])
+        == 0
+    )
+    captured = capsys.readouterr()
+    assert f"--device {device}" in captured.out
+    assert not captured.err
+    assert not output.exists()
+
+
+def test_explicit_cuda_device_is_validated_before_the_launcher_can_start(monkeypatch, tmp_path, capsys):
+    from i4h_common import gpu
+
+    def reject(device, python):
+        assert device == "cuda:9"
+        assert python == run_workflow.ARENA_PYTHON
+        raise ValueError("device 'cuda:9' is unavailable: the selected runtime sees 2 CUDA device(s)")
+
+    monkeypatch.setattr(gpu, "validate_cuda_device", reject)
+    output = tmp_path / "must-not-exist"
+    assert (
+        run_workflow.main(["surgical_reach_psm", "--rule-based", "--device", "cuda:9", "--run-dir", str(output)]) == 2
+    )
+    assert "cuda:9" in capsys.readouterr().err
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(
     "argv,message",
     [
         (["--rule-based", "--run-dir", ""], "--run-dir needs a path"),
@@ -1234,6 +1295,31 @@ def test_nsys_range_runs_arenas_policy_runner_through_the_capture(tmp_path):
     assert any(re.search(r"--capture-range-end=stop(?![-\w])", note) for note in built.notes)
     warm = _plan("surgical_reach_psm", "--rule-based", "--nsys-range", "--nsys-warmup=50")
     assert warm.env["I4H_NSYS_WARMUP"] == "50"
+
+
+@pytest.mark.parametrize("warmup", [None, 0, 20, 50])
+def test_profile_identity_is_saved_without_recording(tmp_path, warmup):
+    args = ["surgical_reach_psm", "--rule-based", "--nsys-range", "--run-dir", str(tmp_path / "capture")]
+    if warmup is not None:
+        args += [f"--nsys-warmup={warmup}"]
+    built = _plan(*args)
+    assert built.record is None
+    run_workflow._reserve_run_directory(built)
+    run_workflow._write_profile_metadata(built)
+    assert json.loads((built.run_dir / "profile.json").read_text()) == {
+        "workflow": "surgical_reach_psm",
+        "mode": "rule-based",
+        "warmup_steps": 20 if warmup is None else warmup,
+    }
+    assert not (built.run_dir / "run.json").exists()
+    with pytest.raises(run_workflow.UsageError, match="choose a new --run-dir"):
+        run_workflow._write_profile_metadata(built)
+
+
+def test_ordinary_runs_do_not_write_profile_metadata(tmp_path):
+    built = _plan("surgical_reach_psm", "--rule-based", "--run-dir", str(tmp_path))
+    run_workflow._write_profile_metadata(built)
+    assert not (tmp_path / "profile.json").exists()
 
 
 def test_nsys_warmup_matches_the_capture_default():
