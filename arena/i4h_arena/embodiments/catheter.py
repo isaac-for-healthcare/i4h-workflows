@@ -19,6 +19,7 @@ from isaaclab.managers.action_manager import ActionTerm, ActionTermCfg
 from isaaclab.utils.configclass import configclass
 from isaaclab_arena.embodiments.embodiment_base import EmbodimentBase
 
+from i4h_arena.embodiments._action_guard import refuse_non_finite_action
 from i4h_arena.medical.catheter_drive import RouteRailedIntroducer, RouteWorldM
 from i4h_arena.medical.centerline import ordered_centerline_lumen
 from i4h_arena.medical.newton_catheter_physics import (
@@ -129,6 +130,8 @@ class CatheterVelocityAction(ActionTerm):
         return self._processed_actions
 
     def process_actions(self, actions: torch.Tensor) -> None:
+        # A clamp passes NaN through to the rod solver, so refuse it here, at its step.
+        refuse_non_finite_action(self._env, "catheter", actions)
         self._raw_actions.copy_(actions)
         self._processed_actions[:, 0] = torch.clamp(
             actions[:, 0], -float(self.cfg.max_insertion_velocity_mps), float(self.cfg.max_insertion_velocity_mps)
@@ -260,6 +263,7 @@ class CArmOrbitAction(ActionTerm):
         return self._angle_rad
 
     def process_actions(self, actions: torch.Tensor) -> None:
+        refuse_non_finite_action(self._env, "C-arm orbit", actions)
         self._raw_actions.copy_(actions)
         self._processed_actions.copy_(
             torch.clamp(actions, -float(self.cfg.max_orbit_rate_radps), float(self.cfg.max_orbit_rate_radps))

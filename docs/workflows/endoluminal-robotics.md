@@ -501,7 +501,8 @@ For the `s0011` twin this yields a 431x311x311 grid at 1.5 mm isotropic spacing 
 
 ### Control
 
-Keyboard and UI input becomes one action tensor per control step: three components for the catheter and one for the C-arm. `CatheterVelocityAction` clamps insertion to +/-0.060 m/s, axial rotation to +/-1.5 rad/s, and the tip bend rate to +/-1.5 rad/s, integrating the last into a tip bend angle held within +/-1.5 rad. The panel's velocity slider spans 1 to 60 mm/s and defaults to 9 mm/s, because a sustained 30 mm/s feed drives the shaft through the wall on this scene. `CArmOrbitAction` clamps the orbit rate to +/-0.6 rad/s and integrates it into an angle bounded to `[-30, +90]` degrees, starting at 45. The runner additionally refuses to step on a non-finite action, which localises a bad command to the step that produced it.
+Keyboard and UI input becomes one action tensor per control step: three components for the catheter and one for the C-arm. `CatheterVelocityAction` clamps insertion to +/-0.060 m/s, axial rotation to +/-1.5 rad/s, and the tip bend rate to +/-1.5 rad/s, integrating the last into a tip bend angle held within +/-1.5 rad. The panel's velocity slider spans 1 to 60 mm/s and defaults to 9 mm/s, because a sustained 30 mm/s feed drives the shaft through the wall on this scene. `CArmOrbitAction` clamps the orbit rate to +/-0.6 rad/s and integrates it into an angle bounded to `[-30, +90]` degrees, starting at 45.
+Each action term, including the arm-driven catheter's, refuses a non-finite action before the physics step, naming the episode step, environment and action, so a bad command stops the run at its step.
 
 ### Physics advance
 
