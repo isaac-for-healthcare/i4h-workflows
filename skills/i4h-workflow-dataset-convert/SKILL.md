@@ -119,4 +119,6 @@ Conversion cannot reconstruct missing cameras, actions, state, task text, goal d
 
 ## Completion gate
 
+Before the final reply, check it against every item below: give each one, or say why it does not apply.
+
 Report source HDF5 and workflow, embodiment, task text, state source, patient twins when used, source/converted/skipped counts, action/state widths, output directory and repo id, aggregate-stats/modality/parquet/video checks, and any missing modality or state.

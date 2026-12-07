@@ -17,6 +17,17 @@ default); a scan or sweep is judged by whether the motion happens at all
 scene declares these choices in its manifest's ``annotate`` block, and
 ``scripts/e2e/run.sh`` passes them here.
 
+A task whose success needs a state to last, such as a probe resting on a
+phantom for most of a scan, names that state with ``--state``. The model is
+then asked a yes/no question about it at ``--state-samples`` evenly spaced
+instants from the first frame to the last, each shown from every camera, and an
+attempt where it holds at fewer than ``--min-fraction`` of them is a FAILURE
+without the whole-attempt question being asked. With N instants, a state first
+reached at the fraction t of the attempt holds at about N - ceil(t (N - 1))
+of them. One question over all the frames left "for most of the attempt" to
+the model, which passed probes that touch down only at the very end (NVBug
+7066075); the count is now the code's.
+
 Episodes whose sampled frames are identical get one verdict: ``tools/mimic``
 copies a source demo's camera frames into each variant and jitters only the
 actions, so a second call would grade the same pictures again. The summary
@@ -59,6 +70,18 @@ DEFAULT_MODEL = os.environ.get("I4H_ANNOTATOR_VLLM_MODEL", "Qwen/Qwen3-VL-8B-Ins
 DEFAULT_FRAMES = 6
 #: Images the default hosted vision models accept in one prompt (a request with more is a 400).
 MAX_PROMPT_IMAGES = 8
+#: Instants asked about when ``--state`` is given and ``--state-samples`` is not. Each is its own
+#: prompt with one image per camera, so the prompt image budget does not limit them.
+DEFAULT_STATE_SAMPLES = 8
+#: Fewest instants ``--state-samples`` accepts. The instants include the last frame, so a state that shows
+#: only there counts 1 of N; at 4 or more that stays at most 25%, not a pass at the default fraction.
+MIN_STATE_SAMPLES = 4
+#: Fraction of those instants the state must hold at when ``--min-fraction`` is not given.
+DEFAULT_MIN_FRACTION = 0.5
+#: Shorter side, in pixels, a state question's frames are enlarged to (by a whole factor, bicubic).
+#: At 224 px, Qwen3-VL-8B could not tell a probe resting on the phantom from one hovering a few
+#: pixels above it; at twice that it could.
+STATE_MIN_SIDE = 448
 
 _INTRO = (
     "You are grading a robot manipulation attempt. The images are evenly spaced frames from a single attempt, in order."
@@ -98,6 +121,22 @@ def build_prompt(task: str, *, judge: str = "terminal", cameras: int = 1) -> str
 #: The single-camera placement prompt, unchanged since the annotator shipped.
 PROMPT = build_prompt("{task}")
 
+_STATE_QUESTION = (
+    "You are checking a single instant of a robot manipulation attempt. {view}\n\n"
+    "Statement: {state}\n\n"
+    "Answer with exactly one word: YES if the statement is true at this instant, NO otherwise."
+)
+
+
+def build_state_prompt(state: str, *, cameras: int = 1) -> str:
+    """The yes/no question about ``state`` at one instant, shown from ``cameras`` cameras."""
+    view = (
+        f"The images show that one instant from {cameras} cameras, each after its label."
+        if cameras > 1
+        else "The image shows that one instant."
+    )
+    return _STATE_QUESTION.format(view=view, state=state)
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="i4h-annotator", description="Label episodes with a VLM.")
@@ -123,6 +162,25 @@ def build_parser() -> argparse.ArgumentParser:
             f"so one prompt holds at most {MAX_PROMPT_IMAGES} images, which the default vision model accepts)"
         ),
     )
+    parser.add_argument(
+        "--state",
+        default="",
+        help="a statement about one instant that must hold for much of the attempt, such as the probe touching "
+        "the phantom; asked as a yes/no question at evenly spaced instants from the first frame to the last",
+    )
+    parser.add_argument(
+        "--min-fraction",
+        type=float,
+        default=None,
+        help=f"fraction of those instants --state must hold at, or the attempt fails (default {DEFAULT_MIN_FRACTION})",
+    )
+    parser.add_argument(
+        "--state-samples",
+        type=int,
+        default=None,
+        help=f"instants --state is asked about, each a prompt of one image per camera; at least {MIN_STATE_SAMPLES} "
+        f"(default {DEFAULT_STATE_SAMPLES})",
+    )
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--base-url", default=os.environ.get("I4H_VLM_URL", "http://localhost:8000/v1"))
     key = parser.add_mutually_exclusive_group()
@@ -146,11 +204,16 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _encode(frame: np.ndarray) -> str:
+def _encode(frame: np.ndarray, min_side: int = 0) -> str:
+    """``frame`` as base64 JPEG, enlarged by a whole factor until its shorter side is at least ``min_side``."""
     from PIL import Image  # noqa: PLC0415
 
+    image = Image.fromarray(frame.astype(np.uint8))
+    scale = -(-min_side // min(image.size)) if min_side else 1
+    if scale > 1:
+        image = image.resize((image.width * scale, image.height * scale), Image.BICUBIC)
     buffer = io.BytesIO()
-    Image.fromarray(frame.astype(np.uint8)).save(buffer, format="JPEG", quality=85)
+    image.save(buffer, format="JPEG", quality=85)
     return base64.b64encode(buffer.getvalue()).decode()
 
 
@@ -162,6 +225,8 @@ class Verdict(NamedTuple):
     reason: str
     #: The episode whose identical frames earned this verdict; empty when the model graded this one.
     reused_from: str = ""
+    #: Fraction of the sampled instants at which ``--state`` held; ``None`` without ``--state``.
+    state_fraction: float | None = None
 
 
 def _sample_indices(length: int, count: int) -> list[int]:
@@ -203,12 +268,27 @@ def build_content(task: str, frames: dict[str, list[np.ndarray]], *, judge: str 
     return content
 
 
-def _fingerprint(frames: dict[str, list[np.ndarray]]) -> str:
+def build_state_content(state: str, instant: dict[str, np.ndarray]) -> list[dict]:
+    """One chat message: the yes/no question, then each camera's frame of one instant."""
+    content: list[dict] = [{"type": "text", "text": build_state_prompt(state, cameras=len(instant))}]
+    for name, frame in instant.items():
+        if len(instant) > 1:
+            content.append({"type": "text", "text": f"Camera {name}:"})
+        url = f"data:image/jpeg;base64,{_encode(frame, STATE_MIN_SIDE)}"
+        content.append({"type": "image_url", "image_url": {"url": url}})
+    return content
+
+
+def _fingerprint(*groups: dict[str, list[np.ndarray]]) -> str:
     digest = hashlib.sha256()
-    for name, sampled in frames.items():
-        digest.update(name.encode())
-        for frame in sampled:
-            digest.update(np.ascontiguousarray(frame).tobytes())
+    for index, frames in enumerate(groups):
+        if index:
+            # Keep "these frames for the verdict" apart from "these for the state count".
+            digest.update(f"\0group{index}\0".encode())
+        for name, sampled in frames.items():
+            digest.update(name.encode())
+            for frame in sampled:
+                digest.update(np.ascontiguousarray(frame).tobytes())
     return digest.hexdigest()
 
 
@@ -216,13 +296,13 @@ class EndpointError(RuntimeError):
     """The VLM endpoint could not be reached."""
 
 
-def _ask(client, model: str, content: list[dict], base_url: str = "") -> tuple[bool, str]:
-    """One VLM call; returns ``(success, justification)``."""
+def _complete(client, model: str, content: list[dict], base_url: str, max_tokens: int) -> str:
+    """One VLM call; returns the reply text."""
     import openai  # noqa: PLC0415
 
     try:
         reply = client.chat.completions.create(
-            model=model, messages=[{"role": "user", "content": content}], max_tokens=120, temperature=0.0
+            model=model, messages=[{"role": "user", "content": content}], max_tokens=max_tokens, temperature=0.0
         )
     except openai.APIConnectionError as exc:
         cause = exc.__cause__ or exc
@@ -230,8 +310,30 @@ def _ask(client, model: str, content: list[dict], base_url: str = "") -> tuple[b
             f"cannot reach the VLM endpoint {base_url or client.base_url} ({cause}); start one with "
             "tools/annotator/scripts/vllm.sh ensure, or set --base-url / I4H_VLM_URL"
         ) from exc
-    text = (reply.choices[0].message.content or "").strip()
+    return (reply.choices[0].message.content or "").strip()
+
+
+def _ask(client, model: str, content: list[dict], base_url: str = "") -> tuple[bool, str]:
+    """One whole-attempt question; returns ``(success, justification)``."""
+    text = _complete(client, model, content, base_url, max_tokens=120)
     return text.upper().startswith("SUCCESS"), text.split("\n", 1)[1].strip() if "\n" in text else ""
+
+
+def _holds(client, model: str, content: list[dict], base_url: str = "") -> bool:
+    """One yes/no question about a single instant."""
+    return _complete(client, model, content, base_url, max_tokens=8).upper().startswith("YES")
+
+
+def _count_state(
+    client, model: str, state: str, frames: dict[str, list[np.ndarray]], base_url: str = ""
+) -> tuple[int, int]:
+    """``(held, asked)``: at how many of the sampled instants the model says ``state`` holds."""
+    instants = min((len(sampled) for sampled in frames.values()), default=0)
+    held = sum(
+        _holds(client, model, build_state_content(state, {k: v[i] for k, v in frames.items()}), base_url)
+        for i in range(instants)
+    )
+    return held, instants
 
 
 def annotate(
@@ -242,17 +344,36 @@ def annotate(
     node: str | None = None,
     frames: int | None = None,
     judge: str = "terminal",
+    state: str = "",
+    min_fraction: float | None = None,
+    state_samples: int | None = None,
     model: str = DEFAULT_MODEL,
     base_url: str = "http://localhost:8000/v1",
     api_key: str = "EMPTY",
     write: bool = False,
     dry_run: bool = False,
 ) -> list[Verdict]:
-    """Return one :class:`Verdict` per episode."""
+    """Return one :class:`Verdict` per episode.
+
+    With ``state``, an episode where the model says it holds at fewer than
+    ``min_fraction`` of ``state_samples`` evenly spaced instants is a FAILURE,
+    and the whole-attempt question is asked only of the others.
+    """
     if judge not in JUDGES:
         raise ValueError(f"unknown judge {judge!r}; expected one of {sorted(JUDGES)}")
     if frames is not None and frames < 1:
         raise ValueError(f"frames must be at least 1, got {frames}")
+    state = " ".join(state.split())
+    if not state and (min_fraction is not None or state_samples is not None):
+        raise ValueError("--min-fraction and --state-samples need --state")
+    if min_fraction is None:
+        min_fraction = DEFAULT_MIN_FRACTION
+    if not 0 < min_fraction <= 1:
+        raise ValueError(f"min_fraction must be above 0 and at most 1, got {min_fraction}")
+    if state_samples is None:
+        state_samples = DEFAULT_STATE_SAMPLES
+    if state_samples < MIN_STATE_SAMPLES:
+        raise ValueError(f"state_samples must be at least {MIN_STATE_SAMPLES}, got {state_samples}")
     requested = camera_list(camera)
     if frames is None and len(requested) > MAX_PROMPT_IMAGES:
         raise ValueError(
@@ -295,26 +416,53 @@ def annotate(
             # Unless --frames says otherwise, several cameras share one prompt's image budget.
             per_camera = frames if frames is not None else max(1, min(DEFAULT_FRAMES, MAX_PROMPT_IMAGES // len(keys)))
             sampled: dict[str, list[np.ndarray]] = {}
+            instants: dict[str, list[np.ndarray]] = {}
+            # Only the sampled frames leave the file: a long recording's
+            # full video, times every camera, need not fit in memory.
+            bounds = (segment.start, segment.end) if segment is not None else (0, None)
             for key in keys:
-                # Only the sampled frames leave the file: a long recording's
-                # full video, times every camera, need not fit in memory.
-                bounds = (segment.start, segment.end) if segment is not None else (0, None)
                 sampled[key] = _read_frames(demo[f"obs/{key}"], per_camera, *bounds)
+                if state:
+                    instants[key] = _read_frames(demo[f"obs/{key}"], state_samples, *bounds)
 
             if dry_run:
                 counts = ", ".join(f"{len(v)} frames from {k}" for k, v in sampled.items())
+                if state:
+                    asked = min(len(v) for v in instants.values())
+                    counts += f"; {asked} instants for the state, at least {min_fraction:.0%} to hold"
                 results.append(Verdict(name, False, f"dry-run: {counts} ({judge})"))
                 continue
 
-            fingerprint = _fingerprint(sampled)
+            fingerprint = _fingerprint(sampled, instants)
             source = graded.get(fingerprint)
             if source is None:
-                success, justification = _ask(client, model, build_content(task, sampled, judge=judge), base_url)
-                verdict = graded[fingerprint] = Verdict(name, success, justification)
+                fraction, counted = None, ""
+                available_instants = min(len(v) for v in instants.values()) if state else 0
+                insufficient = bool(state) and available_instants < MIN_STATE_SAMPLES
+                if state and not insufficient:
+                    held, asked = _count_state(client, model, state, instants, base_url)
+                    fraction = held / asked if asked else 0.0
+                    counted = f"the state held at {held}/{asked} sampled instants"
+                if insufficient:
+                    success, justification = (
+                        False,
+                        (
+                            f"only {available_instants} sampled instants available for the state; "
+                            f"at least {MIN_STATE_SAMPLES} required."
+                        ),
+                    )
+                elif fraction is not None and fraction < min_fraction:
+                    # Too brief to be the task, whatever one look at all the frames would say.
+                    success, justification = False, f"{counted}, under the required {min_fraction:.0%}."
+                else:
+                    success, justification = _ask(client, model, build_content(task, sampled, judge=judge), base_url)
+                    if counted:
+                        justification = f"{justification} ({counted})".strip()
+                verdict = graded[fingerprint] = Verdict(name, success, justification, state_fraction=fraction)
             else:
                 # A mimic variant: its frames are its source's, so the verdict is too.
                 logger.info("%s shows the same frames as %s; reusing its verdict", name, source.name)
-                verdict = Verdict(name, source.success, source.reason, reused_from=source.name)
+                verdict = source._replace(name=name, reused_from=source.name)
             results.append(verdict)
 
             if write:
@@ -325,6 +473,10 @@ def annotate(
                     demo.attrs[f"{attribute}_from"] = verdict.reused_from
                 elif f"{attribute}_from" in demo.attrs:
                     del demo.attrs[f"{attribute}_from"]
+                if verdict.state_fraction is not None:
+                    demo.attrs[f"{attribute}_state_fraction"] = verdict.state_fraction
+                elif f"{attribute}_state_fraction" in demo.attrs:
+                    del demo.attrs[f"{attribute}_state_fraction"]
     if unversioned:
         logger.warning(
             "%d demo(s) predate recording_version %d (%s): one whose episode ended through a termination "
@@ -410,7 +562,14 @@ def _resolve_api_key(args: argparse.Namespace, environ: Mapping[str, str]) -> st
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not args.state.strip() and (args.min_fraction is not None or args.state_samples is not None):
+        parser.error("--min-fraction and --state-samples need --state")
+    if args.min_fraction is not None and not 0 < args.min_fraction <= 1:
+        parser.error(f"--min-fraction must be above 0 and at most 1, got {args.min_fraction}")
+    if args.state_samples is not None and args.state_samples < MIN_STATE_SAMPLES:
+        parser.error(f"--state-samples must be at least {MIN_STATE_SAMPLES}, got {args.state_samples}")
     logging.basicConfig(level=logging.INFO, format="[annotator] %(message)s")
 
     cameras = camera_list(args.camera)
@@ -425,6 +584,9 @@ def main(argv: list[str] | None = None) -> int:
             node=args.node,
             frames=args.frames,
             judge=args.judge,
+            state=args.state,
+            min_fraction=args.min_fraction,
+            state_samples=args.state_samples,
             model=args.model,
             base_url=args.base_url,
             api_key="EMPTY" if args.dry_run else _resolve_api_key(args, os.environ),

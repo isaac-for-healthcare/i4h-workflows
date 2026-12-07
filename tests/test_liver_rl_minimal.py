@@ -5,6 +5,7 @@
 import importlib.util
 import json
 import os
+import platform
 import signal
 import subprocess
 import sys
@@ -68,6 +69,31 @@ def test_environment_selects_run_snapshots_and_full_cycle(tmp_path, monkeypatch)
     assert env["I4H_LIVER_SNAPSHOTS"] == str(tmp_path / "snapshots")
     assert env["I4H_LIVER_OBJECTIVE"] == "full_cycle"
     assert str(ROOT / "rl") in env["PYTHONPATH"].split(":")
+
+
+def test_stages_get_the_arm_openmp_setup_on_aarch64(tmp_path, monkeypatch):
+    """NVBug 7204976: on aarch64 the snapshot stage's Kit stopped at startup and asked for the libgomp preload."""
+    monkeypatch.delenv("GLIBC_TUNABLES", raising=False)
+    monkeypatch.delenv("LD_PRELOAD", raising=False)
+    monkeypatch.setattr(platform, "machine", lambda: "aarch64")
+
+    env = driver._environment(tmp_path)
+
+    assert "glibc.rtld.optional_static_tls=2000000" in env["GLIBC_TUNABLES"].split(":")
+    system_libgomp = sorted(Path("/lib").glob("*/libgomp.so.1"))
+    if system_libgomp:
+        assert env["LD_PRELOAD"].split(":")[0] == str(system_libgomp[0])
+    assert env["I4H_LIVER_OBJECTIVE"] == "full_cycle"
+
+
+def test_stages_leave_the_preload_alone_on_x86(tmp_path, monkeypatch):
+    monkeypatch.delenv("GLIBC_TUNABLES", raising=False)
+    monkeypatch.delenv("LD_PRELOAD", raising=False)
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+
+    env = driver._environment(tmp_path)
+
+    assert "GLIBC_TUNABLES" not in env and "LD_PRELOAD" not in env
 
 
 def test_dry_run_prints_every_stage_without_running(tmp_path, capsys, monkeypatch):

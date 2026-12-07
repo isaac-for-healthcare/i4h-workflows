@@ -73,17 +73,21 @@ container_failed() {
 }
 
 wait_ready() {
-    local deadline code start_state start_restarts
+    local deadline code start_state start_restarts remaining
     deadline=$((SECONDS + I4H_AGENT_STARTUP_TIMEOUT))
     start_state="$(container_state)"
     start_restarts="${start_state##* }"
     [[ "${start_restarts}" =~ ^[0-9]+$ ]] || start_restarts=0
-    while (( SECONDS < deadline )); do
+    # Probe first and check the clock after (NVBug 7209804): SECONDS counts whole seconds, so a
+    # second boundary during the docker call above used to end a 1 s wait before its first probe.
+    while :; do
         code="$(curl -s -o /dev/null -w '%{http_code}' "${HEALTH_URL}" 2>/dev/null || true)"
         [[ "${code}" == 200 ]] && { log "model ready at ${API_BASE}"; return 0; }
         container_failed "${start_restarts}" && return 1
         log "waiting for model (HTTP ${code:-000})"
-        sleep 10
+        remaining=$((deadline - SECONDS))
+        (( remaining > 0 )) || break
+        sleep $(( remaining < 10 ? remaining : 10 ))
     done
     echo "error: timed out waiting for model; run './local-agent/run.sh logs'" >&2
     return 1

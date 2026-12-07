@@ -3,8 +3,9 @@
 """``local-agent/run.sh start`` stops waiting when the model container dies (NVBug 7048351).
 
 ``docker``, ``curl`` and ``id`` are stubs: ``docker inspect`` answers from a list of states, one
-per call (the last one repeats), ``docker run`` records its arguments (NUL-separated, as the launch
-script spans lines), ``docker info`` and ``docker --version`` answer from
+per call (the last one repeats; the first after ``STUB_INSPECT_SLEEP`` seconds when set), ``docker run``
+records its arguments (NUL-separated, as the launch script spans lines), ``docker info`` and
+``docker --version`` answer from
 ``STUB_SECURITY``/``STUB_VERSION``, ``curl`` answers the health URL with a fixed code, and ``id``
 reports uid ``STUB_UID`` (4242 unless set).
 """
@@ -29,6 +30,7 @@ case "$1" in
   inspect)
     n=$(cat "$STUB/inspect_calls" 2>/dev/null || echo 0)
     echo $((n + 1)) > "$STUB/inspect_calls"
+    [ "$n" -eq 0 ] && [ -n "${STUB_INSPECT_SLEEP:-}" ] && sleep "$STUB_INSPECT_SLEEP"
     total=$(wc -l < "$STUB/states")
     [ "$n" -ge "$total" ] && n=$((total - 1))
     sed -n "$((n + 1))p" "$STUB/states"
@@ -135,15 +137,22 @@ def test_the_model_server_listens_on_loopback_unless_asked(tmp_path, extra_env, 
     assert launch[launch.index("--host") + 1] == host
 
 
-def test_start_still_times_out_when_the_container_stays_up(tmp_path) -> None:
-    # A positive timeout runs the poll loop once: a container still loading keeps the wait going.
-    result, _ = _start(tmp_path, ["running 0"], timeout=1)
+# NVBug 7209804: the wait set its deadline, then asked docker for the container's state, then polled
+# only while SECONDS was below the deadline. When a second boundary passed during that docker call
+# (about 3% of runs on a DGX Station, where spawning the stub takes ~31 ms), a 1 s timeout never
+# probed the model. A first docker call that takes longer than the whole timeout makes that certain.
+@pytest.mark.parametrize("first_inspect_sleep", ["", "1.2"], ids=["fast_docker", "docker_slower_than_the_timeout"])
+def test_start_still_times_out_when_the_container_stays_up(tmp_path, first_inspect_sleep) -> None:
+    # A positive timeout probes the model at least once: a container still loading keeps the wait going.
+    result, elapsed = _start(tmp_path, ["running 0"], timeout=1, extra_env={"STUB_INSPECT_SLEEP": first_inspect_sleep})
 
     assert result.returncode == 1
     assert "waiting for model (HTTP 000)" in result.stdout
     assert int((tmp_path / "stub" / "inspect_calls").read_text()) >= 2
     assert "timed out waiting for model" in result.stderr
     assert "error: model server container" not in result.stderr
+    # The last sleep stops at the deadline instead of a full 10 s poll interval.
+    assert elapsed < 8, elapsed
 
 
 def _snapshot(tmp_path: Path, *files: str) -> None:

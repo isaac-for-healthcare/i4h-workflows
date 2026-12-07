@@ -148,4 +148,6 @@ The capture covers processes `run.sh` starts. A backend reached through `--polic
 
 ## Completion gate
 
+Before the final reply, check it against every item below: give each one, or say why it does not apply.
+
 For every request, report the workflow, mode, device, headless or visible, `nsys` version, warmup, captured step count, report path, the per-phase table, and any phase left unexplained; mark facts an existing report does not record as unknown. For an optimization, also report both capture paths, the before-and-after per-phase table, the change made with its owning file, the measured improvement in milliseconds per step, and the validation outcome.
