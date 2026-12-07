@@ -95,6 +95,17 @@ def test_patch_binds_the_key_and_resets_after_an_accept():
     )
 
 
+def test_inner_loop_declares_the_accept_flag_nonlocal():
+    """inner_loop resets accept_requested after each step; without nonlocal that is an UnboundLocalError."""
+    patch = ACCEPT.read_text()
+    assert re.search(
+        r"(?m)^\+\s+nonlocal current_recorded_demo_count, success_step_count, should_reset_recording_instance, "
+        r"accept_requested$",
+        patch,
+    )
+    assert re.search(r"(?m)^\+\s+accept_requested = False$", patch)
+
+
 def test_patch_applies_on_top_of_the_no_record_patch_state(tmp_path):
     """Rebuild the file the accept patch edits from its own context, apply it, and check it is idempotent."""
     text = ACCEPT.read_text()
