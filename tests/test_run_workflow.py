@@ -1604,3 +1604,131 @@ def test_every_recording_child_gets_the_metadata_path(tmp_path):
 
     navigation = _plan("endoluminal_navigation", "--mode", "demo", "--record", str(tmp_path / "nav.hdf5"))
     assert run_workflow._child_env(navigation)["I4H_RECORDING_METADATA"] == str(tmp_path / "run.json")
+
+
+# -- the startup guard (NVBugs 7049218 and 7042290) ------------------------------------------------
+
+FAKE_SIMULATOR = """
+import os, pathlib, sys, time
+state = pathlib.Path(sys.argv[1])
+attempt = len(state.read_text().splitlines()) + 1 if state.exists() else 1
+script = sys.argv[2].split(",")
+action = script[min(attempt, len(script)) - 1]
+with state.open("a") as stream:
+    stream.write(f"{attempt} {os.environ.get('I4H_KIT_READY_FILE', '')}\\n")
+ready = os.environ.get("I4H_KIT_READY_FILE")
+if action.startswith("ready-") and ready:
+    pathlib.Path(ready).touch()
+    action = action[len("ready-"):]
+if action == "record":
+    pathlib.Path(sys.argv[3]).write_text("partial")
+    action = "crash"
+if action == "crash":
+    sys.exit(139)
+if action == "segv":
+    os.kill(os.getpid(), 11)
+if action == "hang":
+    time.sleep(60)
+sys.exit(int(action))
+"""
+
+
+@pytest.fixture
+def fake_simulator(tmp_path, monkeypatch):
+    """Run a plan with a stand-in simulator that follows a script, one action per start."""
+    script = tmp_path / "fake_simulator.py"
+    script.write_text(FAKE_SIMULATOR)
+    monkeypatch.setattr(run_workflow, "PID_DIR", tmp_path / "pids.d")
+    monkeypatch.setattr(run_workflow, "_decline_telemetry", lambda: None)
+    handlers = signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)
+
+    def launch(actions: str, *argv: str) -> tuple[int, list[str]]:
+        built = _plan(*(argv or ("surgical_reach_psm", "--rule-based")), "--run-dir", str(tmp_path / "run"))
+        state = tmp_path / "starts.txt"
+        state.unlink(missing_ok=True)
+        built.command = [sys.executable, str(script), str(state), actions, str(tmp_path / "run" / "demos.hdf5")]
+        try:
+            returncode = run_workflow.run(built)
+        finally:
+            signal.signal(signal.SIGINT, handlers[0])
+            signal.signal(signal.SIGTERM, handlers[1])
+        assert not (built.run_dir / ".kit_started").exists()
+        assert not [path for path in (tmp_path / "pids.d").iterdir() if path.is_file()]
+        return returncode, state.read_text().splitlines()
+
+    return launch
+
+
+@pytest.mark.parametrize("crash", ["crash", "segv"])
+def test_a_crash_in_kit_startup_starts_the_simulator_once_more(fake_simulator, monkeypatch, capsys, crash) -> None:
+    # NVBug 7049218: on GB300 and GB10 about one start in 75 segfaults in the driver before any
+    # workflow code runs; the same command then runs. Arena imports i4h's environments after Kit.
+    monkeypatch.setenv("I4H_KIT_STARTUP_GUARD", "1")
+    returncode, starts = fake_simulator(f"{crash},ready-0")
+    assert returncode == 0
+    assert len(starts) == 2
+    assert all(start.endswith(".kit_started") for start in starts)
+    assert "NVBug 7049218" in capsys.readouterr().err
+
+
+def test_a_second_startup_crash_is_reported_not_retried_again(fake_simulator, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("I4H_KIT_STARTUP_GUARD", "1")
+    returncode, starts = fake_simulator("crash,crash,0")
+    assert (returncode, len(starts)) == (139, 2)
+    assert "crashed again while Kit started" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "actions,argv",
+    [
+        # The workflow had started: Arena had imported i4h's environments.
+        ("ready-crash,0", ()),
+        # A recording was written before the crash, so a second start could not repeat the run.
+        ("record,0", ("surgical_reach_psm", "--rule-based", "--record")),
+        # Isaac Lab's record_demos.py imports the environments before Kit starts: no marker to trust.
+        ("crash,0", ("scissor_pick_and_place", "--teleop")),
+        # Other failures are the run's own.
+        ("1,0", ()),
+    ],
+)
+def test_other_failures_are_not_restarted(fake_simulator, monkeypatch, actions, argv) -> None:
+    monkeypatch.setenv("I4H_KIT_STARTUP_GUARD", "1")
+    returncode, starts = fake_simulator(actions, *argv)
+    assert len(starts) == 1
+    assert returncode != 0
+
+
+def test_without_the_guard_a_startup_crash_ends_the_run_as_before(fake_simulator, monkeypatch) -> None:
+    monkeypatch.setenv("I4H_KIT_STARTUP_GUARD", "0")
+    returncode, starts = fake_simulator("crash,0")
+    assert (returncode, starts) == (139, ["1 "])  # one start, and the child is told of no marker
+
+
+@pytest.mark.parametrize(
+    "machine,setting,expected",
+    [
+        ("aarch64", None, True),
+        ("x86_64", None, False),
+        ("x86_64", "1", True),
+        ("aarch64", "0", False),
+        ("aarch64", "", True),
+    ],
+)
+def test_the_startup_guard_is_on_by_default_only_on_aarch64(monkeypatch, machine, setting, expected) -> None:
+    monkeypatch.setattr(run_workflow.platform, "machine", lambda: machine)
+    if setting is None:
+        monkeypatch.delenv("I4H_KIT_STARTUP_GUARD", raising=False)
+    else:
+        monkeypatch.setenv("I4H_KIT_STARTUP_GUARD", setting)
+    assert run_workflow._startup_guard() is expected
+
+
+def test_an_unreadable_startup_guard_setting_is_a_usage_error(monkeypatch) -> None:
+    monkeypatch.setenv("I4H_KIT_STARTUP_GUARD", "yes")
+    with pytest.raises(run_workflow.UsageError, match="I4H_KIT_STARTUP_GUARD must be 1 or 0"):
+        run_workflow._startup_guard()
+
+
+def test_the_environments_module_marks_that_kit_has_started() -> None:
+    source = (ROOT / "arena" / "i4h_arena" / "environments.py").read_text()
+    assert f'os.environ.get("{run_workflow.KIT_READY_FILE}")' in source

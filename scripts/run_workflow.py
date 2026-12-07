@@ -76,6 +76,19 @@ NO_DL_DENOISER_MAJORS = ("10",)
 #: does for a distributed rank; ``{index}`` is the CUDA index, the trailing comma keeps the
 #: value a string for Kit.
 SINGLE_GPU_RENDERER = ("--/renderer/multiGpu/enabled=false", "--/renderer/multiGpu/activeCudaGpus={index},")
+#: On aarch64 (DGX Station GB300, DGX Spark GB10) Kit's graphics startup sometimes segfaults
+#: inside the NVIDIA driver, about one start in 75, before any workflow code runs; Kit's crash
+#: reporter then ends the process with exit code 139 (NVBug 7049218). The startup guard starts
+#: such a run once more. ``I4H_KIT_STARTUP_GUARD=1`` or ``0`` turns it on or off on any host.
+STARTUP_GUARD = "I4H_KIT_STARTUP_GUARD"
+#: The file the simulator touches once Kit has started: Arena's policy runner imports
+#: ``i4h_arena.environments`` only after Kit is up, and the module touches the file named here.
+#: A crash before it exists happened in Kit's startup; one after it is the run's own.
+KIT_READY_FILE = "I4H_KIT_READY_FILE"
+#: How Kit's startup crash ends the simulator: the crash reporter's exit code, or the signal.
+STARTUP_CRASH_CODES = (139, -signal.SIGSEGV)
+#: How many times the startup guard starts a simulator again.
+STARTUP_RETRIES = 1
 #: Long enough that a live or idle session never resets under an edit.
 UNBOUNDED_STEPS = "1000000000"
 #: i4h_arena.profiling.DEFAULT_WARMUP_STEPS, which this launcher cannot import.
@@ -1148,6 +1161,24 @@ def _child_env(plan: Plan) -> dict[str, str]:
     return env
 
 
+def _startup_guard() -> bool:
+    """Whether run.sh starts the simulator again when Kit fails in its startup: on aarch64,
+    where the driver crash of NVBug 7049218 happens, unless ``I4H_KIT_STARTUP_GUARD`` says."""
+    value = os.environ.get(STARTUP_GUARD, "").strip()
+    if value not in ("", "0", "1"):
+        raise UsageError(f"{STARTUP_GUARD} must be 1 or 0, not {value!r}")
+    return value == "1" if value else platform.machine() == "aarch64"
+
+
+def _file_state(path: Path | None) -> tuple[int, int] | None:
+    """A file's size and modification time, or None when it does not exist."""
+    try:
+        stat = path.stat() if path is not None else None
+    except OSError:
+        return None
+    return (stat.st_size, stat.st_mtime_ns) if stat else None
+
+
 def run(plan: Plan) -> int:
     from i4h_common.port_lease import reserve_port
 
@@ -1172,6 +1203,8 @@ def run(plan: Plan) -> int:
             float(timeout)
         except ValueError:
             raise UsageError(f"I4H_SERVER_TIMEOUT_S must be a number of seconds, not {timeout!r}") from None
+    # A live session's listener is waited for on the first simulator; it is not restarted.
+    guard = _startup_guard() and plan.mode != "live"
     _reserve_run_directory(plan)
     _write_profile_metadata(plan)
     _write_recording_metadata(plan)
@@ -1194,6 +1227,16 @@ def run(plan: Plan) -> int:
         pids.append((process.pid, _start_time(process.pid)))
         _write_pid_file(pid_file, me, pids)
 
+    def forget(process: subprocess.Popen) -> None:
+        pids[:] = [record for record in pids if record[0] != process.pid]
+        _write_pid_file(pid_file, me, pids)
+
+    # Only Arena's policy runner imports i4h's environments after Kit has started; Isaac Lab's
+    # record_demos.py and replay_demos.py import them before, so they never restart after a crash.
+    ready = plan.run_dir / ".kit_started"
+    retry_crash = guard and plan.output_dir is not None
+    tool_env = {**env, KIT_READY_FILE: str(ready)} if retry_crash else env
+    record_before = _file_state(plan.record)
     server = tool = None
     lease = None
     interrupted = False
@@ -1219,12 +1262,41 @@ def run(plan: Plan) -> int:
         if plan.mode == "live":
             lease = reserve_port(8226)
         print(f"==> {plan.workflow.name} [{plan.mode}]: {_quote(command)}", flush=True)
-        tool = subprocess.Popen(command, cwd=ROOT, env=env, start_new_session=True)
-        remember(tool)
-        if plan.mode == "live":
-            _wait_for_port(8226, tool, plan.run_dir / "launcher.log")
-            print("==> live listener ready on port 8226 (ownership verified)", flush=True)
-        returncode = tool.wait()
+        retries = 0
+        while True:
+            ready.unlink(missing_ok=True)
+            tool = subprocess.Popen(command, cwd=ROOT, env=tool_env, start_new_session=True)
+            remember(tool)
+            if plan.mode == "live":
+                _wait_for_port(8226, tool, plan.run_dir / "launcher.log")
+                print("==> live listener ready on port 8226 (ownership verified)", flush=True)
+            returncode = tool.wait()
+            crashed_in_startup = (
+                retry_crash
+                and returncode in STARTUP_CRASH_CODES
+                and not ready.exists()
+                and _file_state(plan.record) == record_before
+            )
+            if not crashed_in_startup:
+                break
+            if retries >= STARTUP_RETRIES:
+                print(
+                    f"!! the simulator crashed again while Kit started (exit {returncode}); "
+                    "see TROUBLESHOOTING.md, 'Isaac Sim exits 139 while it starts'",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                break
+            retries += 1
+            print(
+                f"!! the simulator crashed while Kit started (exit {returncode}), before the workflow ran: "
+                "the intermittent NVIDIA driver crash in Kit's graphics startup on DGX Station and DGX Spark "
+                "(NVBug 7049218); starting it once more",
+                file=sys.stderr,
+                flush=True,
+            )
+            _stop_group(tool.pid, process=tool)
+            forget(tool)
     except KeyboardInterrupt:
         interrupted = True
         returncode = 130
@@ -1244,6 +1316,7 @@ def run(plan: Plan) -> int:
         if lease is not None:
             lease.close()
         pid_file.unlink(missing_ok=True)
+        ready.unlink(missing_ok=True)
     summary = _summary(plan)
     if summary:
         print(f"==> {plan.workflow.name} [{plan.mode}]: {summary}", flush=True)

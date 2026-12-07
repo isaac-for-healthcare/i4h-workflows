@@ -224,6 +224,23 @@ demo recorded after a reset or a retry can still drift. The rebuild comes from
 `third_party/isaaclab_arena_fresh_physics_per_episode.patch`, which `third_party/setup.sh`
 applies to Arena.
 
+## Isaac Sim exits 139 while it starts
+
+On DGX Station (GB300) and DGX Spark (GB10), about one Isaac Sim start in 75 crashes one to two
+seconds into Kit, before any workflow code runs: the log shows `[carb.crashreporter-breakpad.plugin]
+[crash] Crash detected` with frames in `libnvidia-eglcore` (headless) or `libnvidia-glcore`
+(windowed) under `libcarb.graphics-vulkan.plugin.so`, and the process ends with exit code 139.
+The crash is in the NVIDIA driver while Kit creates its graphics device (NVBug 7049218);
+newer R580 and R595 drivers have it too. The same command runs when started again.
+
+On aarch64, `run.sh` does that for you once: a rule-based, policy or idle run whose simulator
+ends with exit code 139 before Arena has loaded the workflow's environment prints
+`the simulator crashed while Kit started ... starting it once more` and starts it again,
+keeping the policy server running. A crash after the environment has loaded, or one that
+already wrote to `--record`, is the run's own and ends it. Teleoperation and replay are not
+restarted. Set `I4H_KIT_STARTUP_GUARD=0` to turn the restart off, or `1` to turn it on on
+another host.
+
 ## A run on a second GPU stalls or uses GPU 0
 
 On a host with several GPUs, Isaac Sim renders on all of them unless told otherwise. For
