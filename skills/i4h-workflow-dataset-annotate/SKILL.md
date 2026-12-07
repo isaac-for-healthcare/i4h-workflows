@@ -152,4 +152,6 @@ Visual grading cannot recover missing frames or prove simulator state that is no
 
 ## Completion gate
 
+Before the final reply, check it against every item below: give each one, or say why it does not apply.
+
 Report source HDF5, selected criterion and its origin, camera, judge, model, endpoint origin, graded and reused pass/fail counts, filtered path/count when requested, dry-run result if used, and local-service cleanup.

@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 GUIDANCE = Path(__file__).resolve().parents[1] / "local-agent" / "agent-guidance.md"
@@ -77,3 +78,80 @@ def test_every_skill_has_a_row_in_the_routing_table() -> None:
     skills = sorted(path.parent.name for path in SKILLS.glob("*/SKILL.md"))
     assert skills
     assert [skill for skill in skills if f"| `{skill}` |" not in table] == []
+
+
+GATE_CHECK = "Before the final reply, check it against every item below: give each one, or say why it does not apply."
+
+
+def test_the_final_reply_is_checked_against_the_completion_gate() -> None:
+    # NVBug 7074730: final replies left out gate items; the only closing rule asked for a "concise" outcome.
+    done = _section("Completion standard")
+    for text in ("`## Completion gate`", "item by item", "why it does not apply", "never drop a gate item"):
+        assert text in done, text
+    assert "If no skill was loaded, say so." in done
+    assert "concise user-facing outcome" not in done
+
+
+def test_the_agent_guide_has_the_same_final_report_rule() -> None:
+    # NVBug 7074730: Claude Code, Codex and Cursor read AGENTS.md, not the Local Agent guidance.
+    report = AGENTS.read_text().split("\n## Final Report\n", 1)[1].split("\n## ", 1)[0]
+    for text in ("`## Completion gate`", "item by item", "why it does not apply", "Never drop a gate item"):
+        assert text in report, text
+
+
+def test_every_skill_gate_starts_with_the_reply_check() -> None:
+    # NVBug 7074730: the gate sits at the end of a long skill, read many tool calls before the reply.
+    skills = sorted(SKILLS.glob("*/SKILL.md"))
+    assert skills
+    missing = []
+    for path in skills:
+        gate = path.read_text().split("\n## Completion gate\n", 1)
+        if len(gate) != 2 or not gate[1].lstrip().startswith(GATE_CHECK):
+            missing.append(path.parent.name)
+    assert missing == []
+
+
+def test_every_skill_stays_under_the_nv_base_size_limit() -> None:
+    # NVBug 7177307: nv-base counts a SKILL.md as len(text) // 4 tokens and fails one of 5000 or more.
+    sizes = {path.parent.name: len(path.read_text()) // 4 for path in SKILLS.glob("*/SKILL.md")}
+    assert {name: tokens for name, tokens in sizes.items() if tokens >= 5000} == {}
+
+
+def test_a_live_edit_is_baked_only_when_the_user_asks() -> None:
+    # NVBug 7083316: "Add a blue cube" exported the live stage and patched the scene's sources in 2 of 3 runs.
+    live = _section("Live scene editing")
+    for text in ("never run `live_scene_edit.py export-scene`", "`authoring_info.py snapshot`", "report the live"):
+        assert text in live, text
+    assert "./local-agent/bridge.sh bake <scene>" in live
+    assert "never with `pkill`, `killall`" in live
+
+    create = (SKILLS / "i4h-workflow-create" / "SKILL.md").read_text()
+    assert "then bake the confirmed scene" not in create
+    assert "bake the confirmed scene only when the user asks to bake, save, or persist" in create
+
+    scene_edit = (SKILLS / "i4h-workflow-scene-edit" / "SKILL.md").read_text()
+    bake = scene_edit.split("\n## Iterate live, then let the coding agent bake\n", 1)[1].split("```", 1)[0]
+    assert "report it and wait" in bake
+    assert "./local-agent/bridge.sh bake <scene>" in bake
+
+    guide = AGENTS.read_text()
+    export = guide[: guide.index("live_scene_edit.py export-scene")]
+    assert re.split(r"\.\s+", export)[-1].startswith("Only when the user asks to bake, save, or persist"), export[-300:]
+    assert "An edit request changes only the live stage" in guide
+
+
+def test_scene_edit_verification_names_the_tools_that_do_it() -> None:
+    # NVBug 7184853: the agent ran no vlcheck.py and no bake-vs-live check; the skill never named vlcheck.py
+    # and described the comparison as a manual stop, reopen, inspect and capture sequence.
+    visual = _section("Live scene editing")
+    for text in ('`--check "<bounded rubric>"`', "`<capture>.vlcheck.json`", "never call a scene visually verified"):
+        assert text in visual, text
+    assert "`live_scene_edit.py verify-bake`" in visual
+
+    scene_edit = (SKILLS / "i4h-workflow-scene-edit" / "SKILL.md").read_text()
+    assert "local-agent/vlcheck.py" in scene_edit
+    validate = scene_edit.split("\n## Validate\n", 1)[1].split("\n## ", 1)[0]
+    assert "live_scene_edit.py verify-bake --workflow <scene> --snapshot" in validate
+    gate = scene_edit.split("\n## Completion gate\n", 1)[1]
+    assert "`vlcheck` verdicts (or deferred)" in gate
+    assert "`verify-bake` result" in gate

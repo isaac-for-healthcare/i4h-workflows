@@ -163,3 +163,40 @@ def test_simultaneous_bridge_starts_admit_one(checkout):
             if p.poll() is None:
                 p.send_signal(signal.SIGTERM)
                 p.wait()
+
+
+def test_bridge_points_a_baked_session_at_its_verification(checkout):
+    """NVBug 7184853: after a bake, the reopen is where the baked scene is compared with the live one."""
+    root, _, _ = checkout
+    state = root / ".run/local-agent-bridge"
+    earlier = root / "runs/baked/20261207_090000"
+    earlier.mkdir(parents=True)
+    for name in ("live_scene.json", "bake_request.txt"):
+        (earlier / name).write_text("{}\n")
+    state.mkdir(parents=True)
+    (state / "baked.run-dir").write_text(f"{earlier}\n")
+    try:
+        start = bridge(checkout, "start", "baked")
+        assert start.returncode == 0, start.stderr
+        assert "follow skills/i4h-workflow-scene-edit" in start.stdout
+        assert f"verify-bake --workflow baked --snapshot {earlier}/live_scene.json" in start.stdout
+        assert bridge(checkout, "bake", "baked", "Bake it.").returncode == 0
+        run_dir = Path((state / "baked.run-dir").read_text().strip())
+        (run_dir / "live_scene.json").write_text("{}\n")
+    finally:
+        stop = bridge(checkout, "stop", "baked")
+    assert stop.returncode == 0, stop.stderr
+    assert f"verify-bake --workflow baked --snapshot {run_dir}/live_scene.json" in stop.stdout
+    assert not (state / "baked.bake").exists()
+
+    # A verified bake, and a session that was never baked, get no reminder.
+    (earlier / "verify_bake.json").write_text("{}\n")
+    (state / "baked.run-dir").write_text(f"{earlier}\n")
+    try:
+        start = bridge(checkout, "start", "baked")
+        assert start.returncode == 0, start.stderr
+        assert "verify-bake" not in start.stdout
+    finally:
+        stop = bridge(checkout, "stop", "baked")
+    assert stop.returncode == 0, stop.stderr
+    assert "verify-bake" not in stop.stdout

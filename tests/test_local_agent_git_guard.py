@@ -17,7 +17,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 ADAPTER = ROOT / "local-agent" / "tmux-shell.sh"
-TOOLS = ("bash", "id", "mkdir", "chmod", "grep")
+# The adapter takes its session lock before it looks for tmux, so a passing command also needs the lock's tools.
+TOOLS = ("bash", "id", "mkdir", "chmod", "grep", "rm", "rmdir", "sed", "sleep")
 
 pytestmark = pytest.mark.skipif(any(shutil.which(tool) is None for tool in TOOLS), reason="a shell tool is missing")
 
