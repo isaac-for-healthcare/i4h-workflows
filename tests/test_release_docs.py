@@ -160,6 +160,9 @@ def test_endoluminal_replay_states_a_tip_path_tolerance() -> None:
     section = _section(ENDOLUMINAL, "### Recording and replay")
     assert "diagnostics/tip_world_m" in section
     assert "not bit-exact" in section
+    # run.sh's check prints the deviation (arena/tests/test_replay_tip_check.py matches the quoted line).
+    assert "[replay] demo_0: tip deviates at most" in section and "replay_tip_world_m.npz" in section
+    assert "endoluminal_navigation_arm" in section, "the bound names the scenes it was measured on"
     assert re.search(r"within \*\*[0-9.]+ mm\*\*", section), "no tip-path tolerance in mm"
 
 

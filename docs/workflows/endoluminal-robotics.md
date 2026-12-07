@@ -193,9 +193,25 @@ Replay a recording with Isaac Lab's `replay_demos.py`, against the patient twin 
 ```
 
 Replay restores the recorded initial state, so its first step matches the recording exactly, and then reapplies the stored actions. It is not bit-exact: GPU float atomics in either catheter solver can change a step by a fraction of a micrometre, and contact can amplify that for a few steps before it settles.
-On the same checkout, patient twin and host, the replayed tip (the point a recording stores as `diagnostics/tip_world_m`) stays within **0.1 mm** of the recording at every step; a larger deviation is a replay regression, not noise. Across checkouts, dependency pins or hosts no bound is promised, and a numerical recording refuses to replay on another revision (see [Catheter solver](#catheter-solver)).
 
-The bound comes from 192-step `--mode demo --seed 0` recordings of an NV-Generate patient twin on an NVIDIA RTX PRO 6000 Blackwell Workstation Edition (driver 595.112.07, x86_64), each replayed several times with `replay_demos.py` while the tip was sampled before every step. Five of nine replays were bit-exact. The largest deviations were 0.037 mm (numerical, two of six replays) and 0.002 mm (legacy, one of three); a fresh recording of the same demo differed from the first by the same 0.037 mm. Replay writes no recording (`--record` does not apply to `--replay`), so checking a replay against this bound needs the tip sampled during the replay.
+Every navigation replay through `run.sh` checks itself against the recording. Before each replayed step it samples the catheter tip, the point a recording stores as `diagnostics/tip_world_m` at that step, and when an episode's recorded steps are done it prints how far the replayed tip strayed, for example:
+
+```text
+[replay] demo_0: tip deviates at most 0.0186 mm from diagnostics/tip_world_m (step 126) over 192 of 192 recorded steps, within the 0.1 mm replay tolerance
+```
+
+The replayed paths, one array per episode, are saved to `replay_tip_world_m.npz` in the run directory. Replay writes no recording (`--record` does not apply to `--replay`); this line and file are its record of the path. A recording without `diagnostics/tip_world_m` replays unchecked, and the line says so.
+
+For scripted recordings replayed on the same checkout, patient twin and host, the replayed tip stays within **0.1 mm** of the recording at every step; a larger deviation there is a replay regression, not noise. The bound comes from 192-step `--mode demo --seed 0` recordings of an NV-Generate patient twin on an NVIDIA RTX PRO 6000 Blackwell Workstation Edition (driver 595.112.07, x86_64), each replayed three to nine times. Eight of the 18 replays were bit-exact; the largest deviations were:
+
+| Scene | Catheter solver | Replays | Largest deviation |
+| --- | --- | --- | --- |
+| `endoluminal_navigation` | numerical | 9 | 0.037 mm |
+| `endoluminal_navigation` | legacy | 3 | 0.002 mm |
+| `endoluminal_navigation_arm` | numerical | 3 | 0.019 mm |
+| `endoluminal_navigation_arm` | legacy | 3 | 0.029 mm |
+
+A fresh recording of the armless demo also differed from the first by 0.037 mm. Teleoperated recordings and longer or more contact-heavy episodes were not measured; there a deviation above 0.1 mm is not by itself a regression, so compare it with a scripted replay on the same host before reporting it. Across checkouts, dependency pins or hosts no bound is promised, and a numerical recording refuses to replay on another revision (see [Catheter solver](#catheter-solver)).
 
 ### Policy rollout
 
