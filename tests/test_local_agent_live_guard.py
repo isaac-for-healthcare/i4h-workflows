@@ -153,6 +153,9 @@ cd "$I4H_AGENT_REPO_ROOT" && exec {bash} -c "${{@: -2:1}}"
 FAKE_PYTHON = """#!{bash}
 for arg; do [[ -e fail.$arg ]] && {{ echo "refused: $arg"; exit 1; }}; done
 echo "ran: $2"
+if [[ $2 == snapshot && -n ${{I4H_BAKE_SNAPSHOT_RECEIPT:-}} ]]; then
+    printf '%s\\n' "$3" >> "$I4H_BAKE_SNAPSHOT_RECEIPT"
+fi
 """
 
 
@@ -238,6 +241,17 @@ def test_a_bake_request_covers_one_bake(shell, live_pid) -> None:
     (state / "my_workflow.bake").write_text("Save that too.\n")
     assert _adapter(BAKE_STEPS[-1], env).returncode == 0
     assert (state / "my_workflow.baked").read_text() == "Save that too.\n"
+
+
+def test_missing_tmux_does_not_consume_a_bake_request(checkout, live_pid) -> None:
+    root, env = checkout
+    state = _open_session(root, live_pid)
+    (state / "my_workflow.bake").write_text("Bake it.\n")
+
+    for command in [*BAKE_STEPS[:2], BAKE_STEPS[-1]]:
+        assert _passes(_adapter(command, env))
+        assert (state / "my_workflow.bake").read_text() == "Bake it.\n"
+        assert not (state / "my_workflow.baked").exists()
 
 
 @pytest.mark.parametrize("step", ["export-scene", "snapshot"])
@@ -385,6 +399,12 @@ def _bridge(root: Path, *args: str) -> subprocess.CompletedProcess:
         "No need to persist it, just move the cube",
         "do NOT bake",
         "Please don’t ever save this",
+        "Please don’t automatically save this",
+        "I don't want to save this yet",
+        "I do not want you to save this scene yet",
+        "Please do not go ahead and bake it",
+        "There is no need to go ahead and persist it",
+        "Never really intend to save this",
     ],
 )
 def test_bake_needs_the_users_words_asking_for_it(bridge_checkout, live_pid, request_text) -> None:

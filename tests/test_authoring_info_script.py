@@ -354,3 +354,23 @@ def test_blank_creator_config_asset_keeps_the_arena_asset_contract() -> None:
     # Arena's Scene.get_events_cfg calls get_event_cfgs() on every asset while it builds the env.
     assert "get_event_cfgs" in generated
     assert generated == _config_asset_methods(shipped.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("operation", ["success", "invalid_snapshot", "asset_lookup"])
+def test_only_successful_snapshots_write_the_adapter_receipt(tmp_path, monkeypatch, capsys, operation):
+    module = _load_script("authoring_info.py")
+    receipt = tmp_path / "snapshot-receipt"
+    monkeypatch.setenv("I4H_BAKE_SNAPSHOT_RECEIPT", str(receipt))
+    snapshot = tmp_path / "snapshot.json"
+    snapshot.write_text(json.dumps(_snapshot() if operation != "invalid_snapshot" else {}))
+    if operation == "invalid_snapshot":
+        with pytest.raises(ValueError):
+            module.main(["snapshot", "fast_room", str(snapshot)])
+    elif operation == "asset_lookup":
+        assert module.main(["asset", "scissors"]) == 0
+    else:
+        assert module.main(["snapshot", "fast_room", str(snapshot)]) == 0
+        json.loads(capsys.readouterr().out)  # stdout stays valid JSON
+    assert receipt.exists() == (operation == "success")
+    if receipt.exists():
+        assert receipt.read_text() == "fast_room\n"

@@ -627,7 +627,8 @@ def compare_snapshots(
 ) -> list[str]:
     """Differences between the exported live scene and the reopened, baked one, one line each."""
     reopened = {item["relative_prim_path"]: item for item in actual.get("items", [])}
-    mismatches = []
+    expected_paths = {item["relative_prim_path"] for item in expected.get("items", [])}
+    mismatches = [f"{path}: unexpected in the reopened scene" for path in sorted(reopened.keys() - expected_paths)]
     for item in expected.get("items", []):
         path = item["relative_prim_path"]
         other = reopened.get(path)

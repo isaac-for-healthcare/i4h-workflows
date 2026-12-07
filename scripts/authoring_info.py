@@ -97,6 +97,13 @@ def main(argv: list[str] | None = None) -> int:
             sort_keys=True,
         )
     )
+    # tmux-shell.sh holds the session lock and consumes authorization only for
+    # snapshots that reached this point, even inside compound shell commands.
+    receipt = os.environ.get("I4H_BAKE_SNAPSHOT_RECEIPT")
+    if args.command == "snapshot" and receipt:
+        sys.stdout.flush()
+        with Path(receipt).open("a", encoding="utf-8") as stream:
+            stream.write(args.workflow + "\n")
     return 0
 
 

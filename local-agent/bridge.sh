@@ -210,7 +210,10 @@ bake_bridge() {
     local verbs='(bake|baked|baking|save|saved|saving|persist|persisted|persisting)'
     local asks="(^|[^[:alpha:]])${verbs}([^[:alpha:]]|\$)"
     local negated="(^|[^[:alpha:]])((do|does|did)n['’]?t|(do|does|did) not|no need to|not|never|without)"
-    negated+="[[:space:]]+([[:alpha:]]+[[:space:]]+)?${verbs}([^[:alpha:]]|\$)"
+    # Cross common intent/politeness phrases, but not a different action in
+    # requests such as "don't move anything else and save".
+    negated+="[[:space:]]+((want|wish|intend|need|you|us|to|go|ahead|and|please|ever|really|actually|on)[[:space:]]+)*"
+    negated+="([[:alpha:]]+[[:space:]]+)?${verbs}([^[:alpha:]]|\$)"
     validate_workflow "$workflow"
     if ! pid="$(managed_pid "$workflow")" || ! kill -0 "$pid" 2>/dev/null; then
         echo "bridge: no managed session for $workflow; there is no live edit to bake" >&2

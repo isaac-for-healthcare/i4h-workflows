@@ -683,6 +683,33 @@ def test_verify_bake_exports_the_reopened_stage_and_writes_its_report(tmp_path, 
     assert report["mismatches"] == ([] if faithful else ["RoomCamera: missing from the reopened scene"])
 
 
+@pytest.mark.parametrize("change", ["extra_prim", "focus_distance", "missing_focus_distance"])
+def test_verify_bake_rejects_extra_prims_and_changed_focus(tmp_path, monkeypatch, change) -> None:
+    module = _load_script()
+    live = _snapshot(_item("RoomCamera", **CAMERA))
+    baked_camera = _item("RoomCamera", **CAMERA)
+    if change == "focus_distance":
+        baked_camera["focus_distance"] = 50.0
+    elif change == "missing_focus_distance":
+        del baked_camera["focus_distance"]
+    baked = _snapshot(baked_camera)
+    if change == "extra_prim":
+        baked["items"].append(_item("ShouldHaveBeenRemoved"))
+    snapshot = tmp_path / "live_scene.json"
+    snapshot.write_text(json.dumps(live))
+
+    def fake_kit(code, timeout):
+        (tmp_path / "reopened_scene.json").write_text(json.dumps(baked))
+
+    monkeypatch.setattr(module, "_send", fake_kit)
+    assert module.main(["verify-bake", "--workflow", "my_workflow", "--snapshot", str(snapshot)]) == 1
+    report = json.loads((tmp_path / "verify_bake.json").read_text())
+    assert report["passed"] is False
+    assert len(report["mismatches"]) == 1
+    expected = "ShouldHaveBeenRemoved: unexpected" if change == "extra_prim" else "RoomCamera: focus_distance"
+    assert report["mismatches"][0].startswith(expected)
+
+
 def test_verify_bake_needs_the_bake_snapshot(tmp_path) -> None:
     module = _load_script()
 

@@ -110,8 +110,7 @@ fi
 
 # OpenCode may issue shell tools concurrently. One tmux pane cannot safely accept
 # interleaved commands, so serialize each complete command while preserving the
-# pane's working directory and exported environment between calls. The bake guard below
-# runs under the lock too, so a concurrent call cannot use a bake request between its check and its use.
+# pane's working directory and exported environment between calls.
 lock_dir="${RUNDIR}/session.lock.d"
 while ! mkdir "${lock_dir}" 2>/dev/null; do
     owner="$(sed -n '1p' "${lock_dir}/owner" 2>/dev/null || true)"
@@ -124,28 +123,34 @@ while ! mkdir "${lock_dir}" 2>/dev/null; do
 done
 printf '%s\n' "$$" > "${lock_dir}/owner"
 env_file=""
+snapshot_receipt=""
+bake_used=()
 release_lock() {
+    # The helper records completed snapshots, including one followed by a failing command.
+    # A missing/skipped/failed snapshot leaves the user's request available for a retry.
+    if [[ -f "${snapshot_receipt}" ]]; then
+        for scene in "${bake_used[@]}"; do
+            if grep -Fxq -- "$scene" "${snapshot_receipt}"; then
+                mv -f "${bridge_dir}/${scene}.bake" "${bridge_dir}/${scene}.baked"
+            fi
+        done
+    fi
     [[ -z "${env_file}" ]] || rm -f "${env_file}"
+    [[ -z "${snapshot_receipt}" ]] || rm -f "${snapshot_receipt}"
     rm -f "${lock_dir}/owner"
     rmdir "${lock_dir}" 2>/dev/null || true
 }
 trap release_lock EXIT INT TERM
 
+# Check authorizations under the same lock as execution, including queued shell calls.
 # An edit request changes only the live stage (NVBug 7083316). While a live scene session that
 # ./local-agent/bridge.sh started is open, refuse the bake steps (exporting the live stage and resolving its
 # authoring facts) until `bridge.sh bake <scene> "<the user's words>"` has recorded that the user asked to bake,
-# save or persist. A record covers one bake: once a command with a snapshot step exits 0, it becomes
-# <scene>.baked, so an edit asked for after that bake stays live until the user asks again. A failed command
-# (an export refused for a missing visual check, say) leaves the record for the retry. A snapshot run after a
-# refused export fails too: under the Local Agent it refuses an export older than the last live edit, such as
-# the live_scene.json an earlier bake left. bridge.sh start and stop clear both.
-bake_used=()
-bake_snapshot=""
+# save or persist. A record covers one bake: once the snapshot helper succeeds, it becomes <scene>.baked, so
+# an edit asked for after that bake stays live until the user asks again. bridge.sh start and stop clear both.
 bake_re='(live_scene_edit\.py[^;&|]*[[:space:]]export-scene|authoring_info\.py[^;&|]*[[:space:]]snapshot)([[:space:];&|)]|$)'
 if LC_ALL=C grep -qE "${bake_re}" <<< "${git_text}"; then
     bridge_dir="${REPO_ROOT}/.run/local-agent-bridge"
-    snapshot_re='authoring_info\.py[^;&|]*[[:space:]]snapshot([[:space:];&|)]|$)'
-    bake_used=()
     for pid_path in "${bridge_dir}"/*.pid; do
         [[ -s "${pid_path}" ]] || continue
         scene="${pid_path##*/}"
@@ -172,10 +177,6 @@ if LC_ALL=C grep -qE "${bake_re}" <<< "${git_text}"; then
             "\"<their words>\" first." >&2
         exit 1
     done
-    # The snapshot is the last bake step: it uses up the request once the command succeeds.
-    if (( ${#bake_used[@]} )) && LC_ALL=C grep -qE "${snapshot_re}" <<< "${git_text}"; then
-        bake_snapshot=1
-    fi
 fi
 
 command -v tmux >/dev/null 2>&1 || { echo "tmux-shell: install tmux" >&2; exit 127; }
@@ -208,10 +209,11 @@ cmd_file="${RUNDIR}/cmd.${id}.sh"
 output_file="${RUNDIR}/out.${id}"
 rc_file="${RUNDIR}/rc.${id}"
 started_file="${RUNDIR}/started.${id}"
+snapshot_receipt="${RUNDIR}/snapshot.${id}"
 printf '%s\n' "${cmd}" > "${cmd_file}"
 : > "${output_file}"
 
-runline="touch $(printf '%q' "${started_file}") ; { source $(printf '%q' "${cmd_file}") ; } > $(printf '%q' "${output_file}") 2>&1 ; echo \$? > $(printf '%q' "${rc_file}")"
+runline="export I4H_BAKE_SNAPSHOT_RECEIPT=$(printf '%q' "${snapshot_receipt}"); touch $(printf '%q' "${started_file}") ; { source $(printf '%q' "${cmd_file}") ; } > $(printf '%q' "${output_file}") 2>&1 ; echo \$? > $(printf '%q' "${rc_file}"); unset I4H_BAKE_SNAPSHOT_RECEIPT"
 tmux send-keys -t "=${SESSION}:" "${runline}" Enter
 
 grace="${I4H_TMUX_START_GRACE:-25}"
@@ -244,11 +246,6 @@ while [[ ! -f "${rc_file}" ]]; do
 done
 
 code="$(sed -n '1p' "${rc_file}" 2>/dev/null || echo 1)"
-if [[ -n "${bake_snapshot}" && "${code}" == 0 ]]; then
-    for scene in "${bake_used[@]}"; do
-        [[ -e "${bridge_dir}/${scene}.bake" ]] && mv -f "${bridge_dir}/${scene}.bake" "${bridge_dir}/${scene}.baked"
-    done
-fi
 [[ -f "${output_file}" ]] && sed -n '1,100000p' "${output_file}"
 rm -f "${cmd_file}" "${output_file}" "${rc_file}" "${started_file}"
 exit "${code:-1}"
