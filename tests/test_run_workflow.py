@@ -288,6 +288,67 @@ def test_a_negative_episode_step_cap_is_refused_but_zero_and_the_budget_are_kept
 
 
 @pytest.mark.parametrize(
+    "options",
+    [
+        ["--episode-steps", "151"],
+        ["--timesteps", "100000"],
+        ["--", "--episode_steps", "151"],
+        ["--", "--episode_steps=151"],
+    ],
+)
+def test_above_budget_cap_is_refused_before_any_run_directory_exists(tmp_path, capsys, options):
+    output = tmp_path / "must-not-exist"
+    result = run_workflow.main(["surgical_reach_psm", "--rule-based", "--dry-run", "--run-dir", str(output), *options])
+    assert result == 2
+    assert "150-step budget" in capsys.readouterr().err
+    assert not output.exists()
+
+
+def test_replay_can_match_a_recording_longer_than_the_scene_budget(tmp_path):
+    recording = tmp_path / "long.hdf5"
+    recording.touch()
+    built = _plan("surgical_reach_psm", "--replay", str(recording), "--episode-steps", "1000")
+    assert built.command[built.command.index("--episode_steps") + 1] == "1000"
+
+
+@pytest.mark.parametrize("device", ["cuda", "cuda:0", "cuda:9"])
+def test_show_prints_explicit_cuda_device_without_arena(monkeypatch, tmp_path, capsys, device):
+    from i4h_common import gpu
+
+    def unexpected_probe(*args):
+        pytest.fail("show must not probe hardware")
+
+    monkeypatch.setattr(gpu, "validate_cuda_device", unexpected_probe)
+    monkeypatch.setattr(run_workflow, "ARENA_PYTHON", tmp_path / "missing-arena-python")
+    output = tmp_path / "must-not-exist"
+    assert (
+        run_workflow.main(["show", "surgical_reach_psm", "--rule-based", "--device", device, "--run-dir", str(output)])
+        == 0
+    )
+    captured = capsys.readouterr()
+    assert f"--device {device}" in captured.out
+    assert not captured.err
+    assert not output.exists()
+
+
+def test_explicit_cuda_device_is_validated_before_the_launcher_can_start(monkeypatch, tmp_path, capsys):
+    from i4h_common import gpu
+
+    def reject(device, python):
+        assert device == "cuda:9"
+        assert python == run_workflow.ARENA_PYTHON
+        raise ValueError("device 'cuda:9' is unavailable: the selected runtime sees 2 CUDA device(s)")
+
+    monkeypatch.setattr(gpu, "validate_cuda_device", reject)
+    output = tmp_path / "must-not-exist"
+    assert (
+        run_workflow.main(["surgical_reach_psm", "--rule-based", "--device", "cuda:9", "--run-dir", str(output)]) == 2
+    )
+    assert "cuda:9" in capsys.readouterr().err
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(
     "argv,message",
     [
         (["--rule-based", "--run-dir", ""], "--run-dir needs a path"),
