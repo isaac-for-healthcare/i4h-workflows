@@ -29,6 +29,8 @@ def test_finetune_states_the_measured_step_time_and_memory_on_a_named_gpu() -> N
     assert re.search(r"0\.3\d+ s per step", section), "no measured seconds per step"
     assert re.search(r"\d+ GB of GPU memory", section), "no peak GPU memory"
     assert "not a guarantee" in section
+    # The QA run trained one dataset (NVBug 7035861), so the multi-dataset claim stays hedged.
+    assert "measured with one dataset" in " ".join(section.split())
 
 
 def test_rollout_says_catheter_post_training_uses_the_n17_base_and_no_checkpoint_is_published() -> None:
