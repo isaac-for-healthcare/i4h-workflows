@@ -32,6 +32,11 @@ run_file() { printf '%s/%s.run-dir\n' "$STATE_DIR" "$1"; }
 # step has succeeded, renames it to <scene>.baked so the next bake needs a new request (NVBug 7083316).
 bake_file() { printf '%s/%s.bake\n' "$STATE_DIR" "$1"; }
 baked_file() { printf '%s/%s.baked\n' "$STATE_DIR" "$1"; }
+# The run directory of the scene's newest bake while no verify-bake has finished for it. verify-bake runs in the
+# reopened session, which is a session of its own, so the start after that one no longer finds the bake as the
+# previous run directory (NVBug 7184853).
+unverified_file() { printf '%s/%s.unverified-bake\n' "$STATE_DIR" "$1"; }
+has_bake() { [[ -n "$1" && -f "$1/live_scene.json" && -f "$1/bake_request.txt" ]]; }
 # Why the bake in run directory $1 is not verified yet, or nothing once verify-bake has finished there. A report
 # whose visual_checks is still "pending" was written before the camera captures and is left so when verify-bake
 # --check stopped while capturing, so its visual comparison never ran (NVBug 7184853).
@@ -107,6 +112,7 @@ env_ready() {
 
 start_bridge() {
     local workflow="$1" requested_run_dir="${2:-}" pid run_dir log deadline bridge_lock readiness previous unverified
+    local bake_dir
     shift 2 || shift $#
     validate_workflow "$workflow"
     exec {bridge_lock}>"$STATE_DIR/$workflow.start.lock"
@@ -137,6 +143,13 @@ start_bridge() {
     mkdir -p "$run_dir"
     log="$run_dir/local-agent-live.log"
     previous="$(cat "$(run_file "$workflow")" 2>/dev/null || true)"
+    # The bake to verify: the previous session's when it baked, else the one an earlier start kept.
+    if has_bake "$previous"; then
+        bake_dir="$previous"
+        echo "$bake_dir" > "$(unverified_file "$workflow")"
+    else
+        bake_dir="$(cat "$(unverified_file "$workflow")" 2>/dev/null || true)"
+    fi
     echo "$run_dir" > "$(run_file "$workflow")"
     # run.sh --live holds the robot still, keeps the episode as long as the session so a
     # reset never undoes an edit, and opens Isaac Sim's Python server.
@@ -168,12 +181,14 @@ start_bridge() {
             echo "[bridge] follow skills/i4h-workflow-scene-edit: one live_scene_edit.py operation per edit, check what" \
                 "it shows with capture-camera --check '<rubric>', bake only when the user asks (bridge.sh bake)"
             # NVBug 7184853: the reopen after a bake is where the baked scene is compared with the live one.
-            if [[ -n "$previous" && "$previous" != "$run_dir" && -f "$previous/live_scene.json" \
-                && -f "$previous/bake_request.txt" ]] && unverified="$(bake_unverified "$previous")" \
-                && [[ -n "$unverified" ]]; then
-                echo "[bridge] the bake in $previous $unverified: run arena/.venv/bin/python" \
-                    "scripts/live_scene_edit.py verify-bake --workflow $workflow --snapshot $previous/live_scene.json" \
+            # It is named at every start until a verify-bake has finished for it.
+            if [[ "$bake_dir" != "$run_dir" ]] && has_bake "$bake_dir" \
+                && unverified="$(bake_unverified "$bake_dir")" && [[ -n "$unverified" ]]; then
+                echo "[bridge] the bake in $bake_dir $unverified: run arena/.venv/bin/python" \
+                    "scripts/live_scene_edit.py verify-bake --workflow $workflow --snapshot $bake_dir/live_scene.json" \
                     "--check 'Does the reopened scene show the same objects in the same places as the live one?'"
+            else
+                rm -f "$(unverified_file "$workflow")"
             fi
             return
         fi

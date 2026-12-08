@@ -224,3 +224,45 @@ def test_bridge_points_a_baked_session_at_its_verification(checkout):
         stop = bridge(checkout, "stop", "baked")
     assert stop.returncode == 0, stop.stderr
     assert "verify-bake" not in stop.stdout
+
+
+def test_bridge_reminds_of_a_bake_until_a_later_session_verifies_it(checkout):
+    """NVBug 7184853: verify-bake runs in the reopened session, so the session after that one still names the bake.
+
+    The sequence a user goes through: bake, reopen (a new session), verify-bake --check stopped mid-capture, open
+    the scene again. The last session's run directory is then the reopen's, which holds no bake of its own.
+    """
+    root, _, _ = checkout
+    state = root / ".run/local-agent-bridge"
+    earlier = root / "runs/baked/20261207_090000"
+    earlier.mkdir(parents=True)
+    for name in ("live_scene.json", "bake_request.txt"):
+        (earlier / name).write_text("{}\n")
+    state.mkdir(parents=True)
+    (state / "baked.run-dir").write_text(f"{earlier}\n")
+    command = f"verify-bake --workflow baked --snapshot {earlier}/live_scene.json"
+
+    def start_and_stop():
+        try:
+            start = bridge(checkout, "start", "baked")
+            assert start.returncode == 0, start.stderr
+            return start.stdout
+        finally:
+            assert bridge(checkout, "stop", "baked").returncode == 0
+
+    # The reopen names the bake, and so does every session after it while no verify-bake has finished.
+    for _ in range(2):
+        out = start_and_stop()
+        assert f"the bake in {earlier} is not verified:" in out
+        assert command in out
+    assert Path((state / "baked.run-dir").read_text().strip()) != earlier
+    # A verify-bake --check that stopped while capturing leaves its report "pending".
+    (earlier / "verify_bake.json").write_text('{"passed": true, "visual_checks": "pending"}\n')
+    out = start_and_stop()
+    assert "stopped before the camera comparison finished" in out
+    assert command in out
+    # A finished report ends the reminder for good.
+    (earlier / "verify_bake.json").write_text('{"passed": true, "visual_checks": []}\n')
+    assert "verify-bake" not in start_and_stop()
+    (earlier / "verify_bake.json").unlink()
+    assert "verify-bake" not in start_and_stop()
