@@ -29,8 +29,13 @@ from i4h_arena.profiling import phase as nvtx_range
 def _take_motion(motion: VesselMotion, env_ids: Any) -> VesselMotion:
     """Narrow a frame of motion to the environments one patient's renderer owns."""
     concentration = motion.concentration_mg_per_ml
+    displacement = motion.displacement_world_m
+    if isinstance(displacement, torch.Tensor):
+        displacement = displacement[torch.as_tensor(env_ids, dtype=torch.long, device=displacement.device)]
+    else:
+        displacement = displacement[env_ids]
     return VesselMotion(
-        displacement_world_m=motion.displacement_world_m[env_ids],
+        displacement_world_m=displacement,
         concentration_mg_per_ml=None if concentration is None or concentration.ndim < 2 else concentration[env_ids],
     )
 
