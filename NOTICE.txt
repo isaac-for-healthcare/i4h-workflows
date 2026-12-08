@@ -90,10 +90,10 @@ Licensed under Apache 2.0 (https://github.com/RLinf/RLinf/blob/a4b6abe205d7942f4
 
 i4h-physics-simulation (https://github.com/isaac-for-healthcare/i4h-physics-simulation)
 Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
-Licensed under Apache 2.0 (https://github.com/isaac-for-healthcare/i4h-physics-simulation/blob/4b5722ed045ab3559822d7ad3c46bef1ff7b9511/LICENSE)
+Licensed under Apache 2.0 (https://github.com/isaac-for-healthcare/i4h-physics-simulation/blob/44fd38c0786ad8440120e2ebdaafb1f50ed137a6/LICENSE)
 
 i4h-sensor-simulation (https://github.com/isaac-for-healthcare/i4h-sensor-simulation)
-Licensed under Apache 2.0 (https://github.com/isaac-for-healthcare/i4h-sensor-simulation/blob/107745265029f45db2aec0c9ce8b2908fa71f18c/LICENSE)
+Licensed under Apache 2.0 (https://github.com/isaac-for-healthcare/i4h-sensor-simulation/blob/2f0a54b396ea395216a27a9ae02dd182dfe71ea2/LICENSE)
 
 i4h-digital-twin (https://github.com/isaac-for-healthcare/i4h-digital-twin)
 Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.

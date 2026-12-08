@@ -32,9 +32,9 @@ ISAACSIM_SKILLS_DIR="IsaacSim-74a9356"
 # Sensor simulation and the patient twin stay at ccf0843 and a1670716, including
 # the matching vessel territory sidecar contract. Override *_REF for qualification;
 # release defaults always name an immutable physics commit.
-I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-4b5722ed045ab3559822d7ad3c46bef1ff7b9511}"
+I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-44fd38c0786ad8440120e2ebdaafb1f50ed137a6}"
 I4H_PHYSICS_SIM_DIR="i4h-physics-simulation"
-I4H_SENSOR_SIM_REF="${I4H_SENSOR_SIM_REF:-107745265029f45db2aec0c9ce8b2908fa71f18c}"
+I4H_SENSOR_SIM_REF="${I4H_SENSOR_SIM_REF:-2f0a54b396ea395216a27a9ae02dd182dfe71ea2}"
 I4H_SENSOR_SIM_DIR="i4h-sensor-simulation"
 I4H_SENSOR_SIM_URL="${I4H_SENSOR_SIM_URL:-https://github.com/isaac-for-healthcare/i4h-sensor-simulation.git}"
 I4H_DIGITAL_TWIN_REF="${I4H_DIGITAL_TWIN_REF:-04de7a7240362e278766294bf5c70b8e672e4f2f}"
