@@ -90,7 +90,7 @@ def test_a_twin_in_pieces_walls_only_the_route_piece(write_patient_bundle, caplo
     spec = CatheterRodSpec(device="cpu", num_envs=1, patient_twin_manifest=str(manifest))
     with caplog.at_level(logging.WARNING):
         cfg = configure(spec)
-    assert "leaves out 3 nodes the route cannot reach" in caplog.text
+    assert "leaves out 3 nodes the route cannot reach, 140.4 mm away at the nearest" in caplog.text
     sim = load_case(
         dict(sim=dict(device="cpu", envs=1, **cfg.sim), assets=cfg.assets, systems=cfg.systems),
         loaders=cfg.loaders,
@@ -115,11 +115,29 @@ def test_the_route_piece_starts_its_edges_at_the_root():
 
     points = np.float32([[0, 0, 50], [0, 0, 40], [0, 0, 0], [0, 0, 99], [0, 0, 120]])
     edges = np.int64([[0, 1], [1, 2], [3, 4]])
-    kept_points, kept_edges, kept_radii, dropped = route_piece(points, edges, np.float32([1, 2, 3, 4, 5]))
+    kept_points, kept_edges, kept_radii, dropped, _ = route_piece(points, edges, np.float32([1, 2, 3, 4, 5]))
     assert dropped == 2
     np.testing.assert_array_equal(kept_points[:, 2], [0, 50, 40])
     np.testing.assert_array_equal(kept_radii, [3, 1, 2])
     np.testing.assert_array_equal(kept_edges, [[0, 2], [2, 1]])
+
+
+def test_the_route_piece_root_is_the_route_start_despite_a_zero_length_edge():
+    # The route's start (node 0) also has a zero-length edge to its duplicate (node 3). The route
+    # does not count that edge, so node 0 is its lowest endpoint; the lumen root must be node 0 too,
+    # not the piece's other end (node 2).
+    import numpy as np
+
+    from i4h_arena.envcfg.endoluminal_navigation.numerical import route_piece
+
+    points = np.float32([[0, 0, 0], [0, 0, 10], [0, 0, 20], [0, 0, 0], [0, 0, 100], [0, 0, 110]])
+    edges = np.int64([[0, 1], [1, 2], [0, 3], [3, 1], [4, 5]])
+    kept_points, kept_edges, kept_radii, dropped, gap_mm = route_piece(points, edges, np.float32([1, 2, 3, 4, 5, 6]))
+    assert dropped == 2
+    assert gap_mm == 80.0
+    assert kept_points[0, 2] == 0
+    np.testing.assert_array_equal(kept_radii, [1, 2, 3, 4])
+    assert 0 in kept_edges[0]
 
 
 def test_a_zero_length_edge_does_not_split_a_connected_centerline():
@@ -130,7 +148,7 @@ def test_a_zero_length_edge_does_not_split_a_connected_centerline():
 
     points = np.float32([[0, 0, 0], [0, 0, 10], [0, 0, 10], [0, 0, 20], [0, 0, 30]])
     edges = np.int64([[0, 1], [1, 2], [2, 3], [3, 4]])
-    kept_points, kept_edges, _, dropped = route_piece(points, edges, np.ones(5, np.float32))
+    kept_points, kept_edges, _, dropped, _ = route_piece(points, edges, np.ones(5, np.float32))
     assert dropped == 0
     np.testing.assert_array_equal(kept_points, points)
     np.testing.assert_array_equal(kept_edges, edges)
@@ -144,7 +162,7 @@ def test_a_connected_centerline_reaches_the_lumen_unchanged():
     points = np.float32([[0, 0, 30], [0, 0, 0], [0, 0, 60], [10, 0, 40]])
     edges = np.int64([[1, 0], [0, 2], [0, 3]])
     radii = np.float32([1, 2, 3, 4])
-    kept_points, kept_edges, kept_radii, dropped = route_piece(points, edges, radii)
+    kept_points, kept_edges, kept_radii, dropped, _ = route_piece(points, edges, radii)
     assert dropped == 0
     np.testing.assert_array_equal(kept_points, points)
     np.testing.assert_array_equal(kept_edges, edges)

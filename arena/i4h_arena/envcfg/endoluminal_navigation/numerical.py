@@ -53,31 +53,37 @@ def route_piece(points_mm, edges, radii):
         radii: Per-node lumen radii, shape ``(N,)``.
 
     Returns:
-        ``(points_mm, edges, radii, dropped)``: the piece's nodes with the route's start first, its
-        edges renumbered to match in breadth-first order from the start (the loader pins segment
-        0 at the root), its radii, and how many nodes on other pieces were left out.
+        ``(points_mm, edges, radii, dropped, gap_mm)``: the piece's nodes with the route's start
+        first, its edges renumbered to match in breadth-first order from the start (the loader pins
+        segment 0 at the root), its radii, how many nodes on other pieces were left out, and how far
+        the nearest left-out node is from the piece, in millimetres (``nan`` when none is left out).
+        The piece is not stitched to nearby pieces, unlike the legacy solver's 30 mm stitch.
     """
-    from i4h_common.centerline import route_component
+    from i4h_common.centerline import route_component, route_start
 
     points_mm, radii = np.asarray(points_mm), np.asarray(radii)
     edges = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
     if _piece_count(len(points_mm), edges) <= 1:
-        return points_mm, edges, radii, 0
+        return points_mm, edges, radii, 0, float("nan")
     # route_component skips zero-length edges, as the route does; only a graph in pieces gets here.
     in_piece = route_component(points_mm, edges)
     on_edge = np.zeros(len(points_mm), dtype=bool)
     on_edge[edges.reshape(-1)] = True
-    dropped = int(np.count_nonzero(on_edge & ~in_piece))
+    left_out = on_edge & ~in_piece
+    dropped = int(np.count_nonzero(left_out))
     if not dropped:
-        return points_mm, edges, radii, 0
+        return points_mm, edges, radii, 0, float("nan")
+    kept_points = np.asarray(points_mm[in_piece], dtype=np.float64)
+    gap_mm = min(float(np.min(np.linalg.norm(kept_points - point, axis=1))) for point in points_mm[left_out])
+    # The root is the route's own start, the node route_component grows the piece from, so the
+    # pinned lumen root and the catheter route begin at the same node.
+    start = route_start(points_mm, edges)
     edges = edges[in_piece[edges[:, 0]] & in_piece[edges[:, 1]]]
     kept = np.flatnonzero(in_piece)
-    ends = kept[np.bincount(edges.reshape(-1), minlength=len(points_mm))[kept] == 1]
-    start = int(ends[np.argmin(points_mm[ends, 2])]) if ends.size else int(kept[0])
     order = np.concatenate(([start], kept[kept != start]))
     index = np.full(len(points_mm), -1, dtype=np.int64)
     index[order] = np.arange(len(order))
-    return points_mm[order], _breadth_first_edges(index[edges]), radii[order], dropped
+    return points_mm[order], _breadth_first_edges(index[edges]), radii[order], dropped, gap_mm
 
 
 def _piece_count(count, edges):
@@ -245,15 +251,16 @@ def component_configuration(spec):
         line = twin.centerline()
         if line is None or line.radii_mm is None:
             raise ValueError("numerical deformable vessel requires the patient centerline and radii")
-        points_mm, edges, radii_mm, dropped = route_piece(line.points_mm, line.edges, line.radii_mm)
+        points_mm, edges, radii_mm, dropped, gap_mm = route_piece(line.points_mm, line.edges, line.radii_mm)
         if dropped:
             _LOGGER.warning(
                 "patient twin %s: the navigation centerline is in pieces; the vessel wall is built from the "
                 "centerline piece the catheter route runs through (%d nodes) and leaves out %d nodes the "
-                "route cannot reach",
+                "route cannot reach, %.1f mm away at the nearest (the numerical solver does not stitch pieces)",
                 twin.source,
                 len(points_mm),
                 dropped,
+                gap_mm,
             )
         radii = np.asarray(radii_mm) * 0.001 * length_scale_from_affine(twin.world_from_patient_m)
         assets["lumen"] = dict(

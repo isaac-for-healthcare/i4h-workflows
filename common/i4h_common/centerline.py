@@ -158,6 +158,27 @@ def _route_start(points: np.ndarray, degree: np.ndarray) -> int:
     return int(endpoints[np.argmin(points[endpoints, 2])]) if endpoints.size else int(np.argmin(points[:, 2]))
 
 
+def route_start(points_mm: np.ndarray, edges: np.ndarray) -> int:
+    """Return the node the catheter route starts from, by the rule :func:`route_component` uses.
+
+    The start is the lowest endpoint by z, where an endpoint has exactly one edge of non-zero
+    length. Zero-length edges (duplicated nodes) do not count, as on the route.
+
+    Args:
+        points_mm: Centerline nodes, shape ``(N, 3)``.
+        edges: Node index pairs, shape ``(M, 2)``.
+
+    Returns:
+        The index of the start node in ``points_mm``.
+    """
+    points = np.asarray(points_mm, dtype=np.float64)
+    edge_array = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
+    lengths = np.linalg.norm(points[edge_array[:, 0]] - points[edge_array[:, 1]], axis=1)
+    counted = edge_array[np.isfinite(lengths) & (lengths > 1e-6)]
+    degree = np.bincount(counted.reshape(-1), minlength=points.shape[0])
+    return _route_start(points, degree)
+
+
 def route_component(points_mm: np.ndarray, edges: np.ndarray) -> np.ndarray:
     """Mark the nodes of the connected centerline piece the catheter route uses.
 
