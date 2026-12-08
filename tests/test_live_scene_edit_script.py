@@ -778,6 +778,34 @@ def test_export_scene_refuses_a_g1_without_its_head_camera(tmp_path, monkeypatch
     assert not (tmp_path / "live_scene.json").exists()
 
 
+def test_export_scene_refuses_a_head_camera_kit_recreated_with_default_optics(tmp_path, monkeypatch) -> None:
+    """On the x86 GPU check, `remove` of the head camera left a camera at the same path: Kit recreated it for the
+    viewport (live preview) or the camera sensor (embodiment) with USD's defaults, and the export took it."""
+    module = _load_script()
+    default = {
+        "focal_length": 50.0,
+        "focus_distance": 0.0,
+        "vertical_aperture": 15.2908,
+        "clipping_range_m": [1.0, 1e6],
+    }
+    for case, head in enumerate((LIVE_HEAD, BAKED_HEAD)):
+        checkout = tmp_path / str(case)
+        checkout.mkdir()
+        _fake_checkout(checkout, module, monkeypatch, snapshot=_snapshot(_g1(head, **default)))
+
+        with pytest.raises(SystemExit, match="does not have its preset's optics") as refused:
+            module.main(_export_argv(checkout))
+        assert f"Robot (g1): head camera at {head} has focal_length 50.0 (preset 15.0)" in str(refused.value)
+        assert "clipping_range_m [1.0, 1000000.0] (preset [0.1, 5.0])" in str(refused.value)
+        assert not (checkout / "live_scene.json").exists()
+    # Float32 USD values of the preset's optics are the preset's.
+    float32 = {"horizontal_aperture": 20.954999923706055, "vertical_aperture": 15.7162504196167}
+    checkout = tmp_path / "float32"
+    checkout.mkdir()
+    _fake_checkout(checkout, module, monkeypatch, snapshot=_snapshot(_g1(LIVE_HEAD, **float32)))
+    assert module.main(_export_argv(checkout)) == 0
+
+
 def test_export_scene_lists_the_g1_head_camera(tmp_path, monkeypatch, capsys) -> None:
     module = _load_script()
     _fake_checkout(tmp_path, module, monkeypatch, snapshot=_snapshot(_g1(LIVE_HEAD)))

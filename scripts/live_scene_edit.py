@@ -700,8 +700,26 @@ def _require_visual_check(args: argparse.Namespace) -> None:
         )
 
 
+def _preset_camera_optics(preset: str | None, alias: str) -> dict | None:
+    """The optics a known asset's preset gives its attached camera ``alias``, as ``export-scene`` records them."""
+    asset = AUTHORING_ASSETS.get(preset or "")
+    for camera in asset.attached_cameras if asset else ():
+        if camera.alias == alias:
+            width, height = camera.resolution
+            return {
+                "focal_length": camera.focal_length,
+                "focus_distance": camera.focus_distance,
+                "horizontal_aperture": camera.horizontal_aperture,
+                "vertical_aperture": camera.horizontal_aperture * height / width,
+                "clipping_range_m": list(camera.clipping_range_m),
+            }
+    return None
+
+
 def _require_attached_cameras(args: argparse.Namespace) -> int:
-    """Refuse a snapshot in which a known asset lacks a camera its preset attaches (NVBug 7184853).
+    """Refuse a snapshot in which a known asset lacks a camera its preset attaches, or has it with other optics.
+
+    NVBug 7184853.
 
     The G1's head camera is what its policies see; a bake without it loses the ``head`` camera. Under the
     Local Agent each attached camera also needs a ``capture-camera --check`` of it made after the last edit.
@@ -725,6 +743,32 @@ def _require_attached_cameras(args: argparse.Namespace) -> int:
             "camera. For a scene that spawns the registered embodiment, declare the camera in "
             f"arena/i4h_arena/scenes/manifest/{args.workflow}.yaml and reopen it. Then check the camera with "
             "`capture-camera --check` and export again."
+        )
+    # Kit recreates a removed camera that a viewport or render product still points at, with USD's default optics
+    # (focal length 50, clipping 1 to 1e6), so a camera at the expected path is not enough (NVBug 7184853).
+    wrong = []
+    for item, camera in attached:
+        preset = _preset_camera_optics(item.get("preset"), camera["alias"])
+        differing = [
+            f"{key} {camera.get(key)} (preset {preset[key]})"
+            for key in CAMERA_OPTICS
+            if preset and _differs(preset[key], camera.get(key), 0.01)
+        ]
+        if differing:
+            wrong.append(
+                f"{item['relative_prim_path']} ({item.get('preset')}): {camera['alias']} camera at "
+                f"{camera['prim_path']} has " + ", ".join(differing)
+            )
+    if wrong:
+        output.unlink()
+        raise SystemExit(
+            "export-scene: a known asset's attached camera does not have its preset's optics, so nothing was "
+            "written:\n  "
+            + "\n  ".join(wrong)
+            + "\nKit recreates a removed camera that a viewport or sensor still uses, with USD's default optics. For "
+            "a live preview, re-add the asset with `live_scene_edit.py add-known-asset`, which creates the camera "
+            "with the preset's optics. For a scene that spawns the registered embodiment, reopen it. Then check the "
+            "camera with `capture-camera --check` and export again."
         )
     if os.environ.get("I4H_LOCAL_AGENT") == "1":
         last_edit = _last_live_edit()
