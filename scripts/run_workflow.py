@@ -559,7 +559,8 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
     if fluoro_resolution is not None and workflow.scene not in DEFAULT_BACKENDS:
         raise UsageError("--fluoro-resolution applies only to navigation workflows")
     if mode == "replay" and workflow.scene in DEFAULT_BACKENDS:
-        if fluoro_resolution is not None:
+        overridden = any(option.split("=", 1)[0] in ("--fluoro_resolution", "--fluoro-resolution") for option in extra)
+        if fluoro_resolution is not None or overridden:
             raise UsageError("replay renders at the recorded fluoroscopy resolution; omit --fluoro-resolution")
         fluoro_resolution = provenance.get("fluoro_resolution")
     if fluoro_resolution is not None:

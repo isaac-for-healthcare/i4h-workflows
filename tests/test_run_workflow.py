@@ -1272,8 +1272,13 @@ def test_fluoroscopy_replay_resolution(recorded, tmp_path):
         assert "--fluoro_resolution" not in command
     else:
         assert command[command.index("--fluoro_resolution") + 1] == "512"
-    with pytest.raises(run_workflow.UsageError, match="recorded fluoroscopy resolution"):
-        _plan("endoluminal_navigation", "--replay", str(path), "--fluoro-resolution", "512")
+    for override in (
+        ["--fluoro-resolution", "512"],
+        ["--", "--fluoro_resolution", "256"],
+        ["--", "--fluoro_resolution=256"],
+    ):
+        with pytest.raises(run_workflow.UsageError, match="recorded fluoroscopy resolution"):
+            _plan("endoluminal_navigation", "--replay", str(path), *override)
 
 
 def test_navigation_discovery_and_device_selection_stay_dependency_light():
