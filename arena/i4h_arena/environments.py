@@ -30,6 +30,15 @@ from isaaclab_arena_environments.example_environment_base import ExampleEnvironm
 
 from i4h_arena.scenes.base import load_scene, scene_class, scene_specs
 
+# Arena's policy runner imports this module only once Kit has started. run.sh's startup guard
+# names a file here so that it can tell a crash in Kit's startup, which it starts again
+# (NVBug 7049218), from one in the run.
+if os.environ.get("I4H_KIT_READY_FILE"):
+    try:
+        Path(os.environ["I4H_KIT_READY_FILE"]).touch()
+    except OSError:
+        pass
+
 #: Recorder terms that store observations, which a run records only into a requested dataset.
 OBSERVATION_RECORDER_TERMS = (
     "record_pre_step_flat_policy_observations",

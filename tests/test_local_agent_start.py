@@ -57,11 +57,19 @@ printf '%s' "$STUB_HEALTH"
 """
 
 
-def _start(tmp_path: Path, states: list[str], *, health: str = "000", timeout: int = 600, extra_env=None):
+def _start(
+    tmp_path: Path,
+    states: list[str],
+    *,
+    health: str = "000",
+    timeout: int = 600,
+    extra_env=None,
+    stubs: dict[str, str] | None = None,
+):
     stub = tmp_path / "stub"
     stub.mkdir()
     (stub / "states").write_text("".join(f"{state}\n" for state in states))
-    for name, body in (("docker", DOCKER), ("curl", CURL), ("id", ID)):
+    for name, body in (("docker", DOCKER), ("curl", CURL), ("id", ID), *(stubs or {}).items()):
         (stub / name).write_text(body)
         (stub / name).chmod(0o755)
     env = {k: v for k, v in os.environ.items() if not k.startswith("I4H_AGENT_")}
@@ -75,8 +83,8 @@ def _start(tmp_path: Path, states: list[str], *, health: str = "000", timeout: i
         I4H_AGENT_HF_CACHE=str(tmp_path / "hf"),
         I4H_AGENT_STARTUP_TIMEOUT=str(timeout),
         I4H_AGENT_WARMUP="0",
-        **(extra_env or {}),
     )
+    env.update(extra_env or {})
     began = time.monotonic()
     result = subprocess.run(
         ["bash", str(RUN_SH), "start"], env=env, capture_output=True, text=True, timeout=60, check=False
@@ -445,6 +453,102 @@ def test_a_root_owned_file_in_writable_folders_forces_root_when_the_server_downl
     else:
         _assert_old_invocation(args, tmp_path / "hf")
         assert f"{path} is not writable" in output
+
+
+# NVBug 7079723: the BF16 profile reserved 0.85 of whatever GPU it landed on, 216 GiB of a DGX
+# Station's only GB300, and the skills sharing that GPU ran out of memory.
+GB300_MIB = 256703
+RTX_PRO_6000_MIB = 97887
+
+
+def _nvidia_smi(*totals_mib: int) -> str:
+    """nvidia-smi answering the memory query with these totals and recording how it was asked."""
+    lines = "".join(f"{total}\n" for total in totals_mib)
+    return f"""#!/bin/sh
+printf '%s\\n' "$*" >> "$STUB/nvidia_smi_calls"
+case "$*" in
+  *memory.total*) printf '{lines}' ;;
+  *) exit 0 ;;
+esac
+"""
+
+
+def _mem_fraction(tmp_path: Path, *totals_mib: int, extra_env=None) -> tuple[str, str]:
+    # The stub shadows the host's nvidia-smi; with no totals it answers nothing, as a broken driver does.
+    stubs = {"nvidia-smi": _nvidia_smi(*totals_mib)}
+    result, _ = _start(tmp_path, ["running 0"], health="200", extra_env=extra_env, stubs=stubs)
+    assert result.returncode == 0, result.stderr
+    args = (tmp_path / "stub" / "run_args").read_text()
+    fraction = args.split("--mem-fraction-static ", 1)[1].split()[0]
+    return fraction, result.stdout + result.stderr
+
+
+def test_a_large_gpu_reserves_what_the_profile_takes_of_a_96_gb_one(tmp_path) -> None:
+    fraction, output = _mem_fraction(tmp_path, GB300_MIB)
+
+    assert fraction == "0.32"
+    assert 0.32 * GB300_MIB <= 82 * 1024
+    assert "reserving 0.32 of GPU 0 instead of the profile's 0.85, at most 82 GiB" in output
+    assert "-i 0" in (tmp_path / "stub" / "nvidia_smi_calls").read_text()
+
+
+def test_a_96_gb_gpu_keeps_the_profile_fraction(tmp_path) -> None:
+    fraction, output = _mem_fraction(tmp_path, RTX_PRO_6000_MIB)
+
+    assert fraction == "0.85"
+    assert "instead of the profile's" not in output
+
+
+@pytest.mark.parametrize(
+    ("totals", "extra_env", "expected"),
+    [
+        # An explicit fraction is used as is, even on a GB300.
+        ((GB300_MIB,), {"I4H_AGENT_GPU_UTIL": "0.85"}, "0.85"),
+        ((GB300_MIB,), {"I4H_AGENT_GPU_UTIL": "0.5", "I4H_AGENT_GPU_MEM_CAP_GIB": "20"}, "0.5"),
+        # An empty cap reserves the profile's fraction of any GPU; a smaller cap lowers it further.
+        ((GB300_MIB,), {"I4H_AGENT_GPU_MEM_CAP_GIB": ""}, "0.85"),
+        ((RTX_PRO_6000_MIB,), {"I4H_AGENT_GPU_MEM_CAP_GIB": "40"}, "0.41"),
+        ((GB300_MIB,), {"I4H_AGENT_GPU_MEM_CAP_GIB": "2.51"}, "0.01"),
+        # Without an answer from nvidia-smi the profile's fraction stands.
+        ((), {}, "0.85"),
+        # Tensor parallel over two GPUs: the cap holds on the smaller one.
+        ((GB300_MIB, RTX_PRO_6000_MIB), {"I4H_AGENT_GPU": "0,1"}, "0.85"),
+    ],
+)
+def test_the_cap_yields_to_explicit_settings(tmp_path, totals, extra_env, expected) -> None:
+    fraction, _ = _mem_fraction(tmp_path, *totals, extra_env=extra_env)
+
+    assert fraction == expected
+
+
+@pytest.mark.parametrize("cap", ["0", "0.0", "0.1", "1", "2.5"])
+def test_a_cap_that_rounds_to_zero_stops_before_starting_the_server(tmp_path, cap) -> None:
+    result, _ = _start(
+        tmp_path,
+        ["running 0"],
+        health="200",
+        extra_env={"I4H_AGENT_GPU_MEM_CAP_GIB": cap},
+        stubs={"nvidia-smi": _nvidia_smi(GB300_MIB)},
+    )
+
+    assert result.returncode == 2
+    assert f"I4H_AGENT_GPU_MEM_CAP_GIB={cap} is too small" in result.stderr
+    assert "increase the cap" in result.stderr
+    assert not (tmp_path / "stub" / "run_args").exists()
+
+
+def test_an_invalid_cap_stops_start(tmp_path) -> None:
+    result, _ = _start(
+        tmp_path,
+        ["running 0"],
+        health="200",
+        extra_env={"I4H_AGENT_GPU_MEM_CAP_GIB": "80GB"},
+        stubs={"nvidia-smi": _nvidia_smi(GB300_MIB)},
+    )
+
+    assert result.returncode == 2
+    assert "I4H_AGENT_GPU_MEM_CAP_GIB must be a number of GiB" in result.stderr
+    assert not (tmp_path / "stub" / "run_args").exists()
 
 
 # NVBug 7208602: run as the caller (NVBug 7035666), the SGLang server died on GB300 in its first MoE

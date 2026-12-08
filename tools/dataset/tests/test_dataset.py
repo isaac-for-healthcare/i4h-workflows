@@ -3,6 +3,8 @@
 
 import json
 import logging
+import re
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -543,7 +545,12 @@ def test_convert_records_explicit_repo_id_in_info(tmp_path, monkeypatch, caplog)
     assert any("qa/custom" in m and f"openpi names it {tmp_path.name}/conv_repo" in m for m in warnings), warnings
 
 
-def test_convert_records_default_repo_id(tmp_path, monkeypatch, caplog) -> None:
+@pytest.mark.parametrize("torchcodec", [True, False], ids=["torchcodec", "no-torchcodec"])
+def test_convert_records_default_repo_id(tmp_path, monkeypatch, caplog, torchcodec) -> None:
+    # NVBug 7211436: aarch64 has no torchcodec (LeRobot's marker), and LeRobot then warned on
+    # every conversion; without it here the run must stay as quiet as on x86.
+    if not torchcodec:
+        monkeypatch.setitem(sys.modules, "torchcodec", None)
     cache = _isolated_lerobot_home(monkeypatch, tmp_path)
     recording = _six_wide_recording(tmp_path / "r.hdf5")
     outside, inside = tmp_path / "local" / "conv_default", cache / "ns" / "ds"
@@ -670,3 +677,101 @@ def test_viz_dry_run_shows_the_stored_id_of_the_newest_cache_dataset(tmp_path) -
     assert result.returncode == 0, result.stdout + result.stderr
     assert "repo-id:   qa/custom\n" in result.stdout
     assert f"root:      {newest}\n" in result.stdout
+
+
+@pytest.mark.parametrize("installed,expected", [(True, None), (False, "pyav")])
+def test_the_video_backend_is_named_only_without_torchcodec(monkeypatch, installed, expected) -> None:
+    from i4h_tools.dataset import cli
+
+    monkeypatch.setattr(cli.importlib.util, "find_spec", lambda name: object() if installed else None)
+    assert cli._video_backend() == expected
+
+
+# -- hevc on DGX Station (NVBug 7067129) -------------------------------------------------------------
+
+
+def _numa_nodes(root: Path, *cpulists: str) -> Path:
+    for index, cpus in enumerate(cpulists):
+        (root / f"node{index}").mkdir(parents=True)
+        (root / f"node{index}" / "cpulist").write_text(cpus + "\n")
+    return root
+
+
+@pytest.mark.parametrize(
+    "machine,cpus,nodes,expected",
+    [
+        ("aarch64", 72, ("0-71", "", ""), "pools=none:frame-threads=4"),  # DGX Station
+        ("aarch64", 72, ("0-71",), "pools=none:frame-threads=4"),  # more CPUs than one x265 pool takes
+        ("aarch64", 20, ("0-19", ""), "pools=none:frame-threads=4"),  # a memory-only NUMA node
+        ("aarch64", 20, ("0-19",), None),  # DGX Spark
+        ("x86_64", 128, ("0-63", "64-127", ""), None),  # x86 keeps LeRobot's encoder
+    ],
+)
+def test_hevc_turns_off_x265_pools_only_where_they_can_hang(tmp_path, monkeypatch, machine, cpus, nodes, expected):
+    from i4h_tools.dataset import cli
+
+    root = _numa_nodes(tmp_path / "node", *nodes)
+    monkeypatch.delenv("I4H_X265_PARAMS", raising=False)
+    monkeypatch.setattr(cli.platform, "machine", lambda: machine)
+    monkeypatch.setattr(cli.os, "cpu_count", lambda: cpus)
+    monkeypatch.setattr(cli, "_cpuless_numa_node", lambda real=cli._cpuless_numa_node: real(root))
+    assert cli._x265_params() == expected
+
+
+@pytest.mark.parametrize("value,expected", [("pools=8", "pools=8"), ("", None)])
+def test_the_x265_settings_can_be_overridden(monkeypatch, value, expected) -> None:
+    from i4h_tools.dataset import cli
+
+    monkeypatch.setenv("I4H_X265_PARAMS", value)
+    monkeypatch.setattr(cli.platform, "machine", lambda: "aarch64")
+    monkeypatch.setattr(cli.os, "cpu_count", lambda: 72)
+    assert cli._x265_params() == expected
+
+
+def _frames(directory: Path, count: int = 10) -> Path:
+    from PIL import Image
+
+    directory.mkdir(parents=True)
+    rng = np.random.default_rng(0)
+    for index in range(count):
+        Image.fromarray(rng.integers(0, 255, (48, 64, 3), dtype=np.uint8)).save(directory / f"frame_{index:06d}.png")
+    return directory
+
+
+def _decoded(video: Path) -> tuple[str, int, int, int]:
+    import av
+
+    with av.open(str(video)) as container:
+        frames = list(container.decode(video=0))
+        return container.streams.video[0].codec_context.name, len(frames), frames[0].width, frames[0].height
+
+
+def test_hevc_without_pools_encodes_every_frame(tmp_path, capfd) -> None:
+    from i4h_tools.dataset.cli import X265_NO_POOLS, _encode_video_frames
+
+    video = tmp_path / "videos" / "cam.mp4"
+    _encode_video_frames(_frames(tmp_path / "frames"), video, 30, "hevc", {"x265-params": X265_NO_POOLS})
+    assert _decoded(video) == ("hevc", 10, 64, 48)
+    # x265 reports the settings it ran with on stderr: no thread pool, four frame threads.
+    assert re.search(r"frame threads / pool features\s*: 4 / none", capfd.readouterr().err)
+
+
+def test_convert_passes_the_x265_settings_to_hevc_only(tmp_path, monkeypatch) -> None:
+    import h5py
+
+    from i4h_tools.dataset import cli
+
+    _isolated_lerobot_home(monkeypatch, tmp_path)
+    calls = []
+    real = cli._encode_video_frames
+    monkeypatch.setattr(cli, "_x265_params", lambda: "pools=none:frame-threads=4")
+    monkeypatch.setattr(cli, "_encode_video_frames", lambda *args: calls.append(args[3:]) or real(*args))
+    recording = _six_wide_recording(tmp_path / "r.hdf5")
+    with h5py.File(recording, "a") as handle:
+        handle["data/demo_0/obs"].create_dataset("room", data=np.zeros((20, 48, 64, 3), dtype=np.uint8))
+    for codec in ("h264", "hevc"):
+        target = tmp_path / codec
+        assert convert([recording], target, robot="so101", video_codec=codec) == 1
+        (video,) = target.glob("videos/**/*.mp4")
+        assert _decoded(video)[:2] == (codec, 20)
+    assert calls == [("hevc", {"x265-params": "pools=none:frame-threads=4"})]

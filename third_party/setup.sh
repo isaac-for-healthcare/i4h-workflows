@@ -354,6 +354,12 @@ if [[ -d "${THIRD_PARTY_DIR}/${ISAACLAB_ARENA_DIR}/.git" ]]; then
     "${THIRD_PARTY_DIR}/${ISAACLAB_ARENA_DIR}" \
     "${THIRD_PARTY_DIR}/isaaclab_arena_wbc_default_base_height.patch"
 
+  # The G1 whole-body controller's ONNX sessions take I4H_ORT_INTRA_OP_THREADS, which run.sh
+  # sets on aarch64: a thread per core slowed every step on a 72-core DGX Station (NVBug 7198525).
+  apply_patch_once "IsaacLab-Arena G1 WBC ONNX thread cap" \
+    "${THIRD_PARTY_DIR}/${ISAACLAB_ARENA_DIR}" \
+    "${THIRD_PARTY_DIR}/isaaclab_arena_wbc_onnx_threads.patch"
+
   # Numerical components own construction/reset and must use their custom host in every runner.
   apply_patch_once "IsaacLab-Arena custom numerical host entry point" \
     "${THIRD_PARTY_DIR}/${ISAACLAB_ARENA_DIR}" \
@@ -381,9 +387,25 @@ if [[ -d "${THIRD_PARTY_DIR}/${LEROBOT_DIR}/.git" ]]; then
 fi
 
 if [[ -d "${THIRD_PARTY_DIR}/${GR00T_15_DIR}/.git" ]]; then
-  apply_patch_once "Isaac-GR00T N1.5 action-head future tokens" \
-    "${THIRD_PARTY_DIR}/${GR00T_15_DIR}" \
-    "${THIRD_PARTY_DIR}/gr00t_action_head_future_tokens.patch"
+  # The load patch edits the model loading the future-tokens patch added, so once both are
+  # applied only the load patch reverses cleanly; it stands for the pair.
+  if git -C "${THIRD_PARTY_DIR}/${GR00T_15_DIR}" apply --check -R \
+    "${THIRD_PARTY_DIR}/gr00t_n15_load_on_device.patch" >/dev/null 2>&1; then
+    echo "[${LOG_PREFIX}] Isaac-GR00T N1.5 action-head future tokens and load-on-device patches already applied"
+  else
+    apply_patch_once "Isaac-GR00T N1.5 action-head future tokens" \
+      "${THIRD_PARTY_DIR}/${GR00T_15_DIR}" \
+      "${THIRD_PARTY_DIR}/gr00t_action_head_future_tokens.patch"
+    apply_patch_once "Isaac-GR00T N1.5 load-on-device" \
+      "${THIRD_PARTY_DIR}/${GR00T_15_DIR}" \
+      "${THIRD_PARTY_DIR}/gr00t_n15_load_on_device.patch"
+  fi
+fi
+
+if [[ -d "${THIRD_PARTY_DIR}/${GR00T_16_DIR}/.git" ]]; then
+  apply_patch_once "Isaac-GR00T N1.6 load-on-device" \
+    "${THIRD_PARTY_DIR}/${GR00T_16_DIR}" \
+    "${THIRD_PARTY_DIR}/gr00t_n16_load_on_device.patch"
 fi
 
 if [[ -d "${THIRD_PARTY_DIR}/${RLINF_DIR}/.git" ]]; then
