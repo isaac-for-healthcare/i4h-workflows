@@ -36,6 +36,15 @@ const summary = { info: { role: "assistant", summary: true }, parts: [{ type: "t
 const call = (hooks, tool, sessionID = "ses_a") =>
   hooks["tool.execute.before"]({ tool, sessionID, callID: "c" }, { args: {} });
 
+// A skill call that ran: OpenCode calls tool.execute.after only when the tool returned.
+async function load(hooks, sessionID = "ses_a", name = "i4h-workflow-scene-edit") {
+  await call(hooks, "skill", sessionID);
+  await hooks["tool.execute.after"](
+    { tool: "skill", sessionID, callID: "c", args: { name } },
+    { title: `Loaded skill: ${name}`, output: `<skill_content name="${name}">`, metadata: { name } },
+  );
+}
+
 const say = (hooks, text, sessionID = "ses_a") =>
   hooks["chat.message"]({ sessionID }, { message: {}, parts: [{ type: "text", text }] });
 
@@ -62,7 +71,7 @@ test("tools that touch nothing in the checkout are not gated", async () => {
 test("a skill load opens the gate for the rest of the session, across prompts", async () => {
   const hooks = await gate();
   await say(hooks, "Add a blue cube to the table");
-  await call(hooks, "skill");
+  await load(hooks);
   await call(hooks, "bash");
   await say(hooks, "Now move it 10 cm to the left");
   await call(hooks, "bash");
@@ -75,7 +84,34 @@ test("a --continue run, a new process, finds the skill an earlier run of the ses
   await call(hooks, "bash");
 });
 
-test("a skill call that failed, or one before the last compaction, does not count", async () => {
+test("a skill call that threw, such as a wrong skill name, does not open the gate", async () => {
+  const hooks = await gate();
+  // OpenCode ran tool.execute.before, then the skill tool threw "Skill not found", so no after hook.
+  await call(hooks, "skill");
+  await assert.rejects(call(hooks, "bash"), /did not run/);
+  await load(hooks);
+  await call(hooks, "bash");
+});
+
+test("parallel calls of a --continue turn share the stored-session lookup", async () => {
+  delete process.env.I4H_AGENT_SKILL_GATE;
+  let lookups = 0;
+  const slow = {
+    session: {
+      get: async ({ path }) => ({ data: { id: path.id } }),
+      messages: async () => {
+        lookups += 1;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return { data: [user("Add a cube"), toolCall("skill"), user("Now move it")] };
+      },
+    },
+  };
+  const hooks = await I4hSkillGate({ client: slow });
+  await Promise.all([call(hooks, "read"), call(hooks, "read"), call(hooks, "bash")]);
+  assert.equal(lookups, 1);
+});
+
+test("a stored skill call that failed, or one before the last compaction, does not count", async () => {
   const failed = await gate({}, { ses_a: [user("Add a cube"), toolCall("skill", "error")] });
   await assert.rejects(call(failed, "bash"), /did not run/);
   const compacted = await gate({}, {
@@ -86,18 +122,25 @@ test("a skill call that failed, or one before the last compaction, does not coun
   await call(reloaded, "bash");
 });
 
+test("compaction in a --continue run closes a gate the stored session opened", async () => {
+  const hooks = await gate({}, { ses_a: [user("Add a cube"), toolCall("skill"), user("Now move it")] });
+  await call(hooks, "bash");
+  await hooks["experimental.session.compacting"]({ sessionID: "ses_a" }, { context: [] });
+  await assert.rejects(call(hooks, "bash"), /did not run/);
+});
+
 test("each session needs its own skill load", async () => {
   const hooks = await gate();
-  await call(hooks, "skill", "ses_a");
+  await load(hooks, "ses_a");
   await assert.rejects(call(hooks, "bash", "ses_b"), /did not run/);
 });
 
 test("compaction drops the loaded skill from the context, so it closes the gate again", async () => {
   const hooks = await gate();
-  await call(hooks, "skill");
+  await load(hooks);
   await hooks["experimental.session.compacting"]({ sessionID: "ses_a" }, { context: [] });
   await assert.rejects(call(hooks, "read"), /did not run/);
-  await call(hooks, "skill");
+  await load(hooks);
   await call(hooks, "read");
 });
 
@@ -118,7 +161,7 @@ test("Stop all needs no skill, and only that request", async () => {
 
 test("a subagent session, which the parent's gated task call created, is let through", async () => {
   const hooks = await gate({ ses_child: "ses_a" });
-  await call(hooks, "skill", "ses_a");
+  await load(hooks, "ses_a");
   await call(hooks, "task", "ses_a");
   await call(hooks, "bash", "ses_child");
   await call(hooks, "read", "ses_child");

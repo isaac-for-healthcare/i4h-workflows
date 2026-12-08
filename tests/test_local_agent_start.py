@@ -734,3 +734,23 @@ def test_an_invalid_skill_gate_setting_stops_the_agent(tmp_path) -> None:
     assert done.returncode != 0
     assert "I4H_AGENT_SKILL_GATE must be 1 (on) or 0 (off)" in done.stderr
     _assert_no_config_left(root)
+
+
+def test_a_repo_root_without_the_skill_gate_stops_the_agent(tmp_path) -> None:
+    old_checkout = tmp_path / "old checkout #2"
+    old_checkout.mkdir()
+    done, root = _write_agent_config(tmp_path, I4H_AGENT_REPO_ROOT=str(old_checkout))
+    assert done.returncode != 0
+    assert "opencode-plugin/skill-gate.js is missing" in done.stderr
+    _assert_no_config_left(root)
+
+
+def test_the_skill_gate_url_is_percent_encoded(tmp_path) -> None:
+    checkout = tmp_path / "my checkout #2"
+    plugin = checkout / "local-agent" / "opencode-plugin" / "skill-gate.js"
+    plugin.parent.mkdir(parents=True)
+    plugin.write_text("")
+    done, root = _write_agent_config(tmp_path, I4H_AGENT_REPO_ROOT=str(checkout))
+    assert done.returncode == 0, done.stderr
+    assert _agent_config(root)["plugin"] == [plugin.as_uri()]
+    assert "%20" in plugin.as_uri() and "%23" in plugin.as_uri()

@@ -11,13 +11,14 @@
 // One skill load covers the session, not each prompt: reloading a long SKILL.md on every turn of a
 // `--continue` chain would fill the context. Each `opencode run --continue` is a new process, so the
 // first gated call of a session this process has not seen looks for a completed skill call in the
-// session's stored messages. Compaction drops the loaded skill from the context, so it re-arms the
+// session's stored messages; parallel calls share that one lookup. A skill call opens the gate only
+// once it has run (tool.execute.after), so a call with a wrong skill name does not. Compaction drops the loaded skill from the context, so it re-arms the
 // gate. A subagent session (one with a parent) is let through: the parent's `task`
 // call that created it already passed the gate. The exact request "Stop all" needs no skill, as
 // agent-guidance.md says. I4H_AGENT_SKILL_GATE=0 turns the gate off.
 //
-// Hooks from @opencode-ai/plugin 1.19.3: tool.execute.before, chat.message,
-// experimental.session.compacting.
+// Hooks from @opencode-ai/plugin 1.19.3: tool.execute.before, tool.execute.after (OpenCode runs it
+// only when the tool returned, not when it threw), chat.message, experimental.session.compacting.
 
 import { readFileSync } from "node:fs";
 
@@ -71,7 +72,8 @@ export const I4hSkillGate = async ({ client } = {}) => {
   const loaded = new Set();
   const stopAll = new Set();
   const children = new Map();
-  const restored = new Set();
+  // One stored-message lookup per session, shared by the parallel tool calls of a --continue turn.
+  const restoring = new Map();
 
   // Whether an earlier process of this session loaded a skill since the session's last compaction.
   async function loadedBefore(sessionID) {
@@ -122,27 +124,33 @@ export const I4hSkillGate = async ({ client } = {}) => {
       }
     },
     "tool.execute.before": async (input) => {
-      if (input.tool === "skill") {
-        loaded.add(input.sessionID);
+      const id = input.sessionID;
+      if (!GATED_TOOLS.has(input.tool) || loaded.has(id) || stopAll.has(id)) {
         return;
       }
-      if (!GATED_TOOLS.has(input.tool) || loaded.has(input.sessionID) || stopAll.has(input.sessionID)) {
+      if (!restoring.has(id)) {
+        restoring.set(id, loadedBefore(id));
+      }
+      if (await restoring.get(id)) {
+        loaded.add(id);
         return;
       }
-      if (!restored.has(input.sessionID)) {
-        restored.add(input.sessionID);
-        if (await loadedBefore(input.sessionID)) {
-          loaded.add(input.sessionID);
-          return;
-        }
-      }
-      if (await isChild(input.sessionID)) {
+      // A skill call that completed while this one waited for the lookup.
+      if (loaded.has(id) || (await isChild(id))) {
         return;
       }
       throw new Error(refusal(input.tool, rows));
     },
+    // Only a skill call that ran counts: an unknown skill name or a denied permission throws first.
+    "tool.execute.after": async (input) => {
+      if (input.tool === "skill") {
+        loaded.add(input.sessionID);
+      }
+    },
     "experimental.session.compacting": async (input) => {
       loaded.delete(input.sessionID);
+      // The stored skill call is now before the compaction, so it no longer counts.
+      restoring.set(input.sessionID, Promise.resolve(false));
     },
   };
 };
