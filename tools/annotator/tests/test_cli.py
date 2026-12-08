@@ -896,8 +896,8 @@ def test_flags_given_with_scene_override_its_fields(tmp_path, annotate_kwargs) -
 
 
 def test_an_empty_state_with_scene_turns_the_count_off(tmp_path, annotate_kwargs) -> None:
-    # The block's min_fraction belongs to its state: --state '' grades with the scene's
-    # criterion and cameras but without the touchdown count, instead of a usage error.
+    # --state '' grades with the scene's criterion and cameras but without the touchdown count
+    # (and so without the block's min_fraction), instead of a usage error.
     path = _recording(tmp_path / "r.hdf5", {"demo_0": {"room": _video(8, 200)}})
 
     assert cli.main(["--scene", "panda_phantom", "--state", "", "offline", str(path)]) == 0
@@ -905,6 +905,42 @@ def test_an_empty_state_with_scene_turns_the_count_off(tmp_path, annotate_kwargs
     assert (annotate_kwargs["state"], annotate_kwargs["min_fraction"]) == ("", None)
     assert annotate_kwargs["task"] == _panda_phantom().criterion
     assert annotate_kwargs["camera"] == ["room", "wrist"]
+
+
+@pytest.mark.parametrize(
+    ("flags", "state", "min_fraction"),
+    [
+        ([], "scene", 0.6),
+        (["--state", "scene"], "scene", 0.6),
+        (["--state", "The probe is near the phantom."], "The probe is near the phantom.", 0.6),
+        (["--min-fraction", "0.9"], "scene", 0.9),
+        (["--state", "The probe is near the phantom.", "--min-fraction", "0.3"], "The probe is near the phantom.", 0.3),
+        (["--state", ""], "", None),
+    ],
+    ids=["scene-state", "same-state", "other-state", "min-fraction", "other-state-min-fraction", "no-state"],
+)
+def test_scene_min_fraction_applies_to_any_counted_state(tmp_path, annotate_kwargs, flags, state, min_fraction) -> None:
+    # Review of #367: an explicit --state with --scene used to drop the block's 0.6 for the default
+    # 0.5, so 4 of 8 instants passed. The block's min_fraction is the task's, whatever words name the
+    # state; only --min-fraction replaces it and only --state '' (no count) drops it.
+    path = _recording(tmp_path / "r.hdf5", {"demo_0": {"room": _video(8, 200)}})
+    scene_state = _panda_phantom().state
+    flags = [scene_state if flag == "scene" else flag for flag in flags]
+
+    assert cli.main(["--scene", "panda_phantom", *flags, "offline", str(path)]) == 0
+
+    assert annotate_kwargs["state"] == (scene_state if state == "scene" else state)
+    assert annotate_kwargs["min_fraction"] == min_fraction
+
+
+def test_scene_min_fraction_with_no_state_is_a_usage_error(tmp_path, annotate_kwargs, capsys) -> None:
+    path = _recording(tmp_path / "r.hdf5", {"demo_0": {"room": _video(8, 200)}})
+
+    with pytest.raises(SystemExit):
+        cli.main(["--scene", "panda_phantom", "--state", "", "--min-fraction", "0.6", "offline", str(path)])
+
+    assert "--min-fraction and --state-samples need --state" in capsys.readouterr().err
+    assert annotate_kwargs == {}
 
 
 def test_without_scene_the_defaults_are_unchanged(tmp_path, annotate_kwargs) -> None:

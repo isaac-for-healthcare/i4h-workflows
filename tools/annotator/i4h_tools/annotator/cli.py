@@ -183,8 +183,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--scene",
         default=None,
         help="grade with the annotate block of this scene's manifest (a scene, a workflow, or a manifest path): "
-        "its criterion, cameras, judge, frames, state and min_fraction; flags given as well override them "
-        "(--state '' grades without the state count). Scenes are looked up in the i4h-workflows checkout "
+        "its criterion, cameras, judge, frames, state and min_fraction; flags given as well override them. "
+        "The block's min_fraction also applies to a --state given as well; --state '' grades without the "
+        "state count. Scenes are looked up in the i4h-workflows checkout "
         "this annotator is installed from (uv run --project tools/annotator); a manifest path works anywhere",
     )
     parser.add_argument("--task", default=None, help="what success looks like, in words (required without --scene)")
@@ -220,7 +221,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--min-fraction",
         type=float,
         default=None,
-        help=f"fraction of those instants --state must hold at, or the attempt fails (default {DEFAULT_MIN_FRACTION})",
+        help=f"fraction of those instants --state must hold at, or the attempt fails (default: the --scene "
+        f"block's min_fraction, else {DEFAULT_MIN_FRACTION})",
     )
     parser.add_argument(
         "--state-samples",
@@ -620,10 +622,11 @@ def _apply_scene(args: argparse.Namespace, parser: argparse.ArgumentParser) -> N
         args.camera = args.camera if args.camera is not None else (list(annotate.cameras) or None)
         args.judge = args.judge if args.judge is not None else (annotate.judge or None)
         args.frames = args.frames if args.frames is not None else (annotate.frames or None)
-        # The block's min_fraction belongs to the block's state: --state '' turns the count off.
-        if args.state is None:
-            args.state = annotate.state
-            args.min_fraction = args.min_fraction if args.min_fraction is not None else (annotate.min_fraction or None)
+        args.state = args.state if args.state is not None else annotate.state
+        # The block's min_fraction is how long the scene's task must hold its state, whatever words
+        # name that state, so it applies to a --state given as well; only --state '' (no count) drops it.
+        if args.state.strip() and args.min_fraction is None:
+            args.min_fraction = annotate.min_fraction or None
         if args.task is None:
             parser.error(f"--scene: {path} declares no criterion; pass --task")
     if args.task is None:
