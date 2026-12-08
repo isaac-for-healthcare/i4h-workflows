@@ -4,10 +4,11 @@
 
 third_party/gr00t_n17_gr00t_h_base.patch, applied by third_party/setup.sh, ports two
 things from NVIDIA-Medtech/GR00T-H d8369db7: the per-embodiment state-dropout buffer that
-GR00T-H's weights carry, and a processor that skips the Open-H embodiment configs this
-version cannot read. Without it the checkpoint stops at either of them. These tests run
-on CPU against the hub's config.json and weight index (fixtures/gr00t_h_n1d7_hub.json),
-without downloading weights.
+GR00T-H's weights carry, and the aspect-preserving image resize its processor config
+selects. It also makes the processor skip the pretrained embodiment configs this version
+cannot read. Without it the checkpoint stops at the buffer or the processor. These tests
+run on CPU against the hub's config.json, weight index and processor settings
+(fixtures/gr00t_h_n1d7_hub.json), without downloading weights.
 """
 
 from __future__ import annotations
@@ -169,5 +170,100 @@ def test_processor_skips_open_h_embodiments_it_cannot_read(tmp_path: Path, monke
     assert sorted(processor.modality_configs) == ["libero_sim"]
     assert sorted(processor.state_action_processor.statistics) == ["libero_sim"]
     assert any("cannot read: ['cmr_versius']" in str(warning.message) for warning in caught)
-    # The horizon follows the checkpoint, as the model's does.
-    assert processor.max_action_horizon == 50
+
+
+def _gr00t_h_processor_checkpoint(directory: Path, modality_configs: dict) -> Path:
+    """A checkpoint with GR00T-H's own processor_kwargs and the given embodiment configs."""
+    directory.mkdir()
+    kwargs = {**HUB[GR00T_H]["processor_kwargs"], "modality_configs": modality_configs}
+    (directory / "processor_config.json").write_text(
+        json.dumps({"processor_class": "Gr00tN1d7Processor", "processor_kwargs": kwargs})
+    )
+    (directory / "statistics.json").write_text(
+        json.dumps({tag: {"state": {}, "action": {}} for tag in modality_configs})
+    )
+    (directory / "embodiment_id.json").write_text(json.dumps({"new_embodiment": NEW_EMBODIMENT, "cmr_versius": 4}))
+    return directory
+
+
+def _trainer_overrides() -> dict:
+    """What Gr00tN1d7Pipeline._create_dataset passes for the catheter (setup.py, start_from_checkpoint)."""
+    from i4h_tasks.gr00t_n17.config_catheter import CATHETER_CONFIG
+
+    model = Gr00tN1d7Config()
+    return {
+        "modality_configs": {"new_embodiment": CATHETER_CONFIG},
+        "max_action_horizon": model.action_horizon,
+        "image_target_size": model.image_target_size,
+        "image_crop_size": model.image_crop_size,
+        "use_albumentations": model.use_albumentations_transforms,
+        "shortest_image_edge": model.shortest_image_edge,
+        "crop_fraction": model.crop_fraction,
+    }
+
+
+@pytest.fixture
+def no_backbone_processor(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        processing_gr00t_n1d7, "build_processor", lambda *_: SimpleNamespace(tokenizer=SimpleNamespace())
+    )
+
+
+@pytest.mark.usefixtures("no_backbone_processor")
+def test_trainer_overrides_leave_gr00t_h_horizon_and_images_and_keep_only_the_catheter(tmp_path: Path) -> None:
+    # The pinned from_pretrained ignores max_action_horizon and the image overrides, so the
+    # processor keeps GR00T-H's 50 steps, as the model keeps config.json's 50. A pin that starts
+    # honouring the override would load a 40-step processor against a 50-step model.
+    overrides = _trainer_overrides()
+    assert overrides["max_action_horizon"] == 40
+    checkpoint = _gr00t_h_processor_checkpoint(tmp_path / "gr00t_h", HUB[GR00T_H]["open_h_modality_config"])
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        processor = processing_gr00t_n1d7.Gr00tN1d7Processor.from_pretrained(checkpoint, **overrides)
+
+    assert processor.max_action_horizon == HUB[GR00T_H]["config"]["action_horizon"] == 50
+    assert sorted(processor.modality_configs) == ["new_embodiment"]
+    assert not processor.use_albumentations
+    assert list(processor.image_target_size) == [236, 414]
+    assert list(processor.image_crop_size) == [224, 392]
+
+
+@pytest.mark.usefixtures("no_backbone_processor")
+def test_processor_refuses_an_unreadable_new_embodiment(tmp_path: Path) -> None:
+    # A catheter checkpoint written by upstream GR00T-H code carries pass_through_keys in its
+    # new_embodiment config too; dropping it would only fail later with an unrelated KeyError.
+    checkpoint = _gr00t_h_processor_checkpoint(
+        tmp_path / "upstream_catheter", {"new_embodiment": HUB[GR00T_H]["open_h_modality_config"]["cmr_versius"]}
+    )
+    with pytest.raises(TypeError, match="min_max_embedding_keys|pass_through_keys"):
+        processing_gr00t_n1d7.Gr00tN1d7Processor.from_pretrained(checkpoint)
+
+
+def _square_frame() -> torch.Tensor:
+    """A (B=1, T*V=1, C, H, W) uint8 frame, square like the fluoroscopy camera, with a centred square."""
+    frame = torch.zeros(1, 1, 3, 512, 512, dtype=torch.uint8)
+    frame[..., 192:320, 192:320] = 255
+    return frame
+
+
+@pytest.mark.usefixtures("no_backbone_processor")
+def test_gr00t_h_images_keep_their_aspect_ratio(tmp_path: Path) -> None:
+    # GR00T-H's processor uses the torchvision transforms (use_albumentations false). The patch
+    # ports GR00T-H's ResizeWithPadding there: pad to 236 x 414 keeping the aspect ratio, then
+    # crop 224 x 392. Unpatched, a square frame is letterboxed, then stretched to 236 x 414.
+    checkpoint = _gr00t_h_processor_checkpoint(tmp_path / "gr00t_h", HUB[GR00T_H]["open_h_modality_config"])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        processor = processing_gr00t_n1d7.Gr00tN1d7Processor.from_pretrained(checkpoint, **_trainer_overrides())
+
+    image = processor.eval_image_transform(_square_frame())
+    assert tuple(image.shape) == (1, 1, 3, 224, 392)
+    rows, cols = torch.nonzero(image[0, 0, 0] > 127, as_tuple=True)
+    height, width = int(rows.max() - rows.min()) + 1, int(cols.max() - cols.min()) + 1
+    assert abs(height - width) <= 1, (height, width)
+    # The sides are padding, not stretched picture.
+    assert int(image[..., :, :70].max()) == 0 and int(image[..., :, -70:].max()) == 0
+
+    torch.manual_seed(0)
+    assert tuple(processor.train_image_transform(_square_frame()).shape) == (1, 1, 3, 224, 392)

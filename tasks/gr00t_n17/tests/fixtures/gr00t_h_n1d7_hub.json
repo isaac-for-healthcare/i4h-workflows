@@ -1,5 +1,5 @@
 {
-  "_source": "Hub files of nvidia/GR00T-H-N1.7 @ 04938f866d67568a28a7ea429216b325768ba834 and nvidia/GR00T-N1.7-3B @ 373d34e2723d928870157d07dc216a19a624b5bb: config.json verbatim, the action_head keys of model.safetensors.index.json with layer indices folded to '#' and counted, and the cmr_versius entry of GR00T-H's processor_config.json",
+  "_source": "Hub files of nvidia/GR00T-H-N1.7 @ 04938f866d67568a28a7ea429216b325768ba834 and nvidia/GR00T-N1.7-3B @ 373d34e2723d928870157d07dc216a19a624b5bb: config.json verbatim, the action_head keys of model.safetensors.index.json with layer indices folded to '#' and counted, the cmr_versius entry of GR00T-H's processor_config.json, and its other processor_kwargs (without modality_configs and statistics)",
   "nvidia/GR00T-H-N1.7": {
     "config": {
       "action_horizon": 50,
@@ -358,6 +358,39 @@
           "action_configs": null
         }
       }
+    },
+    "processor_kwargs": {
+      "image_crop_size": [
+        224,
+        392
+      ],
+      "image_target_size": [
+        236,
+        414
+      ],
+      "use_albumentations": false,
+      "random_rotation_angle": 5,
+      "color_jitter_params": {
+        "brightness": 0.12,
+        "contrast": 0.15,
+        "saturation": 0.15,
+        "hue": 0.02
+      },
+      "letter_box_transform": false,
+      "shortest_image_edge": null,
+      "crop_fraction": null,
+      "model_name": "nvidia/Cosmos-Reason2-2B",
+      "model_type": "qwen",
+      "formalize_language": true,
+      "max_state_dim": 132,
+      "max_action_dim": 132,
+      "max_action_horizon": 50,
+      "use_percentiles": true,
+      "use_mean_std": false,
+      "clip_outliers": true,
+      "apply_sincos_state_encoding": false,
+      "use_relative_action": true,
+      "exclude_state": false
     }
   },
   "nvidia/GR00T-N1.7-3B": {

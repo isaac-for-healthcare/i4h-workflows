@@ -43,19 +43,22 @@ def test_setup_applies_the_patch_to_the_n17_checkout_after_checking_it_out():
     assert setup.index('for spec in "${checkouts[@]}"') < block.start()
 
 
-def test_patch_touches_only_the_model_config_and_processor():
+def test_patch_touches_only_the_model_config_image_transforms_and_processor():
     # Not GR00T-H's Open-H data pipeline, and not setup.py: upstream also passes the run's
     # action_horizon into from_pretrained, which here would load GR00T-H at 40 steps while
     # its processor, whose from_pretrained ignores max_action_horizon, stays at 50.
     assert sorted(_patched_files()) == [
         "gr00t/configs/model/gr00t_n1d7.py",
         "gr00t/model/gr00t_n1d7/gr00t_n1d7.py",
+        "gr00t/model/gr00t_n1d7/image_augmentations.py",
         "gr00t/model/gr00t_n1d7/processing_gr00t_n1d7.py",
     ]
     added = _added()
     assert "action_horizon" not in added
     assert 'self.register_buffer("dropout_prob_by_embodiment", dropout_buf)' in added
     assert "state_dropout_prob_per_embodiment: dict[str, float] | None = None" in added
+    # GR00T-H's processor (use_albumentations false) resizes keeping the aspect ratio.
+    assert "ResizeWithPadding(target_size=image_target_size)" in added
 
 
 def test_patch_applies_to_the_pinned_checkout():
@@ -66,7 +69,12 @@ def test_patch_applies_to_the_pinned_checkout():
         pytest.skip(f"Isaac-GR00T-1.7 is at {head.stdout.strip()}, not the pinned {PINNED}")
 
     def check(*options: str) -> bool:
-        return subprocess.run(["git", "-C", str(CHECKOUT), "apply", "--check", *options, str(PATCH)]).returncode == 0
+        return (
+            subprocess.run(
+                ["git", "-C", str(CHECKOUT), "apply", "--check", *options, str(PATCH)], capture_output=True
+            ).returncode
+            == 0
+        )
 
     # Either not yet applied, or applied, which is what apply_patch_once tests for.
     assert check() or check("-R")
