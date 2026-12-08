@@ -555,10 +555,15 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
         environment += ["--fluoro_backend", args.fluoro_backend]
     if args.hu_to_mu:
         environment += ["--hu_to_mu", args.hu_to_mu]
-    if args.fluoro_resolution is not None:
-        if workflow.scene not in DEFAULT_BACKENDS:
-            raise UsageError("--fluoro-resolution applies only to navigation workflows")
-        environment += ["--fluoro_resolution", str(args.fluoro_resolution)]
+    fluoro_resolution = args.fluoro_resolution
+    if fluoro_resolution is not None and workflow.scene not in DEFAULT_BACKENDS:
+        raise UsageError("--fluoro-resolution applies only to navigation workflows")
+    if mode == "replay" and workflow.scene in DEFAULT_BACKENDS:
+        if fluoro_resolution is not None:
+            raise UsageError("replay renders at the recorded fluoroscopy resolution; omit --fluoro-resolution")
+        fluoro_resolution = provenance.get("fluoro_resolution")
+    if fluoro_resolution is not None:
+        environment += ["--fluoro_resolution", str(fluoro_resolution)]
 
     if workflow.scene in DEFAULT_BACKENDS:
         fluoro_device = args.fluoro_device

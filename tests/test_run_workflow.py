@@ -1257,6 +1257,25 @@ def test_navigation_replay_checks_the_tip_path_in_its_run_directory(tmp_path):
         _plan("endoluminal_navigation", "--replay", str(path), "--record")
 
 
+@pytest.mark.parametrize("recorded", [None, 512])
+def test_fluoroscopy_replay_resolution(recorded, tmp_path):
+    import h5py
+
+    path = tmp_path / "demos.hdf5"
+    metadata = {"catheter_backend": "legacy"}
+    if recorded is not None:
+        metadata["fluoro_resolution"] = recorded
+    with h5py.File(path, "w") as handle:
+        handle.create_group("data").attrs["env_args"] = json.dumps(metadata)
+    command = _plan("endoluminal_navigation", "--replay", str(path)).command
+    if recorded is None:
+        assert "--fluoro_resolution" not in command
+    else:
+        assert command[command.index("--fluoro_resolution") + 1] == "512"
+    with pytest.raises(run_workflow.UsageError, match="recorded fluoroscopy resolution"):
+        _plan("endoluminal_navigation", "--replay", str(path), "--fluoro-resolution", "512")
+
+
 def test_navigation_discovery_and_device_selection_stay_dependency_light():
     script = f"""
 import importlib.util, sys
