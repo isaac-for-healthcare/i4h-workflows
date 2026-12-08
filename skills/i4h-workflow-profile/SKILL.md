@@ -80,15 +80,21 @@ The default warmup is 20 steps. Raise it when the first policy requests or the f
 
 ## Summarize
 
-Run the exports in [references/nsys-analysis.md](references/nsys-analysis.md) and read them in this order:
+Run the exports in [references/nsys-analysis.md](references/nsys-analysis.md), then print the per-step table:
 
-1. `nvtx_pushpop_sum`: wall time per phase. Divide each phase's `Total Time (ns)` by the `:env.step` instance count, which is the number of captured steps, to get its per-step cost; treat the largest phase as the target. `record` nests inside `env.step`, so subtract it to get the step's own cost.
+```bash
+python3 scripts/nsys_step_table.py "$RUN_DIR"
+```
+
+It divides each phase's `Total Time (ns)` by the `:env.step` instance count, the number of captured steps (so `record`, several instances per step, comes out per step), subtracts `record` from `env.step`, adds GPU-projected time, and writes `nsys/step_table.json`. It exits 3 with an `insufficient capture` line below 20 steps: recapture as Troubleshooting says. Quote its table, not a division of your own. Then read the exports in this order:
+
+1. `nvtx_pushpop_sum`: wall time per phase, as the table gives it per step; treat the largest phase as the target.
 2. `nvtx_gpu_proj_sum`: GPU time each range launched. Range time far above projected GPU time means that phase is CPU-bound or waiting.
 3. `cuda_gpu_kern_sum`, `cuda_gpu_mem_time_sum`, `cuda_gpu_mem_size_sum`: which kernels and copies the GPU time goes to.
 4. `cuda_api_sum` and the `nsys analyze` rules: synchronizing calls and GPU idle gaps.
 5. The per-process query: how GPU time splits between the simulator and any backend process.
 
-Report a per-step table with phase, milliseconds per step, share of the step, GPU-projected milliseconds, and classification. Quote numbers from the CSVs; do not estimate them from the timeline.
+Report the script's per-step table with a classification added to each phase, and its captured step count. Quote numbers from it and the CSVs; do not estimate them from the timeline.
 
 ## Map phases to owners
 
@@ -118,7 +124,7 @@ Follow the repository change discipline: a Task reads `ctx.scene` and writes `ct
 
 ## Verify
 
-Re-capture in a fresh `RUN_DIR`, changing only the output paths (`--run-dir` and `nsys --output`) while keeping the workload settings unchanged. Preserve both captures and their `profile.json` files, and export each capture's analysis into its own `nsys/` directory. Compare per-step phase costs before and after. Report a change as an improvement only when the target phase drops by more than its run-to-run spread. If the result is unclear, take one more capture of each version, each in a new run directory.
+Re-capture in a fresh `RUN_DIR`, changing only the output paths (`--run-dir` and `nsys --output`) while keeping the workload settings unchanged. Preserve both captures and their `profile.json` files, and export each capture's analysis into its own `nsys/` directory. Compare per-step phase costs with `python3 scripts/nsys_step_table.py <baseline-run-dir> --compare <new-run-dir>`. Report a change as an improvement only when the target phase drops by more than its run-to-run spread. If the result is unclear, take one more capture of each version, each in a new run directory.
 
 Then run the same workload without `nsys`, `--nsys-range` or `--nsys-warmup`, using another fresh run directory, through `i4h-workflow-validate`, and require the same episode success as before the change. For a Scene or sensor change, also perform the visible simulator check that the repository requires.
 

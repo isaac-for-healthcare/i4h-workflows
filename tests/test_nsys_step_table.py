@@ -1,0 +1,171 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""scripts/nsys_step_table.py divides each phase by the captured step count (NVBug 7184853).
+
+Job 1017's report gave ``:record`` per instance (1.75 ms, 6.99 ms over 4 instances) instead of per step
+(6.99 ms over the 1 ``:env.step`` instance) and never stated that only one step was captured.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+PUSHPOP_HEADER = (
+    '"Time (%)","Total Time (ns)","Instances","Avg (ns)","Med (ns)","Min (ns)","Max (ns)","StdDev (ns)","Style","Range"'
+)
+GPU_PROJ_HEADER = (
+    '"Range","Style","Total Proj Time (ns)","Total Range Time (ns)","Range Instances","Proj Avg (ns)",'
+    '"Proj Med (ns)","Proj Min (ns)","Proj Max (ns)","Proj StdDev (ns)","Total GPU Ops","Avg GPU Ops",'
+    '"Avg Range Lvl","Avg Num Child"'
+)
+
+
+def _load() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("nsys_step_table", ROOT / "scripts" / "nsys_step_table.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _capture(run_dir: Path, ranges: dict[str, tuple[int, int, int]], gpu: dict[str, tuple[int, int]] | None = None):
+    """A run directory with nsys stats CSVs: {range: (total ns, instances, stddev ns)}, {range: (proj, range ns)}."""
+    (run_dir / "nsys").mkdir(parents=True)
+    rows = [PUSHPOP_HEADER]
+    for name, (total, instances, stddev) in ranges.items():
+        rows.append(f'0.0,{total},{instances},0,0,0,0,{stddev},"PushPop",":{name}"')
+    (run_dir / "nsys" / "stats_nvtx_pushpop_sum.csv").write_text("\n".join(rows) + "\n")
+    if gpu is not None:
+        rows = [GPU_PROJ_HEADER]
+        for name, (projected, range_time) in gpu.items():
+            rows.append(f'":{name}","PushPop",{projected},{range_time},1,0,0,0,0,0,10,10,0,0')
+        (run_dir / "nsys" / "stats_nvtx_gpu_proj_sum.csv").write_text("\n".join(rows) + "\n")
+    (run_dir / "profile.nsys-rep").write_bytes(b"")
+    return run_dir
+
+
+def test_job_1017_record_is_per_step_and_one_step_is_too_few(tmp_path, capsys) -> None:
+    module = _load()
+    run_dir = _capture(
+        tmp_path / "run",
+        {"env.step": (9_100_000, 1, 0), "tick": (2_000_000, 1, 0), "record": (6_988_321, 4, 300_000)},
+    )
+    (run_dir / "profile.json").write_text(
+        '{"workflow": "surgical_reach_psm", "mode": "rule-based", "warmup_steps": 50}'
+    )
+
+    assert module.main([str(run_dir)]) == 3
+
+    out = capsys.readouterr().out
+    assert "captured steps (:env.step instances): 1" in out
+    assert "workflow: surgical_reach_psm  mode: rule-based  warmup: 50" in out
+    record = next(line for line in out.splitlines() if line.startswith("record "))
+    assert record.split()[1] == "6.988"
+    assert "insufficient capture: 1 captured steps" in out
+    table = json.loads((run_dir / "nsys" / "step_table.json").read_text())
+    phases = {phase["phase"]: phase for phase in table["phases"]}
+    assert phases["record"]["ms_per_step"] == pytest.approx(6.988321)
+    assert phases["env.step without record"]["ms_per_step"] == pytest.approx(9.1 - 6.988321)
+    assert table["step_ms"] == pytest.approx(11.1)
+
+
+def test_a_multi_step_capture_divides_by_the_step_count(tmp_path, capsys) -> None:
+    module = _load()
+    run_dir = _capture(
+        tmp_path / "run",
+        {
+            "env.step": (400_000_000, 40, 500_000),
+            "tick": (100_000_000, 40, 200_000),
+            "record": (80_000_000, 160, 100_000),
+            "fluoroscopy": (120_000_000, 40, 0),
+        },
+        gpu={"env.step": (300_000_000, 400_000_000), "tick": (5_000_000, 100_000_000)},
+    )
+
+    assert module.main([str(run_dir)]) == 0
+
+    out = capsys.readouterr().out
+    assert "warmup: unknown" in out
+    lines = {
+        line.split()[0]: line.split() for line in out.splitlines() if line and line.split()[0] in ("tick", "record")
+    }
+    assert lines["tick"][1:5] == ["2.500", "20.0%", "0.125", "0.05"]
+    assert lines["record"][1:3] == ["2.000", "16.0%"]
+    env_step = next(line for line in out.splitlines() if line.startswith("env.step "))
+    assert env_step.split()[1:5] == ["10.000", "80.0%", "7.500", "0.75"]
+    assert "fluoroscopy" in out.split("other ranges")[1]
+    assert "insufficient capture" not in out
+
+
+def test_a_capture_without_env_step_is_refused(tmp_path, capsys) -> None:
+    module = _load()
+    run_dir = _capture(tmp_path / "run", {"tick": (1_000_000, 1, 0)})
+
+    assert module.main([str(run_dir)]) == 2
+
+    assert "has no :env.step range" in capsys.readouterr().err
+    assert not (run_dir / "nsys" / "step_table.json").exists()
+
+
+def test_compare_reports_the_change_per_step_against_the_spread(tmp_path, capsys) -> None:
+    module = _load()
+    before = _capture(tmp_path / "before", {"env.step": (400_000_000, 40, 500_000), "tick": (100_000_000, 40, 200_000)})
+    after = _capture(tmp_path / "after", {"env.step": (300_000_000, 30, 400_000), "tick": (60_000_000, 30, 2_000_000)})
+
+    assert module.main([str(before), "--compare", str(after)]) == 0
+
+    out = capsys.readouterr().out.split("before -> after, per step:")[1]
+    rows = {line.split()[0]: line for line in out.splitlines() if line.startswith(("env.step", "tick"))}
+    # env.step: 10 ms -> 10 ms; tick: 2.5 ms -> 2.0 ms, within tick's 2 ms spread.
+    assert rows["env.step"].split()[1:5] == ["10.000", "10.000", "+0.000", "+0.0%"]
+    assert rows["tick"].split()[1:5] == ["2.500", "2.000", "-0.500", "-20.0%"]
+    assert "within (noise)" in rows["tick"]
+    comparison = json.loads((after / "nsys" / "step_table.json").read_text())
+    assert comparison["compared_with"] == str(before.resolve())
+    assert {row["phase"] for row in comparison["comparison"]} == {"tick", "env.step"}
+
+
+def test_a_report_without_csvs_is_exported_first(tmp_path, monkeypatch, capsys) -> None:
+    module = _load()
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "profile.nsys-rep").write_bytes(b"")
+    fake = tmp_path / "bin" / "nsys"
+    fake.parent.mkdir()
+    # A stand-in for `nsys stats` that writes what the real export does for one 25-step capture.
+    fake.write_text(
+        "#!/bin/sh\n"
+        f'printf "%s\\n" "$*" > "{tmp_path}/nsys_args"\n'
+        f"printf '%s\\n' '{PUSHPOP_HEADER}' '0,250000000,25,0,0,0,0,0,\"PushPop\",\":env.step\"'"
+        " > nsys/stats_nvtx_pushpop_sum.csv\n"
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
+
+    assert module.main([str(run_dir)]) == 0
+
+    args = (tmp_path / "nsys_args").read_text()
+    assert args.startswith("stats --force-export=true --format csv --output nsys/stats --report nvtx_pushpop_sum,")
+    assert "captured steps (:env.step instances): 25" in capsys.readouterr().out
+
+
+def test_a_run_directory_without_a_report_is_refused(tmp_path, capsys) -> None:
+    module = _load()
+
+    assert module.main([str(tmp_path)]) == 2
+
+    assert "no profile.nsys-rep" in capsys.readouterr().err
+
+
+def test_the_profile_skill_runs_the_script() -> None:
+    skill = (ROOT / "skills" / "i4h-workflow-profile" / "SKILL.md").read_text()
+    summarize = skill.split("\n## Summarize\n", 1)[1].split("\n## ", 1)[0]
+    assert "scripts/nsys_step_table.py" in summarize
+    analysis = (ROOT / "skills" / "i4h-workflow-profile" / "references" / "nsys-analysis.md").read_text()
+    assert "scripts/nsys_step_table.py" in analysis.split("## Compare two captures", 1)[1]
