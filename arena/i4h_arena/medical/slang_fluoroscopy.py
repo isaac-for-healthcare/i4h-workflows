@@ -389,9 +389,15 @@ class SlangFluoroscopyRenderer:
         catheter_device: str | None = None,
         share_device_with: SlangFluoroscopyRenderer | None = None,
         label: str | None = None,
+        hardware_sampling: bool = False,
     ) -> None:
         """
         Args:
+            hardware_sampling: March both volumes (the DRR and, without ``vessel_contrast``, the
+                boosted DSA volume) with one hardware-filtered texture sample per step instead
+                of eight blended in software. Faster, and different only by the texture unit's
+                fixed-point filter weights; off by default until it is measured per platform
+                (NVBug 7202940).
             share_device_with: Another patient's renderer whose Slang device and
                 compiled kernels this one reuses, so several patients render in
                 one process on one device.
@@ -461,6 +467,7 @@ class SlangFluoroscopyRenderer:
             normalize=False,
             invert=False,
             device_type=device_type,
+            hardware_sampling=bool(hardware_sampling),
         )
         # The renderer marches the native grid through its voxel-to-patient affine and poses
         # about the grid centre, the same centre solve_projection_geometry measures from.

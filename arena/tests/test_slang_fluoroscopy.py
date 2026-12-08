@@ -913,6 +913,7 @@ def _slang_like_renderer_class(monkeypatch, fail_on: int | None = None) -> list[
             if len(constructed) == fail_on:
                 raise RuntimeError("Failed to create device!")
             self.volume = volume
+            self.cfg = cfg
             self._init_slang()
 
         def _init_slang(self):
@@ -950,6 +951,38 @@ def test_the_contrast_renderer_reuses_the_main_renderers_slang_device(tmp_path, 
     assert dsa._batch_cache is None
     assert dsa.volume_texture is not main.volume_texture
     assert not np.array_equal(dsa.volume, main.volume)
+
+
+@pytest.mark.parametrize("hardware_sampling", [None, False, True])
+def test_hardware_sampling_reaches_both_volume_marches(tmp_path, monkeypatch, hardware_sampling) -> None:
+    """The option is off unless asked for, and then the DRR and the DSA march both take it (NVBug 7202940)."""
+    _slang_like_renderer_class(monkeypatch)
+    patient = _patient_volume(tmp_path, with_vessel_mask=True)
+    kwargs = {} if hardware_sampling is None else {"hardware_sampling": hardware_sampling}
+
+    renderer = _renderer_with(patient, _carm(patient), dsa=True, **kwargs)
+
+    expected = bool(hardware_sampling)
+    assert renderer._renderer.cfg.hardware_sampling is expected
+    assert renderer._dsa_renderer.cfg.hardware_sampling is expected
+
+
+@pytest.mark.parametrize("hardware_sampling", [False, True])
+def test_the_sensor_passes_hardware_sampling_to_its_renderer(monkeypatch, hardware_sampling) -> None:
+    from i4h_arena.sensors import fluoroscopy
+
+    built = []
+    monkeypatch.setattr(fluoroscopy.PatientVolume, "load", staticmethod(lambda twin, hu_to_mu_preset=None: twin))
+    monkeypatch.setattr(fluoroscopy, "SlangFluoroscopyRenderer", lambda patient, carm, **kwargs: built.append(kwargs))
+    sensor = object.__new__(fluoroscopy.FluoroscopySensor)
+    sensor._clear_callbacks = lambda: None
+    sensor.cfg = fluoroscopy.FluoroscopySensorCfg(backend="slang", hardware_sampling=hardware_sampling)
+    sensor._device = "cpu"
+
+    sensor._slang_renderer(object(), None)
+
+    assert built[0]["hardware_sampling"] is hardware_sampling
+    assert fluoroscopy.FluoroscopySensorCfg().hardware_sampling is False
 
 
 def test_the_shared_state_is_what_upstream_init_slang_creates() -> None:
