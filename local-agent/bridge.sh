@@ -32,6 +32,28 @@ run_file() { printf '%s/%s.run-dir\n' "$STATE_DIR" "$1"; }
 # step has succeeded, renames it to <scene>.baked so the next bake needs a new request (NVBug 7083316).
 bake_file() { printf '%s/%s.bake\n' "$STATE_DIR" "$1"; }
 baked_file() { printf '%s/%s.baked\n' "$STATE_DIR" "$1"; }
+# Why the bake in run directory $1 is not verified yet, or nothing once verify-bake has finished there. A report
+# whose visual_checks is still "pending" was written before the camera captures and is left so when verify-bake
+# --check stopped while capturing, so its visual comparison never ran (NVBug 7184853).
+bake_unverified() {
+    local report="$1/verify_bake.json"
+    [[ -f "$report" ]] || { echo "is not verified"; return; }
+    python3 - "$report" <<'PYCODE'
+import json
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        report = json.load(handle)
+except (OSError, ValueError):
+    print("has an unreadable verify_bake.json")
+else:
+    if not isinstance(report, dict):
+        print("has an unreadable verify_bake.json")
+    elif report.get("visual_checks") == "pending":
+        print("is not verified (its verify-bake --check stopped before the camera comparison finished)")
+PYCODE
+}
 
 port_ready() {
     PYTHONPATH="$ROOT/common${PYTHONPATH:+:$PYTHONPATH}" python3 - "$PORT" "${1:-}" <<'PYCODE'
@@ -84,7 +106,7 @@ env_ready() {
 }
 
 start_bridge() {
-    local workflow="$1" requested_run_dir="${2:-}" pid run_dir log deadline bridge_lock readiness previous
+    local workflow="$1" requested_run_dir="${2:-}" pid run_dir log deadline bridge_lock readiness previous unverified
     shift 2 || shift $#
     validate_workflow "$workflow"
     exec {bridge_lock}>"$STATE_DIR/$workflow.start.lock"
@@ -147,8 +169,9 @@ start_bridge() {
                 "it shows with capture-camera --check '<rubric>', bake only when the user asks (bridge.sh bake)"
             # NVBug 7184853: the reopen after a bake is where the baked scene is compared with the live one.
             if [[ -n "$previous" && "$previous" != "$run_dir" && -f "$previous/live_scene.json" \
-                && -f "$previous/bake_request.txt" && ! -f "$previous/verify_bake.json" ]]; then
-                echo "[bridge] the bake in $previous is not verified: run arena/.venv/bin/python" \
+                && -f "$previous/bake_request.txt" ]] && unverified="$(bake_unverified "$previous")" \
+                && [[ -n "$unverified" ]]; then
+                echo "[bridge] the bake in $previous $unverified: run arena/.venv/bin/python" \
                     "scripts/live_scene_edit.py verify-bake --workflow $workflow --snapshot $previous/live_scene.json" \
                     "--check 'Does the reopened scene show the same objects in the same places as the live one?'"
             fi

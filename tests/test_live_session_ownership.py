@@ -189,7 +189,31 @@ def test_bridge_points_a_baked_session_at_its_verification(checkout):
     assert f"verify-bake --workflow baked --snapshot {run_dir}/live_scene.json" in stop.stdout
     assert not (state / "baked.bake").exists()
 
-    # A verified bake, and a session that was never baked, get no reminder.
+    # A report left with visual_checks "pending" (verify-bake --check stopped while capturing), or one that is
+    # not JSON, is not a verification yet.
+    for report, reason in (
+        ('{"passed": true, "visual_checks": "pending"}\n', "stopped before the camera comparison finished"),
+        ('{"passed": tr', "unreadable verify_bake.json"),
+    ):
+        (earlier / "verify_bake.json").write_text(report)
+        (state / "baked.run-dir").write_text(f"{earlier}\n")
+        try:
+            start = bridge(checkout, "start", "baked")
+            assert start.returncode == 0, start.stderr
+            assert reason in start.stdout
+            assert f"verify-bake --workflow baked --snapshot {earlier}/live_scene.json" in start.stdout
+        finally:
+            assert bridge(checkout, "stop", "baked").returncode == 0
+
+    # A verified bake, with or without its visual checks, and a session that was never baked, get no reminder.
+    (earlier / "verify_bake.json").write_text('{"passed": false, "visual_checks": [{"status": "capture failed"}]}\n')
+    (state / "baked.run-dir").write_text(f"{earlier}\n")
+    try:
+        start = bridge(checkout, "start", "baked")
+        assert start.returncode == 0, start.stderr
+        assert "verify-bake" not in start.stdout
+    finally:
+        assert bridge(checkout, "stop", "baked").returncode == 0
     (earlier / "verify_bake.json").write_text("{}\n")
     (state / "baked.run-dir").write_text(f"{earlier}\n")
     try:
