@@ -508,6 +508,7 @@ def test_a_96_gb_gpu_keeps_the_profile_fraction(tmp_path) -> None:
         # An empty cap reserves the profile's fraction of any GPU; a smaller cap lowers it further.
         ((GB300_MIB,), {"I4H_AGENT_GPU_MEM_CAP_GIB": ""}, "0.85"),
         ((RTX_PRO_6000_MIB,), {"I4H_AGENT_GPU_MEM_CAP_GIB": "40"}, "0.41"),
+        ((GB300_MIB,), {"I4H_AGENT_GPU_MEM_CAP_GIB": "2.51"}, "0.01"),
         # Without an answer from nvidia-smi the profile's fraction stands.
         ((), {}, "0.85"),
         # Tensor parallel over two GPUs: the cap holds on the smaller one.
@@ -518,6 +519,22 @@ def test_the_cap_yields_to_explicit_settings(tmp_path, totals, extra_env, expect
     fraction, _ = _mem_fraction(tmp_path, *totals, extra_env=extra_env)
 
     assert fraction == expected
+
+
+@pytest.mark.parametrize("cap", ["0", "0.0", "0.1", "1", "2.5"])
+def test_a_cap_that_rounds_to_zero_stops_before_starting_the_server(tmp_path, cap) -> None:
+    result, _ = _start(
+        tmp_path,
+        ["running 0"],
+        health="200",
+        extra_env={"I4H_AGENT_GPU_MEM_CAP_GIB": cap},
+        stubs={"nvidia-smi": _nvidia_smi(GB300_MIB)},
+    )
+
+    assert result.returncode == 2
+    assert f"I4H_AGENT_GPU_MEM_CAP_GIB={cap} is too small" in result.stderr
+    assert "increase the cap" in result.stderr
+    assert not (tmp_path / "stub" / "run_args").exists()
 
 
 def test_an_invalid_cap_stops_start(tmp_path) -> None:
