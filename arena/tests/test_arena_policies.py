@@ -199,6 +199,26 @@ def test_lift_finishes_inside_the_time_out_when_the_object_never_settles(monkeyp
     assert max_steps * env.step_dt == lift_scene.envcfg().get_episode_length_s()
 
 
+def test_lift_counts_an_object_that_jitters_in_place_as_settled(monkeypatch, caplog) -> None:
+    # Contact jitter keeps the measured speed at 2 cm/s, but the object stays within 0.4 mm.
+    env = _TrackingEnv()
+    obj = env.scene["object"].data
+    base = obj.root_pos_w.clone()
+    policy = _lift_policy(monkeypatch, env)
+
+    def jitter(step, _action):
+        sign = 1.0 if step % 2 else -1.0
+        obj.root_pos_w = base + torch.tensor([[0.0004 * sign, 0.0, 0.0]])
+        obj.root_lin_vel_w = torch.tensor([[0.02 * sign, 0.0, 0.0]])
+
+    caplog.set_level("WARNING", logger="i4h_arena.policies.lift")
+    actions = _run_lift(policy, env, 180, script=jitter)
+
+    # As for an object at rest: rest 0-24, locate 25, approach 26-75, descend 76-105, grasp from 106.
+    assert int(torch.nonzero(actions[:, 7] < 0)[0]) == 106
+    assert _lift_warnings(caplog, "did not settle") == []
+
+
 def test_lift_warns_once_per_episode_when_a_phase_cannot_arrive(monkeypatch, caplog) -> None:
     env = _TrackingEnv()
     env.tcp = torch.tensor([[0.0, 0.0, 0.05, 0.0, 0.0, 0.0, 1.0]])  # 13 cm above the standoff, and frozen

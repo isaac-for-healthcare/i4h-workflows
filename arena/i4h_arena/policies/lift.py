@@ -38,6 +38,12 @@ _STALL_WARNING_S = 1.0
 _LIFT_CHECK_S = 0.5
 _LIFT_TOOL_RISE_M = 0.03
 _LIFT_OBJECT_RISE_M = 0.01
+#: An object counts as settled when its speed is below ``_SETTLE_SPEED_MS``, or when it has
+#: stayed within ``_SETTLE_DISTANCE_M`` of one point for ``_SETTLE_STILL_S``. The second test
+#: lets contact jitter on an object at rest, which can keep its speed up, count as rest.
+_SETTLE_SPEED_MS = 0.01
+_SETTLE_DISTANCE_M = 0.001
+_SETTLE_STILL_S = 0.2
 
 
 @dataclass
@@ -46,9 +52,9 @@ class CartesianLiftPolicyCfg(PolicyCfg):
     """Time the arm holds its measured pose while the object settles [s]."""
 
     settle_timeout_s: float = 1.0
-    """Longest wait for the object to settle (linear speed below 1 cm/s) before snapshotting it [s].
-    With it, the longest schedule (rest, settle, approach, descend, grasp, lift) is 4.5 s and fits
-    the lift scenes' 5 s time-out."""
+    """Longest wait for the object to settle (linear speed below 1 cm/s, or within 1 mm of one point
+    for 0.2 s) before snapshotting it [s]. With it, the longest schedule (rest, settle, approach,
+    descend, grasp, lift) is 4.5 s and fits the lift scenes' 5 s time-out."""
 
     standoff_m: float = 0.05
     """Height of the approach pose above the object [m]."""
@@ -84,6 +90,7 @@ class CartesianLiftPolicy(PolicyBase[CartesianLiftPolicyCfg]):
         self._phase[ids] = REST
         self._tick[ids] = 0
         self._warned[ids] = -1
+        self._still_ticks[ids] = -1
 
     def get_action(self, env: gym.Env, observation) -> torch.Tensor:
         env = env.unwrapped
@@ -101,6 +108,9 @@ class CartesianLiftPolicy(PolicyBase[CartesianLiftPolicyCfg]):
             # so ``_warned < phase`` means "not yet warned in this phase".
             self._warned = torch.full((n,), -1, dtype=torch.long, device=env.device)
             self._lift_obj_z = torch.zeros(n, device=env.device)
+            # Ticks the object has stayed within _SETTLE_DISTANCE_M of _still_pos (-1: no point yet).
+            self._still_ticks = torch.full((n,), -1, dtype=torch.long, device=env.device)
+            self._still_pos = torch.zeros(n, 3, device=env.device)
 
         dt = env.step_dt
         tcp = torch.cat(tcp_pose_in_root(env, arm.frame, arm.robot), dim=-1)
@@ -112,9 +122,18 @@ class CartesianLiftPolicy(PolicyBase[CartesianLiftPolicyCfg]):
         done |= rest & (self._tick * dt >= cfg.rest_s)
 
         locate = self._phase == LOCATE
+        watch = rest | locate
+        if watch.any():
+            obj_pos = to_torch(env.scene["object"].data.root_pos_w)
+            away = (obj_pos - self._still_pos).norm(dim=-1) > _SETTLE_DISTANCE_M
+            restart = watch & ((self._still_ticks < 0) | away)
+            self._still_pos[restart] = obj_pos[restart]
+            self._still_ticks[restart] = 0
+            self._still_ticks[watch & ~restart] += 1
         if locate.any():
             speed = to_torch(env.scene["object"].data.root_lin_vel_w).norm(dim=-1)
-            settled = speed < 0.01
+            still = self._still_ticks >= max(1, round(_SETTLE_STILL_S / dt))
+            settled = (speed < _SETTLE_SPEED_MS) | still
             timed_out = self._tick * dt >= cfg.settle_timeout_s
             located = locate & (settled | timed_out)
             pos, quat = self._object_in_root(env, arm.robot)
