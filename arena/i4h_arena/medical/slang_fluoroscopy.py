@@ -7,6 +7,9 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import time
+import weakref
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 
 import numpy as np
@@ -39,6 +42,84 @@ _DISPLAY_CONTROL_BOUNDS = {
     "window_level": (-1.0, 1.0),
     "window_width": (0.25, 4.0),
 }
+
+
+#: Frames left out of the frame-time summary: the first renders compile shaders and allocate.
+FRAME_TIME_WARMUP_FRAMES = 10
+#: Timed frames between two frame-time summary lines; one more is logged when the renderer closes.
+FRAME_TIME_LOG_EVERY = 500
+
+
+def _print_frame_time(text: str) -> None:
+    # Printed like the other run diagnostics: the launchers leave Python logging at its WARNING default.
+    print(f"[fluoroscopy] {text}", flush=True)
+
+
+class FrameTimeLog:
+    """Wall time of each rendered frame, summarised in the run's output without a profiler.
+
+    One frame is one ``render`` call, which images every environment of the batch. The first
+    ``warmup`` frames are counted but not timed, because they include shader compilation and
+    first-use allocation. A summary line is logged every ``every`` timed frames and once more
+    by :meth:`close`; between lines the cost is two clock reads and a few additions per frame.
+    """
+
+    def __init__(
+        self,
+        label: str,
+        *,
+        warmup: int = FRAME_TIME_WARMUP_FRAMES,
+        every: int = FRAME_TIME_LOG_EVERY,
+        log: Callable[[str], None] = _print_frame_time,
+    ) -> None:
+        self.label = label
+        self.warmup = max(0, int(warmup))
+        self.every = max(0, int(every))
+        self._log = log
+        self.skipped = 0
+        self.frames = 0
+        self.total_s = 0.0
+        self.max_s = 0.0
+        self.num_envs = 0
+        self._closed_at: int | None = None
+
+    def add(self, seconds: float, num_envs: int) -> None:
+        """Count one frame that took ``seconds`` of wall time for ``num_envs`` environments."""
+        if self.skipped < self.warmup:
+            self.skipped += 1
+            return
+        self.frames += 1
+        self.total_s += float(seconds)
+        self.max_s = max(self.max_s, float(seconds))
+        self.num_envs = int(num_envs)
+        if self.every and self.frames % self.every == 0:
+            self._log(self.summary())
+
+    @property
+    def mean_ms(self) -> float | None:
+        """Mean wall time of the timed frames in milliseconds, or ``None`` before the first one."""
+        return 1000.0 * self.total_s / self.frames if self.frames else None
+
+    def summary(self, *, final: bool = False) -> str:
+        when = " at close" if final else ""
+        if not self.frames:
+            return (
+                f"frame time on {self.label}{when}: no frame timed; "
+                f"{self.skipped} frames rendered, all within the {self.warmup} warm-up frames"
+            )
+        envs = f"{self.num_envs} env" + ("" if self.num_envs == 1 else "s")
+        return (
+            f"frame time on {self.label}{when}: {self.mean_ms:.2f} ms per frame "
+            f"(max {1000.0 * self.max_s:.2f} ms) over {self.frames} frames of {envs}, "
+            f"after {self.skipped} warm-up frames"
+        )
+
+    def close(self) -> None:
+        """Log the summary for the whole run, once per stretch of frames since the last close."""
+        if self.frames + self.skipped == 0 or self._closed_at == self.frames + self.skipped:
+            return
+        self._closed_at = self.frames + self.skipped
+        self._log(self.summary(final=True))
 
 
 # What the pinned xray_simulator's SlangDiffDRRRenderer._init_slang creates before it uploads
@@ -292,12 +373,15 @@ class SlangFluoroscopyRenderer:
         catheter_material: CatheterMaterial | None = None,
         catheter_device: str | None = None,
         share_device_with: SlangFluoroscopyRenderer | None = None,
+        label: str | None = None,
     ) -> None:
         """
         Args:
             share_device_with: Another patient's renderer whose Slang device and
                 compiled kernels this one reuses, so several patients render in
                 one process on one device.
+            label: Names this renderer in its frame-time log lines, after the device, when
+                one process renders several patients.
             vessel_contrast: Carve the contrast lumen out of the volume and
                 composite it back per frame as moving, injectable geometry. Off
                 by default, which keeps ``dsa_boost``'s static voxel multiply.
@@ -331,6 +415,9 @@ class SlangFluoroscopyRenderer:
         # Frames stay on the device the catheter is composited on, the simulation's own.
         self._device = torch.device(catheter_device) if catheter_device is not None else torch.device("cpu")
         self._device_type = str(device_type)
+        self.frame_time = FrameTimeLog(f"{self._device_type}" + (f" ({label})" if label else ""))
+        # A run that never stops its simulation still gets the closing line, at interpreter exit.
+        weakref.finalize(self, self.frame_time.close)
         self._cinematic = (
             CinematicStyle(height=self.height, width=self.width, device=self._device)
             if self._visual_style == "cinematic"
@@ -543,6 +630,26 @@ class SlangFluoroscopyRenderer:
         vessel: VesselState | None = None,
         *,
         env_mask=None,
+    ) -> dict[str, torch.Tensor]:
+        """Render one detector frame per environment, and time it for :attr:`frame_time`.
+
+        The time runs until the frames are complete on the simulation GPU. The overlays usually
+        end in a host copy that already waits for them; the synchronize covers frames without one.
+        """
+        start = time.perf_counter()
+        frames = self._render(catheter, carm, vessel, env_mask=env_mask)
+        if self._device.type == "cuda":
+            torch.cuda.synchronize(self._device)
+        self.frame_time.add(time.perf_counter() - start, catheter.num_envs)
+        return frames
+
+    def _render(
+        self,
+        catheter: CatheterState,
+        carm: CArmState | None,
+        vessel: VesselState | None,
+        *,
+        env_mask,
     ) -> dict[str, torch.Tensor]:
         """Render one detector frame per environment, stacked along the leading axis.
 

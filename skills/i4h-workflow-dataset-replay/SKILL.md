@@ -84,7 +84,7 @@ Keep the visible simulator and command in the foreground; `B` pauses and `N` res
 
 ## Verify
 
-Observe the complete trajectory, relevant objects, and final state, and require `Finished replaying <N> episodes`. With `--validate_success_rate`, report `Successfully replayed: <X>/<Y>` and any failed demo IDs; scenes without a success term, such as the tablecloth scenes, print that none was found. If motion diverges, report the first diverging step or the action-width error. Do not change workflow, episode, or recording silently.
+Observe the complete trajectory, relevant objects, and final state, and require `Finished replaying <N> episodes`. With `--validate_success_rate`, report `Successfully replayed: <X>/<Y>` and any failed demo IDs; scenes without a success term, such as the tablecloth scenes, print that none was found. Endoluminal navigation replays also print `[replay] demo_<N>: tip deviates at most <D> mm from diagnostics/tip_world_m (step <K>) ...` per episode and save the replayed tip paths to `replay_tip_world_m.npz` in the run directory; report that line and whether it is within the tolerance it names. If motion diverges, report the first diverging step or the action-width error. Do not change workflow, episode, or recording silently.
 
 ## Troubleshooting
 
@@ -103,5 +103,7 @@ Replay verifies stored actions in one environment; it does not evaluate a learne
 - `Replay the second episode.` → select the current recording, map "second" to `demo_1` and its position in replay order, run `./run.sh <workflow> --replay <recording> --episode <index>`, and observe the visible replay.
 
 ## Completion gate
+
+Before the final reply, check it against every item below: give each one, or say why it does not apply.
 
 Report workflow, environment class and scene, options passed, HDF5 path, demo name and replay index, frame count, action width, the replay summary lines and exit status, and visible agreement or the first mismatch.

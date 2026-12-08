@@ -6,8 +6,16 @@ Per env: note where the phantom is, approach a standoff above it with the probe
 pointing down, touch down, sweep through two waypoints across it, then hold. Every
 target is in the phantom's frame. The arm takes relative pose commands, so each step
 commands the delta from the measured probe pose to the eased target. The scene's
-scan-success term ends the episode; its time-out ends it otherwise. A move that has
-not arrived within its settle budget keeps commanding its goal until the episode ends.
+scan-success term ends the episode; its time-out ends it otherwise.
+
+The contact and sweep targets lie below the phantom's surface, so the loaded probe
+presses on it and stops a few centimetres short of each, by how much depending on the
+phantom's randomised pose. A move therefore ends when the probe has arrived or when its
+settle budget after the ease runs out, except the last, which keeps commanding its goal
+until the probe arrives. On some poses friction holds the pressed probe while its sweep
+target moves on; once it lags the target by more than ``lift_lag`` the target is raised
+by the excess, up to ``max_lift``, so the probe slides again and the press returns as it
+catches up.
 """
 
 from __future__ import annotations
@@ -48,6 +56,19 @@ class ProbeSweepPolicyCfg(PolicyCfg):
 
     position_tolerance: float = 0.05
     """Distance at which a move counts as arrived [m]; the loaded probe converges to about 4 cm."""
+
+    lift_lag: float = 0.04
+    """Lateral lag behind the eased sweep target beyond which the press is eased [m]."""
+
+    max_lift: float = 0.04
+    """Most the sweep target is raised to free a probe held by friction [m]."""
+
+    settle_s: float = 0.4
+    """Longest a move waits after its ease for the probe to arrive before the next one starts [s].
+
+    The nominal schedule is 161 steps at 50 Hz; with the first three moves using their whole
+    budget the last starts by step 171, leaving it 74 steps before the scene's scan gate.
+    """
 
 
 @register_policy
@@ -111,10 +132,17 @@ class ProbeSweepPolicy(PolicyBase[ProbeSweepPolicyCfg]):
             steps = (duration / dt).round().clamp_min(1.0)
             alpha = self._tick.float() / steps
             pos, quat = ease_pose(self._start[:, :3], self._start[:, 3:], self._goal[:, :3], self._goal[:, 3:], alpha)
+            # A probe held by friction on the phantom falls behind its sweep; easing the press
+            # lets it slide again. The phantom only yaws, so its normal is the root's z axis.
+            lag = (pos[:, :2] - tcp_pos[:, :2]).norm(dim=-1)
+            lift = (lag - cfg.lift_lag).clamp(0.0, cfg.max_lift) * (self._phase >= FIRST_MOVE + 2)
+            pos = pos + lift[:, None] * torch.tensor([0.0, 0.0, 1.0], device=device)
             delta = torch.cat([pos - tcp_pos, _rotation_vector(quat_mul(quat, quat_conjugate(tcp_quat)))], -1)
             action[moving] = delta[moving]
             arrived = (tcp_pos - self._goal[:, :3]).norm(dim=-1) < cfg.position_tolerance
-            done |= moving & (alpha >= 1.0) & arrived
+            # Only a move with another after it gives up on time; the last keeps commanding its goal.
+            settled = (self._tick.float() >= steps + round(cfg.settle_s / dt)) & (self._phase < HOLD - 1)
+            done |= moving & (alpha >= 1.0) & (arrived | settled)
 
         # Holding: a zero delta keeps the measured pose until the scan-success term ends the episode.
         self._phase[done] += 1

@@ -15,7 +15,41 @@ FRESH_ACTION = (
 )
 
 
-def apply(checkout: Path, patch: Path) -> None:
+def apply(checkout: Path, patch: Path, follow_ons: tuple[Path, ...] = ()) -> None:
+    """Install ``patch`` in ``checkout``, recognising it under the ``follow_ons`` already applied on top.
+
+    A follow-on patch (setup.sh applies it after this one) edits lines this patch adds, so
+    while it is applied this patch is neither applied nor applicable as far as Git can
+    tell. Applied follow-ons are therefore lifted first and put back afterwards, also when
+    the edits are not recognised, so that error still changes no files.
+    """
+    lifted = []
+    for follow_on in reversed(follow_ons):
+        text = follow_on.read_text()
+        if _git_apply(checkout, text, "--reverse", "--check").returncode:
+            continue
+        _git_apply(checkout, text, "--reverse", check=True)
+        lifted.append(text)
+    try:
+        _apply(checkout, patch)
+    finally:
+        for text in reversed(lifted):
+            _git_apply(checkout, text, check=True)
+
+
+def _git_apply(checkout: Path, text: str, *options: str, check: bool = False) -> subprocess.CompletedProcess:
+    result = subprocess.run(
+        ["git", "-C", str(checkout), "apply", "--recount", *options, "-"],
+        input=text,
+        text=True,
+        capture_output=True,
+    )
+    if check and result.returncode:
+        raise RuntimeError(result.stderr)
+    return result
+
+
+def _apply(checkout: Path, patch: Path) -> None:
     current = patch.read_text()
     # The pre-eb9b200f patch differs by exactly these two added lines. --recount
     # recalculates hunk lengths; Git still checks every context and changed line.
@@ -32,12 +66,7 @@ def apply(checkout: Path, patch: Path) -> None:
     )
 
     def git_apply(text: str, *options: str) -> subprocess.CompletedProcess:
-        return subprocess.run(
-            ["git", "-C", str(checkout), "apply", "--recount", *options, "-"],
-            input=text,
-            text=True,
-            capture_output=True,
-        )
+        return _git_apply(checkout, text, *options)
 
     if git_apply(current, "--reverse", "--check").returncode == 0:
         print("Isaac Lab teleop patch already current")
@@ -62,6 +91,11 @@ def apply(checkout: Path, patch: Path) -> None:
 
 if __name__ == "__main__":
     try:
-        apply(Path(sys.argv[1]), Path(__file__).resolve().parents[1] / "third_party/isaaclab_teleop_no_record.patch")
+        third_party = Path(__file__).resolve().parents[1] / "third_party"
+        apply(
+            Path(sys.argv[1]),
+            third_party / "isaaclab_teleop_no_record.patch",
+            follow_ons=(third_party / "isaaclab_teleop_accept.patch",),
+        )
     except RuntimeError as error:
         sys.exit(str(error))

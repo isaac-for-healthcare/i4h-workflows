@@ -60,6 +60,24 @@ def test_the_liver_scan_is_graded_by_its_scenes_visible_criterion_over_both_came
     assert _option(annotate, "--judge") == "trajectory"
 
 
+def test_the_liver_scan_counts_the_instants_its_probe_touches_the_phantom(tmp_path) -> None:
+    """NVBug 7066075: a probe that touches down only at the end fails on the annotator's count."""
+    declared = load_scene_spec(PHANTOM).annotate
+    result = _run(tmp_path, "ultrasound_liver_scan")
+    annotate = _command(_dry_run(tmp_path, "ultrasound_liver_scan"), "i4h-annotator")
+
+    assert declared is not None and declared.state and 0.5 < declared.min_fraction < 1
+    assert _option(annotate, "--state") == declared.state
+    assert float(_option(annotate, "--min-fraction")) == declared.min_fraction
+    assert f'state="{declared.state}" min_fraction={declared.min_fraction}' in result.stdout
+
+
+def test_a_scene_without_a_state_is_graded_without_the_count(tmp_path) -> None:
+    annotate = _command(_dry_run(tmp_path, "scissor_pick_and_place"), "i4h-annotator")
+
+    assert "--state" not in annotate and "--min-fraction" not in annotate
+
+
 def test_training_keeps_the_policy_prompt(tmp_path) -> None:
     convert = _command(_dry_run(tmp_path, "ultrasound_liver_scan"), "convert")
 
@@ -213,3 +231,14 @@ def test_without_the_visualizer_no_stop_command_is_printed(tmp_path) -> None:
     result = _run(tmp_path, "scissor_pick_and_place", "--skip-viz")
     assert result.returncode == 0, result.stdout + result.stderr
     assert "viz.sh" not in result.stdout
+
+
+def test_the_checkpoint_is_validated_over_enough_episodes_that_a_sound_run_does_not_exit_1(
+    tmp_path, monkeypatch
+) -> None:
+    # NVBug 7198619: the smoke checkpoint wins about 40% of its episodes; with 3 episodes all fail about 1 run in 5.
+    monkeypatch.delenv("VALIDATE_EPISODES", raising=False)  # test the default, not a developer's exported value
+    validate = _run_sh(_dry_run(tmp_path, "scissor_pick_and_place"), "--policy", occurrence=1)
+
+    episodes = int(_option(validate, "--episodes"))
+    assert 0.6**episodes < 0.01

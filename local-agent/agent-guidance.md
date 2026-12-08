@@ -55,17 +55,20 @@ Never delete or overwrite earlier run directories under `runs/`; each run writes
 
 ## Live scene editing
 
-An edit request is live-only unless the user explicitly asks to bake, save, or persist it.
+An edit request is live-only unless the user explicitly asks to bake, save, or persist it. Until the user's own message says so, never run `live_scene_edit.py export-scene` or `authoring_info.py snapshot`, never edit the scene's sources under `arena/` or `tasks/`, and never lint them: report the live result and wait. During a live session the shell refuses those bake steps until `./local-agent/bridge.sh bake <scene> "<the user's words>"` has recorded the request, and each bake needs its own request: edits after a bake stay live.
 
 1. Start the scene with `./local-agent/bridge.sh start <scene>`. It launches the scene as an IsaacLab-Arena environment in a Kit window, pauses its timeline so nothing moves while you edit, and prints the run directory.
 2. Apply one observable operation at a time with `arena/.venv/bin/python scripts/live_scene_edit.py ...`. Use `--help` to select `add-known-asset`, `set-transform`, `set-view`, `camera-from-view`, `capture-camera`, `inspect`, `export-scene`, or another supported operation.
 3. Keep scripts, exports, captures, and logs in the run directory printed by `bridge.sh`.
-4. Bake only when explicitly requested, following `i4h-workflow-scene-edit` and validating the resulting source with its tests and a fresh simulator launch.
-5. When the user says stop or exit, stop the managed live session with `./local-agent/bridge.sh stop <scene>`. Until then, leave the simulator and bridge running when you return control. Baking does not imply stop.
+4. Bake only when explicitly requested: record the request with `./local-agent/bridge.sh bake <scene> "<the user's words>"`, then follow `i4h-workflow-scene-edit` and validate the resulting source with its tests and a fresh simulator launch.
+5. When the user says stop or exit, stop the managed live session with `./local-agent/bridge.sh stop <scene>`, never with `pkill`, `killall` or a kill by name; without a bake, report that the live-only edits were discarded and source is unchanged. Until then, leave the simulator and bridge running when you return control. Baking does not imply stop.
 
 Opening a workflow is not permission to modify it. If the user asks only to open it, start the live session, report readiness, and wait for an explicit edit.
 
-This coding model cannot inspect images itself. When a loaded skill requires a visual observation, capture the viewport or declared camera into the active run directory, then run `python3 local-agent/vlcheck.py --image <capture> --prompt <bounded-rubric>`. Treat the returned verdict as visual evidence, not as a replacement for static checks or an affected dynamic rollout. If the configured VLM is unavailable, report that visual validation is deferred instead of claiming that the scene looks correct.
+This coding model cannot inspect images itself. When a loaded skill requires a visual observation, capture the viewport or a declared camera into the active run directory with `live_scene_edit.py capture-viewport` or `capture-camera` and `--check "<bounded rubric>"`: it runs `local-agent/vlcheck.py` on the capture and keeps the verdict beside it as `<capture>.vlcheck.json`. For any other image, run `python3 local-agent/vlcheck.py --image <capture> --prompt <bounded-rubric>`. Treat the returned verdict as visual evidence, not as a replacement for static checks or an affected dynamic rollout.
+If the configured VLM is unavailable, the record says deferred: report that visual validation is deferred instead of claiming that the scene looks correct, and never call a scene visually verified without a verdict.
+
+Under the Local Agent, `export-scene` refuses a run directory without such a check. After a bake, reopen the scene once and run `live_scene_edit.py verify-bake`, as `i4h-workflow-scene-edit` describes, before reporting that the baked scene matches the live one.
 
 ## Completion standard
 
@@ -73,4 +76,6 @@ Run every verification required by the loaded skill. Static lint, dry-run, and c
 
 Do not manufacture a missing prerequisite with a different policy, an unattended interactive/teleop process, or a synthetic artifact. If a requested stage needs an input that does not exist and the loaded skill does not define a safe way to create it, report the missing input and the precise preceding stage that must produce it.
 
-After the final tool result, always return a concise user-facing outcome. Never end a turn on raw command output or an unfinished investigation.
+Before the final reply, re-read the loaded skill's `## Completion gate` and go through it item by item: give each item, or say in a few words why it does not apply (not requested, stage skipped, unavailable). If no skill was loaded, say so. Keep the reply brief otherwise, but never drop a gate item to keep it short.
+
+After the final tool result, always return that user-facing outcome. Never end a turn on raw command output or an unfinished investigation.

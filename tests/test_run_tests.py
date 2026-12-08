@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import configparser
 import importlib.util
 import os
 import signal
@@ -184,6 +185,27 @@ def test_coverage_command_uses_parallel_coverage_data() -> None:
     assert command[command.index("coverage") + 1 : command.index("coverage") + 3] == ["run", "--parallel-mode"]
     assert command[command.index("--project") + 1] == "common"
     assert command[-1] == "rl/tests/test_rsl_rl_arm_runtime.py"
+
+
+def _coverage_sources() -> set[str]:
+    config = configparser.ConfigParser()
+    config.read(run_tests.COVERAGE_CONFIG, encoding="utf-8")
+    return {line.strip() for line in config["run"]["source"].splitlines() if line.strip()}
+
+
+def test_every_task_and_tool_package_with_suite_tests_is_measured_by_coverage() -> None:
+    # NVBug 7208955: tasks/gr00t_n17 tests ran in the light suite, but its package
+    # was missing from .coveragerc, so --coverage silently measured none of it.
+    packages = set()
+    for commands in run_tests.SUITES.values():
+        for command in commands:
+            for path in command.paths:
+                parts = Path(path).parts
+                if len(parts) >= 3 and parts[0] in {"tasks", "tools"} and parts[2] == "tests":
+                    packages.add(f"{parts[0]}/{parts[1]}/i4h_{parts[0]}/{parts[1]}")
+    assert "tasks/gr00t_n17/i4h_tasks/gr00t_n17" in packages
+    assert all((run_tests.ROOT / package).is_dir() for package in packages)
+    assert packages - _coverage_sources() == set()
 
 
 def _arena_command() -> run_tests.TestCommand:

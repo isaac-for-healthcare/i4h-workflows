@@ -220,4 +220,6 @@ Stop a foreground trainer with Ctrl+C and a background one with `./stop.sh rl-<w
 
 ## Completion gate
 
+Before the final reply, check it against every item below: give each one, or say why it does not apply.
+
 Report the workflow and scene, trainer/profile/config, starting checkpoint when applicable, observation/action/reward/reset/termination contract, requested and completed resources, run directory, evaluation metrics, checkpoint and export artifacts, exact policy-runner validation command and success rate, exit status, and any remaining runtime or hardware limitation.

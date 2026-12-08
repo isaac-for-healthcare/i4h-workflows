@@ -52,7 +52,7 @@ cd "$ROOT"
 
 Treat this resolver as part of the skill contract: a hosted copy may run outside the base repository, so never assume the current checkout contains `arena/i4h_arena/scenes/manifest`. `I4H_WORKFLOWS_REPO_URL` selects the clone source. When `I4H_WORKFLOWS` is unset, derive the fallback directory from that URL; set `I4H_WORKFLOWS` only to reuse or choose a specific destination. Never replace an existing checkout. The resolver clones only the maintained URL: any other `I4H_WORKFLOWS_REPO_URL` stops it until the user has confirmed that source and `I4H_WORKFLOWS_REPO_URL_TRUSTED` is set to the same URL.
 
-The driver supports `scissor_pick_and_place` (GR00T N1.5 in `SoarmScissors`, `soarm_scissors`) and `ultrasound_liver_scan` (PI0 in `PandaPhantom`, `panda_phantom`); any other workflow exits with status 2. It reads the embodiment, task text, and trainability from the task manifest and the annotate settings (criterion, cameras, judge, frames) from the scene manifest's `annotate` block, falling back to the task text. The dry-run prints the resolved `[e2e] env=... scene=... stack=... task=... robot=... trainable=...` and `[e2e] annotate:` lines.
+The driver supports `scissor_pick_and_place` (GR00T N1.5 in `SoarmScissors`, `soarm_scissors`) and `ultrasound_liver_scan` (PI0 in `PandaPhantom`, `panda_phantom`); any other workflow exits with status 2. It reads the embodiment, task text, and trainability from the task manifest and the annotate settings (criterion, cameras, judge, frames, state, min_fraction) from the scene manifest's `annotate` block, falling back to the task text. The dry-run prints the resolved `[e2e] env=... scene=... stack=... task=... robot=... trainable=...` and `[e2e] annotate:` lines.
 
 ## Dry-run first
 
@@ -68,7 +68,7 @@ Require exit status 0 and inspect every printed command and artifact path. The d
 ./scripts/e2e/run.sh --env <workflow>
 ```
 
-Use `--run-dir` only when the caller needs a specific location; the default is `runs/<workflow>/<YYYYMMDD_HHMMSS>/`. `--headless` runs the record and replay stages without the viewport; checkpoint validation always runs headless. Apply `--skip-mimic`, `--skip-annotate`, `--skip-replay`, or `--skip-viz` only when the user explicitly omits that optional stage or a documented smoke profile requires it. Set `RECORD_EPISODES`, `MIMIC_EPISODES`, `FINETUNE_STEPS`, `FINETUNE_BATCH_SIZE`, or `VALIDATE_EPISODES` (defaults 3, 3, 500, 32, 3) only to honor a requested value.
+Use `--run-dir` only when the caller needs a specific location; the default is `runs/<workflow>/<YYYYMMDD_HHMMSS>/`. `--headless` runs the record and replay stages without the viewport; checkpoint validation always runs headless. Apply `--skip-mimic`, `--skip-annotate`, `--skip-replay`, or `--skip-viz` only when the user explicitly omits that optional stage or a documented smoke profile requires it. Set `RECORD_EPISODES`, `MIMIC_EPISODES`, `FINETUNE_STEPS`, `FINETUNE_BATCH_SIZE`, or `VALIDATE_EPISODES` (defaults 3, 3, 500, 32, 10) only to honor a requested value.
 
 Fine-tuning needs no Weights & Biases account. The PI0 trainer logs there only with `--wandb` or `train.wandb: true` in its task manifest; the driver passes neither, and the environment does not turn it on.
 
@@ -108,5 +108,7 @@ The pipeline supports only `scissor_pick_and_place` and `ultrasound_liver_scan`;
 - `Run end-to-end smoke pipeline for scissor pick-and-place.` → dry-run, execute the driver, and report each recording-to-validation stage.
 
 ## Completion gate
+
+Before the final reply, check it against every item below: give each one, or say why it does not apply.
 
 Report workflow, scene, stack/task/embodiment/trainability, dry-run result, run directory, every stage outcome and skip, dataset/visualizer/checkpoint/verification artifacts, validation successes out of episodes, final exit status, and cleanup state.

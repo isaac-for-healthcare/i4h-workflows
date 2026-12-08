@@ -2,6 +2,8 @@
 
 Use the shared `--nsys-range` profiler for either navigation solver. See [Endoluminal Robotics](endoluminal-robotics.md) for workflow setup and [the profiling skill](../../skills/i4h-workflow-profile/SKILL.md) for report analysis.
 
+For the fluoroscopy frame time alone, no profiler is needed: every patient-CT run, which renders with Slang, prints a `[fluoroscopy] frame time on <device>` line; procedural runs without a twin print none ([Fluoroscopy device](endoluminal-robotics.md#fluoroscopy-device)).
+
 ## Capture warm steps
 
 ```bash

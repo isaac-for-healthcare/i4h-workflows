@@ -150,3 +150,30 @@ def test_local_agent_requirements_name_real_profiles_and_hosts() -> None:
     named = set(re.findall(r"`(nemotron-[^`]+)`", requirements))
     assert named, "no profile named in the Local Agent requirements"
     assert named <= profiles, named - profiles
+
+
+ENDOLUMINAL = ROOT / "docs" / "workflows" / "endoluminal-robotics.md"
+
+
+def test_endoluminal_replay_states_a_tip_path_tolerance() -> None:
+    """QA judges a replay against a stated bound, not against bit-exactness (NVBug 7048574)."""
+    section = _section(ENDOLUMINAL, "### Recording and replay")
+    assert "diagnostics/tip_world_m" in section
+    assert "not bit-exact" in section
+    # run.sh's check prints the deviation (arena/tests/test_replay_tip_check.py matches the quoted line).
+    assert "[replay] demo_0: tip deviates at most" in section and "replay_tip_world_m.npz" in section
+    assert "endoluminal_navigation_arm" in section, "the bound names the scenes it was measured on"
+    assert re.search(r"within \*\*[0-9.]+ mm\*\*", section), "no tip-path tolerance in mm"
+
+
+def test_endoluminal_fluoroscopy_devices_state_frame_time_and_agreement() -> None:
+    """The doc quotes the printed line, a measured ratio and an attenuation bound tied to the path (NVBug 7048557).
+
+    arena/tests/test_slang_fluoroscopy.py checks the quoted line against what the renderer prints.
+    """
+    section = _section(ENDOLUMINAL, "### Fluoroscopy device")
+    assert "[fluoroscopy] frame time on cuda at close:" in section
+    assert "Along the same catheter path, expect" in section
+    assert "These bounds do not apply when the tip paths differ" in section
+    assert "RTX PRO 6000" in section
+    assert re.search(r"mean absolute difference of at most \*\*[0-9.e-]+\*\*", section), "no attenuation bound"

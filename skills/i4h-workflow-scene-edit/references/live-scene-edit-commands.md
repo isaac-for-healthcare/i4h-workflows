@@ -32,7 +32,16 @@ arena/.venv/bin/python scripts/live_scene_edit.py camera-from-view \
 
 arena/.venv/bin/python scripts/live_scene_edit.py capture-camera \
   --prim-path /World/envs/env_0/RoomCamera \
-  --output-path "$I4H_RUN_DIR/room-camera.png"
+  --output-path "$I4H_RUN_DIR/room-camera.png" \
+  --check "Is the table fully visible, with the tray resting on its top?"
+
+arena/.venv/bin/python scripts/live_scene_edit.py verify-bake \
+  --workflow <scene> \
+  --snapshot "$BAKE_RUN_DIR/live_scene.json"
 ```
+
+`--check` runs `local-agent/vlcheck.py` on the new capture and writes its verdict, or that visual validation is deferred, to `<capture>.vlcheck.json`; under the Local Agent, `export-scene` refuses unless the bridge session's run directory (or one of its direct subdirectories) holds such a record made after the last helper edit, so recapture with `--check` after the final edit.
+
+`verify-bake` runs on the scene reopened after a bake: it exports the reopened stage with the bake's snapshot as its baseline, compares every prim's transform and scale and every camera's optics, writes `reopened_scene.json` and `verify_bake.json` beside the snapshot, and exits 1 on any mismatch. It matches prims by their path under the environment root, so bake each prim at the path it had live (`BlueCube` stays `BlueCube`, with no new parent Xform); a renamed or re-parented prim is reported missing.
 
 When a comma-separated vector begins with a negative number, bind it with `=` (for example, `--position=-0.5,0.5,0.1`) so the argument parser does not treat the value as another option.

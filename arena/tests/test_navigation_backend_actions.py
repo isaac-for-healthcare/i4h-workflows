@@ -9,24 +9,26 @@ from types import SimpleNamespace
 import pytest
 
 torch = pytest.importorskip("torch")
+from i4h_arena.embodiments._action_guard import refuse_non_finite_action  # noqa: E402
 from i4h_arena.medical.catheter_drive import RouteRailedIntroducer  # noqa: E402
+
+EMBODIMENTS = Path(__file__).parents[1] / "i4h_arena/embodiments"
+
+
+def _term_methods(module: str, class_name: str, names: tuple[str, ...]) -> type:
+    """``class_name``'s ``names`` methods from ``module``, as a plain class that needs no Isaac."""
+    source = EMBODIMENTS / module
+    tree = ast.parse(source.read_text())
+    original = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == class_name)
+    methods = [node for node in original.body if isinstance(node, ast.FunctionDef) and node.name in names]
+    cls = ast.ClassDef(name=class_name, bases=[], keywords=[], body=methods, decorator_list=[])
+    namespace = {"torch": torch, "refuse_non_finite_action": refuse_non_finite_action}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[cls], type_ignores=[])), str(source), "exec"), namespace)
+    return namespace[class_name]
 
 
 def test_decimated_actions_integrate_once_per_physics_tick_and_hold_limits():
-    source = Path(__file__).parents[1] / "i4h_arena/embodiments/catheter.py"
-    tree = ast.parse(source.read_text())
-    original = next(
-        node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "CatheterVelocityAction"
-    )
-    methods = [
-        node
-        for node in original.body
-        if isinstance(node, ast.FunctionDef) and node.name in ("apply_actions", "process_actions", "_feed")
-    ]
-    cls = ast.ClassDef(name="Drive", bases=[], keywords=[], body=methods, decorator_list=[])
-    namespace = {"torch": torch}
-    exec(compile(ast.fix_missing_locations(ast.Module(body=[cls], type_ignores=[])), str(source), "exec"), namespace)
-    drive = namespace["Drive"]()
+    drive = _term_methods("catheter.py", "CatheterVelocityAction", ("apply_actions", "process_actions", "_feed"))()
     drive._env = SimpleNamespace(physics_dt=1 / 120, step_dt=1 / 30)
     drive.cfg = SimpleNamespace(
         max_insertion_velocity_mps=0.06, max_rotation_rate_radps=1.5, max_tip_bend_rate_radps=1.5, max_tip_bend_rad=1.5
@@ -49,3 +51,46 @@ def test_decimated_actions_integrate_once_per_physics_tick_and_hold_limits():
         drive.apply_actions()
     torch.testing.assert_close(poses[-1][:, 0], torch.tensor([0.1, 0.0]))
     torch.testing.assert_close(drive._tip_bend_angle, torch.tensor([1.5, -1.5]))
+
+
+_LIMITS = SimpleNamespace(
+    max_insertion_velocity_mps=0.06,
+    max_rotation_rate_radps=1.5,
+    max_tip_bend_rate_radps=1.5,
+    max_orbit_rate_radps=0.6,
+)
+
+
+@pytest.mark.parametrize(
+    ("module", "class_name", "width", "term"),
+    [
+        ("catheter.py", "CatheterVelocityAction", 3, "catheter"),
+        ("franka_catheter.py", "ArmDrivenCatheterAction", 3, "arm-driven catheter"),
+        ("catheter.py", "CArmOrbitAction", 1, "C-arm orbit"),
+    ],
+)
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -float("inf")])
+def test_a_non_finite_action_is_refused_at_its_step(module, class_name, width, term, bad):
+    term_cls = _term_methods(module, class_name, ("process_actions",))
+    action = term_cls()
+    action.cfg = _LIMITS
+    action._env = SimpleNamespace(episode_length_buf=torch.tensor([4, 10]))
+    action._raw_actions = torch.zeros(2, width)
+    action._processed_actions = torch.zeros(2, width)
+
+    finite = torch.full((2, width), 0.01)
+    action.process_actions(finite)
+    torch.testing.assert_close(action._processed_actions, finite)
+
+    commands = finite.clone()
+    commands[1, 0] = bad
+    with pytest.raises(RuntimeError, match=rf"^step 10 \(env 1\): non-finite {term} action \[{bad}"):
+        action.process_actions(commands)
+    # Nothing of the refused action reaches the buffers the physics step reads.
+    torch.testing.assert_close(action._processed_actions, finite)
+    torch.testing.assert_close(action._raw_actions, finite)
+
+
+def test_the_refusal_still_names_the_action_without_an_episode_counter():
+    with pytest.raises(RuntimeError, match=r"^step \? \(env 0\): non-finite catheter action \[nan, 0.0, 0.0\]"):
+        refuse_non_finite_action(SimpleNamespace(), "catheter", torch.tensor([[float("nan"), 0.0, 0.0]]))
