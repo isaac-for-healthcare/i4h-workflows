@@ -31,8 +31,9 @@ class TableclothEmbodiment(EmbodimentBase):
     def __init__(self, env_cfg: Any, camera_names: Iterable[str], joint_names: Iterable[str] = ()) -> None:
         super().__init__(enable_cameras=True)
         self.joint_names = tuple(joint_names)
+        self.camera_names = tuple(camera_names)
         fields = [("robot", type(env_cfg.scene.robot), env_cfg.scene.robot)]
-        for name in camera_names:
+        for name in self.camera_names:
             camera = getattr(env_cfg.scene, name)
             fields.append((name, type(camera), camera))
         self.scene_config = make_configclass("TableclothRobotSceneCfg", fields)()
@@ -43,13 +44,20 @@ class TableclothEmbodiment(EmbodimentBase):
         self.xr = env_cfg.xr
 
     def get_recorder_term_cfg(self, record_trajectories: bool = False) -> Any:
-        from i4h_arena.embodiments.recorders import action_state_recorders, with_joint_positions  # noqa: PLC0415
+        from i4h_arena.embodiments.recorders import (  # noqa: PLC0415
+            action_state_recorders,
+            with_camera_images,
+            with_joint_positions,
+        )
 
         # The observations hold the joints as robot_joint_state; the converter reads obs/joint_pos,
         # in the robot descriptor's order.
-        return with_joint_positions(
+        recorders = with_joint_positions(
             action_state_recorders(super().get_recorder_term_cfg(record_trajectories)), joint_names=self.joint_names
         )
+        # The cameras sit in the camera_images observation group, which Isaac Lab's recorder does not read:
+        # record each one as obs/<name> (front_camera -> front), the stored set docs/workflows/tablecloth.md lists.
+        return with_camera_images(recorders, {name.removesuffix("_camera"): name for name in self.camera_names})
 
 
 class TableclothTask(TaskBase):

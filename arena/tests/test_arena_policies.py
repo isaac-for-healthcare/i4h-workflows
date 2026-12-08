@@ -507,3 +507,29 @@ def test_unwritable_run_metadata_warns_and_still_builds(monkeypatch, tmp_path, c
     env_cfg = _configured_env_cfg(monkeypatch, physics=NewtonCfg())
     assert env_cfg.recorders.record_physics_backend.backend == "newton"
     assert "[i4h] warning: could not record the physics backend in" in capsys.readouterr().out
+
+
+def test_tablecloth_cameras_are_recorded_as_obs_datasets() -> None:
+    from i4h_arena.embodiments.recorders import CameraImageRecorder
+    from i4h_arena.envcfg.tablecloth.environment import TableclothEmbodiment
+
+    embodiment = object.__new__(TableclothEmbodiment)
+    embodiment.joint_names = ()
+    embodiment.camera_names = ("front_camera", "left_wrist_camera", "right_wrist_camera")
+    recorders = embodiment.get_recorder_term_cfg()
+
+    cameras = {name: getattr(recorders, f"record_{name}") for name in ("front", "left_wrist", "right_wrist")}
+    assert {name: cfg.term for name, cfg in cameras.items()} == {
+        "front": "front_camera",
+        "left_wrist": "left_wrist_camera",
+        "right_wrist": "right_wrist_camera",
+    }
+    image = torch.zeros((1, 4, 6, 3), dtype=torch.uint8)
+    env = SimpleNamespace(obs_buf={"camera_images": {"front_camera": image}})
+    key, value = CameraImageRecorder(cameras["front"], env).record_pre_step()
+    assert key == "obs/front"
+    assert value.dtype == torch.uint8 and value.shape == (1, 4, 6, 3)
+
+    # --no-cameras: the scene has no camera, so no camera is recorded
+    embodiment.camera_names = ()
+    assert not hasattr(embodiment.get_recorder_term_cfg(), "record_front")
