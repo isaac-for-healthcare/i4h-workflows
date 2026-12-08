@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import json
 import math
@@ -421,20 +422,37 @@ def test_agents_md_export_scene_command_runs_without_an_authoring_baseline(tmp_p
 
 VLCHECK_STUB = """import sys
 args = sys.argv[1:]
-image, prompt = args[args.index("--image") + 1], args[args.index("--prompt") + 1]
+images = [args[i + 1] for i, arg in enumerate(args) if arg == "--image"]
+prompt = args[args.index("--prompt") + 1]
 if "unavailable" in prompt:
     print("VLCHECK ERROR (http://vlm) after 3 attempt(s): connection refused", file=sys.stderr)
     raise SystemExit(1)
-print("PASS: blue cube on the table in " + image)
+print("PASS: blue cube on the table in " + " + ".join(images))
 """
 
 
-def _fake_checkout(tmp_path: Path, module: ModuleType, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+def _written_paths(code: str) -> list[Path]:
+    """The files a remote export or capture writes: each ``output_path = '...'`` it assigns."""
+    return [Path(ast.literal_eval(value)) for value in re.findall(r"^output_path = (.+)$", code, re.M)]
+
+
+def _fake_checkout(
+    tmp_path: Path, module: ModuleType, monkeypatch: pytest.MonkeyPatch, snapshot: dict | None = None
+) -> list[str]:
     (tmp_path / "local-agent").mkdir()
     (tmp_path / "local-agent" / "vlcheck.py").write_text(VLCHECK_STUB, encoding="utf-8")
     monkeypatch.setattr(module, "WORKFLOWS_ROOT", tmp_path)
     sent: list[str] = []
-    monkeypatch.setattr(module, "_send", lambda code, timeout: sent.append(code))
+
+    def fake_kit(code: str, timeout: float) -> None:
+        # What Kit leaves behind: an export writes its snapshot (a capture's image is the test's to write).
+        sent.append(code)
+        if "live_export_complete" in code:
+            for path in _written_paths(code):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(snapshot or {"schema_version": 1, "items": []}))
+
+    monkeypatch.setattr(module, "_send", fake_kit)
     return sent
 
 
@@ -715,3 +733,154 @@ def test_verify_bake_needs_the_bake_snapshot(tmp_path) -> None:
 
     with pytest.raises(SystemExit, match="no snapshot at"):
         module.main(["verify-bake", "--workflow", "my_workflow", "--snapshot", str(tmp_path / "live_scene.json")])
+
+
+# NVBug 7184853 (job 973): live_scene.json could never list the G1's head camera, which add-known-asset creates
+# unmarked below the robot, and verify-bake compared only transforms and optics, not what the cameras show.
+ROOT = "/World/envs/env_0"
+LIVE_HEAD = f"{ROOT}/Robot/Asset/head_link/RobotHeadCam"
+BAKED_HEAD = f"{ROOT}/Robot/head_link/RobotHeadCam"
+HEAD_OPTICS = {
+    "focal_length": 15.0,
+    "focus_distance": 400.0,
+    "horizontal_aperture": 20.955,
+    "vertical_aperture": 15.71625,
+    "clipping_range_m": [0.1, 5.0],
+}
+
+
+def _g1(head: str | None, **optics: object) -> dict:
+    camera = {"alias": "head", "prim_path": head, **({**HEAD_OPTICS, **optics} if head else {"expected": LIVE_HEAD})}
+    return _item("Robot", kind="known_asset", preset="g1", prim_path=f"{ROOT}/Robot", attached_cameras=[camera])
+
+
+def test_export_scene_looks_up_each_attached_camera_live_and_baked() -> None:
+    module = _load_script()
+    args = module.build_parser().parse_args(_export_argv(Path("/tmp/run")))
+
+    code = args.code_builder(args)
+
+    compile(code, "export_scene_remote.py", "exec")
+    assert (
+        "'g1': [{'alias': 'head', 'live': 'Asset/head_link/RobotHeadCam', 'runtime': 'head_link/RobotHeadCam'}]" in code
+    )
+    assert 'item["attached_cameras"] = attached' in code
+
+
+def test_export_scene_refuses_a_g1_without_its_head_camera(tmp_path, monkeypatch) -> None:
+    module = _load_script()
+    _fake_checkout(tmp_path, module, monkeypatch, snapshot=_snapshot(_item("Table"), _g1(None)))
+
+    with pytest.raises(SystemExit, match=f"Robot \\(g1\\): no head camera at {LIVE_HEAD}"):
+        module.main(_export_argv(tmp_path))
+    assert not (tmp_path / "live_scene.json").exists()
+
+
+def test_export_scene_lists_the_g1_head_camera(tmp_path, monkeypatch, capsys) -> None:
+    module = _load_script()
+    _fake_checkout(tmp_path, module, monkeypatch, snapshot=_snapshot(_g1(LIVE_HEAD)))
+
+    assert module.main(_export_argv(tmp_path)) == 0
+
+    assert f"attached_camera Robot:head={LIVE_HEAD}" in capsys.readouterr().out
+    exported = json.loads((tmp_path / "live_scene.json").read_text())
+    assert exported["items"][0]["attached_cameras"][0]["prim_path"] == LIVE_HEAD
+
+
+def test_compare_snapshots_checks_the_baked_embodiment_camera() -> None:
+    module = _load_script()
+    live = _snapshot(_g1(LIVE_HEAD))
+
+    assert module.compare_snapshots(live, _snapshot(_g1(BAKED_HEAD))) == []
+    assert module.compare_snapshots(live, _snapshot(_g1(BAKED_HEAD, focal_length=24.0))) == [
+        "Robot: head camera focal_length 24.0, live 15.0"
+    ]
+    # A G1 baked as a plain USD, or a scene manifest without the head camera, spawns no RobotHeadCam.
+    for reopened in (_g1(None), _item("Robot")):
+        (mismatch,) = module.compare_snapshots(live, _snapshot(reopened))
+        assert mismatch.startswith("Robot: attached head camera missing from the reopened scene")
+
+
+def test_capture_check_records_which_camera_it_captured(tmp_path, monkeypatch) -> None:
+    module = _load_script()
+    _fake_checkout(tmp_path, module, monkeypatch)
+    image = tmp_path / "run" / "head.png"
+    image.parent.mkdir()
+    image.write_bytes(b"png")
+
+    argv = ["capture-camera", "--prim-path", LIVE_HEAD, "--output-path", str(image), "--check", "Is the table ahead?"]
+    assert module.main(argv) == 0
+
+    assert json.loads((tmp_path / "run" / "head.png.vlcheck.json").read_text())["camera"] == LIVE_HEAD
+
+
+def _bake_run(tmp_path: Path, module: ModuleType, monkeypatch: pytest.MonkeyPatch, rubric: str) -> tuple[Path, list]:
+    """A bake run directory with live checks of the room and head cameras, and a reopened scene to compare."""
+    _fake_checkout(tmp_path, module, monkeypatch)
+    run_dir = tmp_path / "runs" / "my_workflow" / "20261207_120000"
+    live = _snapshot(
+        _item("BlueCube"),
+        _item("RoomCamera", **CAMERA),
+        _item("WristCamera", **CAMERA),  # never captured live
+        _g1(LIVE_HEAD),
+    )
+    for camera, name in ((f"{ROOT}/RoomCamera", "room"), (LIVE_HEAD, "head")):
+        image = run_dir / "captures" / f"{name}.png"
+        image.parent.mkdir(parents=True, exist_ok=True)
+        image.write_bytes(b"png")
+        argv = ["capture-camera", "--prim-path", camera, "--output-path", str(image), "--check", rubric]
+        assert module.main(argv) == 0
+    (run_dir / "live_scene.json").write_text(json.dumps(live))
+    reopened = _snapshot(
+        _item("BlueCube"), _item("RoomCamera", **CAMERA), _item("WristCamera", **CAMERA), _g1(BAKED_HEAD)
+    )
+    sent: list[str] = []
+
+    def fake_kit(code: str, timeout: float) -> None:
+        sent.append(code)
+        if "live_export_complete" in code:
+            (run_dir / "reopened_scene.json").write_text(json.dumps(reopened))
+            return
+        for path in _written_paths(code):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"png")
+
+    monkeypatch.setattr(module, "_send", fake_kit)
+    return run_dir, sent
+
+
+def test_verify_bake_check_judges_each_reopened_camera_beside_its_live_capture(tmp_path, monkeypatch, capsys) -> None:
+    module = _load_script()
+    run_dir, sent = _bake_run(tmp_path, module, monkeypatch, "Is the blue cube on the table?")
+    argv = ["verify-bake", "--workflow", "my_workflow", "--snapshot", str(run_dir / "live_scene.json")]
+
+    assert module.main([*argv, "--check", "Is the blue cube on the table?"]) == 0
+
+    # One export of the reopened stage, then one call that captures its declared cameras.
+    assert len(sent) == 2
+    assert f"path = {BAKED_HEAD!r}" in sent[1] and f"path = '{ROOT}/RoomCamera'" in sent[1]
+    report = json.loads((run_dir / "verify_bake.json").read_text())
+    assert report["passed"] is True
+    checks = {check["camera"]: check for check in report["visual_checks"]}
+    assert set(checks) == {"RoomCamera", "WristCamera", "Robot:head"}
+    head = checks["Robot:head"]
+    assert head["status"] == "verdict"
+    assert head["reopened_prim"] == BAKED_HEAD
+    live_image, reopened_image = run_dir / "captures" / "head.png", run_dir / "verify_bake" / "Robot_head.png"
+    assert head["verdict"] == f"PASS: blue cube on the table in {live_image} + {reopened_image}"
+    assert checks["RoomCamera"]["status"] == "verdict"
+    assert checks["WristCamera"]["status"] == "no live capture"
+    out = capsys.readouterr().out
+    assert "bake_visual WristCamera no live capture" in out and "report it as unverified" in out
+
+
+def test_verify_bake_check_records_a_deferred_comparison(tmp_path, monkeypatch, capsys) -> None:
+    module = _load_script()
+    run_dir, _ = _bake_run(tmp_path, module, monkeypatch, "unavailable")
+    argv = ["verify-bake", "--workflow", "my_workflow", "--snapshot", str(run_dir / "live_scene.json")]
+
+    assert module.main([*argv, "--check", "unavailable"]) == 0
+
+    checks = json.loads((run_dir / "verify_bake.json").read_text())["visual_checks"]
+    assert {check["status"] for check in checks} == {"deferred", "no live capture"}
+    assert "bake_visual Robot:head deferred: VLCHECK ERROR" in capsys.readouterr().out

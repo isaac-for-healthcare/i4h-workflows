@@ -149,7 +149,8 @@ start_bridge() {
             if [[ -n "$previous" && "$previous" != "$run_dir" && -f "$previous/live_scene.json" \
                 && -f "$previous/bake_request.txt" && ! -f "$previous/verify_bake.json" ]]; then
                 echo "[bridge] the bake in $previous is not verified: run arena/.venv/bin/python" \
-                    "scripts/live_scene_edit.py verify-bake --workflow $workflow --snapshot $previous/live_scene.json"
+                    "scripts/live_scene_edit.py verify-bake --workflow $workflow --snapshot $previous/live_scene.json" \
+                    "--check '<bounded rubric>'"
             fi
             return
         fi
@@ -197,7 +198,7 @@ stop_bridge() {
     if [[ -n "$baked" && -n "$run_dir" && -f "$run_dir/live_scene.json" ]]; then
         echo "bridge: baked session; once its sources are edited and tested, reopen once with" \
             "./local-agent/bridge.sh start $workflow and run arena/.venv/bin/python scripts/live_scene_edit.py" \
-            "verify-bake --workflow $workflow --snapshot $run_dir/live_scene.json"
+            "verify-bake --workflow $workflow --snapshot $run_dir/live_scene.json --check '<bounded rubric>'"
     fi
 }
 

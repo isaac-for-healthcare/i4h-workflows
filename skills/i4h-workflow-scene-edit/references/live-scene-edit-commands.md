@@ -37,11 +37,16 @@ arena/.venv/bin/python scripts/live_scene_edit.py capture-camera \
 
 arena/.venv/bin/python scripts/live_scene_edit.py verify-bake \
   --workflow <scene> \
-  --snapshot "$BAKE_RUN_DIR/live_scene.json"
+  --snapshot "$BAKE_RUN_DIR/live_scene.json" \
+  --check "Is the table fully visible, with the tray resting on its top?"
 ```
 
 `--check` runs `local-agent/vlcheck.py` on the new capture and writes its verdict, or that visual validation is deferred, to `<capture>.vlcheck.json`; under the Local Agent, `export-scene` refuses unless the bridge session's run directory (or one of its direct subdirectories) holds such a record made after the last helper edit, so recapture with `--check` after the final edit.
 
 `verify-bake` runs on the scene reopened after a bake: it exports the reopened stage with the bake's snapshot as its baseline, compares every prim's transform and scale and every camera's optics, writes `reopened_scene.json` and `verify_bake.json` beside the snapshot, and exits 1 on any mismatch. It matches prims by their path under the environment root, so bake each prim at the path it had live (`BlueCube` stays `BlueCube`, with no new parent Xform); a renamed or re-parented prim is reported missing.
+
+`export-scene` also records the cameras a known asset's preset attaches, such as the G1's `head` camera at `Robot/Asset/head_link/RobotHeadCam`, with their optics, and refuses to write a snapshot when one is missing. In the reopened scene `verify-bake` looks for each one under the registered embodiment (`Robot/head_link/RobotHeadCam`), which exists only when the scene bakes that embodiment and its manifest declares the camera, and reports a missing or changed one as a mismatch.
+
+With `--check "<rubric>"`, `verify-bake` also captures every camera the snapshot declares in the reopened scene into `verify_bake/` beside the snapshot and runs `vlcheck.py` on each capture together with the newest live capture of the same camera that `capture-camera --check` recorded in the bake's run directory. `verify_bake.json` lists each pair's verdict, `deferred` when the vision model is unavailable, or `no live capture` when that camera was never checked live; report the last two as unverified. The verdicts are evidence for the report and do not change the exit status.
 
 When a comma-separated vector begins with a negative number, bind it with `=` (for example, `--position=-0.5,0.5,0.1`) so the argument parser does not treat the value as another option.

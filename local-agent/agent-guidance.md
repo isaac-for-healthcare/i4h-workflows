@@ -70,7 +70,7 @@ Opening a workflow is not permission to modify it. If the user asks only to open
 This coding model cannot inspect images itself. When a loaded skill requires a visual observation, capture the viewport or a declared camera into the active run directory with `live_scene_edit.py capture-viewport` or `capture-camera` and `--check "<bounded rubric>"`: it runs `local-agent/vlcheck.py` on the capture and keeps the verdict beside it as `<capture>.vlcheck.json`. For any other image, run `python3 local-agent/vlcheck.py --image <capture> --prompt <bounded-rubric>`. Treat the returned verdict as visual evidence, not as a replacement for static checks or an affected dynamic rollout.
 If the configured VLM is unavailable, the record says deferred: report that visual validation is deferred instead of claiming that the scene looks correct, and never call a scene visually verified without a verdict.
 
-Under the Local Agent, `export-scene` refuses a run directory without such a check. After a bake, reopen the scene once and run `live_scene_edit.py verify-bake`, as `i4h-workflow-scene-edit` describes, before reporting that the baked scene matches the live one.
+Under the Local Agent, `export-scene` refuses a run directory without such a check. After a bake, reopen the scene once and run `live_scene_edit.py verify-bake` with `--check "<bounded rubric>"`, as `i4h-workflow-scene-edit` describes, before reporting that the baked scene matches the live one.
 
 ## Completion standard
 
