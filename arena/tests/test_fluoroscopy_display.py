@@ -13,6 +13,7 @@ from xray_simulator.display import apply_display
 
 from i4h_arena.medical.fluoroscopy_display import (
     CinematicStyle,
+    device_rows,
     display_frames,
     gaussian_blur,
     host_env_mask,
@@ -209,6 +210,19 @@ def test_host_env_mask_is_none_for_every_environment_and_checks_its_length() -> 
     np.testing.assert_array_equal(host_env_mask(np.array([1, 0, 1]), 3), [True, False, True])
     with pytest.raises(ValueError, match="2 entries; expected 3"):
         host_env_mask(np.array([True, False]), 3)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_device_rows_index_like_the_boolean_mask(device) -> None:
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+    mask = np.array([True, False, True, True, False])
+    rows = device_rows(np.flatnonzero(mask), device)
+    assert rows.dtype == torch.int64 and rows.device.type == device
+    values = torch.arange(5, device=device) * 10
+    torch.testing.assert_close(values[rows], values[torch.as_tensor(mask, device=device)], rtol=0, atol=0)
+    assert device_rows([], device).tolist() == []
+    assert device_rows([4, 1], device).tolist() == [4, 1]
 
 
 def _kthvalue_percentile(frames: torch.Tensor, q: float) -> torch.Tensor:

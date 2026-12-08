@@ -66,6 +66,20 @@ def host_env_mask(env_mask, count: int) -> np.ndarray | None:
     return None if mask.all() else mask
 
 
+def device_rows(rows, device) -> torch.Tensor:
+    """Row indices ``rows`` as an int64 tensor on ``device``, for indexing without a boolean mask.
+
+    On CUDA the indices are staged in pinned memory and copied asynchronously; a copy from
+    pageable memory may wait for the GPU, and a boolean mask always does, since the device has to
+    count its rows (NVBug 7202940).
+    """
+    host = torch.from_numpy(np.asarray(rows, dtype=np.int64).reshape(-1))
+    device = torch.device(device)
+    if device.type == "cuda":
+        return host.pin_memory().to(device, non_blocking=True)
+    return host.to(device)
+
+
 def percentile(frames: torch.Tensor, q: float) -> torch.Tensor:
     """Per-frame ``numpy.percentile`` with linear interpolation, shape ``(N,)``.
 
@@ -184,13 +198,13 @@ class CinematicStyle:
         previous = self._persistence[key]
         persisted = torch.where(self._valid[key][:, None, None], 0.76 * previous + 0.24 * frame, frame)
         # The mask is read on the host and the selected rows indexed on the device, so neither
-        # the history update nor the noise loop waits for the GPU (NVBug 7202940).
+        # the history update nor the noise loop synchronizes on a device mask (NVBug 7202940).
         selected = host_env_mask(env_mask, len(frame))
         if selected is None:
             previous.copy_(persisted)
             self._valid[key].fill_(True)
         else:
-            rows = torch.from_numpy(np.flatnonzero(selected)).to(frame.device, non_blocking=True)
+            rows = device_rows(np.flatnonzero(selected), frame.device)
             previous[rows] = persisted[rows]
             self._valid[key][rows] = True
         noise = torch.zeros_like(frame)

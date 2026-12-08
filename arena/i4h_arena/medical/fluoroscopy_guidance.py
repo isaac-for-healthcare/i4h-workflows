@@ -114,6 +114,8 @@ def draw_catheter_annotation_layer(layer: np.ndarray, pixels: np.ndarray, visibl
 
     This is the catheter's only image when it is not composited into the beam.
     """
+    if layer.ndim != 2 or layer.dtype != np.uint8:
+        raise ValueError("layer must be an HxW uint8 array")
     valid_pixels = [tuple(point) for point, keep in zip(pixels, visible, strict=True) if keep]
     if len(valid_pixels) < 2:
         return

@@ -18,6 +18,7 @@ from xray_simulator.config import DisplaySettings
 
 from i4h_arena.medical.carm import CArmStateProvider
 from i4h_arena.medical.catheter import CatheterState, CatheterStateProvider, StaticCatheterStateProvider
+from i4h_arena.medical.fluoroscopy_display import device_rows
 from i4h_arena.medical.patient_twin import PatientTwin
 from i4h_arena.medical.patient_volume import PatientVolume
 from i4h_arena.medical.slang_fluoroscopy import SlangFluoroscopyRenderer
@@ -257,8 +258,8 @@ class FluoroscopySensor(SensorBase):
         self.display_revision[mask] += 1
 
     def _device_rows(self, rows: np.ndarray) -> torch.Tensor:
-        """Row indices on the sensor's device; uploading them does not wait for queued kernels."""
-        return torch.from_numpy(np.asarray(rows, dtype=np.int64)).to(self._device, non_blocking=True)
+        """Row indices on the sensor's device, through pinned memory on CUDA (see :func:`device_rows`)."""
+        return device_rows(rows, self._device)
 
     def _ensure_renderer(self, carm=None):
         if self._renderer is None:
@@ -310,17 +311,16 @@ class FluoroscopySensor(SensorBase):
         The host mask picks the rows, so no boolean indexing waits for the GPU to count them.
         """
         selected = mask if rows is None else mask[rows]
-        every = bool(selected.all())
-        if not every:
+        if selected.all():
+            source = None
+            target_rows = slice(None) if rows is None else self._device_rows(rows)
+        else:
             picked = np.flatnonzero(selected)
             source = self._device_rows(picked)
-        if rows is None:
-            target_rows = slice(None) if every else source
-        else:
-            target_rows = self._device_rows(rows if every else rows[picked])
+            target_rows = source if rows is None else self._device_rows(rows[picked])
         for name, values in rendered.items():
             tensor = torch.as_tensor(values, device=self._device)
-            self._data.output[name][target_rows] = tensor if every else tensor[source]
+            self._data.output[name][target_rows] = tensor if source is None else tensor[source]
 
     def _slang_renderer(
         self,

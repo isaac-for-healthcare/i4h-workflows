@@ -1481,6 +1481,41 @@ def test_a_host_env_mask_renders_what_a_device_one_does(tmp_path, monkeypatch):
         np.testing.assert_array_equal(np.asarray(other), np.asarray(value))
 
 
+def test_the_overlays_are_rasterized_during_the_march_and_the_cuda_wait_has_its_own_range(tmp_path, monkeypatch):
+    """The strokes are drawn right after the DRR dispatch and composited last; on CUDA the frame's
+    GPU time shows in ``fluoroscopy.wait``, not in whichever range first reads a frame (NVBug 7202940)."""
+    import contextlib
+
+    import torch
+
+    _ramp_renderer_class(monkeypatch)
+    patient = _patient_volume(tmp_path, with_vessel_mask=True)
+    carm = _carm(patient)
+    renderer = _renderer_with(patient, carm, dsa=True, catheter_attenuation=False, visual_style="cinematic")
+    opened = []
+
+    @contextlib.contextmanager
+    def record(name):
+        opened.append(name)
+        yield
+        opened.remove(name)
+
+    started = []
+    monkeypatch.setattr(slang_fluoroscopy, "nvtx_range", lambda name: (started.append(name), record(name))[1])
+    renderer.render(_shaft_catheter(patient), carm)
+    assert started[:2] == ["fluoroscopy.drr", "fluoroscopy.overlays"]
+    assert started.index("fluoroscopy.overlays") < started.index("fluoroscopy.dsa")
+    assert started[-1] == "fluoroscopy.composite"
+    assert "fluoroscopy.wait" not in started
+
+    synchronized = []
+    monkeypatch.setattr(renderer, "_render", lambda *args, **kwargs: {})
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda device=None: synchronized.append(list(opened)))
+    renderer._device = torch.device("cuda")
+    renderer.render(CatheterState.empty(1), carm)
+    assert synchronized == [["fluoroscopy.wait"]]
+
+
 def test_the_dsa_gamma_is_uploaded_only_when_it_changes(tmp_path, monkeypatch):
     import torch
 
@@ -1518,7 +1553,7 @@ class _GroupRenderer:
         }
 
 
-def _sensor_with_patient_groups(groups):
+def _sensor_with_patient_groups(groups, device="cpu"):
     import torch
 
     from i4h_arena.sensors.fluoroscopy import FluoroscopySensor, FluoroscopySensorData
@@ -1528,7 +1563,7 @@ def _sensor_with_patient_groups(groups):
     sensor._clear_callbacks = lambda: None
     sensor.cfg = types.SimpleNamespace(backend="slang", vessel_contrast=False)
     sensor._num_envs = num_envs
-    sensor._device = "cpu"
+    sensor._device = device
     sensor.display_revision = np.zeros(num_envs, dtype=np.int64)
     sensor._group_twins = tuple(object() for _ in groups)
     sensor._group_env_ids = tuple(np.asarray(group) for group in groups)
@@ -1540,7 +1575,7 @@ def _sensor_with_patient_groups(groups):
     sensor._carm_provider = types.SimpleNamespace(snapshot=lambda count: carm)
     sensor._data = FluoroscopySensorData(
         output={
-            name: torch.zeros((num_envs, 3, 4, channels), dtype=dtype)
+            name: torch.zeros((num_envs, 3, 4, channels), dtype=dtype, device=device)
             for name, channels, dtype in (
                 ("rgb", 3, torch.uint8),
                 ("guidance", 3, torch.uint8),
@@ -1549,20 +1584,34 @@ def _sensor_with_patient_groups(groups):
                 ("attenuation", 1, torch.float32),
             )
         },
-        frame_id=torch.zeros(num_envs, dtype=torch.int64),
+        frame_id=torch.zeros(num_envs, dtype=torch.int64, device=device),
     )
     return sensor
 
 
-def test_the_sensor_writes_and_counts_only_the_environments_its_mask_selects():
+def _sensor_device(device: str) -> str:
+    import torch
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+    return device
+
+
+def _assert_on(sensor, device: str) -> None:
+    for tensor in (*sensor._data.output.values(), sensor._data.frame_id):
+        assert tensor.device.type == device
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_the_sensor_writes_and_counts_only_the_environments_its_mask_selects(device):
     """One host read of the mask drives the renderers, the writes and the counters (NVBug 7202940)."""
     import warp as wp
 
-    sensor = _sensor_with_patient_groups([[0, 2], [1, 3]])
-    sensor._update_frames(wp.array([True] * 4, dtype=wp.bool, device="cpu"))
+    sensor = _sensor_with_patient_groups([[0, 2], [1, 3]], _sensor_device(device))
+    sensor._update_frames(wp.array([True] * 4, dtype=wp.bool, device=device))
     assert sensor._data.output["rgb"][:, 0, 0, 0].tolist() == [110, 111, 112, 113]
-    sensor._update_frames(wp.array([False, True, True, False], dtype=wp.bool, device="cpu"))
-    sensor._update_frames(wp.array([False] * 4, dtype=wp.bool, device="cpu"))
+    sensor._update_frames(wp.array([False, True, True, False], dtype=wp.bool, device=device))
+    sensor._update_frames(wp.array([False] * 4, dtype=wp.bool, device=device))
 
     first, second = sensor._patient_renderers
     assert all(isinstance(mask, np.ndarray) for mask in first.masks + second.masks)
@@ -1573,17 +1622,38 @@ def test_the_sensor_writes_and_counts_only_the_environments_its_mask_selects():
     assert sensor._data.output["attenuation"][:, 0, 0, 0].tolist() == pytest.approx([0.11, 0.121, 0.122, 0.113])
     assert sensor._data.frame_id.tolist() == [1, 2, 2, 1]
     assert sensor.display_revision.tolist() == [1, 2, 2, 1]
+    _assert_on(sensor, device)
 
 
-def test_a_single_renderer_sensor_writes_only_the_masked_rows():
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_a_patient_group_the_mask_leaves_out_keeps_its_frames(device):
+    """One group wholly selected and the other not at all: only the first group's rows change."""
     import warp as wp
 
-    sensor = _sensor_with_patient_groups([[0, 1, 2]])
+    sensor = _sensor_with_patient_groups([[0, 2], [1, 3]], _sensor_device(device))
+    sensor._update_frames(wp.array([True, False, True, False], dtype=wp.bool, device=device))
+
+    first, second = sensor._patient_renderers
+    assert [mask.tolist() for mask in first.masks] == [[True, True]]
+    assert [mask.tolist() for mask in second.masks] == [[False, False]]
+    assert sensor._data.output["rgb"][:, 0, 0, 0].tolist() == [110, 0, 112, 0]
+    assert sensor._data.output["attenuation"][:, 0, 0, 0].tolist() == pytest.approx([0.11, 0.0, 0.112, 0.0])
+    assert sensor._data.frame_id.tolist() == [1, 0, 1, 0]
+    assert sensor.display_revision.tolist() == [1, 0, 1, 0]
+    _assert_on(sensor, device)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_a_single_renderer_sensor_writes_only_the_masked_rows(device):
+    import warp as wp
+
+    sensor = _sensor_with_patient_groups([[0, 1, 2]], _sensor_device(device))
     sensor._group_twins = ()
-    sensor._update_frames(wp.array([True, True, True], dtype=wp.bool, device="cpu"))
-    sensor._update_frames(wp.array([True, False, True], dtype=wp.bool, device="cpu"))
+    sensor._update_frames(wp.array([True, True, True], dtype=wp.bool, device=device))
+    sensor._update_frames(wp.array([True, False, True], dtype=wp.bool, device=device))
     assert sensor._data.output["dsa_guidance"][:, 0, 0, 0].tolist() == [120, 111, 122]
     assert sensor._data.frame_id.tolist() == [2, 1, 2]
+    _assert_on(sensor, device)
 
 
 # Per-frame render time in the run's log (NVBug 7048557).

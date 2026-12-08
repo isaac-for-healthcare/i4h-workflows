@@ -126,8 +126,8 @@ def test_dsa_transfer_exactness_and_lifetime(monkeypatch, annotate, worlds, vali
     cpu_calls.clear()
     before = tuple(t.clone() for t in frames)
     actual = renderer._draw_catheter_overlays(state, [None] * worlds, annotate=annotate, frames=frames)
-    # Preserve outputs and avoid extra host round trips relative to the reference.
-    assert len(cpu_calls) <= (0 if valid < 2 else 4 if annotate else 3)
+    # Preserve outputs, with no frame read back to the host at all (NVBug 7202940).
+    assert cpu_calls == []
     if not annotate or valid < 2:
         assert actual[0] is frames[0] and actual[2] is frames[2]
     # The reference drew into its inputs on the CPU, where .cpu().numpy() shares their memory;
@@ -233,6 +233,16 @@ def test_guidance_drawing_matches_the_frozen_reference():
                 draw_catheter_guidance(image, pixels, visible),
                 reference.draw_catheter_guidance(image, pixels, visible),
             )
+
+
+@pytest.mark.parametrize("layer", [np.zeros((4, 5, 3), dtype=np.uint8), np.zeros((4, 5), dtype=np.int32)])
+def test_the_overlay_layers_must_be_2d_uint8(layer):
+    from i4h_arena.medical.fluoroscopy_guidance import draw_catheter_annotation_layer, draw_catheter_guidance_layer
+
+    pixels, visible = np.array([[0.0, 0.0], [3.0, 2.0]]), np.ones(2, dtype=bool)
+    for draw in (draw_catheter_guidance_layer, draw_catheter_annotation_layer):
+        with pytest.raises(ValueError, match="HxW uint8"):
+            draw(layer, pixels, visible)
 
 
 def test_window_retains_owned_payload_after_provider_borrows_it():
