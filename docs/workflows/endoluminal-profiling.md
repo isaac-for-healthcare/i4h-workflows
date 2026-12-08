@@ -35,19 +35,23 @@ Ranges are opt-in through `--nsys-range`, including the domain phases below. Ord
 | `fluoroscopy.update` | Selected environments' fluoroscopy update |
 | `fluoroscopy.inputs` | Catheter, C-arm and vessel input preparation |
 | `fluoroscopy.drr` | Slang patient projection |
-| `fluoroscopy.overlays` | Guidance overlays rasterized on the host and uploaded while the projection runs |
+| `fluoroscopy.overlays` | Guidance overlays rasterized on the host after the projection is queued, and uploaded |
 | `fluoroscopy.vessel` | Contrast-filled lumen |
 | `fluoroscopy.catheter` | Catheter attenuation |
 | `fluoroscopy.dsa` | Subtraction |
 | `fluoroscopy.display` | Per-world display mapping |
 | `fluoroscopy.cine` | Blur, persistence, noise and vignette |
 | `fluoroscopy.composite` | Guidance overlays composited onto the frames on the device |
-| `fluoroscopy.wait` | End-of-frame wait for the frame's queued GPU work (CUDA only) |
+| `fluoroscopy.wait` | End-of-frame wait for the frame's queued GPU work, when the simulation tensors are on a CUDA device (in navigation, with both `--fluoro-device cuda` and `vulkan`) |
 | `catheter.diagnostics` | Rod measurements on every policy-runner step, including runs without `--record` |
 
 Physics kernels appear in `env.step` outside the sensor and recorder phases. CPU NVTX durations measure host submission and waiting, not completed GPU execution; CUDA operations are generally asynchronous. Compare the CUDA kernel and memory-transfer rows with the launch ranges before attributing cost. CPU work need not synchronize, while device-to-host copies and scalar reads may wait for queued work.
 
-CUDA fluoroscopy avoids the Vulkan projection's host transfer, but provider inputs, guidance overlays, and diagnostics can still copy data. The sensor reads its environment mask to the host once per update, before any frame is queued. Overlays are rasterized on the host into small palette-index layers, uploaded once and composited on the device, so no frame is read back. On CUDA nothing inside the frame waits for its kernels, so the frame's GPU time shows in `fluoroscopy.wait`, not in the display, cine or overlay ranges; diagnostics use one batched position copy per measurement and additional containment reads. Neither is a blanket statement that the entire step has only one host round trip. A long host range may include both its own work and waiting for earlier kernels.
+CUDA fluoroscopy avoids the Vulkan projection's host transfer, but provider inputs, guidance overlays, and diagnostics can still copy data. The sensor reads its environment mask to the host once per update, before any frame is queued. Overlays are rasterized on the host into small palette-index layers, uploaded once and composited on the device, so no frame is read back. The torch work inside the frame (overlays, display, cine and output writes) makes no synchronizing call after that mask read, so most of the frame's queued GPU time shows in `fluoroscopy.wait` rather than in the display, cine or overlay ranges.
+
+Slang's own calls, such as the per-render pose upload, are outside that statement and may still wait in `fluoroscopy.drr` or `fluoroscopy.dsa`. An Nsight Systems timeline shows whether they do, and whether the overlay rasterization overlaps the patient projection.
+
+Diagnostics use one batched position copy per measurement and additional containment reads. None of this means the entire step has only one host round trip. A long host range may include both its own work and waiting for earlier kernels.
 
 ```bash
 nsys stats --report nvtx_sum,nvtx_gpu_proj_sum,cuda_gpu_kern_sum:nvtx-name \

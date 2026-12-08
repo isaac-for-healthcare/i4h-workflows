@@ -1502,7 +1502,7 @@ def test_a_host_env_mask_renders_what_a_device_one_does(tmp_path, monkeypatch):
         np.testing.assert_array_equal(np.asarray(other), np.asarray(value))
 
 
-def test_the_overlays_are_rasterized_during_the_march_and_the_cuda_wait_has_its_own_range(tmp_path, monkeypatch):
+def test_the_overlays_are_rasterized_after_the_drr_dispatch_and_the_cuda_wait_has_its_own_range(tmp_path, monkeypatch):
     """The strokes are drawn right after the DRR dispatch and composited last; on CUDA the frame's
     GPU time shows in ``fluoroscopy.wait``, not in whichever range first reads a frame (NVBug 7202940)."""
     import contextlib
