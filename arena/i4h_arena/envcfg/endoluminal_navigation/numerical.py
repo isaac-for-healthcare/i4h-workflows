@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import copy
+import logging
 import math
 
 import numpy as np
@@ -17,6 +18,8 @@ from i4h_arena.embodiments.franka_catheter import ArmDrivenCatheterAction, Frank
 from i4h_arena.medical.navigation_settling import SettledNavigationMixin
 from i4h_arena.medical.newton_catheter_physics import numerical_coupling_settings, rod_solver_cfg
 from i4h_arena.medical.numerical_catheter import NumericalCatheterAssetCfg
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def introducer_mount_offset(rod):
@@ -32,6 +35,44 @@ def introducer_mount_offset(rod):
     root = wp.transform(wp.vec3(*points[0].tolist()), wp.quat(*rod["startup_frames"][0]))
     offset = wp.transform_inverse(hand) * root
     return tuple(offset.p), tuple(offset.q)
+
+
+def route_piece(points_mm, edges, radii):
+    """Keep only the centerline piece the catheter route runs through, rooted at the route's start.
+
+    A twin built with ``--allow-disconnected-centerline`` (NVBug 7198901) keeps every centerline
+    piece. The lumen loader would seed each piece separately, so the pieces the route cannot reach
+    would get no bend coupling to the root and an infinite arc length from it. The legacy solver
+    builds its wall from the route's piece in that case (``vessel_deformation._vessel_tree``), and
+    so does this. A connected centerline is returned unchanged.
+
+    Args:
+        points_mm: Centerline nodes in patient millimetres, shape ``(N, 3)``.
+        edges: Node index pairs, shape ``(M, 2)``.
+        radii: Per-node lumen radii, shape ``(N,)``.
+
+    Returns:
+        ``(points_mm, edges, radii, dropped)``: the piece's nodes with the route's start first, its
+        edges renumbered to match, its radii, and how many nodes on other pieces were left out.
+    """
+    from i4h_common.centerline import route_component
+
+    points_mm, radii = np.asarray(points_mm), np.asarray(radii)
+    edges = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
+    in_piece = route_component(points_mm, edges)
+    on_edge = np.zeros(len(points_mm), dtype=bool)
+    on_edge[edges.reshape(-1)] = True
+    dropped = int(np.count_nonzero(on_edge & ~in_piece))
+    if not dropped:
+        return points_mm, edges, radii, 0
+    edges = edges[in_piece[edges[:, 0]] & in_piece[edges[:, 1]]]
+    kept = np.flatnonzero(in_piece)
+    ends = kept[np.bincount(edges.reshape(-1), minlength=len(points_mm))[kept] == 1]
+    start = int(ends[np.argmin(points_mm[ends, 2])]) if ends.size else int(kept[0])
+    order = np.concatenate(([start], kept[kept != start]))
+    index = np.full(len(points_mm), -1, dtype=np.int64)
+    index[order] = np.arange(len(order))
+    return points_mm[order], index[edges], radii[order], dropped
 
 
 def add_lumen(scene, name, points, edges, radii, endpoints_locked=True):
@@ -164,11 +205,21 @@ def component_configuration(spec):
         line = twin.centerline()
         if line is None or line.radii_mm is None:
             raise ValueError("numerical deformable vessel requires the patient centerline and radii")
-        radii = np.asarray(line.radii_mm) * 0.001 * length_scale_from_affine(twin.world_from_patient_m)
+        points_mm, edges, radii_mm, dropped = route_piece(line.points_mm, line.edges, line.radii_mm)
+        if dropped:
+            _LOGGER.warning(
+                "patient twin %s: the navigation centerline is in pieces; the vessel wall is built from the "
+                "centerline piece the catheter route runs through (%d nodes) and leaves out %d nodes the "
+                "route cannot reach",
+                twin.source,
+                len(points_mm),
+                dropped,
+            )
+        radii = np.asarray(radii_mm) * 0.001 * length_scale_from_affine(twin.world_from_patient_m)
         assets["lumen"] = dict(
             type="navigation_lumen",
-            points=twin.patient_mm_to_world(line.points_mm).tolist(),
-            edges=np.asarray(line.edges).tolist(),
+            points=twin.patient_mm_to_world(points_mm).tolist(),
+            edges=np.asarray(edges).tolist(),
             radii=radii.tolist(),
             endpoints_locked=spec.vessel_endpoints_locked,
         )

@@ -47,6 +47,13 @@ masks are not read. For DICOM, install the tool's `dicom` extra and use
 comma-separated names. Output must be a new directory. For generation, use
 `--source nvgenerate --source-root /path/to/NV-Generate-CTMR` and omit `--input`.
 
+By default the builder refuses a twin whose navigation centerline is in more than
+one piece. `--allow-disconnected-centerline` publishes it with a warning and the
+count in `quality.centerline_components`; the workflow then builds the vessel wall
+from the piece the catheter route runs through. The endoluminal guide's training
+subjects need it: NV-Segment leaves the `s0058` aorta in two pieces (see
+[Patient CT](../../docs/workflows/endoluminal-robotics.md#patient-ct)).
+
 ```mermaid
 flowchart LR
     C["CT: NIfTI / DICOM / volume.yaml"] --> P["patient-digital-twin: segment + mesh"]

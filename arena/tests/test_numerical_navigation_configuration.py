@@ -65,3 +65,57 @@ def test_native_patient_case_preserves_transform_radii_and_pins(write_patient_bu
         sim.step()
     np.testing.assert_array_equal(sim.scene.field("q", wall).numpy()[:, [0, -1]], before[:, [0, -1]])
     assert np.isfinite(sim.scene.q.numpy()).all()
+
+
+def test_a_twin_in_pieces_walls_only_the_route_piece(write_patient_bundle, caplog):
+    # NVBug 7198901: a twin built with --allow-disconnected-centerline keeps a piece the route cannot
+    # reach. The loader seeded it on its own, with no arc length from the root; like the legacy
+    # solver, the wall is now built from the route's piece, rooted at the route's start.
+    import logging
+
+    import numpy as np
+
+    configure = native_configuration()
+    from i4h_host.composition import load_case
+
+    from i4h_arena.medical.newton_catheter_physics import CatheterRodSpec
+    from i4h_arena.medical.patient_twin import PatientTwin
+
+    off_route = [[0, 0, 200], [0, 0, 215], [0, 0, 230]]
+    route = [[0, 0, 0], [0, 0, 20], [10, 0, 40], [10, 0, 60]]
+    points = np.float32(off_route + route)
+    edges = np.int32([[0, 1], [1, 2], [3, 4], [4, 5], [5, 6]])
+    radii = np.float32([4, 4, 4, 5, 6, 7, 8])
+    manifest = write_patient_bundle(np.zeros((3, 3, 3)), np.eye(4), centerline_scan=(points, edges, radii))
+    spec = CatheterRodSpec(device="cpu", num_envs=1, patient_twin_manifest=str(manifest))
+    with caplog.at_level(logging.WARNING):
+        cfg = configure(spec)
+    assert "leaves out 3 nodes the route cannot reach" in caplog.text
+    sim = load_case(
+        dict(sim=dict(device="cpu", envs=1, **cfg.sim), assets=cfg.assets, systems=cfg.systems),
+        loaders=cfg.loaders,
+        systems=cfg.systems_registry,
+    )
+    tree = sim.scene.body("lumen").tree
+    world = np.asarray(cfg.assets["lumen"]["points"])
+    np.testing.assert_allclose(tree.positions[0], world, atol=1e-7)
+    assert len(world) == 4 and tree.root == 0
+    np.testing.assert_allclose(tree.radii[0], np.float32([5, 6, 7, 8]) * 0.001)
+    assert np.isfinite(tree.root_arc).all()
+    twin = PatientTwin.load(manifest)
+    np.testing.assert_allclose(world, twin.patient_mm_to_world(twin.centerline().points_mm[3:]), atol=1e-6)
+
+
+def test_a_connected_centerline_reaches_the_lumen_unchanged():
+    import numpy as np
+
+    from i4h_arena.envcfg.endoluminal_navigation.numerical import route_piece
+
+    points = np.float32([[0, 0, 30], [0, 0, 0], [0, 0, 60], [10, 0, 40]])
+    edges = np.int64([[1, 0], [0, 2], [0, 3]])
+    radii = np.float32([1, 2, 3, 4])
+    kept_points, kept_edges, kept_radii, dropped = route_piece(points, edges, radii)
+    assert dropped == 0
+    np.testing.assert_array_equal(kept_points, points)
+    np.testing.assert_array_equal(kept_edges, edges)
+    np.testing.assert_array_equal(kept_radii, radii)

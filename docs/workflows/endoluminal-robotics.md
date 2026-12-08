@@ -112,6 +112,20 @@ Inference uses imports in the current environment; `--python` optionally selects
 without `--input` to generate paired CT/anatomy. See the [builder setup](../../tools/patient_twin/README.md)
 for the pinned library and local development override. Always choose a new output directory.
 
+The IL dataset and the RL stages below use subjects `s0058`, `s0223` and `s0250`. Build them the same way, adding `--allow-disconnected-centerline`:
+
+```bash
+for subject in s0058 s0223 s0250; do
+  ./tools/patient_twin/run.sh --source nvsegment \
+    --input "./data/TotalSegmentator/${subject}/ct.nii.gz" --classes aorta \
+    --bundle-root /path/to/NV-Segment-CTMR/NV-Segment-CTMR \
+    --allow-disconnected-centerline \
+    --output "./data/patient_twins/${subject}_aorta"
+done
+```
+
+NV-Segment leaves the `s0058` aorta centerline in two pieces, of 164 and 15 nodes, 66.4 mm apart at the nearest, farther than the legacy solver stitches across (30 mm). Without the flag the builder refuses that twin ("Navigation centerline for aorta is disconnected (2 components)"). With it, the build prints a warning and records the count as `quality.centerline_components` in `patient_twin.yaml`. Both catheter solvers then build the vessel wall from the piece the catheter route runs through and log a WARNING naming the nodes they leave out. `s0223` and `s0250` give one piece each, so the flag changes nothing for them. These counts come from one NV-Segment-CTMR output per subject, saved in October 2026; check `quality.centerline_components` in your own build.
+
 Pass the generated manifest to any command with `--patient-twin`:
 
 ```bash
