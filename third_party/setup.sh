@@ -430,7 +430,8 @@ fi
 
 if [[ -d "${THIRD_PARTY_DIR}/${GR00T_17_DIR}/.git" ]]; then
   # NVBug 7203814: lets nvidia/GR00T-H-N1.7 load as a fine-tune base. Training, serving and
-  # RLinf all import this one checkout.
+  # RLinf all import this one checkout. The model and image-transform hunks are ported from
+  # GR00T-H d8369db7 (https://github.com/NVIDIA-Medtech/GR00T-H, Apache 2.0).
   apply_patch_once "Isaac-GR00T N1.7 GR00T-H checkpoint support" \
     "${THIRD_PARTY_DIR}/${GR00T_17_DIR}" \
     "${THIRD_PARTY_DIR}/gr00t_n17_gr00t_h_base.patch"
