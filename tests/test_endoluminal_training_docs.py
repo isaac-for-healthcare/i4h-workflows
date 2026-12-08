@@ -31,6 +31,12 @@ def test_finetune_states_the_measured_step_time_and_memory_on_a_named_gpu() -> N
     assert "not a guarantee" in section
     # The QA run trained one dataset (NVBug 7035861), so the multi-dataset claim stays hedged.
     assert "measured with one dataset" in " ".join(section.split())
+    # NVBug 7203814: the numbers are the base model's. They come before the GR00T-H paragraph and
+    # name the base, so they cannot be read as a GR00T-H measurement.
+    flat = " ".join(section.split())
+    measured = flat.index("QA measured the base configuration (`nvidia/GR00T-N1.7-3B`)")
+    assert measured < flat.index("**Experimental: GR00T-H as the base model.**")
+    assert "no step time or memory has been measured for a GR00T-H fine-tune" in flat
 
 
 def test_rollout_says_catheter_post_training_uses_the_n17_base_and_no_checkpoint_is_published() -> None:
