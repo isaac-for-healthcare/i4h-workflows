@@ -209,3 +209,32 @@ def test_host_env_mask_is_none_for_every_environment_and_checks_its_length() -> 
     np.testing.assert_array_equal(host_env_mask(np.array([1, 0, 1]), 3), [True, False, True])
     with pytest.raises(ValueError, match="2 entries; expected 3"):
         host_env_mask(np.array([True, False]), 3)
+
+
+def _kthvalue_percentile(frames: torch.Tensor, q: float) -> torch.Tensor:
+    """``percentile`` as it was before it took one ``topk``: two ``kthvalue`` selections."""
+    import math
+
+    flat = frames.flatten(1)
+    count = flat.shape[1]
+    position = (float(q) / 100.0) * (count - 1)
+    lower = int(math.floor(position))
+    fraction = position - lower
+    low = flat.kthvalue(lower + 1, dim=1).values
+    if fraction == 0.0 or lower + 1 >= count:
+        return low
+    high = flat.kthvalue(lower + 2, dim=1).values
+    return low + fraction * (high - low)
+
+
+@pytest.mark.parametrize("q", [0.0, 0.01, 1.0, 37.3, 50.0, 62.7, 99.0, 99.5, 99.99, 100.0])
+@pytest.mark.parametrize("pixels", [1, 2, 3, 7, 4096, 1024 * 1024])
+def test_percentile_is_bit_identical_to_the_two_kthvalue_selections(q, pixels) -> None:
+    """One ``topk`` picks the same order statistics, ties and repeated zeros included (NVBug 7202940)."""
+    rng = np.random.default_rng(pixels)
+    frames = rng.random((2, pixels), dtype=np.float32)
+    # The vessel signal is clamped at zero, so most of a frame ties at exactly 0.
+    frames[0, rng.random(pixels) < 0.7] = 0.0
+    frames[1] = np.round(frames[1] * 16.0) / 16.0
+    tensor = torch.from_numpy(frames)
+    torch.testing.assert_close(percentile(tensor, q), _kthvalue_percentile(tensor, q), rtol=0, atol=0)

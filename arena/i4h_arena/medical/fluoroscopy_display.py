@@ -70,16 +70,25 @@ def percentile(frames: torch.Tensor, q: float) -> torch.Tensor:
     """Per-frame ``numpy.percentile`` with linear interpolation, shape ``(N,)``.
 
     ``torch.quantile`` refuses inputs past 16M elements, which a batch of megapixel frames passes.
+    The two order statistics come from one ``topk`` from the nearer end, not two ``kthvalue``
+    selections over the whole frame: the same values, in one pass (NVBug 7202940).
     """
     flat = frames.flatten(1)
     count = flat.shape[1]
     position = (float(q) / 100.0) * (count - 1)
     lower = int(math.floor(position))
     fraction = position - lower
-    low = flat.kthvalue(lower + 1, dim=1).values
-    if fraction == 0.0 or lower + 1 >= count:
+    interpolate = fraction != 0.0 and lower + 1 < count
+    # The (lower + 1)-th and (lower + 2)-th smallest values, as the last two of the smallest
+    # lower + 2 or of the largest count - lower, whichever selection is shorter.
+    if lower + 2 <= count - lower:
+        values = flat.topk(min(lower + 2, count), dim=1, largest=False, sorted=True).values
+        low, high = values[:, lower], values[:, min(lower + 1, count - 1)]
+    else:
+        values = flat.topk(count - lower, dim=1, largest=True, sorted=True).values
+        low, high = values[:, -1], values[:, max(-2, -(count - lower))]
+    if not interpolate:
         return low
-    high = flat.kthvalue(lower + 2, dim=1).values
     return low + fraction * (high - low)
 
 
