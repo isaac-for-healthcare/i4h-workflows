@@ -184,7 +184,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="grade with the annotate block of this scene's manifest (a scene, a workflow, or a manifest path): "
         "its criterion, cameras, judge, frames, state and min_fraction; flags given as well override them "
-        "(--state '' grades without the state count)",
+        "(--state '' grades without the state count). Scenes are looked up in the i4h-workflows checkout "
+        "this annotator is installed from (uv run --project tools/annotator); a manifest path works anywhere",
     )
     parser.add_argument("--task", default=None, help="what success looks like, in words (required without --scene)")
     parser.add_argument(
