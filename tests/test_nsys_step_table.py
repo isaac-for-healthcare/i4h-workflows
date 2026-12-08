@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """scripts/nsys_step_table.py divides each phase by the captured step count (NVBug 7184853).
 
-Job 1017's report gave ``:record`` per instance (1.75 ms, 6.99 ms over 4 instances) instead of per step
+A Local Agent profile report gave ``:record`` per instance (1.75 ms, 6.99 ms over 4 instances) instead of per step
 (6.99 ms over the 1 ``:env.step`` instance) and never stated that only one step was captured.
 """
 
@@ -50,7 +50,7 @@ def _capture(run_dir: Path, ranges: dict[str, tuple[int, int, int]], gpu: dict[s
     return run_dir
 
 
-def test_job_1017_record_is_per_step_and_one_step_is_too_few(tmp_path, capsys) -> None:
+def test_record_is_per_step_and_one_step_is_too_few(tmp_path, capsys) -> None:
     module = _load()
     run_dir = _capture(
         tmp_path / "run",
@@ -101,6 +101,42 @@ def test_a_multi_step_capture_divides_by_the_step_count(tmp_path, capsys) -> Non
     assert env_step.split()[1:5] == ["10.000", "80.0%", "7.500", "0.75"]
     assert "fluoroscopy" in out.split("other ranges")[1]
     assert "insufficient capture" not in out
+
+
+def test_gpu_proj_columns_that_do_not_match_are_named(tmp_path, capsys) -> None:
+    """The gpu_proj column names come from the nsys docs; a report that names them otherwise must not pass silently."""
+    module = _load()
+    run_dir = _capture(tmp_path / "run", {"env.step": (400_000_000, 40, 0)})
+    (run_dir / "nsys" / "stats_nvtx_gpu_proj_sum.csv").write_text(
+        '"Range","Style","Total Projected (ns)","Total Range (ns)"\n":env.step","PushPop",300000000,400000000\n'
+    )
+
+    assert module.main([str(run_dir)]) == 0
+
+    out = capsys.readouterr().out
+    assert "warning: stats_nvtx_gpu_proj_sum.csv has no row with a known range" in out
+    assert "expected columns 'Range', 'Total Proj Time (ns)', 'Total Range Time (ns)'" in out
+    assert "found 'Range', 'Style', 'Total Projected (ns)', 'Total Range (ns)'" in out
+    assert json.loads((run_dir / "nsys" / "step_table.json").read_text())["warnings"]
+    # Matching columns give no warning.
+    matching = _capture(tmp_path / "ok", {"env.step": (400_000_000, 40, 0)}, gpu={"env.step": (3, 4)})
+    module.main([str(matching)])
+    assert "warning:" not in capsys.readouterr().out
+
+
+def test_the_derived_row_is_not_told_to_recapture(tmp_path, capsys) -> None:
+    module = _load()
+    ranges = {"env.step": (400_000_000, 40, 500_000), "record": (80_000_000, 160, 100_000)}
+    before = _capture(tmp_path / "before", ranges)
+    after = _capture(tmp_path / "after", ranges)
+
+    module.main([str(before), "--compare", str(after)])
+
+    out = capsys.readouterr().out.split("before -> after, per step:")[1]
+    derived = next(line for line in out.splitlines() if line.startswith("env.step without record"))
+    assert derived.endswith("derived: see env.step and record")
+    record = next(line for line in out.splitlines() if line.startswith("record "))
+    assert record.endswith("several instances per step: take one more capture of each")
 
 
 def test_a_capture_without_env_step_is_refused(tmp_path, capsys) -> None:

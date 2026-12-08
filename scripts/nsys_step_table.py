@@ -31,6 +31,8 @@ TICK = "tick"
 RECORD = "record"
 PUSHPOP = "stats_nvtx_pushpop_sum.csv"
 GPU_PROJ = "stats_nvtx_gpu_proj_sum.csv"
+#: The gpu_proj columns read, from the nsys 2024.x docs; not yet checked against a real report.
+GPU_PROJ_COLUMNS = ("Range", "Total Proj Time (ns)", "Total Range Time (ns)")
 #: The nsys stats reports nsys-analysis.md exports.
 REPORTS = (
     "nvtx_pushpop_sum,nvtx_gpu_proj_sum,cuda_gpu_kern_sum,cuda_api_sum,cuda_gpu_mem_time_sum,cuda_gpu_mem_size_sum"
@@ -100,13 +102,23 @@ def step_table(run_dir: Path) -> dict:
             "--nsys-range and that its output shows '[i4h] nsys capture range opened'"
         )
     gpu_proj = run_dir / "nsys" / GPU_PROJ
+    warnings = []
     if gpu_proj.is_file():
-        for row in _rows(gpu_proj):
-            entry = ranges.get(_name(row.get("Range", "")))
-            projected, range_time = _number(row.get("Total Proj Time (ns)")), _number(row.get("Total Range Time (ns)"))
+        rows, matched = _rows(gpu_proj), 0
+        range_column, proj_column, range_time_column = GPU_PROJ_COLUMNS
+        for row in rows:
+            entry = ranges.get(_name(row.get(range_column, "")))
+            projected, range_time = _number(row.get(proj_column)), _number(row.get(range_time_column))
             if entry is not None and projected is not None:
+                matched += 1
                 entry["gpu_proj_ns"] = entry.get("gpu_proj_ns", 0.0) + projected
                 entry["gpu_range_ns"] = entry.get("gpu_range_ns", 0.0) + (range_time or 0.0)
+        if not matched:
+            found = ", ".join(repr(column) for column in rows[0]) if rows else "no rows"
+            warnings.append(
+                f"{gpu_proj.name} has no row with a known range and a GPU-projected time, so the GPU-proj column "
+                f"is empty: expected columns {', '.join(repr(column) for column in GPU_PROJ_COLUMNS)}; found {found}"
+            )
 
     def per_step(name: str, total_ns: float, entry: dict | None = None) -> dict:
         phase = {"phase": name, "ms_per_step": total_ns / steps / 1e6}
@@ -126,7 +138,7 @@ def step_table(run_dir: Path) -> dict:
     phases.append(per_step(STEP, step["total_ns"], step))
     if record is not None:
         phases.append(per_step(RECORD, record["total_ns"], record))
-        phases.append(per_step(f"{STEP} without {RECORD}", step["total_ns"] - record["total_ns"]))
+        phases.append({**per_step(f"{STEP} without {RECORD}", step["total_ns"] - record["total_ns"]), "derived": True})
     # tick and env.step are the step's two top-level ranges; record nests inside env.step.
     step_ms = sum(phase["ms_per_step"] for phase in phases if phase["phase"] in (TICK, STEP))
     # Every other range, such as :fluoroscopy.drr nested in :env.step, can be the optimization target too.
@@ -148,6 +160,7 @@ def step_table(run_dir: Path) -> dict:
         "step_ms": step_ms,
         "phases": phases,
         "other_ranges": others,
+        "warnings": warnings,
     }
 
 
@@ -174,6 +187,7 @@ def format_table(table: dict) -> str:
     if table["other_ranges"]:
         lines += ["", "other ranges (may nest in the phases above; share is of the whole step):"]
         lines += [_phase_line(phase) for phase in table["other_ranges"]]
+    lines += [f"warning: {warning}" for warning in table.get("warnings", [])]
     return "\n".join(lines)
 
 
@@ -201,6 +215,8 @@ def compare(before: dict, after: dict) -> list[dict]:
             "diff_ms": diff,
             "change": diff / phase["ms_per_step"] if phase["ms_per_step"] else None,
         }
+        if phase.get("derived"):
+            row["derived"] = True
         # One instance per step: a step's StdDev is that phase's run-to-run spread (nsys-analysis.md).
         if phase.get("instances") == before["captured_steps"] and other.get("instances") == after["captured_steps"]:
             row["spread_ms"] = max(phase["stddev_ms"], other["stddev_ms"])
@@ -215,6 +231,8 @@ def format_comparison(rows: list[dict]) -> str:
         change = "-" if row["change"] is None else f"{row['change']:+.1%}"
         if "spread_ms" in row:
             spread = f"{row['spread_ms']:.3f} ms, {'beyond' if row['beyond_spread'] else 'within (noise)'}"
+        elif row.get("derived"):
+            spread = f"derived: see {STEP} and {RECORD}"
         else:
             spread = "several instances per step: take one more capture of each"
         lines.append(
