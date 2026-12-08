@@ -11,6 +11,7 @@ Each workflow is an [IsaacLab-Arena](https://github.com/isaac-sim/IsaacLab-Arena
 | `surgical_reach_psm` | One dVRK PSM reaches a target. | `PsmReach`, `psm_reach` | `reach.CartesianReachPolicy` |
 | `surgical_reach_dual_psm` | Two dVRK PSM arms reach separate targets in parallel. | `DualPsmReach`, `dual_psm_reach` | `reach.CartesianReachPolicy` |
 | `surgical_reach_star` | A STAR arm reaches a target. | `StarReach`, `star_reach` | `reach.CartesianReachPolicy --duration_s 0.01` |
+| `surgical_three_psm_chole` | Three PSM arms manipulate life-size chole anatomy. | `ThreePsmChole`, `three_psm_chole` | Keyboard teleoperation |
 | `surgical_lift_block` | A dVRK PSM grasps and lifts a peg-transfer block. | `PsmBlock`, `psm_block` | `lift.CartesianLiftPolicy` |
 | `surgical_lift_needle` | A dVRK PSM grasps and lifts a suture needle. | `PsmNeedle`, `psm_needle` | `lift.CartesianLiftPolicy` |
 | `surgical_lift_needle_organs` | A dVRK PSM lifts a suture needle from an organ bed. | `PsmNeedleOrgans`, `psm_needle_organs` | `lift.CartesianLiftPolicy --position_tolerance 0.07` |
@@ -99,3 +100,18 @@ This workflow originated from the [ORBIT-Surgical](https://orbit-surgical.github
   doi={10.1109/ICRA55743.2025.11127797}
 }
 ```
+
+## Three PSM chole exploration
+
+`./run.sh surgical_three_psm_chole --teleop` opens a life-size medium chole
+scene with two Cadiere graspers and a diathermy hook. The abdominal cavity and
+its contact systems are removed. The tissue mechanics are not calibrated and
+this interactive scene has no surgical success criterion. It uses one-way
+coupling: tools deform tissue, without reaction feedback to the arms. The
+medium case retains its blood and bile systems.
+
+Use **1/2/3** to select the left grasper, right grasper or hook. **W/S, A/D,
+Q/E** move the selected tip; **U/O, I/K, J/L** rotate it. **F/V** close/open
+a selected grasper, and holding **Shift** energizes the selected hook. **R**
+resets the scene. The teleop session runs without recording by default.
+This workflow currently supports keyboard input; MiniMou is not integrated.
