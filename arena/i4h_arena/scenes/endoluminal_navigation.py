@@ -72,6 +72,16 @@ class EndoluminalNavigationScene(Scene):
             help="Fluoroscopy renderer (default: Slang with --patient_twin, otherwise synthetic).",
         )
         parser.add_argument(
+            "--fluoro_resolution",
+            nargs=2,
+            type=int,
+            default=None,
+            metavar=("WIDTH", "HEIGHT"),
+            help="Fluoroscopy detector pixels (default: 1024 1024). The render sets the scene's wall-clock "
+            "step rate, and keyboard teleop is tuned at the default. Recordings and GR00T box-average "
+            "to 256, so use a square multiple of 256 for training data.",
+        )
+        parser.add_argument(
             "--hu_to_mu",
             choices=("interventional", "linear"),
             default=None,
@@ -151,6 +161,7 @@ class EndoluminalNavigationScene(Scene):
                 getattr(self.args, "fluoro_backend", None), getattr(self.args, "patient_twin", None)
             ),
             fluoro_device=getattr(self.args, "fluoro_device", None) or "vulkan",
+            fluoro_resolution=getattr(self.args, "fluoro_resolution", None),
             patient_twin_manifest=getattr(self.args, "patient_twin", None),
             hu_to_mu_preset=getattr(self.args, "hu_to_mu", None),
             vessel_contrast=getattr(self.args, "vessel_contrast", None),

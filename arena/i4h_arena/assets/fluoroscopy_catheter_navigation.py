@@ -460,6 +460,7 @@ def make_assets(
     *,
     fluoro_backend: str = "synthetic",
     fluoro_device: str = "vulkan",
+    fluoro_resolution: Sequence[int] | None = None,
     patient_twin_manifest: str | Sequence[str] | None = None,
     vessel_contrast: bool = False,
     hu_to_mu_preset: str | None = None,
@@ -468,15 +469,21 @@ def make_assets(
 
     A sequence of manifests gives each environment its own patient. The scene
     spawns environment 0's anatomy everywhere; :func:`place_patient_anatomies`
-    swaps in the others on startup.
+    swaps in the others on startup. ``fluoro_resolution`` is the detector's
+    ``(width, height)`` in pixels; ``None`` keeps the scene's.
 
     Raises:
         ValueError: If ``vessel_contrast`` is requested without the Slang backend,
-            which is the only one with a patient centerline to carve.
+            which is the only one with a patient centerline to carve, or if
+            ``fluoro_resolution`` is not two positive integers.
     """
     if vessel_contrast and fluoro_backend != "slang":
         raise ValueError("vessel contrast needs the Slang fluoroscopy backend and a patient twin")
     source = FluoroscopyCatheterNavigationSceneCfg(env_spacing=4.0)
+    if fluoro_resolution is not None:
+        if len(fluoro_resolution) != 2 or any(int(edge) != edge or edge <= 0 for edge in fluoro_resolution):
+            raise ValueError(f"fluoro_resolution needs a positive integer width and height, got {fluoro_resolution!r}")
+        source.fluoroscopy.width, source.fluoroscopy.height = (int(edge) for edge in fluoro_resolution)
     source.fluoroscopy.backend = fluoro_backend
     source.fluoroscopy.dsa = fluoro_backend == "slang"
     source.fluoroscopy.vessel_contrast = vessel_contrast
