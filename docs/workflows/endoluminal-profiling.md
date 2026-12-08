@@ -40,12 +40,12 @@ Ranges are opt-in through `--nsys-range`, including the domain phases below. Ord
 | `fluoroscopy.dsa` | Subtraction |
 | `fluoroscopy.display` | Per-world display mapping |
 | `fluoroscopy.cine` | Blur, persistence, noise and vignette |
-| `fluoroscopy.overlays` | Host guidance overlays and image transfers |
+| `fluoroscopy.overlays` | Guidance overlays: host rasterization, one upload, device composite |
 | `catheter.diagnostics` | Rod measurements on every policy-runner step, including runs without `--record` |
 
 Physics kernels appear in `env.step` outside the sensor and recorder phases. CPU NVTX durations measure host submission and waiting, not completed GPU execution; CUDA operations are generally asynchronous. Compare the CUDA kernel and memory-transfer rows with the launch ranges before attributing cost. CPU work need not synchronize, while device-to-host copies and scalar reads may wait for queued work.
 
-CUDA fluoroscopy avoids the Vulkan projection's host transfer, but provider inputs, guidance overlays, and diagnostics can still copy data. Overlay rendering includes full-frame host transfers; diagnostics use one batched position copy per measurement and additional containment reads. Neither is a blanket statement that the entire step has only one host round trip. A long host range may include both its own work and waiting for earlier kernels.
+CUDA fluoroscopy avoids the Vulkan projection's host transfer, but provider inputs, guidance overlays, and diagnostics can still copy data. The sensor reads its environment mask to the host once per update, before any frame is queued. Overlays are rasterized on the host into small palette-index layers, uploaded once and composited on the device, so no frame is read back; diagnostics use one batched position copy per measurement and additional containment reads. Neither is a blanket statement that the entire step has only one host round trip. A long host range may include both its own work and waiting for earlier kernels.
 
 ```bash
 nsys stats --report nvtx_sum,nvtx_gpu_proj_sum,cuda_gpu_kern_sum:nvtx-name \
