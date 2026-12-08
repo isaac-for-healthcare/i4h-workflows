@@ -37,7 +37,10 @@ def test_rollout_says_catheter_post_training_uses_the_n17_base_and_no_checkpoint
     # NVBug 7203814: nothing said that GR00T N1.7 stands in for GR00T-H or that no checkpoint ships.
     section = " ".join(_section("### Policy rollout").split())
     assert "`nvidia/GR00T-N1.7-3B`), not from GR00T-H" in section
-    assert "No GR00T-H weights and no catheter-navigation SFT checkpoint are published" in section
+    assert "No catheter-navigation SFT checkpoint is published" in section
+    # GR00T-H itself is published; the guide said it was not.
+    assert "`nvidia/GR00T-H-N1.7`" in section
+    assert "No GR00T-H weights" not in section
 
 
 def test_links_to_the_finetune_section_resolve() -> None:
