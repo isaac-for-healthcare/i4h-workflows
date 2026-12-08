@@ -14,6 +14,10 @@ from packaging.version import Version
 ROOT = Path(__file__).resolve().parents[1]
 README = ROOT / "README.md"
 CHANGELOG = ROOT / "CHANGELOG.md"
+#: Released versions with a CHANGELOG entry, newest first. The final-release PR renames
+#: [Unreleased] to [X.Y.Z] and puts X.Y.Z first here; release candidates keep [Unreleased]
+#: (CONTRIBUTING.md, Releasing; NVBug 7035531).
+RELEASED = ("0.9.0", "0.8.0", "0.7.1")
 
 
 def _section(path: Path, heading: str) -> str:
@@ -105,7 +109,25 @@ def test_changelog_versions_descend_and_cover_releases() -> None:
     assert headings and headings[0].startswith("[Unreleased]"), headings[:1]
     versions = [Version(m.group(1)) for h in headings if (m := re.match(r"\[(\d+\.\d+\.\d+)\]", h))]
     assert versions == sorted(versions, reverse=True) and len(set(versions)) == len(versions), versions
-    assert {Version("0.9.0"), Version("0.8.0"), Version("0.7.1")} <= set(versions)
+    assert {Version(v) for v in RELEASED} <= set(versions)
+    # Renaming [Unreleased] without listing the version here, or the reverse, fails: the step the
+    # 0.8.0 and 0.9.0 tags missed is then a failing test in the release PR.
+    assert versions[0] == Version(RELEASED[0]), (versions[0], RELEASED[0])
+
+
+def test_the_newest_release_entry_names_its_pins_and_release_notes() -> None:
+    # NVBug 7035531: the release PR closes the entry the way [0.9.0] does.
+    entry = next(h for h in _changelog_headings() if h.startswith(f"[{RELEASED[0]}]"))
+    section = CHANGELOG.read_text().split(f"\n## {entry}\n", 1)[1].split("\n## ", 1)[0]
+    assert re.search(r"Pins: physics `[0-9a-f]{7,}`", section), "no Pins: line"
+    assert f"/releases/tag/v{RELEASED[0]})" in section
+
+
+def test_contributing_says_how_to_release_the_changelog() -> None:
+    # NVBug 7035531: no release step said to rename [Unreleased], and two releases missed it.
+    releasing = " ".join(_section(ROOT / "CONTRIBUTING.md", "## Releasing").split())
+    for needed in ("`## [Unreleased]", "`## [X.Y.Z]", "`Pins:`", "`RELEASED`", "`tests/test_release_docs.py`"):
+        assert needed in releasing, needed
 
 
 def test_removed_products_link_to_a_real_changelog_entry() -> None:

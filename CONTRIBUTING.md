@@ -118,6 +118,15 @@ the dependency-pin validation:
 python scripts/run_tests.py --suite dependency-pins
 ```
 
+## Releasing
+
+Release candidates (`vX.Y.Z-rcN`) are tagged from `main` as it is, and `CHANGELOG.md` keeps their notes under `## [Unreleased]`. The final release needs one more PR, merged last before its tag, so that the tag carries its own changelog entry. The 0.8.0 and 0.9.0 tags shipped without one.
+
+1. In `CHANGELOG.md`, rename `## [Unreleased] - <title>` to `## [X.Y.Z] - <title>` and add an empty `## [Unreleased]` heading above it. A fix merged after this PR adds its bullet under `[X.Y.Z]` until the tag is cut.
+2. Close the entry the way `[0.9.0]` does: a `Pins:` line naming the physics simulation, sensor simulation and digital twin commits from `third_party/setup.sh` and the asset build from `arena/i4h_arena/assets/constants.py`, and a link to the `vX.Y.Z` release notes.
+3. Add `X.Y.Z` to the front of `RELEASED` in `tests/test_release_docs.py`. The test fails until the newest changelog heading and `RELEASED` agree, and until the newest entry has its `Pins:` line and release-notes link.
+4. Run `python scripts/run_tests.py --suite light`, merge, and tag the merge commit: `gh release create vX.Y.Z --target <merge sha> --generate-notes`. A release candidate takes `--prerelease` and skips steps 1 to 3.
+
 ## Reporting issues
 
 Please open a [Issue Request](https://github.com/isaac-for-healthcare/i4h-workflows/issues) to request an enhancement, bug fix, or other change in Isaac for Healthcare.

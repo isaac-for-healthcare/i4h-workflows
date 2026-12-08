@@ -59,6 +59,7 @@ Entries describe the repository layout at the time of each release. Links to rem
 - **Release documentation (NVBug 7035531).**
   - The README Python badge and Requirements give the per-environment range, 3.11 or 3.12.
   - This file has the 0.9.0, 0.8.0 and 0.7.1 entries.
+  - CONTRIBUTING.md has a Releasing checklist: the final-release PR renames `[Unreleased]` to the version, with its pins, and `tests/test_release_docs.py` fails when the newest heading and its `RELEASED` list disagree. Release candidates keep `[Unreleased]`.
   - TROUBLESHOOTING's CUDA Toolkit note points to the Isaac Sim driver floor.
   - The Local Agent requirements state each profile's GPU and how DGX hosts are picked.
   - Isaac Sim 6.2.0 (#292) with driver 595.99.02 or newer (#324) is the current stack.
