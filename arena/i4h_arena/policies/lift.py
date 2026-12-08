@@ -125,8 +125,10 @@ class CartesianLiftPolicy(PolicyBase[CartesianLiftPolicyCfg]):
         watch = rest | locate
         if watch.any():
             obj_pos = to_torch(env.scene["object"].data.root_pos_w)
-            away = (obj_pos - self._still_pos).norm(dim=-1) > _SETTLE_DISTANCE_M
-            restart = watch & ((self._still_ticks < 0) | away)
+            # Distance from the point the object last stayed near, and the time since it was there.
+            moved = (obj_pos - self._still_pos).norm(dim=-1)
+            span = (self._still_ticks + 1) * dt
+            restart = watch & ((self._still_ticks < 0) | (moved > _SETTLE_DISTANCE_M))
             self._still_pos[restart] = obj_pos[restart]
             self._still_ticks[restart] = 0
             self._still_ticks[watch & ~restart] += 1
@@ -143,9 +145,12 @@ class CartesianLiftPolicy(PolicyBase[CartesianLiftPolicyCfg]):
             if warn.any():
                 for i in warn.nonzero().flatten().tolist():
                     logger.warning(
-                        "lift: object did not settle within %.1f s (speed %.3f m/s); snapshotting it anyway",
+                        "lift: object did not settle within %.1f s (speed %.3f m/s, moved %.4f m in the last %.2f s); "
+                        "snapshotting it anyway",
                         cfg.settle_timeout_s,
                         float(speed[i]),
+                        float(moved[i]),
+                        float(span[i]),
                     )
                 self._warned[warn] = LOCATE
 

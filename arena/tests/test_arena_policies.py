@@ -172,7 +172,7 @@ def test_lift_waits_for_an_object_that_is_still_moving_and_says_so(monkeypatch, 
     # rest 0-24, locate times out at its 50th tick (25-74), approach 75-124, descend 125-154
     assert int(torch.nonzero(actions[:, 7] < 0)[0]) == 155
     [warning] = _lift_warnings(caplog, "did not settle")
-    assert "1.0 s" in warning and "0.100 m/s" in warning
+    assert "within 1.0 s (speed 0.100 m/s, moved 0.0020 m in the last 0.02 s)" in warning
 
 
 @pytest.mark.parametrize("scene", ["psm_block", "psm_needle", "psm_needle_organs"])
