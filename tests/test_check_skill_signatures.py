@@ -99,6 +99,20 @@ def test_an_added_file_is_reported_as_not_signed(skills: Path) -> None:
     assert _run(skills, "--all") == 1
 
 
+def test_in_a_checkout_an_untracked_file_is_unsigned_and_an_ignored_one_is_not(skills: Path) -> None:
+    # model_signing verify hashes every file on disk, so a new file not yet added to git fails it too.
+    import subprocess
+
+    skill = skills / "demo-skill"
+    subprocess.run(["git", "init", "-q", str(skills)], check=True)
+    (skills / ".gitignore").write_text("*.pyc\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(skills), "add", "."], check=True)
+    (skill / "references").mkdir()
+    (skill / "references" / "new.md").write_text("new\n", encoding="utf-8")
+    (skill / "cache.pyc").write_bytes(b"")
+    assert checker.check_skill(skill).unsigned == ["references/new.md"]
+
+
 def test_ignore_paths_and_the_signature_itself_are_not_unsigned(skills: Path) -> None:
     (skills / "demo-skill" / ".gitignore").write_text("*.pyc\n", encoding="utf-8")
     assert checker.check_skill(skills / "demo-skill").ok

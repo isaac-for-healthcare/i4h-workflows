@@ -273,7 +273,7 @@ python3 scripts/check_skill_signatures.py         # report only, exits 0
 python3 scripts/check_skill_signatures.py --all   # exits 1 if any skill drifted
 ```
 
-For each skill it prints `OK`, or the files whose digest differs, signed files that are gone, tracked files the signature does not cover (strict verification fails on those), and a missing `skill.oms.sig` or `BENCHMARK.md`. It compares digests only. To verify the signature itself, follow NVIDIA/skills' [signing guide](https://github.com/NVIDIA/skills/blob/main/docs/signing-agent-skills.mdx):
+For each skill it prints `OK`, or the files whose digest differs, signed files that are gone, files the signature does not cover, including new ones not yet added to git (strict verification fails on those), and a missing `skill.oms.sig` or `BENCHMARK.md`. It compares digests only. To verify the signature itself, follow NVIDIA/skills' [signing guide](https://github.com/NVIDIA/skills/blob/main/docs/signing-agent-skills.mdx):
 
 ```bash
 curl -L -o nv-agent-root-cert.pem https://raw.githubusercontent.com/NVIDIA/skills/main/nv-agent-root-cert.pem

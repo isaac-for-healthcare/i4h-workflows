@@ -12,7 +12,7 @@ dependency: it does not verify the signature itself (``model_signing verify`` do
 TESTING.md), only whether the signed digests still describe the files.
 
 For each skill it reports files whose digest changed, signed files that are gone, files in
-the directory (tracked by git, or on disk outside a git checkout) that the signature does not
+the directory (tracked or not ignored by git, or on disk outside a git checkout) that the signature does not
 cover, and a missing ``skill.oms.sig`` or ``BENCHMARK.md``. By default it prints the report and
 exits 0; ``--all`` exits 1 when any skill drifted, for use as a release gate.
 """
@@ -76,17 +76,18 @@ def signed_resources(signature: Path) -> tuple[dict[str, str], list[str]]:
 
 
 def skill_files(skill: Path) -> list[str]:
-    """Files of ``skill`` relative to it: git-tracked ones in a checkout, otherwise every file on disk."""
+    """Files of ``skill`` relative to it on disk: in a checkout the tracked ones and the untracked ones
+    git does not ignore (``model_signing verify`` hashes those too), otherwise every file."""
     try:
         listed = subprocess.run(
-            ["git", "-C", str(skill), "ls-files", "-z", "--", "."],
+            ["git", "-C", str(skill), "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "."],
             check=True,
             capture_output=True,
             text=True,
         ).stdout
     except (OSError, subprocess.CalledProcessError):
         return sorted(path.relative_to(skill).as_posix() for path in skill.rglob("*") if path.is_file())
-    return sorted(name for name in listed.split("\0") if name)
+    return sorted(name for name in set(listed.split("\0")) if name and (skill / name).is_file())
 
 
 def _ignored(name: str, ignore_paths: list[str]) -> bool:
