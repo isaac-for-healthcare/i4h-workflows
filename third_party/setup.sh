@@ -29,9 +29,9 @@ ISAACSIM_SKILLS_REV="74a9356b20250dd60337d90b4b4d913c9454d32b"
 ISAACSIM_SKILLS_DIR="IsaacSim-74a9356"
 # Physics integrates patient-fixed routing, explicit coupling ownership and settled-reset
 # continuation on Newton 1.9.0rc1 / Warp 1.19 / MuJoCo Core-Warp 4.1.
-# Sensor simulation is pinned at 1077452 and the patient twin at a01431d, which keep the
-# matching vessel territory sidecar contract; the twin includes the --allow-disconnected-centerline
-# build opt-out (twin #51, NVBug 7198901). Override *_REF for qualification;
+# The sensor simulation and patient twin pins keep the matching vessel territory sidecar
+# contract; the twin includes the --allow-disconnected-centerline build opt-out (twin #51,
+# NVBug 7198901). Override *_REF for qualification;
 # release defaults always name an immutable physics commit.
 I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-44fd38c0786ad8440120e2ebdaafb1f50ed137a6}"
 I4H_PHYSICS_SIM_DIR="i4h-physics-simulation"
