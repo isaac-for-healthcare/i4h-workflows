@@ -266,6 +266,46 @@ def test_solver_motion_on_the_device_composites_like_host_motion(tube_patient) -
     np.testing.assert_allclose(state.points_mm.cpu().numpy(), on_host.points_mm, atol=1e-4)
 
 
+def test_injected_contrast_on_the_device_renders_like_host_contrast(tube_patient) -> None:
+    """A device displacement with a running injection reaches the integrator and the frame (NVBug 7187506).
+
+    The injection arrives as numpy (ContrastRun's transport is on the host) while the wall comes
+    from the solver as a tensor, so both have to meet on the device and render what the numpy
+    path renders.
+    """
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available():
+        pytest.skip("the device integrator needs CUDA")
+    patient = tube_patient()
+    renderer = _renderer(patient, vessel_contrast=True)
+    nodes = renderer._vessel.rest_state.points_mm.shape[1]
+    displacement = np.zeros((1, nodes, 3))
+    displacement[..., 1] = 0.0015
+    # A bolus front: no iodine at the first node, a clinical injection at the last.
+    concentration = np.linspace(0.0, 8.0, nodes)
+
+    on_host = renderer.vessel_state(VesselMotion(displacement, concentration))
+    on_device = renderer.vessel_state(VesselMotion(torch.as_tensor(displacement, device="cuda:0"), concentration))
+    no_injection = renderer.vessel_state(VesselMotion(displacement))
+
+    assert on_device.on_device
+    np.testing.assert_allclose(on_device.mu_per_mm.cpu().numpy(), on_host.mu_per_mm, rtol=1e-5, atol=1e-7)
+    rays = renderer._projection_for(None, 0).rays(width=renderer.width, height=renderer.height)
+    host_integral = renderer._vessel.line_integral(on_host, rays, as_torch=True)
+    device_integral = renderer._vessel.line_integral(on_device, rays, as_torch=True)
+    plain_integral = renderer._vessel.line_integral(no_injection, rays, as_torch=True)
+    torch.testing.assert_close(device_integral.cpu(), host_integral.cpu(), rtol=1e-4, atol=1e-5)
+    assert (host_integral.cpu() - plain_integral.cpu()).abs().max() > 1e-3  # the injection is in the image
+
+    catheter = _catheter(patient)
+    torch.testing.assert_close(
+        renderer.render(catheter, vessel=on_device)["attenuation"].cpu(),
+        renderer.render(catheter, vessel=on_host)["attenuation"].cpu(),
+        rtol=1e-4,
+        atol=1e-5,
+    )
+
+
 def test_contrast_rendering_needs_a_centerline(tube_patient) -> None:
     patient = tube_patient(with_centerline=False)
     with pytest.raises(ValueError, match="centerline"):

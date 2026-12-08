@@ -91,13 +91,14 @@ def test_a_frame_never_reads_the_wall_through_host_memory(tmp_path, device) -> N
     reads_at_setup = runtime.host_reads
 
     if device.startswith("cuda"):
+        previous_debug_mode = torch.cuda.get_sync_debug_mode()
         torch.cuda.set_sync_debug_mode("error")
     try:
         for _ in range(3):
             motion.snapshot(2)
     finally:
         if device.startswith("cuda"):
-            torch.cuda.set_sync_debug_mode("default")
+            torch.cuda.set_sync_debug_mode(previous_debug_mode)
 
     assert reads_at_setup == 1  # the one-time node match
     assert runtime.host_reads == reads_at_setup
