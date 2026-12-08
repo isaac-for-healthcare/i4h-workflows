@@ -225,6 +225,33 @@ def test_device_rows_index_like_the_boolean_mask(device) -> None:
     assert device_rows([4, 1], device).tolist() == [4, 1]
 
 
+def test_box_kernels_are_built_once_per_radius_and_device() -> None:
+    from i4h_arena.medical import fluoroscopy_display
+
+    kernel = fluoroscopy_display._box_kernel(1.25, device=torch.device("cpu"))
+    assert fluoroscopy_display._box_kernel(1.25, device="cpu") is kernel
+    torch.testing.assert_close(kernel, torch.tensor([0.25, 1.0, 1.0, 1.0, 0.25]) / 3.5, rtol=0, atol=0)
+
+
+def test_the_cine_does_not_wait_for_the_gpu_after_its_first_frame() -> None:
+    """No blocking host copy in the CUDA cine once its blur kernels exist, all or some worlds (NVBug 7202940)."""
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+    style = CinematicStyle(height=48, width=48, device=torch.device("cuda"))
+    frames = torch.full((3, 48, 48), 128.0, device="cuda")
+    partial = np.array([True, False, True])
+    style(frames, key="drr")
+    previous = torch.cuda.get_sync_debug_mode()
+    torch.cuda.set_sync_debug_mode("error")
+    try:
+        for mask in (None, partial, partial):
+            for key in ("drr", "dsa"):
+                style(frames, key=key, env_mask=mask)
+    finally:
+        torch.cuda.set_sync_debug_mode(previous)
+    torch.cuda.synchronize()
+
+
 def _kthvalue_percentile(frames: torch.Tensor, q: float) -> torch.Tensor:
     """``percentile`` as it was before it took one ``topk``: two ``kthvalue`` selections."""
     import math

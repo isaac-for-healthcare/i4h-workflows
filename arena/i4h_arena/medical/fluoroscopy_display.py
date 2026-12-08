@@ -21,6 +21,8 @@ from xray_simulator.config import DisplaySettings
 _EPS = 1e-8
 # Pillow approximates a Gaussian with this many box passes along each axis.
 _BOX_PASSES = 3
+# Box kernels by (radius, device), built on first use; see ``_box_kernel``.
+_BOX_KERNELS: dict[tuple[float, str], torch.Tensor] = {}
 
 
 def display_frames(intensity: torch.Tensor, settings: DisplaySettings, i0: float = 1.0) -> torch.Tensor:
@@ -117,11 +119,21 @@ def _box_radius(radius: float) -> float:
 
 
 def _box_kernel(radius: float, *, device: torch.device) -> torch.Tensor:
-    """A box of ``2 * radius + 1`` pixels whose fractional ends get partial weight."""
-    whole = int(radius)
-    kernel = torch.ones(2 * whole + 3, dtype=torch.float32, device=device)
-    kernel[0] = kernel[-1] = radius - whole
-    return kernel / (2.0 * radius + 1.0)
+    """A box of ``2 * radius + 1`` pixels whose fractional ends get partial weight.
+
+    Built once per radius and device and shared, so callers must not write to it. Setting its two
+    ends from Python floats copies each from host memory, which on CUDA waits for the GPU: the
+    cine did that eight times per frame before the kernels were kept (NVBug 7202940).
+    """
+    key = (radius, str(torch.device(device)))
+    kernel = _BOX_KERNELS.get(key)
+    if kernel is None:
+        whole = int(radius)
+        kernel = torch.ones(2 * whole + 3, dtype=torch.float32, device=device)
+        kernel[0] = kernel[-1] = radius - whole
+        kernel = kernel / (2.0 * radius + 1.0)
+        _BOX_KERNELS[key] = kernel
+    return kernel
 
 
 def gaussian_blur(grayscale: torch.Tensor, radius: float) -> torch.Tensor:
@@ -206,7 +218,9 @@ class CinematicStyle:
         else:
             rows = device_rows(np.flatnonzero(selected), frame.device)
             previous[rows] = persisted[rows]
-            self._valid[key][rows] = True
+            # index_fill_ takes the value as a kernel argument; ``valid[rows] = True`` would copy
+            # it from host memory and wait for the GPU.
+            self._valid[key].index_fill_(0, rows, True)
         noise = torch.zeros_like(frame)
         for world, generator in enumerate(self._generators):
             if selected is not None and not selected[world]:
