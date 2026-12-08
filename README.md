@@ -27,7 +27,7 @@ See [DESIGN.md](DESIGN.md) for detailed architecture and ownership rules.
 
 ## Requirements
 
-- Ubuntu 22.04 or 24.04 on `x86_64` or `aarch64`
+- Ubuntu 22.04 or 24.04 on `x86_64` or `aarch64`. On `aarch64`, policy serving targets DGX Spark, DGX Station and Jetson AGX Thor, not Jetson or IGX Orin; the [Docker guide](docker/README.md#supported-arm64-policy-targets) says which stacks have been tested on each
 - RTX-capable NVIDIA GPU with 16 GB VRAM minimum for Isaac Sim; 48 GB recommended for i4h workflows
 - Linux driver `595.99.02` or a compatible newer production-branch driver. On DGX Spark, install Ubuntu's `nvidia-driver-595-open` with the prebuilt `linux-modules-nvidia-595-open-$(uname -r)` module; driver `595.58.03` crashes Isaac Sim there with `ERROR_DEVICE_LOST`
 - Some training profiles require more VRAM or multiple GPUs; see the workflow-specific documentation
@@ -238,7 +238,7 @@ Use this interface when running, debugging, scripting, or integrating the workfl
 ./setup.sh
 ```
 
-This is the command-line equivalent of asking an AI agent to set up the repository. Arena installs stock `warp-lang==1.17.0` from the package index; no locally patched wheel is required. The upstream captured-HashGrid issue is tracked as [Warp #2426](https://github.com/NVIDIA/warp/issues/2426); see [the known-issue notes](TROUBLESHOOTING.md#warp-hashgrid-queries-return-incorrect-results-after-cuda-graph-replay).
+This is the command-line equivalent of asking an AI agent to set up the repository. Arena installs stock `warp-lang==1.19.0` from the package index; no locally patched wheel is required. The upstream captured-HashGrid issue is tracked as [Warp #2426](https://github.com/NVIDIA/warp/issues/2426); see [the known-issue notes](TROUBLESHOOTING.md#warp-hashgrid-queries-return-incorrect-results-after-cuda-graph-replay).
 
 Physics simulation, sensor simulation and the patient digital twin are now checked out as `third_party/i4h-physics-simulation`, `third_party/i4h-sensor-simulation` and `third_party/i4h-digital-twin`. An older checkout still has `*-internal` copies that nothing reads any more; setup names them, and you can remove them:
 
@@ -356,6 +356,8 @@ arena/.venv/bin/python -m pytest arena/tests/test_scene.py -q
 ./run.sh my_workflow --rule-based --episodes 1
 ```
 
+A scene with no success termination yet, such as a fresh blank scene, still ends each episode at its step budget, and the run reports `1 episode(s) ran; the scene has no success term`.
+
 ### Author New Workflow with an RL Policy from the Command Line
 
 Online RL trains a policy against a scene's environment, then returns the verified checkpoint for policy evaluation under Arena's policy runner. Author and validate the scene before adding RL.
@@ -419,9 +421,9 @@ From the command line:
 ./scripts/e2e/run.sh --env scissor_pick_and_place
 ```
 
-The runner streams progress to the terminal and prints the exact per-run `workflow.log` path. It performs setup, policy recording, mimic expansion, VLM filtering, replay, LeRobot conversion, visualization, fine-tuning, and checkpoint validation. Use its `--skip-*` flags to omit optional stages, and `--headless` on a host without a display.
+The runner streams progress to the terminal and prints the exact per-run `workflow.log` path. It performs setup, policy recording, mimic expansion, VLM filtering, replay, LeRobot conversion, visualization, fine-tuning, and checkpoint validation. Use its `--skip-*` flags to omit optional stages, and `--headless` on a host without a display. The smoke fine-tune (500 steps on 3 recorded and 3 mimic demos) yields a checkpoint that succeeds in roughly 40% of its episodes, so checkpoint validation runs 10 episodes and the run exits 1 only when none succeeds; set `VALIDATE_EPISODES` for more or fewer, and `RECORD_EPISODES`, `MIMIC_EPISODES` or `FINETUNE_STEPS` for a stronger checkpoint.
 
-VLM filtering grades each episode against the `annotate` block of the scene manifest (`arena/i4h_arena/scenes/manifest/<scene>.yaml`), which names the visible success criterion, the cameras to show, and whether to judge the final state or the motion; a scene without one is graded on its policy task's prompt. Fine-tuning needs no Weights & Biases account: PI0 logs there only with `--wandb` or `train.wandb: true` in its task manifest, and GR00T N1.5 logs to TensorBoard, and GR00T N1.6 and N1.7 print the training loss to the console without writing TensorBoard events.
+VLM filtering grades each episode against the `annotate` block of the scene manifest (`arena/i4h_arena/scenes/manifest/<scene>.yaml`), which names the visible success criterion, the cameras to show, whether to judge the final state or the motion, and optionally a `state`, such as the probe touching the phantom, that must hold at a `min_fraction` of sampled instants; a scene without one is graded on its policy task's prompt. Fine-tuning needs no Weights & Biases account: PI0 logs there only with `--wandb` or `train.wandb: true` in its task manifest, and GR00T N1.5 logs to TensorBoard, and GR00T N1.6 and N1.7 print the training loss to the console without writing TensorBoard events.
 
 ## Profile a Workflow
 
@@ -436,11 +438,12 @@ From the command line, with [Nsight Systems](https://developer.nvidia.com/nsight
 ```bash
 RUN_DIR="$PWD/runs/surgical_reach_psm/$(date +%Y%m%d_%H%M%S)"
 mkdir -p "$RUN_DIR"
-nsys profile --output "$RUN_DIR/profile" --trace=cuda,nvtx --capture-range=cudaProfilerApi \
+nsys profile --output "$RUN_DIR/profile" --trace=cuda,nvtx \
+  --capture-range=cudaProfilerApi --capture-range-end=stop \
   ./run.sh surgical_reach_psm --rule-based --headless --episodes 1 --run-dir "$RUN_DIR" --nsys-range
 ```
 
-`--nsys-range` opens the capture after `--nsys-warmup` steps (default 20), so the report holds only warm steps. Each step's policy inference is marked as `tick`, its environment step as `env.step`, and Isaac Lab's recorder inside that step as `record`. Teleop and replay run Isaac Lab's own tools and cannot be captured this way. The skill's [analysis reference](skills/i4h-workflow-profile/references/nsys-analysis.md) turns the report into a per-step cost table.
+`--nsys-range` opens the capture after `--nsys-warmup` steps (default 20), so the report holds only warm steps. `profile.json` beside the report records the workflow, mode and requested warmup, including runs without recording. This metadata describes the requested run; confirm the capture opened in the console output. Each step's policy inference is marked as `tick`, its environment step as `env.step`, and Isaac Lab's recorder inside that step as `record`. Teleop and replay run Isaac Lab's own tools and cannot be captured this way. The skill's [analysis reference](skills/i4h-workflow-profile/references/nsys-analysis.md) turns the report into a per-step cost table.
 
 ## Further Documentation
 

@@ -3,9 +3,12 @@
 """Exercise the actual tmux adapter with a non-secret canary credential."""
 
 import hashlib
+import json
 import os
+import shlex
 import shutil
 import subprocess
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -18,17 +21,17 @@ pytestmark = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is no
 
 @pytest.fixture(autouse=True)
 def isolated_tmux(tmp_path, monkeypatch):
-    """Use an independent Bash server, unaffected by the user's tmux config."""
+    """Let each test start its own Bash server without a shutdown/restart race."""
     executable = shutil.which("tmux")
     socket = f"i4h-test-{uuid.uuid4().hex}"
     wrapper_dir = tmp_path / "tmux-bin"
     wrapper_dir.mkdir()
     wrapper = wrapper_dir / "tmux"
-    wrapper.write_text(f'#!/bin/sh\nexec {executable} -L {socket} -f /dev/null "$@"\n')
+    config = tmp_path / "tmux.conf"
+    config.write_text("set-option -g default-shell /bin/bash\n")
+    wrapper.write_text(f'#!/bin/sh\nexec {executable} -L {socket} -f "{config}" "$@"\n')
     wrapper.chmod(0o755)
     monkeypatch.setenv("PATH", f"{wrapper_dir}:{os.environ['PATH']}")
-    subprocess.run(["tmux", "new-session", "-d", "-s", "bootstrap", "sleep 120"], check=True)
-    subprocess.run(["tmux", "set-option", "-g", "default-shell", "/bin/bash"], check=True)
     try:
         yield
     finally:
@@ -85,7 +88,6 @@ def test_the_pane_gets_the_key_file_not_the_key(tmp_path):
 def test_agent_closes_its_tmux_session(tmp_path, termination):
     # NVBug 7074720: neither key reaches the agent's commands or the tmux server OpenCode starts,
     # and the vision key file run.sh writes lasts exactly as long as the run.
-    subprocess.run(["tmux", "kill-server"], capture_output=True)  # the adapter starts it from OpenCode's env
     canary = "canary-coding-key"  # config.env makes it the vision key too
     key_dir = tmp_path / f"i4h-agent-sessions-{os.getuid()}"
     seen = tmp_path / "seen"
@@ -296,7 +298,6 @@ def test_agent_shell_gets_only_the_allowlisted_environment(tmp_path, server):
     Neither the coding-model key and other variables of the adapter's caller nor those
     of the shell that started an existing server may reach the agent shell.
     """
-    subprocess.run(["tmux", "kill-server"], capture_output=True)
     canaries = {"I4H_AGENT_API_KEY": "canary-coding-key", "HF_TOKEN": "canary-hf-token"}
     if server == "started_by_user_with_keys":
         subprocess.run(
@@ -388,7 +389,6 @@ def test_the_annotate_skill_passes_the_key_file_in_the_persistent_pane(tmp_path)
 
 def test_tmux_server_started_by_agent_does_not_keep_reservation(tmp_path):
     # The agent's first shell starts the tmux server, which must not inherit the lock.
-    subprocess.run(["tmux", "kill-server"], capture_output=True)
     agent_dir = tmp_path / "local-agent"
     shutil.copytree(ROOT / "local-agent", agent_dir, ignore=shutil.ignore_patterns("opencode.json", ".run"))
     bin_dir = tmp_path / "bin"
@@ -506,3 +506,141 @@ def test_git_text_that_runs_today_still_runs(tmp_path, command):
     result = _run_in_adapter(repo, command)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "BLOCKED" not in result.stderr
+
+
+@pytest.fixture
+def bake_session(tmp_path):
+    state = tmp_path / ".run" / "local-agent-bridge"
+    state.mkdir(parents=True)
+    (state / "my_workflow.pid").write_text(str(os.getpid()))
+    (state / "my_workflow.bake").write_text("Bake it.\n")
+    snapshot = tmp_path / "live_scene.json"
+    snapshot.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "workflow": "my_workflow",
+                "environment_root": "/World/envs/env_0",
+                "items": [],
+            }
+        )
+    )
+    command = shlex.join(
+        [sys.executable, str(ROOT / "scripts/authoring_info.py"), "snapshot", "my_workflow", str(snapshot)]
+    )
+    env = _clean_env(
+        I4H_AGENT_REPO_ROOT=str(tmp_path), I4H_TMUX_CWD=str(tmp_path), I4H_LOCAL_AGENT="1", I4H_TMUX_SESSION="bake-test"
+    )
+    return state, command, env
+
+
+def _bake_command(command, env):
+    return subprocess.run(
+        [str(ROOT / "local-agent/tmux-shell.sh"), "-c", command], env=env, capture_output=True, text=True, timeout=30
+    )
+
+
+@pytest.mark.parametrize("failure", ["missing_visual_check", "invalid_snapshot", "skipped_snapshot"])
+def test_failed_bake_can_retry_without_another_request(tmp_path, bake_session, failure):
+    state, command, env = bake_session
+    if failure == "missing_visual_check":
+        scripts = tmp_path / "scripts"
+        scripts.mkdir()
+        shutil.copy2(ROOT / "scripts/live_scene_edit.py", scripts / "live_scene_edit.py")
+        (tmp_path / "arena").symlink_to(ROOT / "arena", target_is_directory=True)
+        export = shlex.join(
+            [
+                sys.executable,
+                str(scripts / "live_scene_edit.py"),
+                "export-scene",
+                "--workflow",
+                "my_workflow",
+                "--root-path",
+                "/World/envs/env_0",
+                "--output-path",
+                str(tmp_path / "live_scene.json"),
+            ]
+        )
+        attempt = export + " && " + command
+    elif failure == "invalid_snapshot":
+        attempt = command.replace("live_scene.json", "missing.json")
+    else:
+        attempt = "if false; then " + command + "; fi"
+    first = _bake_command(attempt, env)
+    assert first.returncode == (0 if failure == "skipped_snapshot" else 1), first.stdout + first.stderr
+    if failure == "missing_visual_check":
+        assert "no visual check" in first.stdout
+    assert (state / "my_workflow.bake").read_text() == "Bake it.\n"
+    assert not (state / "my_workflow.baked").exists()
+
+    retry = _bake_command(command, env)
+    assert retry.returncode == 0, retry.stdout + retry.stderr
+    json.loads(retry.stdout)
+    assert not (state / "my_workflow.bake").exists()
+    assert (state / "my_workflow.baked").read_text() == "Bake it.\n"
+    assert "snapshot already taken" in _bake_command(command, env).stderr
+    (state / "my_workflow.bake").write_text("Save that too.\n")
+    assert _bake_command(command, env).returncode == 0
+    assert (state / "my_workflow.baked").read_text() == "Save that too.\n"
+
+
+def test_successful_snapshot_consumes_request_even_if_a_later_command_fails(bake_session):
+    state, command, env = bake_session
+    result = _bake_command(command + "; false", env)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert (state / "my_workflow.baked").exists()
+    assert not (state / "my_workflow.bake").exists()
+
+
+def test_queued_snapshot_checks_authorization_after_acquiring_the_lock(tmp_path, bake_session):
+    state, command, env = bake_session
+    (state / "my_workflow.bake").unlink()
+    agent = tmp_path / "local-agent"
+    agent.mkdir()
+    shutil.copy2(ROOT / "local-agent/bridge.sh", agent / "bridge.sh")
+    started, release = tmp_path / "started", tmp_path / "release"
+    authorize = shlex.join(["bash", str(agent / "bridge.sh"), "bake", "my_workflow", "Bake it."])
+    holder = (
+        f"touch {shlex.quote(str(started))}; "
+        f"while ! test -f {shlex.quote(str(release))}; do sleep .01; done; {authorize}"
+    )
+    first = subprocess.Popen(
+        [str(ROOT / "local-agent/tmux-shell.sh"), "-c", holder],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    second = None
+    try:
+        deadline = time.monotonic() + 10
+        while not started.exists() and time.monotonic() < deadline:
+            assert first.poll() is None
+            time.sleep(0.01)
+        assert started.exists()
+        trace = tmp_path / "queued.trace"
+        with trace.open("w") as stderr:
+            second = subprocess.Popen(
+                ["bash", "-x", str(ROOT / "local-agent/tmux-shell.sh"), "-c", command],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=stderr,
+                text=True,
+            )
+            deadline = time.monotonic() + 10
+            while "session.lock.d" not in trace.read_text() and second.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert "session.lock.d" in trace.read_text(), trace.read_text()
+            assert second.poll() is None
+            release.touch()
+            stdout, stderr = first.communicate(timeout=10)
+            assert first.returncode == 0, stdout + stderr
+            output, _ = second.communicate(timeout=10)
+            assert second.returncode == 0, trace.read_text()
+            json.loads(output)
+        assert (state / "my_workflow.baked").exists()
+    finally:
+        release.touch()
+        first.communicate(timeout=10)
+        if second is not None:
+            second.communicate(timeout=10)

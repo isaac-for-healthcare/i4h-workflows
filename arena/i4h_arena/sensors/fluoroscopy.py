@@ -29,8 +29,13 @@ from i4h_arena.profiling import phase as nvtx_range
 def _take_motion(motion: VesselMotion, env_ids: Any) -> VesselMotion:
     """Narrow a frame of motion to the environments one patient's renderer owns."""
     concentration = motion.concentration_mg_per_ml
+    displacement = motion.displacement_world_m
+    if isinstance(displacement, torch.Tensor):
+        displacement = displacement[torch.as_tensor(env_ids, dtype=torch.long, device=displacement.device)]
+    else:
+        displacement = displacement[env_ids]
     return VesselMotion(
-        displacement_world_m=motion.displacement_world_m[env_ids],
+        displacement_world_m=displacement,
         concentration_mg_per_ml=None if concentration is None or concentration.ndim < 2 else concentration[env_ids],
     )
 
@@ -178,6 +183,12 @@ class FluoroscopySensor(SensorBase):
                 )
             )
 
+    def _invalidate_initialize_callback(self, event) -> None:
+        """Log each renderer's frame-time summary when the simulation stops, as ``env.close()`` does."""
+        super()._invalidate_initialize_callback(event)
+        for renderer in self._slang_renderers():
+            renderer.frame_time.close()
+
     def reset(self, env_ids=None, env_mask=None) -> None:
         super().reset(env_ids=env_ids, env_mask=env_mask)
         if env_mask is not None:
@@ -254,9 +265,11 @@ class FluoroscopySensor(SensorBase):
         and each renders only the environments holding its patient.
         """
         if not self._patient_renderers:
-            for twin, env_ids in self.patient_groups:
+            groups = self.patient_groups
+            for index, (twin, env_ids) in enumerate(groups):
                 shared = self._patient_renderers[0] if self._patient_renderers else None
-                self._patient_renderers.append(self._slang_renderer(twin, carm.take(env_ids), shared))
+                label = f"patient {index + 1} of {len(groups)}"
+                self._patient_renderers.append(self._slang_renderer(twin, carm.take(env_ids), shared, label=label))
             self._renderer = self._patient_renderers[0]
         for renderer, env_ids in zip(self._patient_renderers, self._group_env_ids):
             group = None if motion is None else _take_motion(motion, env_ids)
@@ -292,7 +305,12 @@ class FluoroscopySensor(SensorBase):
                 target[rows[selected]] = tensor[selected]
 
     def _slang_renderer(
-        self, twin: PatientTwin, carm: Any, share_device_with: SlangFluoroscopyRenderer | None = None
+        self,
+        twin: PatientTwin,
+        carm: Any,
+        share_device_with: SlangFluoroscopyRenderer | None = None,
+        *,
+        label: str | None = None,
     ) -> SlangFluoroscopyRenderer:
         return SlangFluoroscopyRenderer(
             PatientVolume.load(twin, hu_to_mu_preset=self.cfg.hu_to_mu_preset),
@@ -319,6 +337,7 @@ class FluoroscopySensor(SensorBase):
                 tip_length_mm=self.cfg.catheter_tip_length_mm,
             ),
             share_device_with=share_device_with,
+            label=label,
         )
 
     def _slang_renderers(self) -> list[SlangFluoroscopyRenderer]:

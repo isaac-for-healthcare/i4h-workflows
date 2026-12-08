@@ -117,6 +117,30 @@ resolve_container_user() {
     container_user_args+=(-e HOME=/tmp -e "USER=${USER:-i4h}" -e "LOGNAME=${USER:-i4h}")
 }
 
+# A server run as you cannot write inside the image (NVBug 7208602). The SGLang image ships
+# flashinfer's kernels in a root-owned flashinfer_cubin/cubins, and on GB300 the first MoE call
+# creates a link there. Printed shell, run in the container before the server: when that folder
+# is not writable it serves a copy of the package whose folders are yours and whose files link
+# to the image's, put first on PYTHONPATH. flashinfer prefers the installed package over
+# FLASHINFER_CUBIN_DIR, so that variable alone does not help. A no-op without flashinfer_cubin.
+# Keep in sync with the copy in local-agent/run.sh.
+writable_flashinfer_cubin() {
+    cat <<'SH'
+i4h_d="$(python3 -c 'import importlib.util as u, os; s = u.find_spec("flashinfer_cubin"); print(os.path.dirname(s.origin) if s and s.origin else "")' 2>/dev/null || true)"
+if [ -n "${i4h_d}" ] && [ -d "${i4h_d}/cubins" ] && [ ! -w "${i4h_d}/cubins" ]; then
+    i4h_shadow="${TMPDIR:-/tmp}/i4h_pyshadow"
+    rm -rf "${i4h_shadow}/flashinfer_cubin"
+    if mkdir -p "${i4h_shadow}" && cp -rs "${i4h_d}" "${i4h_shadow}/" \
+        && find "${i4h_shadow}/flashinfer_cubin" -type d -exec chmod u+w {} +; then
+        export PYTHONPATH="${i4h_shadow}${PYTHONPATH:+:${PYTHONPATH}}"
+        echo "i4h: ${i4h_d}/cubins is read-only for uid $(id -u); flashinfer uses a writable copy in ${i4h_shadow} (NVBug 7208602)" >&2
+    else
+        echo "i4h: warning: could not copy ${i4h_d} to ${i4h_shadow}; flashinfer may fail to write its cubins" >&2
+    fi
+fi
+SH
+}
+
 MODE="${1:-start}"
 
 if [[ "${MODE}" == "-h" || "${MODE}" == "--help" ]]; then
@@ -237,6 +261,11 @@ cmd=(
 )
 if [[ -n "${tensor_parallel}" ]]; then
     cmd+=(--tensor-parallel-size "${tensor_parallel}")
+fi
+
+if (( ${#container_user_args[@]} )); then
+    cmd=(bash -c "$(writable_flashinfer_cubin)
+exec \"\$@\"" i4h-serve "${cmd[@]}")
 fi
 
 echo "Serving ${MODEL} on port ${PORT}"

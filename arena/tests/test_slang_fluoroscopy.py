@@ -1425,3 +1425,121 @@ def test_display_group_all_worlds_fast_path_keeps_distinct_frames(tmp_path, monk
         torch.testing.assert_close(plain[i : i + 1], display_frames(transmission[i : i + 1], state["display"]))
         torch.testing.assert_close(boosted[i : i + 1], display_frames(0.9 * transmission[i : i + 1], state["display"]))
     assert not torch.equal(plain[0], plain[1])
+
+
+# Per-frame render time in the run's log (NVBug 7048557).
+
+
+def test_frame_time_log_skips_warm_up_and_summarises_every_n_frames() -> None:
+    from i4h_arena.medical.slang_fluoroscopy import FrameTimeLog
+
+    lines = []
+    timer = FrameTimeLog("cuda", warmup=2, every=3, log=lines.append)
+    # Two slow warm-up frames, then 5 ms, 7 ms and 9 ms.
+    for seconds in (1.0, 0.5, 0.005, 0.007, 0.009):
+        timer.add(seconds, num_envs=1)
+
+    assert lines == [
+        "frame time on cuda: 7.00 ms per frame (max 9.00 ms) over 3 frames of 1 env, after 2 warm-up frames"
+    ]
+    assert timer.mean_ms == pytest.approx(7.0)
+
+
+def test_frame_time_log_closes_once_per_stretch_of_frames() -> None:
+    from i4h_arena.medical.slang_fluoroscopy import FrameTimeLog
+
+    lines = []
+    timer = FrameTimeLog("vulkan", warmup=1, every=0, log=lines.append)
+    timer.close()
+    assert lines == []
+
+    timer.add(0.2, num_envs=4)
+    timer.add(0.02, num_envs=4)
+    timer.close()
+    timer.close()
+    assert lines == [
+        "frame time on vulkan at close: 20.00 ms per frame (max 20.00 ms) over 1 frames of 4 envs, after 1 warm-up frames"
+    ]
+
+    timer.add(0.04, num_envs=4)
+    timer.close()
+    assert lines[-1].startswith("frame time on vulkan at close: 30.00 ms per frame (max 40.00 ms) over 2 frames")
+
+
+def test_frame_time_log_says_when_every_frame_was_warm_up() -> None:
+    from i4h_arena.medical.slang_fluoroscopy import FrameTimeLog
+
+    lines = []
+    timer = FrameTimeLog("cuda", warmup=10, log=lines.append)
+    timer.add(0.1, num_envs=1)
+    timer.close()
+    assert lines == ["frame time on cuda at close: no frame timed; 1 frames rendered, all within the 10 warm-up frames"]
+
+
+def test_each_render_is_timed_and_summarised_in_the_output(tmp_path, monkeypatch, capsys) -> None:
+    _ramp_renderer_class(monkeypatch)
+    patient = _patient_volume(tmp_path)
+    carm = _carm(patient)
+    renderer = _renderer_with(patient, carm, label="patient 1 of 2")
+    renderer.frame_time.warmup = 1
+    renderer.frame_time.every = 2
+    # Each render reads the clock twice; every frame takes 25 ms.
+    ticks = iter(np.arange(0.0, 100.0, 0.025))
+    monkeypatch.setattr(slang_fluoroscopy.time, "perf_counter", lambda: float(next(ticks)))
+    capsys.readouterr()
+
+    for _ in range(3):
+        renderer.render(CatheterState.empty(1), carm)
+    renderer.frame_time.close()
+
+    lines = [line for line in capsys.readouterr().out.splitlines() if "frame time" in line]
+    assert lines == [
+        "[fluoroscopy] frame time on vulkan (patient 1 of 2): 25.00 ms per frame (max 25.00 ms) "
+        "over 2 frames of 1 env, after 1 warm-up frames",
+        "[fluoroscopy] frame time on vulkan (patient 1 of 2) at close: 25.00 ms per frame (max 25.00 ms) "
+        "over 2 frames of 1 env, after 1 warm-up frames",
+    ]
+
+
+def test_stopping_the_simulation_logs_each_renderers_frame_time(tmp_path, monkeypatch) -> None:
+    from i4h_arena.sensors.fluoroscopy import FluoroscopySensor
+
+    _ramp_renderer_class(monkeypatch)
+    patient = _patient_volume(tmp_path)
+    renderers = [_renderer_with(patient, _carm(patient)) for _ in range(2)]
+    closed = []
+    for renderer in renderers:
+        monkeypatch.setattr(renderer.frame_time, "close", lambda renderer=renderer: closed.append(renderer))
+    sensor = object.__new__(FluoroscopySensor)
+    sensor._renderer = renderers[0]
+    sensor._patient_renderers = renderers
+    sensor._is_initialized = True
+    sensor._initialize_handle = None
+    sensor._invalidate_initialize_handle = None
+    sensor._prim_deletion_handle = None
+    sensor._debug_vis_handle = None
+
+    sensor._invalidate_initialize_callback(None)
+
+    assert closed == renderers
+    assert sensor._is_initialized is False
+
+
+def test_endoluminal_guide_quotes_the_frame_time_line_the_renderer_prints(capsys) -> None:
+    """The guide's example is the printed line with its own numbers (NVBug 7048557)."""
+    import re
+    from pathlib import Path
+
+    log = slang_fluoroscopy.FrameTimeLog("cuda", warmup=1, every=0)
+    log.add(0.5, 1)
+    log.add(0.04195, 1)
+    log.close()
+    printed = capsys.readouterr().out.strip()
+    assert printed.startswith("[fluoroscopy] frame time on cuda at close: ")
+    # The printed line with each number free: the doc's figures come from a real run.
+    pattern = r"\d+(?:\.\d+)?".join(re.escape(part) for part in re.split(r"\d+(?:\.\d+)?", printed))
+    guide = Path(__file__).resolve().parents[2] / "docs" / "workflows" / "endoluminal-robotics.md"
+    quoted = [line for line in guide.read_text().splitlines() if line.startswith("[fluoroscopy] frame time on ")]
+    assert quoted, "the guide quotes no frame time line"
+    for line in quoted:
+        assert re.fullmatch(pattern, line), (line, printed)

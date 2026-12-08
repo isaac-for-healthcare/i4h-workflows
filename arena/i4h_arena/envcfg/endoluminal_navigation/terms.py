@@ -192,16 +192,15 @@ PENETRATION_SCALE_M = 0.0025
 #: Normalize a full-scale penetration to a penalty of one.
 PENETRATION_WEIGHT = -1.0 / PENETRATION_SCALE_M
 
-#: Endoluminal demonstrations are labelled successful within 8 mm of the
-#: target, so the RL termination defaults to that while the shared medical
-#: navigation default stays at the stricter 5 mm.
-ENDOLUMINAL_DEFAULT_ARRIVAL_TOLERANCE_M = 0.008
+#: Endoluminal collection and evaluation share a 12 mm arrival tolerance.
+#: The shared medical navigation default stays at the stricter 5 mm.
+ENDOLUMINAL_DEFAULT_ARRIVAL_TOLERANCE_M = 0.012
 
 #: Resolved through the same environment variable as every other arrival
 #: criterion. ``catheter.py`` builds the termination without naming a
 #: tolerance, so a constant here would make ``I4H_CATHETER_ARRIVAL_MM`` a no-op
 #: for the one workflow it exists to serve: the collection session would log
-#: and label at the tolerance it asked for while the episode ended at 8 mm.
+#: and label at the tolerance it asked for while the episode ended at the workflow default.
 ENDOLUMINAL_ARRIVAL_TOLERANCE_M = resolve_arrival_tolerance_m(default_m=ENDOLUMINAL_DEFAULT_ARRIVAL_TOLERANCE_M)
 
 

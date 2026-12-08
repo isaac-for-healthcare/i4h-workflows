@@ -10,6 +10,10 @@ pinned torch 2.9.0+cu130 gives this convolution no fast kernel. A batch of
 about 1 ms in fp32 and 0.2 ms for the same product as ``F.linear``. The
 vision tower is frozen during fine-tuning but still runs forward on every
 step, so the catheter fine-tune ran at ~40 s/step (NVBug 6932348).
+With this patch the same fine-tune (batch 32, one GPU) measured 0.325 s/step
+(wall time) and peaked at about 39 GB on an RTX PRO 6000 Blackwell Server
+Edition (NVBug 7048504); a run several times slower suggests the Conv3d path
+is back.
 
 The weight stays in ``proj`` as a Conv3d parameter and is only viewed as a
 matrix, so checkpoints, ``tune_visual`` and gradient flow are unchanged.

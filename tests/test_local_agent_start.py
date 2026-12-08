@@ -3,9 +3,11 @@
 """``local-agent/run.sh start`` stops waiting when the model container dies (NVBug 7048351).
 
 ``docker``, ``curl`` and ``id`` are stubs: ``docker inspect`` answers from a list of states, one
-per call (the last one repeats), ``docker run`` records its arguments, ``docker info`` and
-``docker --version`` answer from ``STUB_SECURITY``/``STUB_VERSION``, ``curl`` answers the health
-URL with a fixed code, and ``id`` reports uid ``STUB_UID`` (4242 unless set).
+per call (the last one repeats; the first after ``STUB_INSPECT_SLEEP`` seconds when set), ``docker run``
+records its arguments (NUL-separated, as the launch script spans lines), ``docker info`` and
+``docker --version`` answer from
+``STUB_SECURITY``/``STUB_VERSION``, ``curl`` answers the health URL with a fixed code, and ``id``
+reports uid ``STUB_UID`` (4242 unless set).
 """
 
 from __future__ import annotations
@@ -28,12 +30,13 @@ case "$1" in
   inspect)
     n=$(cat "$STUB/inspect_calls" 2>/dev/null || echo 0)
     echo $((n + 1)) > "$STUB/inspect_calls"
+    [ "$n" -eq 0 ] && [ -n "${STUB_INSPECT_SLEEP:-}" ] && sleep "$STUB_INSPECT_SLEEP"
     total=$(wc -l < "$STUB/states")
     [ "$n" -ge "$total" ] && n=$((total - 1))
     sed -n "$((n + 1))p" "$STUB/states"
     ;;
   logs) echo "torch.OutOfMemoryError: CUDA out of memory" ;;
-  run) printf '%s\n' "$@" > "$STUB/run_args" ;;
+  run) printf '%s\\0' "$@" > "$STUB/run_args" ;;
   info) printf '%s\n' "${STUB_SECURITY:-[]}" ;;
   --version) printf '%s\n' "${STUB_VERSION:-Docker version 27.0.0}" ;;
   *) : ;;
@@ -54,11 +57,19 @@ printf '%s' "$STUB_HEALTH"
 """
 
 
-def _start(tmp_path: Path, states: list[str], *, health: str = "000", timeout: int = 600, extra_env=None):
+def _start(
+    tmp_path: Path,
+    states: list[str],
+    *,
+    health: str = "000",
+    timeout: int = 600,
+    extra_env=None,
+    stubs: dict[str, str] | None = None,
+):
     stub = tmp_path / "stub"
     stub.mkdir()
     (stub / "states").write_text("".join(f"{state}\n" for state in states))
-    for name, body in (("docker", DOCKER), ("curl", CURL), ("id", ID)):
+    for name, body in (("docker", DOCKER), ("curl", CURL), ("id", ID), *(stubs or {}).items()):
         (stub / name).write_text(body)
         (stub / name).chmod(0o755)
     env = {k: v for k, v in os.environ.items() if not k.startswith("I4H_AGENT_")}
@@ -72,8 +83,8 @@ def _start(tmp_path: Path, states: list[str], *, health: str = "000", timeout: i
         I4H_AGENT_HF_CACHE=str(tmp_path / "hf"),
         I4H_AGENT_STARTUP_TIMEOUT=str(timeout),
         I4H_AGENT_WARMUP="0",
-        **(extra_env or {}),
     )
+    env.update(extra_env or {})
     began = time.monotonic()
     result = subprocess.run(
         ["bash", str(RUN_SH), "start"], env=env, capture_output=True, text=True, timeout=60, check=False
@@ -127,22 +138,29 @@ def test_the_model_server_listens_on_loopback_unless_asked(tmp_path, extra_env, 
     result, _ = _start(tmp_path, ["running 0"], health="200", extra_env=extra_env)
 
     assert result.returncode == 0, result.stderr
-    run_args = (tmp_path / "stub" / "run_args").read_text().splitlines()
+    run_args = (tmp_path / "stub" / "run_args").read_text().split("\0")[:-1]
     assert "--network=host" in run_args
     launch = shlex.split(run_args[-1])
     assert "sglang.launch_server" in launch
     assert launch[launch.index("--host") + 1] == host
 
 
-def test_start_still_times_out_when_the_container_stays_up(tmp_path) -> None:
-    # A positive timeout runs the poll loop once: a container still loading keeps the wait going.
-    result, _ = _start(tmp_path, ["running 0"], timeout=1)
+# NVBug 7209804: the wait set its deadline, then asked docker for the container's state, then polled
+# only while SECONDS was below the deadline. When a second boundary passed during that docker call
+# (about 3% of runs on a DGX Station, where spawning the stub takes ~31 ms), a 1 s timeout never
+# probed the model. A first docker call that takes longer than the whole timeout makes that certain.
+@pytest.mark.parametrize("first_inspect_sleep", ["", "1.2"], ids=["fast_docker", "docker_slower_than_the_timeout"])
+def test_start_still_times_out_when_the_container_stays_up(tmp_path, first_inspect_sleep) -> None:
+    # A positive timeout probes the model at least once: a container still loading keeps the wait going.
+    result, elapsed = _start(tmp_path, ["running 0"], timeout=1, extra_env={"STUB_INSPECT_SLEEP": first_inspect_sleep})
 
     assert result.returncode == 1
     assert "waiting for model (HTTP 000)" in result.stdout
     assert int((tmp_path / "stub" / "inspect_calls").read_text()) >= 2
     assert "timed out waiting for model" in result.stderr
     assert "error: model server container" not in result.stderr
+    # The last sleep stops at the deadline instead of a full 10 s poll interval.
+    assert elapsed < 8, elapsed
 
 
 def _snapshot(tmp_path: Path, *files: str) -> None:
@@ -307,7 +325,7 @@ def test_an_output_limit_at_or_above_the_window_stops_the_agent(tmp_path) -> Non
 def _run_args(tmp_path: Path, extra_env=None) -> tuple[list[str], str]:
     result, _ = _start(tmp_path, ["running 0"], health="200", extra_env=extra_env)
     assert result.returncode == 0, result.stderr
-    return (tmp_path / "stub" / "run_args").read_text().splitlines(), result.stdout + result.stderr
+    return (tmp_path / "stub" / "run_args").read_text().split("\0")[:-1], result.stdout + result.stderr
 
 
 def _follows(args: list[str], flag: str, value: str) -> bool:
@@ -435,3 +453,260 @@ def test_a_root_owned_file_in_writable_folders_forces_root_when_the_server_downl
     else:
         _assert_old_invocation(args, tmp_path / "hf")
         assert f"{path} is not writable" in output
+
+
+# NVBug 7079723: the BF16 profile reserved 0.85 of whatever GPU it landed on, 216 GiB of a DGX
+# Station's only GB300, and the skills sharing that GPU ran out of memory.
+GB300_MIB = 256703
+RTX_PRO_6000_MIB = 97887
+
+
+def _nvidia_smi(*totals_mib: int) -> str:
+    """nvidia-smi answering the memory query with these totals and recording how it was asked."""
+    lines = "".join(f"{total}\n" for total in totals_mib)
+    return f"""#!/bin/sh
+printf '%s\\n' "$*" >> "$STUB/nvidia_smi_calls"
+case "$*" in
+  *memory.total*) printf '{lines}' ;;
+  *) exit 0 ;;
+esac
+"""
+
+
+def _mem_fraction(tmp_path: Path, *totals_mib: int, extra_env=None) -> tuple[str, str]:
+    # The stub shadows the host's nvidia-smi; with no totals it answers nothing, as a broken driver does.
+    stubs = {"nvidia-smi": _nvidia_smi(*totals_mib)}
+    result, _ = _start(tmp_path, ["running 0"], health="200", extra_env=extra_env, stubs=stubs)
+    assert result.returncode == 0, result.stderr
+    args = (tmp_path / "stub" / "run_args").read_text()
+    fraction = args.split("--mem-fraction-static ", 1)[1].split()[0]
+    return fraction, result.stdout + result.stderr
+
+
+def test_a_large_gpu_reserves_what_the_profile_takes_of_a_96_gb_one(tmp_path) -> None:
+    fraction, output = _mem_fraction(tmp_path, GB300_MIB)
+
+    assert fraction == "0.32"
+    assert 0.32 * GB300_MIB <= 82 * 1024
+    assert "reserving 0.32 of GPU 0 instead of the profile's 0.85, at most 82 GiB" in output
+    assert "-i 0" in (tmp_path / "stub" / "nvidia_smi_calls").read_text()
+
+
+def test_a_96_gb_gpu_keeps_the_profile_fraction(tmp_path) -> None:
+    fraction, output = _mem_fraction(tmp_path, RTX_PRO_6000_MIB)
+
+    assert fraction == "0.85"
+    assert "instead of the profile's" not in output
+
+
+@pytest.mark.parametrize(
+    ("totals", "extra_env", "expected"),
+    [
+        # An explicit fraction is used as is, even on a GB300.
+        ((GB300_MIB,), {"I4H_AGENT_GPU_UTIL": "0.85"}, "0.85"),
+        ((GB300_MIB,), {"I4H_AGENT_GPU_UTIL": "0.5", "I4H_AGENT_GPU_MEM_CAP_GIB": "20"}, "0.5"),
+        # An empty cap reserves the profile's fraction of any GPU; a smaller cap lowers it further.
+        ((GB300_MIB,), {"I4H_AGENT_GPU_MEM_CAP_GIB": ""}, "0.85"),
+        ((RTX_PRO_6000_MIB,), {"I4H_AGENT_GPU_MEM_CAP_GIB": "40"}, "0.41"),
+        ((GB300_MIB,), {"I4H_AGENT_GPU_MEM_CAP_GIB": "2.51"}, "0.01"),
+        # Without an answer from nvidia-smi the profile's fraction stands.
+        ((), {}, "0.85"),
+        # Tensor parallel over two GPUs: the cap holds on the smaller one.
+        ((GB300_MIB, RTX_PRO_6000_MIB), {"I4H_AGENT_GPU": "0,1"}, "0.85"),
+    ],
+)
+def test_the_cap_yields_to_explicit_settings(tmp_path, totals, extra_env, expected) -> None:
+    fraction, _ = _mem_fraction(tmp_path, *totals, extra_env=extra_env)
+
+    assert fraction == expected
+
+
+@pytest.mark.parametrize("cap", ["0", "0.0", "0.1", "1", "2.5"])
+def test_a_cap_that_rounds_to_zero_stops_before_starting_the_server(tmp_path, cap) -> None:
+    result, _ = _start(
+        tmp_path,
+        ["running 0"],
+        health="200",
+        extra_env={"I4H_AGENT_GPU_MEM_CAP_GIB": cap},
+        stubs={"nvidia-smi": _nvidia_smi(GB300_MIB)},
+    )
+
+    assert result.returncode == 2
+    assert f"I4H_AGENT_GPU_MEM_CAP_GIB={cap} is too small" in result.stderr
+    assert "increase the cap" in result.stderr
+    assert not (tmp_path / "stub" / "run_args").exists()
+
+
+def test_an_invalid_cap_stops_start(tmp_path) -> None:
+    result, _ = _start(
+        tmp_path,
+        ["running 0"],
+        health="200",
+        extra_env={"I4H_AGENT_GPU_MEM_CAP_GIB": "80GB"},
+        stubs={"nvidia-smi": _nvidia_smi(GB300_MIB)},
+    )
+
+    assert result.returncode == 2
+    assert "I4H_AGENT_GPU_MEM_CAP_GIB must be a number of GiB" in result.stderr
+    assert not (tmp_path / "stub" / "run_args").exists()
+
+
+# NVBug 7208602: run as the caller (NVBug 7035666), the SGLang server died on GB300 in its first MoE
+# call, because flashinfer links a kernel inside the image's root-owned flashinfer_cubin/cubins.
+GUARD = "i4h_pyshadow"
+
+
+def _launch(args: list[str]) -> str:
+    assert args[-3:-1] == ["bash", "-lc"], args
+    return args[-1]
+
+
+def test_a_server_run_as_the_caller_gets_a_writable_flashinfer_cubin(tmp_path) -> None:
+    args, _ = _run_args(tmp_path)
+
+    _assert_runs_as_caller(args, tmp_path / "hf")
+    launch = _launch(args)
+    assert GUARD in launch and 'find_spec("flashinfer_cubin")' in launch
+    # The guard runs first, the server last, still through exec.
+    assert launch.index(GUARD) < launch.index("exec python3 -m sglang.launch_server")
+    assert launch.rstrip().splitlines()[-1].startswith("exec python3 -m sglang.launch_server")
+
+
+def test_the_prelaunch_hook_runs_after_the_guard_and_before_the_server(tmp_path) -> None:
+    args, _ = _run_args(tmp_path, {"I4H_AGENT_PRELAUNCH": "echo hook"})
+
+    launch = _launch(args)
+    assert launch.index(GUARD) < launch.index("echo hook; exec python3 -m sglang.launch_server")
+
+
+@pytest.mark.parametrize(
+    "extra_env",
+    [
+        {"STUB_UID": "0"},
+        {"I4H_AGENT_DOCKER_USER": "image"},
+        {"STUB_SECURITY": '["name=seccomp,profile=builtin","name=rootless"]'},
+        {"STUB_VERSION": "podman version 5.0"},
+    ],
+    ids=["root-caller", "image", "rootless-docker", "podman"],
+)
+def test_a_server_run_as_the_image_user_starts_as_before(tmp_path, extra_env) -> None:
+    args, _ = _run_args(tmp_path, extra_env)
+
+    _assert_old_invocation(args, tmp_path / "hf")
+    launch = _launch(args)
+    assert GUARD not in launch
+    assert launch.startswith("exec python3 -m sglang.launch_server")
+
+
+def _guard_script() -> str:
+    import re
+
+    source = RUN_SH.read_text()
+    function = re.search(r"^writable_flashinfer_cubin\(\) \{.*?^\}\n", source, re.S | re.M).group(0)
+    return subprocess.run(
+        ["bash", "-c", f"{function}\nwritable_flashinfer_cubin"], capture_output=True, text=True, check=True
+    ).stdout
+
+
+def _fake_flashinfer_cubin(site: Path, *, writable: bool) -> Path:
+    # flashinfer_cubin's own layout: CUBIN_DIR = Path(__file__).parent / "cubins".
+    package = site / "flashinfer_cubin"
+    cubins = package / "cubins" / "abc"
+    cubins.mkdir(parents=True)
+    (cubins / "kernel.cubin").write_bytes(b"\x7fELF-cubin")
+    (package / "__init__.py").write_text(
+        "from pathlib import Path\nCUBIN_DIR = Path(__file__).parent / 'cubins'\n"
+        "def get_cubin_dir():\n    return str(CUBIN_DIR)\n"
+    )
+    if not writable:
+        for d in (package / "cubins", cubins, package):
+            d.chmod(0o555)
+    return package
+
+
+# What the first MoE call on GB300 does: link a kernel inside the cubins folder, then read it back.
+PROBE = (
+    "import os, flashinfer_cubin as f; d = f.get_cubin_dir(); "
+    "os.symlink(os.path.join(d, 'abc'), os.path.join(d, 'flashinfer')); "
+    "print(d); print(open(os.path.join(d, 'flashinfer', 'kernel.cubin'), 'rb').read().decode())"
+)
+
+
+def _run_guard(tmp_path: Path, site: Path) -> subprocess.CompletedProcess:
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    env.update(PYTHONPATH=str(site), TMPDIR=str(tmp_path / "tmp"))
+    (tmp_path / "tmp").mkdir()
+    script = _guard_script() + f"exec python3 -c {shlex.quote(PROBE)}\n"
+    return subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60, check=False)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write any directory")
+def test_the_guard_serves_a_writable_copy_of_a_read_only_flashinfer_cubin(tmp_path) -> None:
+    site = tmp_path / "site-packages"
+    package = _fake_flashinfer_cubin(site, writable=False)
+    try:
+        done = _run_guard(tmp_path, site)
+    finally:
+        for d in (package, package / "cubins", package / "cubins" / "abc"):
+            d.chmod(0o755)
+
+    shadow = tmp_path / "tmp" / GUARD / "flashinfer_cubin"
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines() == [str(shadow / "cubins"), "\x7fELF-cubin"]
+    assert "NVBug 7208602" in done.stderr
+    # The copy's folders are the caller's, its files link to the image's; the image is unchanged.
+    assert (shadow / "cubins" / "abc" / "kernel.cubin").is_symlink()
+    assert (shadow / "cubins" / "abc" / "kernel.cubin").resolve() == package / "cubins" / "abc" / "kernel.cubin"
+    assert not (package / "cubins" / "flashinfer").exists()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write any directory")
+def test_without_the_guard_the_read_only_folder_fails_like_the_bug(tmp_path) -> None:
+    site = tmp_path / "site-packages"
+    package = _fake_flashinfer_cubin(site, writable=False)
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    env["PYTHONPATH"] = str(site)
+    try:
+        done = subprocess.run(["python3", "-c", PROBE], env=env, capture_output=True, text=True, check=False)
+    finally:
+        for d in (package, package / "cubins", package / "cubins" / "abc"):
+            d.chmod(0o755)
+
+    assert done.returncode != 0
+    assert "PermissionError" in done.stderr
+
+
+@pytest.mark.parametrize("installed", [True, False], ids=["writable-package", "no-package"])
+def test_the_guard_leaves_a_writable_or_missing_package_alone(tmp_path, installed) -> None:
+    site = tmp_path / "site-packages"
+    site.mkdir()
+    if installed:
+        _fake_flashinfer_cubin(site, writable=True)
+        done = _run_guard(tmp_path, site)
+        assert done.returncode == 0, done.stderr
+        assert done.stdout.splitlines()[0] == str(site / "flashinfer_cubin" / "cubins")
+    else:
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        env.update(PYTHONPATH=str(site), TMPDIR=str(tmp_path / "tmp"))
+        (tmp_path / "tmp").mkdir()
+        done = subprocess.run(
+            ["bash", "-c", _guard_script() + 'printf "%s" "$PYTHONPATH"'],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert done.returncode == 0, done.stderr
+        assert done.stdout == str(site)
+    assert not (tmp_path / "tmp" / GUARD).exists()
+    assert "NVBug 7208602" not in done.stderr
+
+
+def test_the_annotator_keeps_the_same_guard() -> None:
+    import re
+
+    pattern = r"^writable_flashinfer_cubin\(\) \{.*?^\}\n"
+    vllm = (ROOT / "tools" / "annotator" / "scripts" / "vllm.sh").read_text()
+    ours = re.search(pattern, RUN_SH.read_text(), re.S | re.M).group(0)
+    theirs = re.search(pattern, vllm, re.S | re.M).group(0)
+    assert ours == theirs

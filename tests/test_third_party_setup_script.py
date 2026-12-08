@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 THIRD_PARTY_SETUP = ROOT / "third_party" / "setup.sh"
 SOLVER_API = ("register_rod", "set_root_pose_gpu", "proximal_reaction")
 PER_ENV_ANATOMY_API = ("from_trees", "from_envs", "env_segment_lengths")
+BUILDER_PATCH = "i4h_physics_simulation_isaaclab3_builder.patch"
 # Real Git, isolated from the developer's config so signing or hooks cannot interfere.
 GIT_ENV = {
     **os.environ,
@@ -52,6 +53,7 @@ def _run_setup(
     (workspace / "scripts").mkdir()
     shutil.copy2(ROOT / "scripts/apply_teleop_patch.py", workspace / "scripts/apply_teleop_patch.py")
     shutil.copy2(ROOT / "third_party/isaaclab_teleop_no_record.patch", third_party / "isaaclab_teleop_no_record.patch")
+    shutil.copy2(ROOT / "third_party/isaaclab_teleop_accept.patch", third_party / "isaaclab_teleop_accept.patch")
     for name in retired:
         (third_party / name).mkdir()
 
@@ -161,6 +163,17 @@ def test_physics_checkout_without_per_env_anatomy_is_rejected(tmp_path: Path, mi
     assert result.returncode == 1
     assert f"per-environment anatomy solver contract: {missing_symbol}\n" in result.stderr
     assert "carries the per-environment anatomy solver contract" not in result.stdout
+
+
+def test_setup_does_not_reference_the_removed_builder_lookup_patch(tmp_path: Path) -> None:
+    # The qualified physics pin already handles Model.body_label and shared-world masks.
+    # A merge must not restore setup's dependency on the deleted compatibility patch.
+    result, git_log = _run_setup(tmp_path, "")
+
+    assert result.returncode == 0, result.stderr
+    assert not (ROOT / "third_party" / BUILDER_PATCH).exists()
+    assert BUILDER_PATCH not in THIRD_PARTY_SETUP.read_text(encoding="utf-8")
+    assert BUILDER_PATCH not in git_log
 
 
 def test_release_component_refs_are_fetched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

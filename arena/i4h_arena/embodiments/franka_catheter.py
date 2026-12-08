@@ -46,6 +46,7 @@ from isaaclab.utils import math as math_utils
 from isaaclab.utils.configclass import configclass
 
 from i4h_arena.assets.constants import FRANKA_PANDA_HAND_USD
+from i4h_arena.embodiments._action_guard import refuse_non_finite_action
 from i4h_arena.embodiments.catheter import (
     CArmOrbitAction,
     CArmOrbitActionCfg,
@@ -57,6 +58,8 @@ from i4h_arena.medical.catheter_drive import (
     HolderApproach,
     IntroducerDriveSpec,
     LumenClamp,
+    RouteRailedIntroducer,
+    RouteWorldM,
 )
 from i4h_arena.medical.newton_catheter_physics import newton_physics_cfg
 from i4h_arena.medical.route_progress import is_per_env_routes
@@ -338,12 +341,10 @@ ARM_BASE_YAW_QUAT = (0.0, 0.0, 0.7071067811865476, 0.7071067811865476)
 class ArmDrivenCatheterAction(ActionTerm):
     """Hold the drive unit on the access site and feed the wire through it.
 
-    The arm's contribution is positional. It is asked to park the drive unit on
-    the introducer and hold it there, and the wire's entry point and heading are
-    carried in the flange frame, so an arm that drifts, sags, or is pushed off
-    the site takes the whole wire with it and feels the wire's reaction at a
-    defined point. Insertion itself is a roller command and goes to the rod
-    directly.
+    The arm parks the drive unit on the introducer and holds it there.
+    With a route, the wire's root stays on the patient-fixed guide; arm drift
+    is reported as tracking error. Insertion and axial rotation are explicit
+    roller commands. Scenes without a route retain flange-relative feeding.
 
     The rejected alternative was to read insertion off the flange's own travel.
     That ties the wire's reach to the arm's: the rod is a fixed-length 0.4 m
@@ -392,6 +393,19 @@ class ArmDrivenCatheterAction(ActionTerm):
             num_envs=self.num_envs,
             device=self.device,
         )
+        route = cfg.route_world_m
+        self._rail = None
+        if len(route):
+            paths = (
+                [torch.as_tensor(path, dtype=torch.float32) for path in route]
+                if is_per_env_routes(route)
+                else torch.as_tensor(route, dtype=torch.float32)
+            )
+            self._rail = RouteRailedIntroducer(
+                paths, self.num_envs, device=self.device, travel_limit_m=float(cfg.travel_limit_m)
+            )
+        self.mount_position_error = torch.zeros((self.num_envs, 3), device=self.device)
+        self.mount_rotation_error = torch.zeros_like(self.mount_position_error)
         self._lumen = self._build_lumen_clamp(cfg)
 
         # The fingers are held by writing a target every step rather than by
@@ -453,6 +467,8 @@ class ArmDrivenCatheterAction(ActionTerm):
         return self._processed_actions
 
     def process_actions(self, actions: torch.Tensor) -> None:
+        # A clamp passes NaN through to the rod solver, so refuse it here, at its step.
+        refuse_non_finite_action(self._env, "arm-driven catheter", actions)
         self._raw_actions.copy_(actions)
         self._processed_actions[:, 0] = torch.clamp(
             actions[:, 0], -float(self.cfg.max_insertion_velocity_mps), float(self.cfg.max_insertion_velocity_mps)
@@ -494,27 +510,38 @@ class ArmDrivenCatheterAction(ActionTerm):
         self._servo_arm(flange_pos, flange_quat)
         self._hold_the_grip()
 
-        insertion, rotation = self._introducer.advance(self._processed_actions[:, 0], self._processed_actions[:, 1], dt)
-        # The coupled manager feeds the wire's reaction back to the hand but
-        # does not move the wire's root with it, so the introducer carries the
-        # wire with the flange. Only parked arms do: the flange crosses the room
-        # on its way to the access site, and transport read before it arrives
-        # would tow the wire behind it. Reading it every step keeps the first
-        # parked step's displacement to that step's motion.
-        parked = torch.as_tensor(self._approach.parked, device=self.device).unsqueeze(-1)
-        transport = self._introducer.transport(flange_pos)
-        transport = torch.where(parked, transport, torch.zeros_like(transport))
-        root_target, quat_target = self._introducer.root_target(
-            root_pos,
-            root_quat,
-            tangent,
-            transport,
-            insertion,
-            rotation,
-            dt,
-        )
-        if self._lumen is not None:
-            root_target = self._lumen.project(root_target)
+        # The introducer route belongs to the patient. Arm tracking errors are
+        # observations; they do not carry the prescribed root away from its guide.
+        self.mount_position_error.copy_(flange_pos - self._approach.command_pos)
+        # XYZW throughout: the flange pose, the servo command and, at the pinned
+        # Lab (3939445, release/3.0.0), isaaclab.utils.math's quat_mul, quat_inv
+        # and axis_angle_from_quat. test_arm_servo pins this against that source.
+        # The host route API below (root_quat, the rail) is WXYZ; keep it separate.
+        relative = math_utils.quat_mul(flange_quat, math_utils.quat_inv(self._approach.command_quat))
+        self.mount_rotation_error.copy_(math_utils.axis_angle_from_quat(relative))
+        if self._rail is not None:
+            if self._rail.needs_seed():
+                self._rail.seed_orientation(root_quat)
+            insertion, rotation = self._rail.advance(self._processed_actions[:, 0], self._processed_actions[:, 1], dt)
+            root_target, quat_target = self._rail.root_target()
+        else:
+            insertion, rotation = self._introducer.advance(
+                self._processed_actions[:, 0], self._processed_actions[:, 1], dt
+            )
+            transport = self._introducer.transport(flange_pos)
+            parked = torch.as_tensor(self._approach.parked, device=self.device).unsqueeze(-1)
+            transport = torch.where(parked, transport, torch.zeros_like(transport))
+            root_target, quat_target = self._introducer.root_target(
+                root_pos,
+                root_quat,
+                tangent,
+                transport,
+                insertion,
+                rotation,
+                dt,
+            )
+            if self._lumen is not None:
+                root_target = self._lumen.project(root_target)
         self._asset.place_proximal(root_target, quat_target, torch.stack((insertion, rotation), dim=-1), dt)
         limit = float(self.cfg.max_tip_bend_rad)
         # In place so the buffer handed to the solver keeps its storage.
@@ -532,7 +559,12 @@ class ArmDrivenCatheterAction(ActionTerm):
         self._approach.reset(env_ids)
         # A reset returns a straight wire, so the steer goes with it.
         self._tip_bend_angle[selected] = 0.0
-        self._introducer.reset(None if env_ids is None else torch.as_tensor(env_ids, device=self.device))
+        ids = None if env_ids is None else torch.as_tensor(env_ids, device=self.device)
+        self._introducer.reset(ids)
+        if self._rail is not None:
+            self._rail.reset(ids)
+        self.mount_position_error[selected] = 0
+        self.mount_rotation_error[selected] = 0
 
     def joint_state(self) -> JointState:
         """Report the arm's servo'd joints as part of the procedure state."""
@@ -664,6 +696,7 @@ class ArmDrivenCatheterActionCfg(ActionTermCfg):
     #: for the whole procedure and there is nothing to regrasp.
     finger_joint_names: tuple[str, ...] = FRANKA_FINGER_JOINT_NAMES
     grip_half_width_m: float = _DRIVE_BARREL_HALF_WIDTH_M
+    route_world_m: RouteWorldM = ()  # patient-fixed polyline, shared or per environment
     #: How far the rollers may feed. The rod is a fixed-length stick whose root
     #: is what moves, so feeding past its own length would drag the whole rod
     #: through the patient; this leaves a segment or two proximal of the site.
@@ -828,10 +861,13 @@ class FrankaCatheterEmbodiment(CatheterEmbodiment):
         # so wall contact never acts on it and it is the one part of the rod that
         # can leave the vessel unchallenged.
         lumen_radii = self._navigation_lumen_radii()
-        if self.rod_spec.initial_path_world_m and lumen_radii:
-            self.action_config.catheter.lumen_path_world_m = self._navigation_routes()
-            self.action_config.catheter.lumen_radii_m = lumen_radii
-            self.action_config.catheter.lumen_margin_m = float(self.rod_spec.radius_m)
+        if self.rod_spec.initial_path_world_m:
+            routes = self._navigation_routes()
+            self.action_config.catheter.route_world_m = routes
+            if lumen_radii:
+                self.action_config.catheter.lumen_path_world_m = routes
+                self.action_config.catheter.lumen_radii_m = lumen_radii
+                self.action_config.catheter.lumen_margin_m = float(self.rod_spec.radius_m)
 
         self._cart_xy_offset_m = tuple(float(value) for value in cart_xy_offset_m)
         self._base_height_m = float(base_height_m)

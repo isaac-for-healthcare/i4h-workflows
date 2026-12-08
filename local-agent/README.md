@@ -7,10 +7,10 @@ Run this repository's root-level i4h workflow skills with a local SGLang model s
 - NVIDIA GPU with Docker GPU support, or the `nvidia-hosted` profile below, which needs no local GPU.
 - Default local profile `nemotron-3.5-lightning` (Nemotron 3.5 Lightning 30B-A3B BF16):
   - Needs one Blackwell GPU with 96 GB or more.
-  - SGLang runs on GPU 1 when the host has one, otherwise on GPU 0, and reserves 85% of that GPU for the weights and a 256K-token cache.
+  - SGLang runs on GPU 1 when the host has one, otherwise on GPU 0, and reserves 85% of that GPU for the weights and a 256K-token cache, but at most 82 GiB (`I4H_AGENT_GPU_MEM_CAP_GIB`), what 85% of a 96 GB GPU is. A larger GPU keeps the rest for the skills. An `I4H_AGENT_GPU_UTIL` you set is used as is.
   - On a single-GPU workstation, Isaac Sim cannot share that GPU at the defaults. Use the `nvidia-hosted` profile, or lower `I4H_AGENT_GPU_UTIL` and the context (`I4H_AGENT_MAX_MODEL_LEN`).
 - DGX Spark (GB10) is detected and uses `nemotron-3.5-lightning-dgx-spark-bf16`. `nemotron-3.5-lightning-nvfp4` is the lower-memory option there.
-- DGX Station (GB300) is not detected separately and gets the default profile, which picks GPU index 1 if a second GPU is present. Set `I4H_AGENT_GPU` to the GB300's index.
+- DGX Station (GB300) is not detected separately and gets the default profile, which picks GPU index 1 if a second GPU is present. Set `I4H_AGENT_GPU` to the GB300's index. On a Station whose only GPU is the GB300, the server and the skills share it, and the cap leaves the skills about 170 GB.
 - The profiles on this page are the tested local models.
 
 Install the host tools once:
@@ -49,6 +49,14 @@ Run `./local-agent/run.sh` without arguments to see server-management commands.
 The model server listens on `127.0.0.1:8001` (`I4H_AGENT_PORT`) and takes no API key. `I4H_AGENT_HOST=0.0.0.0` serves the model and SGLang's admin endpoints to every host that can reach the port; if you bind one specific address, set `I4H_AGENT_BASE_URL` to match. A server that is already running, or that Docker restarts, keeps its old address until `./local-agent/run.sh stop` and `./local-agent/run.sh start`.
 
 Agent shell commands share one tmux-backed session, so working-directory changes and exported variables remain available to later commands in the same agent workflow. The session starts with only `PATH`, `REPO_ROOT`, the `I4H_*` agent and vision settings (the vision key only as `I4H_AGENT_VL_API_KEY_FILE`, the path of a file that holds it), `CUDA_VISIBLE_DEVICES`, `CUDA_DEVICE_ORDER`, `DISPLAY` and `XAUTHORITY` from the agent's environment; the coding-model key and any other variable (for example `HF_TOKEN`) are not passed, so export what a command needs inside the agent workflow.
+
+The shell adapter (`tmux-shell.sh`) refuses some commands before they run: git commands that discard uncommitted changes, stopping processes by name (`pkill`, `killall`, `kill $(pgrep ...)`; stop with `./local-agent/bridge.sh stop <scene>`, `./stop.sh <workflow>` or `kill <pid>`), and, while a live scene session from `bridge.sh start` is open, the bake steps `live_scene_edit.py export-scene` and `authoring_info.py snapshot` until `./local-agent/bridge.sh bake <scene> "<request>"` has recorded a quote of the user asking to bake, save or persist. One record covers one bake: a successful snapshot step uses it up, so baking edits made after it needs a new request, and a failed export or snapshot leaves it for the retry.
+Under the Local Agent, `authoring_info.py snapshot` refuses an export older than the last live edit, so a snapshot of an earlier bake's `live_scene.json` after a refused export fails too.
+`bridge.sh start` and `stop` clear the record, and `bake` keeps a copy in the run directory as `bake_request.txt`.
+
+These are checks on what the model runs, not proof of what the user asked. The model writes the quote and the shell cannot see the user's messages: `bridge.sh bake` only checks that the quote contains bake, save or persist with no negation such as "don't" just before it. Source files the model changes with OpenCode's edit tool do not go through the shell and are not checked.
+
+Under the Local Agent, `live_scene_edit.py export-scene` also needs a capture in the run directory that `capture-camera` or `capture-viewport` checked with `--check "<rubric>"`, which runs `vlcheck.py` and records its verdict or that the check was deferred.
 
 ## Long sessions and the context window
 

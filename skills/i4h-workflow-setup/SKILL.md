@@ -120,4 +120,6 @@ Setup does not download every optional checkpoint or prove any rollout succeeds.
 
 ## Completion gate
 
+Before the final reply, check it against every item below: give each one, or say why it does not apply.
+
 Report every host check, synced project, first failing component if any, the scene list and CPU check results, and the smallest next smoke command, such as the `HoldPolicy` `psm_reach` run in `AGENTS.md`. Do not claim simulator or policy success from setup alone.

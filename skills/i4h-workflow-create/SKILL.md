@@ -114,7 +114,7 @@ This skill creates only the five-file blank workflow. It does not add an embodim
 Treat creation as the first stage of an incremental workflow:
 
 1. Create the blank workflow with this skill: ground, light, scene manifest, workflow declaration, and contract test.
-2. Use `i4h-workflow-scene-edit` to add and visibly verify assets, robots, cameras, layout, and physics, then bake the confirmed scene.
+2. Use `i4h-workflow-scene-edit` to add and visibly verify assets, robots, cameras, layout, and physics live; bake the confirmed scene only when the user asks to bake, save, or persist it.
 3. Define behavior only after the user provides a concrete goal and success condition: a rule-based Arena policy under `arena/i4h_arena/policies/` and the success termination in the scene's task. Reuse a compatible policy; create a focused one only when the behavior is new. Do not create an empty placeholder policy.
 4. Add teleoperation devices, a recording path, or a remote policy with its task manifest only when requested and only when their action contracts are runnable.
 5. Validate every new way to run the workflow with the owning stage skill.
@@ -128,5 +128,7 @@ The blank scene is intentionally useful before behavior exists: Arena's zero-act
 - `Create a blank i4h workflow named recovery_room.` → ask which of the four specialties lists it before generating anything.
 
 ## Completion gate
+
+Before the final reply, check it against every item below: give each one, or say why it does not apply.
 
 Report the created scene id and environment class, the specialty, the five files, that `./run.sh list` lists the workflow, that the scene is blank (no embodiment or success termination), and the static validation results. Do not commit unless explicitly asked.

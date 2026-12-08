@@ -52,7 +52,7 @@ The executable preset catalog currently contains measured metric bounds for `sur
 
 Arena scene sources carry quaternions as `(x, y, z, w)`, matching `authoring_catalog` `rotation_deg`, `live_scene_edit.py export-scene` `rotation_xyzw`, and `isaaclab_arena.utils.pose.Pose`. Write an exported live rotation straight through; for a catalog yaw use `(0, 0, sin(yaw/2), cos(yaw/2))`. This applies to `init_state.rot` on `AssetBaseCfg`/`RigidObjectCfg` and to `CameraCfg.OffsetCfg.rot` in a `ConfigAsset`-wrapped `InteractiveSceneCfg`; `arena/i4h_arena/assets/soarm_scissors.py` shows the same form for the table, scissors, and tray USDs. Do not "convert to IsaacLab's documented `(w, x, y, z)`" while baking: on these assets that reads as a 90° roll, which stands instruments on end and aims a room camera at the sky — both of which still pass the static tests.
 
-Confirm the convention the same way after every bake: reopen the scene with `./local-agent/bridge.sh start <scene>`, then compare each prim's world bounds (`live_scene_edit.py inspect`) and each camera capture (`live_scene_edit.py capture-camera`) against the live session they came from.
+Confirm the convention the same way after every bake: reopen the scene with `./local-agent/bridge.sh start <scene>`, run `live_scene_edit.py verify-bake --workflow <scene> --snapshot <bake-run-dir>/live_scene.json`, which compares every exported prim's transform and scale and every camera's optics with the live snapshot and writes `verify_bake.json` beside it, then recapture each camera with `capture-camera ... --check "<rubric>"` and compare it with the live capture.
 
 ## Visual-language refinement
 
