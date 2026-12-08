@@ -9,8 +9,10 @@
 // that tool call's error, so it can load the skill and try again.
 //
 // One skill load covers the session, not each prompt: reloading a long SKILL.md on every turn of a
-// `--continue` chain would fill the context. Compaction drops the loaded skill from the context, so
-// it re-arms the gate. A subagent session (one with a parent) is let through: the parent's `task`
+// `--continue` chain would fill the context. Each `opencode run --continue` is a new process, so the
+// first gated call of a session this process has not seen looks for a completed skill call in the
+// session's stored messages. Compaction drops the loaded skill from the context, so it re-arms the
+// gate. A subagent session (one with a parent) is let through: the parent's `task`
 // call that created it already passed the gate. The exact request "Stop all" needs no skill, as
 // agent-guidance.md says. I4H_AGENT_SKILL_GATE=0 turns the gate off.
 //
@@ -69,6 +71,29 @@ export const I4hSkillGate = async ({ client } = {}) => {
   const loaded = new Set();
   const stopAll = new Set();
   const children = new Map();
+  const restored = new Set();
+
+  // Whether an earlier process of this session loaded a skill since the session's last compaction.
+  async function loadedBefore(sessionID) {
+    let messages = [];
+    try {
+      const response = await client?.session?.messages?.({ path: { id: sessionID } });
+      messages = (response?.data ?? response) || [];
+    } catch {
+      return false;
+    }
+    let found = false;
+    for (const { info, parts = [] } of Array.isArray(messages) ? messages : []) {
+      // A compaction's summary message has summary: true; user messages carry a summary object (diffs).
+      if (info?.summary === true || parts.some((part) => part?.type === "compaction")) {
+        found = false;
+      }
+      if (parts.some((part) => part?.type === "tool" && part.tool === "skill" && part.state?.status === "completed")) {
+        found = true;
+      }
+    }
+    return found;
+  }
 
   async function isChild(sessionID) {
     if (!children.has(sessionID)) {
@@ -103,6 +128,13 @@ export const I4hSkillGate = async ({ client } = {}) => {
       }
       if (!GATED_TOOLS.has(input.tool) || loaded.has(input.sessionID) || stopAll.has(input.sessionID)) {
         return;
+      }
+      if (!restored.has(input.sessionID)) {
+        restored.add(input.sessionID);
+        if (await loadedBefore(input.sessionID)) {
+          loaded.add(input.sessionID);
+          return;
+        }
       }
       if (await isChild(input.sessionID)) {
         return;

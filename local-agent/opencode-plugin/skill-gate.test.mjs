@@ -9,16 +9,29 @@ import { test } from "node:test";
 
 import { I4hSkillGate } from "./skill-gate.js";
 
-const client = (parents = {}) => ({
+const client = (parents = {}, stored = {}) => ({
   session: {
     get: async ({ path }) => ({ data: { id: path.id, parentID: parents[path.id] } }),
+    messages: async ({ path }) => ({ data: stored[path.id] ?? [] }),
   },
 });
 
-async function gate(parents) {
+async function gate(parents, stored) {
   delete process.env.I4H_AGENT_SKILL_GATE;
-  return I4hSkillGate({ client: client(parents) });
+  return I4hSkillGate({ client: client(parents, stored) });
 }
+
+// Stored messages as the OpenCode server returns them: {info, parts}.
+// OpenCode 1.19.3 gives a user message a summary object ({diffs: []}); only a compaction summary has true.
+const user = (text, extra = []) => ({
+  info: { role: "user", summary: { diffs: [] } },
+  parts: [{ type: "text", text }, ...extra],
+});
+const toolCall = (tool, status = "completed") => ({
+  info: { role: "assistant" },
+  parts: [{ type: "tool", tool, state: { status } }],
+});
+const summary = { info: { role: "assistant", summary: true }, parts: [{ type: "text", text: "Summary." }] };
 
 const call = (hooks, tool, sessionID = "ses_a") =>
   hooks["tool.execute.before"]({ tool, sessionID, callID: "c" }, { args: {} });
@@ -54,6 +67,23 @@ test("a skill load opens the gate for the rest of the session, across prompts", 
   await say(hooks, "Now move it 10 cm to the left");
   await call(hooks, "bash");
   await call(hooks, "edit");
+});
+
+test("a --continue run, a new process, finds the skill an earlier run of the session loaded", async () => {
+  const hooks = await gate({}, { ses_a: [user("Add a cube"), toolCall("skill"), toolCall("bash"), user("Now move it")] });
+  await say(hooks, "Now move it");
+  await call(hooks, "bash");
+});
+
+test("a skill call that failed, or one before the last compaction, does not count", async () => {
+  const failed = await gate({}, { ses_a: [user("Add a cube"), toolCall("skill", "error")] });
+  await assert.rejects(call(failed, "bash"), /did not run/);
+  const compacted = await gate({}, {
+    ses_a: [user("Add a cube"), toolCall("skill"), user("", [{ type: "compaction", auto: true }]), summary],
+  });
+  await assert.rejects(call(compacted, "bash"), /did not run/);
+  const reloaded = await gate({}, { ses_a: [toolCall("skill"), summary, user("Move it"), toolCall("skill")] });
+  await call(reloaded, "bash");
 });
 
 test("each session needs its own skill load", async () => {
