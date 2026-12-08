@@ -232,9 +232,9 @@ A fresh recording of the armless demo also differed from the first by 0.037 mm. 
 
 Roll out a finetuned GR00T N1.7 checkpoint against the same goal the demonstrations were terminated on. [`gr00t_n17/catheter_navigation`](../../tasks/gr00t_n17/i4h_tasks/gr00t_n17/manifest/catheter_navigation.yaml) declares no published checkpoint, so pass one with `--checkpoint`.
 
-Catheter navigation in this release is post-trained from the generic GR00T N1.7 base model (`nvidia/GR00T-N1.7-3B`), not from GR00T-H. GR00T-H is published as [`nvidia/GR00T-H-N1.7`](https://huggingface.co/nvidia/GR00T-H-N1.7) (fine-tuned from `nvidia/GR00T-N1.7-3B`, NVIDIA Open Model License), with its code at [NVIDIA-Medtech/GR00T-H](https://github.com/NVIDIA-Medtech/GR00T-H). Its model card says it was post-trained on real-world surgical datasets only, with no ultrasound, endoscopy or simulation data.
+Catheter navigation in this release is post-trained from the generic GR00T N1.7 base model (`nvidia/GR00T-N1.7-3B`), not from GR00T-H. GR00T-H is published as [`nvidia/GR00T-H-N1.7`](https://huggingface.co/nvidia/GR00T-H-N1.7), the GR00T N1.7 architecture post-trained on real-world surgical-robot data, under the same NVIDIA Open Model License as the base, with its code at [NVIDIA-Medtech/GR00T-H](https://github.com/NVIDIA-Medtech/GR00T-H). It saw no fluoroscopy, endovascular or simulation data, so it is not the default; the fine-tune section below shows how to try it as the base.
 
-The Isaac-GR00T revision this release pins cannot use it as a fine-tune base yet: GR00T-H adds a per-embodiment state-dropout buffer that the pinned model does not define, and its 50-step action horizon differs from the 40 steps the pinned processor pads actions to. Post-training from GR00T-H needs a port of its loader changes, which is separate work. No catheter-navigation SFT checkpoint is published, so train your own checkpoint with [Fine-tune and evaluate GR00T N1.7](#2-fine-tune-and-evaluate-gr00t-n17) and pass it here:
+No catheter-navigation SFT checkpoint is published, so train your own checkpoint with [Fine-tune and evaluate GR00T N1.7](#2-fine-tune-and-evaluate-gr00t-n17) and pass it here:
 
 ```bash
 ./run.sh endoluminal_navigation --mode policy_n17 --checkpoint /path/to/checkpoint --episodes 10 \
@@ -321,6 +321,14 @@ uv run --project tasks/gr00t_n17 i4h-tasks-gr00t-n17-train \
 ```
 
 Remove `--dry-run` to train. These example values match the Task defaults: base model `nvidia/GR00T-N1.7-3B`, 10,000 optimizer steps, and checkpoints every 1,000 steps. The training wrapper defaults to learning rate `1e-4`, training the projector and diffusion model while leaving the language backbone and vision tower frozen. The resolved dry-run output is the authority for an individual run.
+
+**Experimental: GR00T-H as the base model.** Add `--base-model nvidia/GR00T-H-N1.7` to start from GR00T-H instead; the Task default stays `nvidia/GR00T-N1.7-3B`. The pinned Isaac-GR00T cannot load this checkpoint on its own, so `./setup.sh` applies `third_party/gr00t_n17_gr00t_h_base.patch`, which the trainer, the inference server and RLinf all use. A checkpoint fine-tuned from GR00T-H keeps GR00T-H's settings where they differ from the base's:
+
+- It predicts 50-step action chunks instead of 40. The catheter still executes the first 16.
+- It preprocesses images with GR00T-H's sizes (resize to 236 × 414, crop to 224 × 392) instead of 256 × 256 and 230 × 230. During training it also rotates images by up to 5° and applies milder colour jitter.
+- Its processor keeps only the catheter's embodiment. GR00T-H's own surgical robots are dropped, because the pinned Isaac-GR00T cannot read their configurations.
+
+GR00T-H brings no fluoroscopy or catheter prior, and nothing yet shows that it navigates better than the base. The step time and memory above were measured with the base. Roll the checkpoint out with the [policy rollout command](#policy-rollout). RLinf post-training from a GR00T-H checkpoint has not been tested.
 
 For reference, QA measured this configuration on one NVIDIA RTX PRO 6000 Blackwell Server Edition (96 GB) with the v0.9.0 code: 0.325 s per step of wall time, or 54 minutes for the 10,000 steps including start-up and checkpoint saves (the trainer itself reported 3.11 steps/s, 0.32 s per step), and a peak of about 39 GB of GPU memory. This is a measurement on that GPU, not a guarantee for others. It was measured with one dataset; a multi-dataset run should take about the same time per step at the same batch size. A run several times slower points to the bf16 Conv3d patch-embed path having returned (see `tasks/gr00t_n17/i4h_tasks/gr00t_n17/_patch_embed.py`); before it was fixed, a step took about 40 s. Leave about 40 GB of the GPU free before training next to other jobs.
 

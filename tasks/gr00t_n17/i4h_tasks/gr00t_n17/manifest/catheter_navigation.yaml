@@ -59,6 +59,8 @@ observation:
   - route_lateral_m
 train:
   output_dir: /tmp/gr00t_catheter_n17
+  # `--base-model nvidia/GR00T-H-N1.7` also trains, as an experiment: GR00T-H
+  # has no fluoroscopy data, so the endoluminal guide does not make it the default.
   base_model: nvidia/GR00T-N1.7-3B
   max_steps: 10000
   save_steps: 1000

@@ -38,9 +38,19 @@ def test_rollout_says_catheter_post_training_uses_the_n17_base_and_no_checkpoint
     section = " ".join(_section("### Policy rollout").split())
     assert "`nvidia/GR00T-N1.7-3B`), not from GR00T-H" in section
     assert "No catheter-navigation SFT checkpoint is published" in section
-    # GR00T-H itself is published; the guide said it was not.
-    assert "`nvidia/GR00T-H-N1.7`" in section
+    # GR00T-H weights are published; an earlier version of this note said they were not.
+    assert "[`nvidia/GR00T-H-N1.7`](https://huggingface.co/nvidia/GR00T-H-N1.7)" in section
     assert "No GR00T-H weights" not in section
+
+
+def test_finetune_offers_gr00t_h_as_an_experimental_base_without_changing_the_default() -> None:
+    section = " ".join(_section(FINETUNE).split())
+    assert "**Experimental: GR00T-H as the base model.** Add `--base-model nvidia/GR00T-H-N1.7`" in section
+    assert "the Task default stays `nvidia/GR00T-N1.7-3B`" in section
+    assert "third_party/gr00t_n17_gr00t_h_base.patch" in section
+    manifest = ROOT / "tasks/gr00t_n17/i4h_tasks/gr00t_n17/manifest/catheter_navigation.yaml"
+    assert "  base_model: nvidia/GR00T-N1.7-3B\n" in manifest.read_text(encoding="utf-8")
+    assert (ROOT / "third_party/gr00t_n17_gr00t_h_base.patch").is_file()
 
 
 def test_links_to_the_finetune_section_resolve() -> None:
