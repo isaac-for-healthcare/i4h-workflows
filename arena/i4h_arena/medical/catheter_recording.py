@@ -216,6 +216,9 @@ class NavigationProvenanceRecorder(RecorderTerm):
         )
         for handler in handlers:
             existing = json.loads(handler._hdf5_data_group.attrs.get("env_args", "{}"))
+            if "catheter_backend" in existing:
+                # A navigation recording from before the key existed was software-sampled.
+                existing.setdefault("fluoro_hardware_sampling", False)
             for key in PROVENANCE_KEYS:
                 if key in existing and existing[key] != provenance[key]:
                     raise ValueError(f"conflicting native recording provenance: {key}")
