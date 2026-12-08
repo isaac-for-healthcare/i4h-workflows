@@ -12,7 +12,7 @@ Before the first repository `Read`, shell command, or edit for a user request:
 
 If no specialized row matches, invoke `i4h-workflow` for discovery and routing. The only no-skill exception is the exact operational request `Stop all`, handled as documented below.
 
-This gate is enforced: until the session has loaded a skill, OpenCode refuses shell, read, search, edit, write and subagent calls with an error that lists the table below. Load the skill, then repeat the call. One load covers the session until it is compacted.
+This gate is enforced: until the session has loaded a skill from the table below, OpenCode refuses shell, read, search, edit, write and subagent calls with an error that lists the table below. Load the skill, then repeat the call. One load covers the session until it is compacted.
 
 ## Load the matching skill first
 

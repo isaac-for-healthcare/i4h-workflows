@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // node --test local-agent/opencode-plugin/skill-gate.test.mjs (tests/test_local_agent_skill_gate.py runs it).
-// NVBug 7184853: Station jobs 904 and 973 and x86 job 993 ran whole sessions without one skill call.
+// NVBug 7184853: Local Agent sessions ran shell commands, reads and edits without one skill call.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -27,9 +27,9 @@ const user = (text, extra = []) => ({
   info: { role: "user", summary: { diffs: [] } },
   parts: [{ type: "text", text }, ...extra],
 });
-const toolCall = (tool, status = "completed") => ({
+const toolCall = (tool, status = "completed", input = tool === "skill" ? { name: "i4h-workflow-scene-edit" } : {}) => ({
   info: { role: "assistant" },
-  parts: [{ type: "tool", tool, state: { status } }],
+  parts: [{ type: "tool", tool, state: { status, input } }],
 });
 const summary = { info: { role: "assistant", summary: true }, parts: [{ type: "text", text: "Summary." }] };
 
@@ -91,6 +91,22 @@ test("a skill call that threw, such as a wrong skill name, does not open the gat
   await assert.rejects(call(hooks, "bash"), /did not run/);
   await load(hooks);
   await call(hooks, "bash");
+});
+
+test("a skill outside the repository does not open the gate", async () => {
+  const hooks = await gate();
+  // OpenCode also lists the user's own skills, such as customize-opencode.
+  await load(hooks, "ses_a", "customize-opencode");
+  await assert.rejects(call(hooks, "bash"), (error) => {
+    assert.match(error.message, /The skill "customize-opencode" is not one of this repository's skills/);
+    assert.match(error.message, /this bash call did not run/);
+    return true;
+  });
+  await load(hooks, "ses_a", "i4h-workflow");
+  await call(hooks, "bash");
+  // Nor does one stored by an earlier process of the session.
+  const stored = await gate({}, { ses_a: [user("Add a cube"), toolCall("skill", "completed", { name: "customize-opencode" })] });
+  await assert.rejects(call(stored, "bash"), /did not run/);
 });
 
 test("parallel calls of a --continue turn share the stored-session lookup", async () => {

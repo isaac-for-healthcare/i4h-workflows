@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """The Local Agent's OpenCode skill gate (NVBug 7184853).
 
-Station jobs 904 and 973 and x86 job 993 ran whole sessions with no skill call: the routing gate in
-agent-guidance.md was prose only. local-agent/opencode-plugin/skill-gate.js refuses shell, file and
-subagent tools until the session has loaded a skill; its node tests drive the plugin's hooks.
+Local Agent sessions ran with no skill call: the routing gate in agent-guidance.md was prose only.
+local-agent/opencode-plugin/skill-gate.js refuses shell, file and subagent tools until the session has
+loaded a repository skill; its node tests drive the plugin's hooks.
 """
 
 from __future__ import annotations

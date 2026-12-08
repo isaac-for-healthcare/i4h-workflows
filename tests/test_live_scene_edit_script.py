@@ -737,7 +737,7 @@ def test_verify_bake_needs_the_bake_snapshot(tmp_path) -> None:
         module.main(["verify-bake", "--workflow", "my_workflow", "--snapshot", str(tmp_path / "live_scene.json")])
 
 
-# NVBug 7184853 (job 973): live_scene.json could never list the G1's head camera, which add-known-asset creates
+# NVBug 7184853: live_scene.json could never list the G1's head camera, which add-known-asset creates
 # unmarked below the robot, and verify-bake compared only transforms and optics, not what the cameras show.
 ROOT = "/World/envs/env_0"
 LIVE_HEAD = f"{ROOT}/Robot/Asset/head_link/RobotHeadCam"
