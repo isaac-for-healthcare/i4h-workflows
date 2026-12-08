@@ -89,6 +89,15 @@ SUITES = {
                 "rl/tests/test_rsl_rl_arm_runtime.py",
             ),
         ),
+        # The GR00T-H checkpoint patch to the pinned Isaac-GR00T N1.7 (NVBug 7203814), tested
+        # in the venv that imports the patched checkout. CPU only.
+        TestCommand(
+            "GR00T N1.7 GR00T-H base",
+            "tasks/gr00t_n17",
+            ("tasks/gr00t_n17/tests/test_gr00t_h_base.py",),
+            project_has_dev_extra=False,
+            requires_checkout="third_party/Isaac-GR00T-1.7",
+        ),
     ),
     "tools": (
         TestCommand("trajectory mimic", "tools/mimic", ("tools/mimic/tests",)),
