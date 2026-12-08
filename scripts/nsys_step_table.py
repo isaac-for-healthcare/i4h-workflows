@@ -129,10 +129,11 @@ def step_table(run_dir: Path) -> dict:
         phases.append(per_step(f"{STEP} without {RECORD}", step["total_ns"] - record["total_ns"]))
     # tick and env.step are the step's two top-level ranges; record nests inside env.step.
     step_ms = sum(phase["ms_per_step"] for phase in phases if phase["phase"] in (TICK, STEP))
-    for phase in phases:
-        phase["share_of_step"] = phase["ms_per_step"] / step_ms if step_ms else 0.0
+    # Every other range, such as :fluoroscopy.drr nested in :env.step, can be the optimization target too.
     others = [per_step(name, entry["total_ns"], entry) for name, entry in sorted(ranges.items())]
     others = [phase for phase in others if phase["phase"] not in (TICK, STEP, RECORD)]
+    for phase in phases + others:
+        phase["share_of_step"] = phase["ms_per_step"] / step_ms if step_ms else 0.0
     metadata = {}
     with contextlib.suppress(OSError, ValueError):
         metadata = json.loads((run_dir / "profile.json").read_text(encoding="utf-8"))
@@ -168,24 +169,27 @@ def format_table(table: dict) -> str:
         "",
         f"{'phase':<24} {'ms/step':>9} {'share':>7} {'GPU-proj ms/step':>17} {'proj/range':>11}",
     ]
-    for phase in table["phases"]:
-        ratio = phase.get("gpu_proj_to_range")
-        lines.append(
-            f"{phase['phase']:<24} {_ms(phase['ms_per_step']):>9} {phase['share_of_step']:>7.1%} "
-            f"{_ms(phase.get('gpu_proj_ms_per_step')):>17} {'-' if ratio is None else f'{ratio:.2f}':>11}"
-        )
+    lines += [_phase_line(phase) for phase in table["phases"]]
     lines.append(f"{'step (tick + env.step)':<24} {_ms(table['step_ms']):>9}")
     if table["other_ranges"]:
-        lines += ["", "other ranges (may nest in the phases above):"]
-        lines += [f"  {phase['phase']:<22} {_ms(phase['ms_per_step']):>9} ms/step" for phase in table["other_ranges"]]
+        lines += ["", "other ranges (may nest in the phases above; share is of the whole step):"]
+        lines += [_phase_line(phase) for phase in table["other_ranges"]]
     return "\n".join(lines)
 
 
+def _phase_line(phase: dict) -> str:
+    ratio = phase.get("gpu_proj_to_range")
+    return (
+        f"{phase['phase']:<24} {_ms(phase['ms_per_step']):>9} {phase['share_of_step']:>7.1%} "
+        f"{_ms(phase.get('gpu_proj_ms_per_step')):>17} {'-' if ratio is None else f'{ratio:.2f}':>11}"
+    )
+
+
 def compare(before: dict, after: dict) -> list[dict]:
-    """Per-phase change from the baseline capture to the changed one."""
-    after_phases = {phase["phase"]: phase for phase in after["phases"]}
+    """Per-phase change from the baseline capture to the changed one, other ranges included by name."""
+    after_phases = {phase["phase"]: phase for phase in after["phases"] + after["other_ranges"]}
     rows = []
-    for phase in before["phases"]:
+    for phase in before["phases"] + before["other_ranges"]:
         other = after_phases.get(phase["phase"])
         if other is None:
             continue

@@ -131,6 +131,39 @@ def test_compare_reports_the_change_per_step_against_the_spread(tmp_path, capsys
     assert {row["phase"] for row in comparison["comparison"]} == {"tick", "env.step"}
 
 
+def test_a_nested_range_has_a_share_and_is_compared(tmp_path, capsys) -> None:
+    module = _load()
+    before = _capture(
+        tmp_path / "before",
+        {
+            "env.step": (400_000_000, 40, 500_000),
+            "tick": (100_000_000, 40, 200_000),
+            "fluoroscopy.drr": (200_000_000, 40, 300_000),
+        },
+        gpu={"fluoroscopy.drr": (150_000_000, 200_000_000)},
+    )
+    after = _capture(
+        tmp_path / "after",
+        {
+            "env.step": (240_000_000, 40, 500_000),
+            "tick": (100_000_000, 40, 200_000),
+            "fluoroscopy.drr": (40_000_000, 40, 300_000),
+        },
+    )
+
+    assert module.main([str(before), "--compare", str(after)]) == 0
+
+    tables, comparison = capsys.readouterr().out.split("before -> after, per step:")
+    drr = next(line for line in tables.splitlines() if line.startswith("fluoroscopy.drr "))
+    # 5 ms of the 12.5 ms step, 3.75 ms of it projected on the GPU.
+    assert drr.split()[1:5] == ["5.000", "40.0%", "3.750", "0.75"]
+    row = next(line for line in comparison.splitlines() if line.startswith("fluoroscopy.drr "))
+    assert row.split()[1:5] == ["5.000", "1.000", "-4.000", "-80.0%"]
+    assert "beyond" in row
+    saved = json.loads((after / "nsys" / "step_table.json").read_text())
+    assert {row["phase"] for row in saved["comparison"]} == {"tick", "env.step", "fluoroscopy.drr"}
+
+
 def test_a_report_without_csvs_is_exported_first(tmp_path, monkeypatch, capsys) -> None:
     module = _load()
     run_dir = tmp_path / "run"
@@ -166,6 +199,10 @@ def test_a_run_directory_without_a_report_is_refused(tmp_path, capsys) -> None:
 def test_the_profile_skill_runs_the_script() -> None:
     skill = (ROOT / "skills" / "i4h-workflow-profile" / "SKILL.md").read_text()
     summarize = skill.split("\n## Summarize\n", 1)[1].split("\n## ", 1)[0]
-    assert "scripts/nsys_step_table.py" in summarize
+    script = '"$I4H_WORKFLOWS/scripts/nsys_step_table.py"'
+    assert script in summarize
     analysis = (ROOT / "skills" / "i4h-workflow-profile" / "references" / "nsys-analysis.md").read_text()
-    assert "scripts/nsys_step_table.py" in analysis.split("## Compare two captures", 1)[1]
+    assert script in analysis.split("## Compare two captures", 1)[1]
+    # The export block cds into the run directory, and the Local Agent's shell keeps that cd.
+    for text in (skill, analysis):
+        assert "python3 scripts/nsys_step_table.py" not in text
