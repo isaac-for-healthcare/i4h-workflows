@@ -545,6 +545,9 @@ payload = {
         + """,
     "environment_root": root_path,
     "items": items,
+    "last_live_edit_ns": """
+        + repr(_last_live_edit())
+        + """,
 }
 if "world" in baseline:
     payload["world"] = baseline["world"]
@@ -716,6 +719,30 @@ def _preset_camera_optics(preset: str | None, alias: str) -> dict | None:
     return None
 
 
+def _wrong_optics_remedy(item: dict, camera: dict) -> str:
+    """Which lookup found an attached camera with other optics, and the remedy for that one."""
+    found = camera["prim_path"].rstrip("/")
+    for paths in _attached_camera_paths().get(item.get("preset") or "", []):
+        if paths["alias"] != camera["alias"]:
+            continue
+        if found.endswith("/" + paths["live"]):
+            return (
+                "This is the live preview's camera (add-known-asset): re-add the asset with "
+                "`live_scene_edit.py add-known-asset`, which creates it with the preset's optics."
+            )
+        if found.endswith("/" + paths["runtime"]):
+            preview = found.removesuffix(paths["runtime"]) + paths["live"]
+            return (
+                f"This is the registered embodiment's camera path; the live preview's own camera ({preview}) "
+                "was not found. If you added a live preview with add-known-asset, its camera was removed and this "
+                "one is left over from the embodiment it replaced: re-add the asset with `live_scene_edit.py "
+                "add-known-asset`. If the scene spawns the registered embodiment, reopen the scene."
+            )
+    return (
+        "Re-add the asset with `live_scene_edit.py add-known-asset`, which creates the camera with the preset's optics."
+    )
+
+
 def _require_attached_cameras(args: argparse.Namespace) -> int:
     """Refuse a snapshot in which a known asset lacks a camera its preset attaches, or has it with other optics.
 
@@ -757,7 +784,7 @@ def _require_attached_cameras(args: argparse.Namespace) -> int:
         if differing:
             wrong.append(
                 f"{item['relative_prim_path']} ({item.get('preset')}): {camera['alias']} camera at "
-                f"{camera['prim_path']} has " + ", ".join(differing)
+                f"{camera['prim_path']} has " + ", ".join(differing) + "\n    " + _wrong_optics_remedy(item, camera)
             )
     if wrong:
         output.unlink()
@@ -765,10 +792,8 @@ def _require_attached_cameras(args: argparse.Namespace) -> int:
             "export-scene: a known asset's attached camera does not have its preset's optics, so nothing was "
             "written:\n  "
             + "\n  ".join(wrong)
-            + "\nKit recreates a removed camera that a viewport or sensor still uses, with USD's default optics. For "
-            "a live preview, re-add the asset with `live_scene_edit.py add-known-asset`, which creates the camera "
-            "with the preset's optics. For a scene that spawns the registered embodiment, reopen it. Then check the "
-            "camera with `capture-camera --check` and export again."
+            + "\nKit recreates a removed camera that a viewport or sensor still uses, with USD's default optics. "
+            "After the fix, check the camera with `capture-camera --check` and export again."
         )
     if os.environ.get("I4H_LOCAL_AGENT") == "1":
         last_edit = _last_live_edit()
@@ -890,13 +915,12 @@ def declared_cameras(expected: dict, actual: dict) -> list[dict[str, str | None]
     return cameras
 
 
-def _live_capture(run_dir: Path, camera: str) -> tuple[Path | None, bool]:
+def _live_capture(run_dir: Path, camera: str, last_edit: int) -> tuple[Path | None, bool]:
     """The newest ``capture-camera --check`` of a live camera in the bake's run directory, and whether it is stale.
 
-    A capture older than the last live edit shows the scene before that edit, not the one that was baked;
+    A capture older than the bake's last live edit shows the scene before that edit, not the one that was baked;
     prefer a newer one, and flag an older one so its MISMATCH is not read as the bake's.
     """
-    last_edit = _last_live_edit()
     captures = sorted(
         (
             (mtime >= last_edit, mtime, image)
@@ -925,10 +949,15 @@ def _compare_captures(args: argparse.Namespace, expected: dict, actual: dict) ->
     """
     run_dir = Path(args.snapshot).resolve().parent
     captures = run_dir / "verify_bake"
+    # The last live edit before the export, as the snapshot recorded it: the shared stamp has moved on if the
+    # reopened session or another scene was edited since. Edits are stamped only under the Local Agent.
+    last_edit = expected.get("last_live_edit_ns")
+    if not isinstance(last_edit, int):
+        last_edit = _last_live_edit()
     checks = []
     for camera in declared_cameras(expected, actual):
         check = {"camera": camera["name"], "live_prim": camera["live"], "reopened_prim": camera["reopened"]}
-        live_image, stale = _live_capture(run_dir, camera["live"])
+        live_image, stale = _live_capture(run_dir, camera["live"], last_edit)
         check["live_image"] = str(live_image or "")
         if stale:
             check["live_capture_stale"] = True

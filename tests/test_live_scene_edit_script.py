@@ -798,6 +798,15 @@ def test_export_scene_refuses_a_head_camera_kit_recreated_with_default_optics(tm
         assert f"Robot (g1): head camera at {head} has focal_length 50.0 (preset 15.0)" in str(refused.value)
         assert "clipping_range_m [1.0, 1000000.0] (preset [0.1, 5.0])" in str(refused.value)
         assert not (checkout / "live_scene.json").exists()
+        # Each path gets its own remedy: a live preview is re-added; the embodiment path may be one a removed
+        # preview left behind (session 2 of the GPU check), or a reopened embodiment's.
+        if head == LIVE_HEAD:
+            assert "This is the live preview's camera" in str(refused.value)
+            assert "reopen the scene" not in str(refused.value)
+        else:
+            assert "This is the registered embodiment's camera path" in str(refused.value)
+            assert f"the live preview's own camera ({LIVE_HEAD}) was not found" in str(refused.value)
+            assert "reopen the scene" in str(refused.value)
     # Float32 USD values of the preset's optics are the preset's.
     float32 = {"horizontal_aperture": 20.954999923706055, "vertical_aperture": 15.7162504196167}
     checkout = tmp_path / "float32"
@@ -1062,6 +1071,41 @@ def test_verify_bake_flags_a_live_capture_older_than_the_last_edit(tmp_path, mon
     assert "live_capture_stale" not in checks["RoomCamera"]
     assert checks["Robot:head"]["live_capture_stale"] is True
     assert "bake_visual Robot:head (stale live capture: the live capture predates" in capsys.readouterr().out
+
+
+def test_verify_bake_judges_staleness_by_the_edit_the_snapshot_recorded(tmp_path, monkeypatch, capsys) -> None:
+    """The edit stamp is shared by every scene and session: an edit after the bake must not stale its captures."""
+    module = _load_script()
+    run_dir, _ = _bake_run(tmp_path, module, monkeypatch, "Is the blue cube on the table?")
+    stamp = tmp_path / ".run" / "local-agent-bridge" / "live_edit.stamp"
+    stamp.parent.mkdir(parents=True)
+    stamp.touch()
+    edit = stamp.stat().st_mtime_ns
+    for name in ("head", "room"):
+        os.utime(run_dir / "captures" / f"{name}.png.vlcheck.json", ns=(edit + 1_000_000,) * 2)
+    snapshot = run_dir / "live_scene.json"
+    snapshot.write_text(json.dumps({**json.loads(snapshot.read_text()), "last_live_edit_ns": edit}))
+    # An edit in the reopened session, after the bake.
+    os.utime(stamp, ns=(edit + 5_000_000_000,) * 2)
+    argv = ["verify-bake", "--workflow", "my_workflow", "--snapshot", str(snapshot)]
+
+    assert module.main([*argv, "--check", "Is the blue cube on the table?"]) == 0
+
+    checks = json.loads((run_dir / "verify_bake.json").read_text())["visual_checks"]
+    assert [check["camera"] for check in checks if check["status"] == "verdict"]
+    assert not [check for check in checks if check.get("live_capture_stale")]
+    assert "stale live capture" not in capsys.readouterr().out
+
+
+def test_export_scene_records_the_last_live_edit(tmp_path, monkeypatch) -> None:
+    module = _load_script()
+    monkeypatch.setattr(module, "WORKFLOWS_ROOT", tmp_path)
+    args = module.build_parser().parse_args(_export_argv(Path("/tmp/run")))
+    assert '"last_live_edit_ns": 0,' in args.code_builder(args)
+    stamp = tmp_path / ".run" / "local-agent-bridge" / "live_edit.stamp"
+    stamp.parent.mkdir(parents=True)
+    stamp.touch()
+    assert f'"last_live_edit_ns": {stamp.stat().st_mtime_ns},' in args.code_builder(args)
 
 
 def test_local_agent_export_needs_a_check_of_each_attached_camera(tmp_path, monkeypatch) -> None:
