@@ -390,21 +390,21 @@ def test_an_unknown_fluoroscopy_backend_is_refused_before_launch(value: str) -> 
 
 
 def test_the_fluoroscopy_resolution_reaches_the_navigation_scene() -> None:
-    command = _plan("endoluminal_navigation_arm", "--mode", "demo", "--fluoro-resolution", "512", "384").command
+    command = _plan("endoluminal_navigation_arm", "--mode", "demo", "--fluoro-resolution", "512").command
     index = command.index("--fluoro_resolution")
-    assert command[index + 1 : index + 3] == ["512", "384"]
+    assert command[index + 1] == "512"
     assert "--fluoro_resolution" not in _plan("endoluminal_navigation", "--mode", "demo").command
 
 
-@pytest.mark.parametrize("edges", [("0", "512"), ("512", "-1")])
-def test_a_non_positive_fluoroscopy_resolution_is_refused_before_launch(edges) -> None:
-    with pytest.raises(run_workflow.UsageError, match="positive WIDTH and HEIGHT"):
-        _plan("endoluminal_navigation", "--mode", "demo", "--fluoro-resolution", *edges)
+@pytest.mark.parametrize("edge", ["0", "-512"])
+def test_a_non_positive_fluoroscopy_resolution_is_refused_before_launch(edge: str) -> None:
+    with pytest.raises(run_workflow.UsageError, match="positive pixel count"):
+        _plan("endoluminal_navigation", "--mode", "demo", f"--fluoro-resolution={edge}")
 
 
 def test_the_fluoroscopy_resolution_applies_only_to_navigation() -> None:
     with pytest.raises(run_workflow.UsageError, match="only to navigation workflows"):
-        _plan("surgical_reach_psm", "--rule-based", "--fluoro-resolution", "512", "512")
+        _plan("surgical_reach_psm", "--rule-based", "--fluoro-resolution", "512")
 
 
 def test_usage_lists_every_option_the_parser_accepts() -> None:

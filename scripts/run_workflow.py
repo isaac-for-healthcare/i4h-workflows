@@ -230,7 +230,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--fluoro-backend")
     parser.add_argument("--fluoro-device", choices=("auto", "cuda", "vulkan"))
-    parser.add_argument("--fluoro-resolution", nargs=2, type=int, metavar=("WIDTH", "HEIGHT"))
+    parser.add_argument("--fluoro-resolution", type=int, metavar="PIXELS")
     parser.add_argument("--hu-to-mu", choices=("interventional", "linear"))
     parser.add_argument("--cloudxr-env")
     parser.add_argument("--nsys-range", action="store_true")
@@ -376,8 +376,8 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
             raise UsageError(f"--policy-endpoint takes HOST:PORT, not {args.policy_endpoint!r}")
     if args.fluoro_backend not in (None, "synthetic", "slang"):
         raise UsageError(f"--fluoro-backend takes synthetic or slang, not {args.fluoro_backend!r}")
-    if args.fluoro_resolution is not None and min(args.fluoro_resolution) <= 0:
-        raise UsageError(f"--fluoro-resolution takes a positive WIDTH and HEIGHT, not {args.fluoro_resolution}")
+    if args.fluoro_resolution is not None and args.fluoro_resolution <= 0:
+        raise UsageError(f"--fluoro-resolution takes a positive pixel count, not {args.fluoro_resolution}")
     if args.patient_twin is not None:
         if len(args.patient_twin) > 1 and len(args.patient_twin) != (args.num_envs or 1):
             raise UsageError("--patient-twin must be given once or once per environment")
@@ -558,7 +558,7 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
     if args.fluoro_resolution is not None:
         if workflow.scene not in DEFAULT_BACKENDS:
             raise UsageError("--fluoro-resolution applies only to navigation workflows")
-        environment += ["--fluoro_resolution", *(str(edge) for edge in args.fluoro_resolution)]
+        environment += ["--fluoro_resolution", str(args.fluoro_resolution)]
 
     if workflow.scene in DEFAULT_BACKENDS:
         fluoro_device = args.fluoro_device
@@ -1491,7 +1491,7 @@ Options:
   --catheter-backend NAME   {backend_help()}
   --fluoro-backend NAME     synthetic or slang fluoroscopy
   --fluoro-device DEVICE    auto, cuda or vulkan (patient default: auto)
-  --fluoro-resolution W H   fluoroscopy detector pixels (default 1024 1024; keyboard teleop is tuned at 1024)
+  --fluoro-resolution N     square fluoroscopy detector edge in pixels (default 1024; keyboard teleop is tuned at 1024)
   --vessel-contrast         the contrast-filled vessel follows the deformable vessel (patient twins)
   --hu-to-mu PRESET         interventional or linear HU-to-attenuation preset for patient twins
   --cloudxr-env PATH        start CloudXR with this environment file for XR teleop

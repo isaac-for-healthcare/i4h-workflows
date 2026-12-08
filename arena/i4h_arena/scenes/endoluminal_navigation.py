@@ -73,13 +73,12 @@ class EndoluminalNavigationScene(Scene):
         )
         parser.add_argument(
             "--fluoro_resolution",
-            nargs=2,
             type=int,
             default=None,
-            metavar=("WIDTH", "HEIGHT"),
-            help="Fluoroscopy detector pixels (default: 1024 1024). The render sets the scene's wall-clock "
-            "step rate, and keyboard teleop is tuned at the default. Recordings and GR00T box-average "
-            "to 256, so use a square multiple of 256 for training data.",
+            metavar="PIXELS",
+            help="Edge of the square fluoroscopy detector in pixels (default: 1024). The render sets the "
+            "scene's wall-clock step rate, and keyboard teleop is tuned at the default. Recordings and GR00T "
+            "box-average to 256, so use a multiple of 256 for training data.",
         )
         parser.add_argument(
             "--hu_to_mu",
