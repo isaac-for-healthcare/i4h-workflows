@@ -54,7 +54,9 @@ class CartesianLiftPolicyCfg(PolicyCfg):
     settle_timeout_s: float = 1.0
     """Longest wait for the object to settle (linear speed below 1 cm/s, or within 1 mm of one point
     for 0.2 s) before snapshotting it [s]. With it, the longest schedule (rest, settle, approach,
-    descend, grasp, lift) is 4.5 s and fits the lift scenes' 5 s time-out."""
+    descend, grasp, lift) is 4.5 s and fits the lift scenes' 5 s time-out: on x86 a needle that
+    never counts as settled is lifted at step 207-208 of 250, against 232-233 with 1.5 s. A resting
+    needle (x86, seeds 0-19, PhysX and Newton) is settled on the first locate step and never waits."""
 
     standoff_m: float = 0.05
     """Height of the approach pose above the object [m]."""

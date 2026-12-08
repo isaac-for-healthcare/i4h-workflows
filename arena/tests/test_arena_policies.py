@@ -226,8 +226,9 @@ def test_lift_finishes_inside_the_time_out_when_the_object_never_settles(
     grasp = int(torch.nonzero(actions[:, 7] < 0)[0])
     lifted = torch.nonzero(z >= z[grasp] + cfg.lift_m - 1e-6)
     # rest 0-24, locate 25-74, approach 75-124, descend 125-154, grasp 155-174, lift 175-224. The
-    # needle clears its success height about 33 steps into the lift (#361's x86 PhysX trace), so the
-    # lift's goal must leave at least that much of the time-out: a 1.5 s settle wait puts it at 249.
+    # needle clears its success height 32-33 steps into the lift (x86 PhysX, forced never to settle:
+    # success at step 207-208 with 1.0 s, 232-233 with 1.5 s), so the lift's goal must leave at least
+    # that much of the time-out: a 1.5 s settle wait puts it at 249.
     assert len(lifted) > 0 and int(lifted[0]) <= max_steps - 25, workflow
     assert max_steps * env.step_dt == pytest.approx(lift_scene.envcfg().get_episode_length_s())
 
