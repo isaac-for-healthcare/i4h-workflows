@@ -102,7 +102,7 @@ Send a short progress update while the scene visibly changes; design the source 
 ## Session lifecycle
 
 - On every later scene prompt, use `./local-agent/bridge.sh status <scene>` and `rundir <scene>` to find the managed session and its run directory; a listening port alone is insufficient. Reuse that session; do not reset or relaunch the scene unless the requested change requires it.
-- After adding a robot, check each camera its preset attaches (G1: `Robot/Asset/head_link/RobotHeadCam`) with `capture-camera --check`; `export-scene` refuses a robot without it. Bake the registered G1 embodiment with `head` in the scene manifest, or `verify-bake` reports the camera missing.
+- After adding a robot, check each camera its preset attaches (G1: `Robot/Asset/head_link/RobotHeadCam`) with `capture-camera --check`; `export-scene` refuses a robot without that camera or, under the Local Agent, without that check. Bake the registered G1 embodiment with `head` in the scene manifest, or `verify-bake` reports the camera missing.
 - Return control to the user after each prompt while leaving the simulator and bridge running. Baking does not imply stop.
 - On stop/exit, close the session with `./local-agent/bridge.sh stop <scene>`; without a bake, leave source unchanged.
 - Use offline/source-first editing only when the user explicitly disables live mode or the bridge cannot operate; report the blocker first. An offline edit followed by a reopen is not live authoring.

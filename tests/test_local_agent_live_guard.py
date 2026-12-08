@@ -475,6 +475,8 @@ def test_stop_reports_a_used_bake_and_clears_it(bridge_checkout, live_pid) -> No
     assert result.returncode == 0, result.stderr
     assert "bridge: baked session" in result.stdout
     assert "verify-bake --workflow my_workflow" in result.stdout
+    # A command a model can run as printed: a real yes/no rubric, not a placeholder.
+    assert "--check 'Does the reopened scene show" in result.stdout and "<" not in result.stdout
     assert not (state / "my_workflow.baked").exists()
 
 

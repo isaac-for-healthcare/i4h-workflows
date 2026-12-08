@@ -442,6 +442,9 @@ def _export_scene_code(args: argparse.Namespace) -> str:
     baseline_path = args.baseline
     if args.root_path is None and baseline_path is None:
         raise ValueError("export-scene requires --root-path when no workflow authoring baseline exists")
+    # Where an attached camera may be: a live session holds the live preview or a reopened embodiment;
+    # verify-bake's reopened scene must spawn the registered embodiment, so it passes ("runtime",).
+    attached_keys = tuple(getattr(args, "attached_paths", ("live", "runtime")))
     return (
         """
 import json
@@ -451,6 +454,9 @@ from pxr import Gf, Usd, UsdGeom
 stage = omni.usd.get_context().get_stage()
 attached_by_preset = """
         + repr(_attached_camera_paths())
+        + """
+attached_keys = """
+        + repr(attached_keys)
         + """
 
 
@@ -520,8 +526,9 @@ for relative_path, marker in sorted(seed_by_path.items()):
     attached = []
     preset_cameras = attached_by_preset.get(marker.get("preset"), []) if marker["kind"] == "known_asset" else []
     for camera_paths in preset_cameras:
-        record = {"alias": camera_paths["alias"], "prim_path": None, "expected": prim_path + "/" + camera_paths["live"]}
-        for relative in (camera_paths["live"], camera_paths["runtime"]):
+        expected = prim_path + "/" + camera_paths[attached_keys[0]]
+        record = {"alias": camera_paths["alias"], "prim_path": None, "expected": expected}
+        for relative in dict.fromkeys(camera_paths[key] for key in attached_keys):
             camera_prim = stage.GetPrimAtPath(prim_path + "/" + relative)
             if camera_prim and camera_prim.IsValid() and camera_prim.GetTypeName() == "Camera":
                 record = {"alias": camera_paths["alias"], "prim_path": str(camera_prim.GetPath())}
@@ -649,17 +656,41 @@ def _visual_check_dir(args: argparse.Namespace) -> Path:
     return Path(args.output_path).resolve().parent
 
 
+def _vlcheck_records(run_dir: Path) -> list[Path]:
+    """The run directory's ``--check`` records, in it and its direct subdirectories, never the whole checkout."""
+    return [*run_dir.glob("*" + VLCHECK_SUFFIX), *run_dir.glob("*/*" + VLCHECK_SUFFIX)]
+
+
+def _last_live_edit() -> int:
+    """When the Local Agent last edited the live stage (ns), or 0 when no edit was stamped."""
+    try:
+        return _live_edit_stamp().stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
+def _camera_checks(run_dir: Path) -> list[tuple[int, str, Path]]:
+    """(record mtime, camera prim, image) of each ``capture-camera --check`` record whose image exists."""
+    checks = []
+    for record in _vlcheck_records(run_dir):
+        try:
+            data = json.loads(record.read_text(encoding="utf-8"))
+            mtime = record.stat().st_mtime_ns
+        except (OSError, ValueError):
+            continue
+        image = Path(data.get("image") or "")
+        if data.get("camera") and image.is_file():
+            checks.append((mtime, data["camera"].rstrip("/"), image))
+    return checks
+
+
 def _require_visual_check(args: argparse.Namespace) -> None:
     """Under the Local Agent, bake only a scene a capture was checked in since its last edit (NVBug 7184853)."""
     if os.environ.get("I4H_LOCAL_AGENT") != "1":
         return
     run_dir = _visual_check_dir(args)
-    # The run directory and its direct subdirectories only: never a walk of the whole checkout.
-    records = [*run_dir.glob("*" + VLCHECK_SUFFIX), *run_dir.glob("*/*" + VLCHECK_SUFFIX)]
-    try:
-        last_edit = _live_edit_stamp().stat().st_mtime_ns
-    except OSError:
-        last_edit = 0
+    records = _vlcheck_records(run_dir)
+    last_edit = _last_live_edit()
     if not any(record.stat().st_mtime_ns >= last_edit for record in records):
         found = "only checks older than the last live edit" if records else "no visual check"
         raise SystemExit(
@@ -672,16 +703,17 @@ def _require_visual_check(args: argparse.Namespace) -> None:
 def _require_attached_cameras(args: argparse.Namespace) -> int:
     """Refuse a snapshot in which a known asset lacks a camera its preset attaches (NVBug 7184853).
 
-    The G1's head camera is what its policies see; a bake without it loses the ``head`` camera.
+    The G1's head camera is what its policies see; a bake without it loses the ``head`` camera. Under the
+    Local Agent each attached camera also needs a ``capture-camera --check`` of it made after the last edit.
     """
     output = Path(args.output_path)
     if not output.is_file():
         raise SystemExit(f"export-scene: the live session wrote no snapshot at {output}")
     snapshot = json.loads(output.read_text(encoding="utf-8"))
+    attached = [(item, camera) for item in snapshot.get("items", []) for camera in item.get("attached_cameras", [])]
     missing = [
         f"{item['relative_prim_path']} ({item.get('preset')}): no {camera['alias']} camera at {camera['expected']}"
-        for item in snapshot.get("items", [])
-        for camera in item.get("attached_cameras", [])
+        for item, camera in attached
         if camera.get("prim_path") is None
     ]
     if missing:
@@ -689,12 +721,31 @@ def _require_attached_cameras(args: argparse.Namespace) -> int:
         raise SystemExit(
             "export-scene: a known asset lacks the camera its preset attaches, so nothing was written:\n  "
             + "\n  ".join(missing)
-            + "\nRe-add the asset with `live_scene_edit.py add-known-asset`, which creates the camera, check it with "
-            "`capture-camera --check`, and export again."
+            + "\nFor a live preview, re-add the asset with `live_scene_edit.py add-known-asset`, which creates the "
+            "camera. For a scene that spawns the registered embodiment, declare the camera in "
+            f"arena/i4h_arena/scenes/manifest/{args.workflow}.yaml and reopen it. Then check the camera with "
+            "`capture-camera --check` and export again."
         )
-    for item in snapshot.get("items", []):
-        for camera in item.get("attached_cameras", []):
-            print(f"attached_camera {item['relative_prim_path']}:{camera['alias']}={camera['prim_path']}")
+    if os.environ.get("I4H_LOCAL_AGENT") == "1":
+        last_edit = _last_live_edit()
+        checked = {camera for mtime, camera, _ in _camera_checks(_visual_check_dir(args)) if mtime >= last_edit}
+        unchecked = [
+            f"{item['relative_prim_path']}:{camera['alias']} ({camera['prim_path']})"
+            for item, camera in attached
+            if camera["prim_path"].rstrip("/") not in checked
+        ]
+        if unchecked:
+            output.unlink()
+            raise SystemExit(
+                "export-scene: no visual check of an attached camera since the last live edit, so nothing was "
+                "written:\n  "
+                + "\n  ".join(unchecked)
+                + "\nCapture each with `live_scene_edit.py capture-camera --prim-path <that prim> --output-path "
+                "<run dir>/<name>.png --check 'Is the table in front of the robot, within reach?'` (your own yes/no "
+                "question about the scene) and export again."
+            )
+    for item, camera in attached:
+        print(f"attached_camera {item['relative_prim_path']}:{camera['alias']}={camera['prim_path']}")
     return 0
 
 
@@ -765,7 +816,12 @@ def _verify_bake_code(args: argparse.Namespace) -> str:
         raise SystemExit(f"verify-bake: no snapshot at {snapshot}; export-scene writes it when baking")
     reopened, _ = _verify_bake_paths(args)
     export = argparse.Namespace(
-        workflow=args.workflow, root_path=None, baseline=str(snapshot), output_path=str(reopened)
+        workflow=args.workflow,
+        root_path=None,
+        baseline=str(snapshot),
+        output_path=str(reopened),
+        # A camera at the live preview's path means the G1 was baked as a plain USD, not as the embodiment.
+        attached_paths=("runtime",),
     )
     return _export_scene_code(export)
 
@@ -790,22 +846,25 @@ def declared_cameras(expected: dict, actual: dict) -> list[dict[str, str | None]
     return cameras
 
 
-def _live_capture(run_dir: Path, camera: str) -> Path | None:
-    """The newest capture of a live camera that capture-camera --check recorded in the bake's run directory."""
-    newest: tuple[int, Path] | None = None
-    for record in [*run_dir.glob("*" + VLCHECK_SUFFIX), *run_dir.glob("*/*" + VLCHECK_SUFFIX)]:
-        try:
-            data = json.loads(record.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        image = Path(data.get("image") or "")
-        if (
-            (data.get("camera") or "").rstrip("/") == camera.rstrip("/")
-            and image.is_file()
-            and (newest is None or record.stat().st_mtime_ns > newest[0])
-        ):
-            newest = (record.stat().st_mtime_ns, image)
-    return newest[1] if newest else None
+def _live_capture(run_dir: Path, camera: str) -> tuple[Path | None, bool]:
+    """The newest ``capture-camera --check`` of a live camera in the bake's run directory, and whether it is stale.
+
+    A capture older than the last live edit shows the scene before that edit, not the one that was baked;
+    prefer a newer one, and flag an older one so its MISMATCH is not read as the bake's.
+    """
+    last_edit = _last_live_edit()
+    captures = sorted(
+        (
+            (mtime >= last_edit, mtime, image)
+            for mtime, prim, image in _camera_checks(run_dir)
+            if prim == camera.rstrip("/")
+        ),
+        key=lambda capture: capture[:2],
+    )
+    if not captures:
+        return None, False
+    fresh, _, image = captures[-1]
+    return image, not fresh
 
 
 PAIR_PROMPT = (
@@ -816,33 +875,42 @@ PAIR_PROMPT = (
 
 
 def _compare_captures(args: argparse.Namespace, expected: dict, actual: dict) -> list[dict]:
-    """Capture each declared camera in the reopened scene and judge it beside its live capture (NVBug 7184853)."""
+    """Capture each declared camera in the reopened scene and judge it beside its live capture (NVBug 7184853).
+
+    One Kit call per camera, so a capture that fails or writes nothing voids only that camera's check.
+    """
     run_dir = Path(args.snapshot).resolve().parent
     captures = run_dir / "verify_bake"
     checks = []
-    code = ""
     for camera in declared_cameras(expected, actual):
         check = {"camera": camera["name"], "live_prim": camera["live"], "reopened_prim": camera["reopened"]}
-        check["live_image"] = str(_live_capture(run_dir, camera["live"]) or "")
-        if camera["reopened"]:
-            check["reopened_image"] = str(captures / (re.sub(r"[^A-Za-z0-9_.-]+", "_", camera["name"]) + ".png"))
-            capture = argparse.Namespace(
-                prim_path=camera["reopened"], output_path=check["reopened_image"], steps=args.steps
-            )
-            code += _capture_camera_code(capture)
-        checks.append(check)
-    if code:
-        _send(code, args.timeout)
-    for check in checks:
-        if not check["live_image"]:
+        live_image, stale = _live_capture(run_dir, camera["live"])
+        check["live_image"] = str(live_image or "")
+        if stale:
+            check["live_capture_stale"] = True
+        if not live_image:
             check.update(
                 status="no live capture", verdict="", error=f"no capture-camera --check of {check['live_prim']}"
             )
-        elif not check["reopened_prim"]:
+        elif not camera["reopened"]:
             check.update(status="no reopened camera", verdict="", error="missing from the reopened scene")
         else:
-            prompt = PAIR_PROMPT.format(rubric=args.check, name=check["camera"])
-            check.update(_vlcheck([Path(check["live_image"]), Path(check["reopened_image"])], prompt))
+            image = captures / (re.sub(r"[^A-Za-z0-9_.-]+", "_", camera["name"]) + ".png")
+            check["reopened_image"] = str(image)
+            capture = argparse.Namespace(prim_path=camera["reopened"], output_path=str(image), steps=args.steps)
+            try:
+                _send(_capture_camera_code(capture), args.timeout)
+            except subprocess.CalledProcessError as error:
+                check.update(status="capture failed", verdict="", error=f"Kit capture exited {error.returncode}")
+            else:
+                if not image.is_file():
+                    check.update(status="capture failed", verdict="", error=f"Kit wrote no {image}")
+                else:
+                    prompt = PAIR_PROMPT.format(rubric=args.check, name=check["camera"])
+                    check.update(_vlcheck([live_image, image], prompt))
+                    if stale:
+                        check["error"] = "the live capture predates the last live edit, so a MISMATCH may be that edit"
+        checks.append(check)
     return checks
 
 
@@ -861,12 +929,18 @@ def _verify_bake(args: argparse.Namespace) -> int:
     }
     if args.check:
         result["rubric"] = args.check
-        result["visual_checks"] = _compare_captures(args, expected, actual)
+        result["visual_checks"] = "pending"
+    # Written before the captures too, so a Kit failure while capturing keeps the transform and optics result.
     report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    if args.check:
+        result["visual_checks"] = _compare_captures(args, expected, actual)
+        report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     for line in mismatches:
         print("bake_mismatch " + line)
     for check in result.get("visual_checks", []):
-        if check["status"] == "verdict":
+        if check["status"] == "verdict" and check.get("live_capture_stale"):
+            print(f"bake_visual {check['camera']} (stale live capture: {check['error']}): {check['verdict']}")
+        elif check["status"] == "verdict":
             print(f"bake_visual {check['camera']}: {check['verdict']}")
         else:
             print(f"bake_visual {check['camera']} {check['status']}: {check['error']}; report it as unverified")

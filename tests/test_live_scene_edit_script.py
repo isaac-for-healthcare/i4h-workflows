@@ -9,8 +9,10 @@ import json
 import math
 import os
 import re
+import subprocess
+import sys
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -801,6 +803,99 @@ def test_compare_snapshots_checks_the_baked_embodiment_camera() -> None:
         assert mismatch.startswith("Robot: attached head camera missing from the reopened scene")
 
 
+class _Prim:
+    """Just enough of a USD prim for the export code: a path, a type and an authoring marker."""
+
+    def __init__(self, path: str, type_name: str = "Xform", marker: dict | None = None) -> None:
+        self.path, self.type_name, self.marker = path, type_name, marker
+
+    def IsValid(self) -> bool:  # noqa: N802 - pxr API
+        return True
+
+    def GetPath(self) -> str:  # noqa: N802
+        return self.path
+
+    def GetTypeName(self) -> str:  # noqa: N802
+        return self.type_name
+
+    def GetCustomDataByKey(self, key: str) -> str | None:  # noqa: N802
+        return json.dumps(self.marker) if self.marker else None
+
+
+def _run_export_code(code: str, prims: list[_Prim], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Execute a remote export against a stand-in stage: identity transforms, fixed camera optics."""
+    by_path = {prim.path: prim for prim in prims}
+    stage = SimpleNamespace(GetPrimAtPath=lambda path: by_path.get(path))
+    value = lambda result: SimpleNamespace(Get=lambda: result)  # noqa: E731
+    transform = SimpleNamespace(
+        GetRotation=lambda: SimpleNamespace(
+            GetQuat=lambda: SimpleNamespace(GetImaginary=lambda: (0.0, 0.0, 0.0), GetReal=lambda: 1.0)
+        ),
+        GetTranslation=lambda: (0.0, 0.0, 0.0),
+        GetScale=lambda: (1.0, 1.0, 1.0),
+    )
+    camera = SimpleNamespace(
+        GetFocalLengthAttr=lambda: value(HEAD_OPTICS["focal_length"]),
+        GetFocusDistanceAttr=lambda: value(HEAD_OPTICS["focus_distance"]),
+        GetHorizontalApertureAttr=lambda: value(HEAD_OPTICS["horizontal_aperture"]),
+        GetVerticalApertureAttr=lambda: value(HEAD_OPTICS["vertical_aperture"]),
+        GetClippingRangeAttr=lambda: value(HEAD_OPTICS["clipping_range_m"]),
+    )
+    pxr = SimpleNamespace(
+        Gf=SimpleNamespace(Transform=lambda matrix: transform),
+        Usd=SimpleNamespace(PrimRange=lambda root: [prim for prim in prims if prim.path.startswith(root.path)]),
+        UsdGeom=SimpleNamespace(
+            Xformable=lambda prim: SimpleNamespace(GetLocalTransformation=lambda: None), Camera=lambda prim: camera
+        ),
+    )
+    omni = SimpleNamespace(usd=SimpleNamespace(get_context=lambda: SimpleNamespace(get_stage=lambda: stage)))
+    monkeypatch.setitem(sys.modules, "pxr", pxr)
+    monkeypatch.setitem(sys.modules, "omni", omni)
+    monkeypatch.setitem(sys.modules, "omni.usd", omni.usd)
+    exec(compile(code, "export_remote.py", "exec"), {})  # noqa: S102 - the generated Kit script
+
+
+def _g1_stage(camera_path: str) -> list[_Prim]:
+    return [
+        _Prim(ROOT),
+        _Prim(f"{ROOT}/Robot", marker={"kind": "known_asset", "preset": "g1", "name": "robot"}),
+        _Prim(camera_path, type_name="Camera"),
+    ]
+
+
+@pytest.mark.parametrize("camera_path", [LIVE_HEAD, BAKED_HEAD])
+def test_export_scene_finds_the_head_camera_of_a_live_preview_or_an_embodiment(
+    tmp_path, monkeypatch, camera_path
+) -> None:
+    module = _load_script()
+    args = module.build_parser().parse_args(_export_argv(tmp_path))
+
+    _run_export_code(args.code_builder(args), _g1_stage(camera_path), monkeypatch)
+
+    (robot,) = json.loads((tmp_path / "live_scene.json").read_text())["items"]
+    assert robot["attached_cameras"][0]["prim_path"] == camera_path
+    assert robot["attached_cameras"][0]["focal_length"] == HEAD_OPTICS["focal_length"]
+
+
+def test_verify_bake_accepts_the_head_camera_only_under_the_embodiment(tmp_path, monkeypatch) -> None:
+    module = _load_script()
+    snapshot = tmp_path / "live_scene.json"
+    live = _snapshot({**_g1(LIVE_HEAD), "position_m": [0.0, 0.0, 0.0]})
+    snapshot.write_text(json.dumps(live))
+    args = module.build_parser().parse_args(["verify-bake", "--workflow", "my_workflow", "--snapshot", str(snapshot)])
+    reopened = tmp_path / "reopened_scene.json"
+
+    # A G1 baked as a plain USD below Robot/Asset keeps its camera at the live preview's path.
+    _run_export_code(args.code_builder(args), _g1_stage(LIVE_HEAD), monkeypatch)
+    (robot,) = json.loads(reopened.read_text())["items"]
+    assert robot["attached_cameras"] == [{"alias": "head", "prim_path": None, "expected": BAKED_HEAD}]
+    (mismatch,) = module.compare_snapshots(live, json.loads(reopened.read_text()))
+    assert mismatch.startswith("Robot: attached head camera missing from the reopened scene")
+
+    _run_export_code(args.code_builder(args), _g1_stage(BAKED_HEAD), monkeypatch)
+    assert module.compare_snapshots(live, json.loads(reopened.read_text())) == []
+
+
 def test_capture_check_records_which_camera_it_captured(tmp_path, monkeypatch) -> None:
     module = _load_script()
     _fake_checkout(tmp_path, module, monkeypatch)
@@ -856,9 +951,9 @@ def test_verify_bake_check_judges_each_reopened_camera_beside_its_live_capture(t
 
     assert module.main([*argv, "--check", "Is the blue cube on the table?"]) == 0
 
-    # One export of the reopened stage, then one call that captures its declared cameras.
-    assert len(sent) == 2
-    assert f"path = {BAKED_HEAD!r}" in sent[1] and f"path = '{ROOT}/RoomCamera'" in sent[1]
+    # One export of the reopened stage, then one capture per camera that has a live capture to compare with.
+    assert len(sent) == 3
+    assert f"path = '{ROOT}/RoomCamera'" in sent[1] and f"path = {BAKED_HEAD!r}" in sent[2]
     report = json.loads((run_dir / "verify_bake.json").read_text())
     assert report["passed"] is True
     checks = {check["camera"]: check for check in report["visual_checks"]}
@@ -884,3 +979,87 @@ def test_verify_bake_check_records_a_deferred_comparison(tmp_path, monkeypatch, 
     checks = json.loads((run_dir / "verify_bake.json").read_text())["visual_checks"]
     assert {check["status"] for check in checks} == {"deferred", "no live capture"}
     assert "bake_visual Robot:head deferred: VLCHECK ERROR" in capsys.readouterr().out
+
+
+def test_verify_bake_keeps_its_report_when_a_capture_fails(tmp_path, monkeypatch, capsys) -> None:
+    module = _load_script()
+    run_dir, sent = _bake_run(tmp_path, module, monkeypatch, "Is the blue cube on the table?")
+    kit = module._send
+
+    def head_capture_fails(code: str, timeout: float) -> None:
+        if BAKED_HEAD in code and "live_export_complete" not in code:
+            # The transform and optics result is already on disk, its visual part still pending.
+            assert json.loads((run_dir / "verify_bake.json").read_text())["visual_checks"] == "pending"
+            sent.append(code)
+            raise subprocess.CalledProcessError(1, ["isaacsim_send.py"])
+        kit(code, timeout)
+
+    monkeypatch.setattr(module, "_send", head_capture_fails)
+    argv = ["verify-bake", "--workflow", "my_workflow", "--snapshot", str(run_dir / "live_scene.json")]
+
+    assert module.main([*argv, "--check", "Is the blue cube on the table?"]) == 0
+
+    report = json.loads((run_dir / "verify_bake.json").read_text())
+    assert report["passed"] is True
+    checks = {check["camera"]: check for check in report["visual_checks"]}
+    assert checks["Robot:head"]["status"] == "capture failed"
+    assert checks["Robot:head"]["error"] == "Kit capture exited 1"
+    assert checks["RoomCamera"]["status"] == "verdict"
+    assert "bake_visual Robot:head capture failed" in capsys.readouterr().out
+
+
+def test_verify_bake_flags_a_live_capture_older_than_the_last_edit(tmp_path, monkeypatch, capsys) -> None:
+    module = _load_script()
+    run_dir, _ = _bake_run(tmp_path, module, monkeypatch, "Is the blue cube on the table?")
+    # The robot was moved after its head camera was checked; the room camera was checked again afterwards.
+    stamp = tmp_path / ".run" / "local-agent-bridge" / "live_edit.stamp"
+    stamp.parent.mkdir(parents=True)
+    stamp.touch()
+    edit = stamp.stat().st_mtime_ns
+    os.utime(run_dir / "captures" / "head.png.vlcheck.json", ns=(edit - 1_000_000,) * 2)
+    os.utime(run_dir / "captures" / "room.png.vlcheck.json", ns=(edit - 1_000_000,) * 2)
+    newer = run_dir / "captures" / "room-after-move.png"
+    newer.write_bytes(b"png")
+    record = {"image": str(newer), "camera": f"{ROOT}/RoomCamera", "status": "verdict"}
+    (run_dir / "captures" / "room-after-move.png.vlcheck.json").write_text(json.dumps(record))
+    os.utime(run_dir / "captures" / "room-after-move.png.vlcheck.json", ns=(edit + 1_000_000,) * 2)
+    argv = ["verify-bake", "--workflow", "my_workflow", "--snapshot", str(run_dir / "live_scene.json")]
+
+    assert module.main([*argv, "--check", "Is the blue cube on the table?"]) == 0
+
+    checks = {
+        check["camera"]: check for check in json.loads((run_dir / "verify_bake.json").read_text())["visual_checks"]
+    }
+    assert checks["RoomCamera"]["live_image"] == str(newer)
+    assert "live_capture_stale" not in checks["RoomCamera"]
+    assert checks["Robot:head"]["live_capture_stale"] is True
+    assert "bake_visual Robot:head (stale live capture: the live capture predates" in capsys.readouterr().out
+
+
+def test_local_agent_export_needs_a_check_of_each_attached_camera(tmp_path, monkeypatch) -> None:
+    module = _load_script()
+    sent = _fake_checkout(tmp_path, module, monkeypatch, snapshot=_snapshot(_g1(LIVE_HEAD)))
+    run_dir = tmp_path / "runs" / "my_workflow" / "20261207_120000"
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    # A room-camera check satisfies the visual gate, but nobody looked through the G1's eyes.
+    _check_capture(module, run_dir / "room.png")
+
+    with pytest.raises(SystemExit, match=f"(?s)no visual check of an attached camera .*Robot:head \\({LIVE_HEAD}\\)"):
+        module.main(_export_argv(run_dir))
+    assert not (run_dir / "live_scene.json").exists()
+
+    image = run_dir / "head.png"
+    image.write_bytes(b"png")
+    capture = ["capture-camera", "--prim-path", LIVE_HEAD, "--output-path", str(image), "--check", "Table ahead?"]
+    assert module.main(capture) == 0
+    sent.clear()
+    assert module.main(_export_argv(run_dir)) == 0
+    assert (run_dir / "live_scene.json").is_file()
+
+
+def test_the_missing_camera_refusal_names_the_manifest_for_an_embodiment(tmp_path, monkeypatch) -> None:
+    module = _load_script()
+    _fake_checkout(tmp_path, module, monkeypatch, snapshot=_snapshot(_g1(None)))
+
+    with pytest.raises(SystemExit, match="(?s)add-known-asset.*arena/i4h_arena/scenes/manifest/my_workflow.yaml"):
+        module.main(_export_argv(tmp_path))
