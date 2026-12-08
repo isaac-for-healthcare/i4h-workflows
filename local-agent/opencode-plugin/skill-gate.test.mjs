@@ -79,6 +79,11 @@ test("Stop all needs no skill, and only that request", async () => {
   await assert.rejects(call(hooks, "bash"), /did not run/);
   await say(hooks, "  stop ALL. ");
   await call(hooks, "bash");
+  await say(hooks, "Replay episode 3");
+  await assert.rejects(call(hooks, "bash"), /did not run/);
+  // What `opencode run "Stop all"` delivers.
+  await say(hooks, '"Stop all"');
+  await call(hooks, "bash");
 });
 
 test("a subagent session, which the parent's gated task call created, is let through", async () => {

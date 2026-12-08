@@ -35,7 +35,8 @@ const GATED_TOOLS = new Set([
 ]);
 
 const FALLBACK_SKILL = "i4h-workflow";
-const STOP_ALL = /^\s*stop all[\s.!]*$/i;
+// `opencode run` hands the prompt over in double quotes ("Stop all"), so allow quotes around it.
+const STOP_ALL = /^\s*["'`]?\s*stop all[\s.!]*["'`]?\s*$/i;
 
 // The rows of agent-guidance.md's "Load the matching skill first" table, as "request: skill".
 function routingTable() {
