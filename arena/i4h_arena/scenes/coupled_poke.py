@@ -6,6 +6,16 @@ from i4h_arena.scenes.base import Scene, arena_builder_cfg
 from i4h_common.paths import numerical_source
 
 
+def remove_cavity(case):
+    """Remove the cavity and only the contact systems that depend on it."""
+    case["assets"].pop("cavity", None)
+    case["systems"] = [
+        system
+        for system in case["systems"]
+        if not (system.get("type") == "static_contact" and system.get("mesh") == "cavity")
+    ]
+
+
 class CoupledPokeScene(Scene):
     name = "coupled_poke"
     profile = "block"
@@ -40,4 +50,4 @@ class CoupledPokeScene(Scene):
 
 class CoupledPokeCholeScene(CoupledPokeScene):
     name = "coupled_poke_chole"
-    profile = "chole"
+    profile = "chole-1x"

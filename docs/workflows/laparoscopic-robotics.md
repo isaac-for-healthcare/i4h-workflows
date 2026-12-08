@@ -12,7 +12,7 @@ Each workflow is an [IsaacLab-Arena](https://github.com/isaac-sim/IsaacLab-Arena
 | `surgical_reach_dual_psm` | Two dVRK PSM arms reach separate targets in parallel. | `DualPsmReach`, `dual_psm_reach` | `reach.CartesianReachPolicy` |
 | `surgical_reach_star` | A STAR arm reaches a target. | `StarReach`, `star_reach` | `reach.CartesianReachPolicy --duration_s 0.01` |
 | `surgical_coupled_poke` | A STAR probe indents a deformable tissue block. | `CoupledPoke`, `coupled_poke` | `coupled_poke.CoupledPokePolicy` |
-| `surgical_coupled_poke_chole` | A STAR probe indents liver anatomy. | `CoupledPokeChole`, `coupled_poke_chole` | `coupled_poke.CoupledPokePolicy` |
+| `surgical_coupled_poke_chole` | A STAR probe indents life-size liver anatomy. | `CoupledPokeChole`, `coupled_poke_chole` | `coupled_poke.CoupledPokePolicy` |
 | `surgical_lift_block` | A dVRK PSM grasps and lifts a peg-transfer block. | `PsmBlock`, `psm_block` | `lift.CartesianLiftPolicy` |
 | `surgical_lift_needle` | A dVRK PSM grasps and lifts a suture needle. | `PsmNeedle`, `psm_needle` | `lift.CartesianLiftPolicy` |
 | `surgical_lift_needle_organs` | A dVRK PSM lifts a suture needle from an organ bed. | `PsmNeedleOrgans`, `psm_needle_organs` | `lift.CartesianLiftPolicy --position_tolerance 0.07` |
@@ -108,6 +108,8 @@ These Newton-only tasks share the physics package's STAR robot, 6 mm spherical
 probe and measured-indentation controller. Success requires 3 mm ±1.5 mm tissue
 indentation for 0.5 seconds, lateral error below 6 mm and tip-to-patch distance
 below 12 mm. The control rate is 30 Hz and the episode limit is 150 steps.
+The chole workflow uses the life-size anatomy profile; its material settings
+are not calibrated at that scale.
 
 ```bash
 ./run.sh surgical_coupled_poke --rule-based --episodes 10 --presets newton

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 impl: i4h_arena.scenes.coupled_poke:CoupledPokeCholeScene
-description: STAR indents a tissue anatomy patch by 3 mm and holds for 0.5 seconds.
+description: STAR indents a life-size tissue anatomy patch by 3 mm and holds for 0.5 seconds.
 embodiment: star_poke
 action_space: cartesian_velocity
 dof: 3

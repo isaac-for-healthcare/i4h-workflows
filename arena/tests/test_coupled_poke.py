@@ -41,3 +41,46 @@ def test_physx_is_rejected_before_loading_robot_or_tissue(scene_name):
     scene = load_scene(scene_name, args, register_assets=False)
     with pytest.raises(ValueError, match="requires Newton"):
         scene.configure_args(args)
+
+
+def test_cavity_removal_keeps_other_geometry_and_contacts():
+    from i4h_arena.scenes.coupled_poke import remove_cavity
+
+    case = {
+        "assets": {"tissue": {}, "cavity": {}, "other": {}},
+        "systems": [
+            {"type": "static_contact", "mesh": "cavity"},
+            {"type": "static_contact", "mesh": "other"},
+            {"type": "tet", "body": "tissue"},
+        ],
+    }
+    remove_cavity(case)
+    assert set(case["assets"]) == {"tissue", "other"}
+    assert case["systems"] == [
+        {"type": "static_contact", "mesh": "other"},
+        {"type": "tet", "body": "tissue"},
+    ]
+
+
+def test_life_size_policy_corrects_lateral_drift(monkeypatch):
+    from types import SimpleNamespace
+
+    import torch
+    from i4h_isaaclab.coupled_poke import terms
+
+    from i4h_arena.policies.coupled_poke import CoupledPokePolicy
+
+    monkeypatch.setattr(terms, "scripted_action", lambda env: torch.tensor([[0.0, 0.0, -0.5]]))
+    monkeypatch.setattr(
+        terms,
+        "measurements",
+        lambda env: (torch.tensor([[0.0, 0.0, 0.0]]), torch.tensor([[0.003, -0.002, 0.0]])),
+    )
+    env = SimpleNamespace(cfg=SimpleNamespace(profile="chole-1x"), step_dt=1 / 30)
+    env.unwrapped = env
+    action = CoupledPokePolicy.get_action(None, env, None)
+    assert action[0, 0] < 0 and action[0, 1] > 0
+    assert action[0, 2] == -0.5
+
+    env.cfg.profile = "block"
+    assert torch.equal(CoupledPokePolicy.get_action(None, env, None), torch.tensor([[0.0, 0.0, -0.5]]))

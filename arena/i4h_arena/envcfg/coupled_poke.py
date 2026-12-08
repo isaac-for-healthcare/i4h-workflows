@@ -3,6 +3,7 @@
 """Arena hosting of the shared STAR robot–tissue task."""
 
 import copy
+from dataclasses import replace
 
 from i4h_isaaclab.coupled_poke.task import (
     ActionsCfg,
@@ -89,6 +90,13 @@ class CoupledPokeEnv(PokeRuntimeMixin, I4hHostMixin, IsaacLabArenaManagerBasedRL
 
     def __init__(self, *args, **kwargs):
         self.poke_display = None
+        cfg = args[0] if args else kwargs.get("cfg")
+        if cfg is not None and cfg.profile == "chole-1x":
+            from i4h_isaaclab.coupled_poke.profiles import profile
+
+            # The default rest-pose patch is buried after the cavity-free liver
+            # settles. This surface patch is reachable in the settled fixture.
+            kwargs["physical"] = replace(profile(cfg.profile), patch_ids=(1257, 1258, 1260, 1251))
         super().__init__(*args, **kwargs)
         from i4h_arena.assets.coupled_poke import PokeDisplay
 
@@ -115,6 +123,16 @@ class CoupledPokeBuilder(ArenaEnvBuilder):
 
 def make_environment(name, profile, *, enable_cameras=True):
     authored, _ = configuration(profile, None)
+    if profile == "chole-1x":
+        # The scaled tissue settles below the original fixture; lower the STAR
+        # base so its settled approach remains within the arm's workspace.
+        authored.scene.robot.init_state.pos = (0.0, 0.0, -0.08)
+        # Maintain tracking against the two-way contact reaction at life scale.
+        authored.scene.robot.actuators["arm"].stiffness = 2000.0
+        authored.scene.robot.actuators["arm"].damping = 100.0
+        from i4h_arena.scenes.coupled_poke import remove_cavity
+
+        remove_cavity(authored.sim.physics.solver_cfg.case)
 
     def configure(cfg):
         # Keep Arena's cameras, recorders and registration; share the task/physics.

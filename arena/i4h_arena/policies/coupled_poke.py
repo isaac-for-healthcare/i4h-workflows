@@ -21,6 +21,13 @@ class CoupledPokePolicy(PolicyBase[CoupledPokePolicyCfg]):
         pass
 
     def get_action(self, env, observation):
-        from i4h_isaaclab.coupled_poke.terms import scripted_action
+        from i4h_isaaclab.coupled_poke.terms import measurements, scripted_action
 
-        return scripted_action(env.unwrapped)
+        env = env.unwrapped
+        action = scripted_action(env)
+        if env.cfg.profile == "chole-1x":
+            # Integrate the measured lateral tracking error into the target so
+            # the arm can oppose contact forces instead of drifting off-patch.
+            patch, tcp, *_ = measurements(env)
+            action[:, :2] = ((patch[:, :2] - tcp[:, :2]) * 0.15 / (0.04 * env.step_dt)).clamp(-1, 1)
+        return action
