@@ -1677,6 +1677,98 @@ def test_a_single_renderer_sensor_writes_only_the_masked_rows(device):
     _assert_on(sensor, device)
 
 
+class _DeviceGroupRenderer(_GroupRenderer):
+    """A :class:`_GroupRenderer` whose frames are made on the device beforehand, as a renderer on
+    the simulation GPU returns them, so returning one queues no host copy."""
+
+    def __init__(self, env_ids, device, calls):
+        super().__init__(env_ids)
+        self.frames = [super(_DeviceGroupRenderer, self).render(None, None) for _ in range(calls)]
+        self.frames = [{name: value.to(device) for name, value in frame.items()} for frame in self.frames]
+        self.masks = []
+
+    def render(self, catheter, carm, vessel=None, *, env_mask=None):
+        self.masks.append(env_mask)
+        return self.frames[len(self.masks) - 1]
+
+
+def test_the_sensor_update_does_not_wait_for_the_gpu_after_reading_its_mask():
+    """Past the one mask read, the renderer calls, output writes and counters queue no sync (NVBug 7202940).
+
+    The mask is a host warp array here, so its own read is free and any other sync is an error.
+    """
+    import torch
+    import warp as wp
+
+    _sensor_device("cuda")
+    sensor = _sensor_with_patient_groups([[0, 2], [1, 3]], "cuda")
+    sensor._patient_renderers = [_DeviceGroupRenderer(group, "cuda", 3) for group in ([0, 2], [1, 3])]
+    sensor._renderer = sensor._patient_renderers[0]
+    single = _sensor_with_patient_groups([[0, 1, 2]], "cuda")
+    single._group_twins = ()
+    single._patient_renderers = [_DeviceGroupRenderer([0, 1, 2], "cuda", 2)]
+    single._renderer = single._patient_renderers[0]
+    masks = [[True] * 4, [False, True, True, False], [True, False, True, False]]
+    single_masks = [[True, True, True], [True, False, True]]
+    torch.cuda.synchronize()
+    previous = torch.cuda.get_sync_debug_mode()
+    torch.cuda.set_sync_debug_mode("error")
+    try:
+        for mask in masks:
+            sensor._update_frames(wp.array(mask, dtype=wp.bool, device="cpu"))
+        for mask in single_masks:
+            single._update_frames(wp.array(mask, dtype=wp.bool, device="cpu"))
+    finally:
+        torch.cuda.set_sync_debug_mode(previous)
+    assert sensor._data.output["rgb"][:, 0, 0, 0].tolist() == [130, 121, 132, 113]
+    assert sensor._data.frame_id.tolist() == [2, 2, 3, 1]
+    assert single._data.output["rgb"][:, 0, 0, 0].tolist() == [120, 111, 122]
+    _assert_on(sensor, "cuda")
+
+
+@pytest.mark.parametrize("catheter_attenuation", [False, True])
+def test_the_cuda_frame_does_not_wait_for_the_gpu_after_its_first_frame(tmp_path, monkeypatch, catheter_attenuation):
+    """Display, DSA tint, cine, overlays and composite queue no sync on CUDA (NVBug 7202940).
+
+    The patient march is replaced by transmissions already on the device, as Slang's CUDA device
+    returns them; Slang's own calls and the warp catheter upload are outside torch's check.
+    """
+    import torch
+
+    _sensor_device("cuda")
+    _ramp_renderer_class(monkeypatch)
+    patient = _patient_volume(tmp_path, with_vessel_mask=True)
+    renderer = _renderer_with(
+        patient,
+        _carm(patient),
+        dsa=True,
+        visual_style="cinematic",
+        catheter_device="cuda",
+        catheter_attenuation=catheter_attenuation,
+    )
+    shaft = _shaft_catheter(patient)
+    catheter = CatheterState(positions_world_m=np.repeat(shaft.positions_world_m, 3, axis=0), valid_nodes=np.full(3, 2))
+    ramp = torch.linspace(0.3, 0.7, 64 * 64, device="cuda").reshape(64, 64)
+    marched = {
+        id(renderer._renderer): ramp.expand(3, -1, -1).contiguous(),
+        id(renderer._dsa_renderer): (ramp * 0.9).expand(3, -1, -1).contiguous(),
+    }
+    renderer._render_volume = lambda volume, projections: marched[id(volume)]
+    first = renderer._render(catheter, None, None, env_mask=None)
+    torch.cuda.synchronize()
+    previous = torch.cuda.get_sync_debug_mode()
+    torch.cuda.set_sync_debug_mode("error")
+    try:
+        for mask in (None, np.array([True, False, True]), None):
+            frames = renderer._render(catheter, None, None, env_mask=mask)
+    finally:
+        torch.cuda.set_sync_debug_mode(previous)
+    for name, value in frames.items():
+        assert value.device.type == "cuda" and value.shape == first[name].shape
+    # The overlays reached the guidance frames.
+    assert not torch.equal(frames["guidance"], frames["rgb"])
+
+
 # Per-frame render time in the run's log (NVBug 7048557).
 
 
