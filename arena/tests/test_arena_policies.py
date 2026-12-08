@@ -318,7 +318,13 @@ def test_a_task_that_ends_episodes_itself_gets_no_time_out(monkeypatch) -> None:
 
 
 def _configured_env_cfg(
-    monkeypatch, *, physics=None, demo_recorder_config="arena demo recorder", camera_obs=None, **flags
+    monkeypatch,
+    *,
+    physics=None,
+    demo_recorder_config="arena demo recorder",
+    camera_obs=None,
+    extra_recorders=None,
+    **flags,
 ) -> SimpleNamespace:
     scene = SimpleNamespace(
         spec=SimpleNamespace(max_steps=150),
@@ -333,7 +339,9 @@ def _configured_env_cfg(
         episode_length_s=5.0,
         num_rerenders_on_reset=0,
         recorders=SimpleNamespace(
-            record_pre_step_actions="actions", record_pre_step_flat_policy_observations="observations"
+            record_pre_step_actions="actions",
+            record_pre_step_flat_policy_observations="observations",
+            **(extra_recorders or {}),
         ),
         observations=SimpleNamespace(policy="policy", camera_obs=camera_obs),
         demo_recorder_config=demo_recorder_config,
@@ -359,6 +367,28 @@ def test_demonstrations_record_what_a_requested_dataset_records(monkeypatch) -> 
     demo = _configured_env_cfg(monkeypatch).demo_recorder_config
     assert demo.record_pre_step_flat_policy_observations == "observations"
     assert demo.record_pre_step_actions == "actions"
+
+
+def test_camera_images_are_recorded_only_into_a_requested_dataset(monkeypatch) -> None:
+    from i4h_arena.embodiments.recorders import CameraImageRecorderCfg
+
+    def cameras():
+        return {
+            "record_front": CameraImageRecorderCfg(name="front", term="front_camera"),
+            "record_left_wrist": CameraImageRecorderCfg(name="left_wrist", term="left_wrist_camera"),
+        }
+
+    evaluation = _configured_env_cfg(monkeypatch, extra_recorders=cameras())
+    assert evaluation.recorders.record_front is None and evaluation.recorders.record_left_wrist is None
+    assert evaluation.recorders.record_pre_step_actions == "actions"
+    # The teleop demonstration recorder is copied before the filter and keeps every camera.
+    assert evaluation.demo_recorder_config.record_front.term == "front_camera"
+    assert evaluation.demo_recorder_config.record_left_wrist.term == "left_wrist_camera"
+
+    dataset = _configured_env_cfg(
+        monkeypatch, extra_recorders=cameras(), recorder_dataset_export_dir_path="runs/tablecloth"
+    )
+    assert dataset.recorders.record_front.term == "front_camera"
 
 
 def test_hold_keeps_pink_ik_wrists_and_fingers_where_they_are() -> None:
@@ -507,3 +537,29 @@ def test_unwritable_run_metadata_warns_and_still_builds(monkeypatch, tmp_path, c
     env_cfg = _configured_env_cfg(monkeypatch, physics=NewtonCfg())
     assert env_cfg.recorders.record_physics_backend.backend == "newton"
     assert "[i4h] warning: could not record the physics backend in" in capsys.readouterr().out
+
+
+def test_tablecloth_cameras_are_recorded_as_obs_datasets() -> None:
+    from i4h_arena.embodiments.recorders import CameraImageRecorder
+    from i4h_arena.envcfg.tablecloth.environment import TableclothEmbodiment
+
+    embodiment = object.__new__(TableclothEmbodiment)
+    embodiment.joint_names = ()
+    embodiment.camera_names = ("front_camera", "left_wrist_camera", "right_wrist_camera")
+    recorders = embodiment.get_recorder_term_cfg()
+
+    cameras = {name: getattr(recorders, f"record_{name}") for name in ("front", "left_wrist", "right_wrist")}
+    assert {name: cfg.term for name, cfg in cameras.items()} == {
+        "front": "front_camera",
+        "left_wrist": "left_wrist_camera",
+        "right_wrist": "right_wrist_camera",
+    }
+    image = torch.zeros((1, 4, 6, 3), dtype=torch.uint8)
+    env = SimpleNamespace(obs_buf={"camera_images": {"front_camera": image}})
+    key, value = CameraImageRecorder(cameras["front"], env).record_pre_step()
+    assert key == "obs/front"
+    assert value.dtype == torch.uint8 and value.shape == (1, 4, 6, 3)
+
+    # --no-cameras: the scene has no camera, so no camera is recorded
+    embodiment.camera_names = ()
+    assert not hasattr(embodiment.get_recorder_term_cfg(), "record_front")

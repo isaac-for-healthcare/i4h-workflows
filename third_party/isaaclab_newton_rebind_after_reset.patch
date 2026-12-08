@@ -1,0 +1,74 @@
+diff --git a/source/isaaclab_newton/isaaclab_newton/assets/articulation/articulation.py b/source/isaaclab_newton/isaaclab_newton/assets/articulation/articulation.py
+index beee5cf..64e3a6b 100644
+--- a/source/isaaclab_newton/isaaclab_newton/assets/articulation/articulation.py
++++ b/source/isaaclab_newton/isaaclab_newton/assets/articulation/articulation.py
+@@ -3411,9 +3411,12 @@ class Articulation(BaseArticulation):
+         # container for data access
+         self._data = ArticulationData(self.root_view, self.device)
+ 
+-        # Register callback to rebind simulation data after a full reset (model/state recreation).
++        # Register callback to rebind simulation data after a full reset (model/state recreation). A full reset
++        # runs this method again, so drop the handle of the previous initialization first.
++        if getattr(self, "_physics_ready_handle", None) is not None:
++            self._physics_ready_handle.deregister()
+         self._physics_ready_handle = SimulationManager.register_callback(
+-            lambda _: self._data._create_simulation_bindings(),
++            lambda _: self._rebind_simulation_data(),
+             PhysicsEvent.PHYSICS_READY,
+             name=f"articulation_rebind_{self.cfg.prim_path}",
+         )
+@@ -3433,6 +3436,17 @@ class Articulation(BaseArticulation):
+         # Let the articulation data know that it is fully instantiated and ready to use.
+         self.data.is_primed = True
+ 
++    def _rebind_simulation_data(self) -> None:
++        """Rebinds the data to the re-created simulation arrays after a full reset.
++
++        ``PHYSICS_READY`` runs this (order 0) before :meth:`_initialize_callback` (order 10). After a hard reset
++        ``STOP`` has already dropped the view (``self._root_view = None``) and the data holds only a weak proxy to
++        it, so there is nothing to rebind here: :meth:`_initialize_impl` builds a new view and data right after.
++        """
++        if not self._is_initialized or self._root_view is None:
++            return
++        self._data._create_simulation_bindings()
++
+     def _clear_callbacks(self) -> None:
+         """Clears all registered callbacks, including the physics-ready rebind handle."""
+         super()._clear_callbacks()
+diff --git a/source/isaaclab_newton/isaaclab_newton/assets/rigid_object/rigid_object.py b/source/isaaclab_newton/isaaclab_newton/assets/rigid_object/rigid_object.py
+index 63305d9..0263c5f 100644
+--- a/source/isaaclab_newton/isaaclab_newton/assets/rigid_object/rigid_object.py
++++ b/source/isaaclab_newton/isaaclab_newton/assets/rigid_object/rigid_object.py
+@@ -1079,9 +1079,12 @@ class RigidObject(BaseRigidObject):
+         # container for data access
+         self._data = RigidObjectData(self.root_view, self.device)
+ 
+-        # Register callback to rebind simulation data after a full reset (model/state recreation).
++        # Register callback to rebind simulation data after a full reset (model/state recreation). A full reset
++        # runs this method again, so drop the handle of the previous initialization first.
++        if getattr(self, "_physics_ready_handle", None) is not None:
++            self._physics_ready_handle.deregister()
+         self._physics_ready_handle = SimulationManager.register_callback(
+-            lambda _: self._data._create_simulation_bindings(),
++            lambda _: self._rebind_simulation_data(),
+             PhysicsEvent.PHYSICS_READY,
+             name=f"rigid_object_rebind_{self.cfg.prim_path}",
+         )
+@@ -1095,6 +1098,17 @@ class RigidObject(BaseRigidObject):
+         # Let the rigid object data know that it is fully instantiated and ready to use.
+         self.data.is_primed = True
+ 
++    def _rebind_simulation_data(self) -> None:
++        """Rebinds the data to the re-created simulation arrays after a full reset.
++
++        ``PHYSICS_READY`` runs this (order 0) before :meth:`_initialize_callback` (order 10). After a hard reset
++        ``STOP`` has already dropped the view (``self._root_view = None``) and the data holds only a weak proxy to
++        it, so there is nothing to rebind here: :meth:`_initialize_impl` builds a new view and data right after.
++        """
++        if not self._is_initialized or self._root_view is None:
++            return
++        self._data._create_simulation_bindings()
++
+     def _clear_callbacks(self) -> None:
+         """Clears all registered callbacks, including the physics-ready rebind handle."""
+         super()._clear_callbacks()
