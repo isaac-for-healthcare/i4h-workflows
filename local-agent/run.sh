@@ -429,13 +429,13 @@ write_opencode_config() {
         "local/${served_name}" "${ROOT}/tmux-shell.sh" "${I4H_AGENT_REPO_ROOT}" "${api_key}" \
         "${I4H_AGENT_REQUEST_TIMEOUT_MS:-600000}" "${I4H_AGENT_HEADER_TIMEOUT_MS:-90000}" "${I4H_AGENT_CHUNK_TIMEOUT_MS:-90000}" \
         "${ROOT}:${TMPDIR:-/tmp}:/tmp:${HOME}/.cache:${I4H_AGENT_HF_CACHE}:${I4H_AGENT_ALLOWED_DIRS:-}" \
-        "${I4H_AGENT_COMPACTION_RESERVED:-}" \
+        "${I4H_AGENT_COMPACTION_RESERVED:-}" "${I4H_AGENT_SKILL_GATE:-1}" \
         > "${config_tmp}" <<'PY' || { rm -f "${config_tmp}"; exit 1; }
 import json
 import os
 import sys
 
-base, served, context, output, model, shell, repo, api_key, req_to, hdr_to, chunk_to, allowed, reserved = sys.argv[1:14]
+base, served, context, output, model, shell, repo, api_key, req_to, hdr_to, chunk_to, allowed, reserved, gate = sys.argv[1:15]
 external = {"*": "deny"}
 for directory in dict.fromkeys(d.rstrip("/") for d in allowed.split(":") if d.strip("/")):
     external[directory + "/**"] = "allow"
@@ -462,6 +462,10 @@ else:
     if not 0 <= reserved <= input_limit // 2:
         sys.exit(f"error: I4H_AGENT_COMPACTION_RESERVED ({reserved}) must be between 0 and {input_limit // 2} "
                  f"(half of I4H_AGENT_MAX_MODEL_LEN - I4H_AGENT_OUTPUT_LIMIT)")
+if gate not in ("0", "1"):
+    sys.exit(f"error: I4H_AGENT_SKILL_GATE must be 1 (on) or 0 (off), got {gate!r}")
+# NVBug 7184853: the plugin refuses file, shell and subagent tools until the session has loaded a skill.
+plugins = ["file://" + os.path.join(repo, "local-agent", "opencode-plugin", "skill-gate.js")] if gate == "1" else []
 json.dump({
     "$schema": "https://opencode.ai/config.json",
     "shell": shell,
@@ -484,6 +488,7 @@ json.dump({
     "model": model,
     "instructions": [os.path.join(repo, "local-agent", "agent-guidance.md")],
     "skills": {"paths": ["skills"]},
+    "plugin": plugins,
     # Only the reserve: auto stays OpenCode's default (true) so a user's own compaction.auto=false still applies.
     "compaction": {"reserved": reserved},
     "permission": {

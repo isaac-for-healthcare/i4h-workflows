@@ -1,0 +1,115 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+//
+// OpenCode plugin that makes the Local Agent load a repository skill before it works (NVBug 7184853).
+//
+// The routing gate in agent-guidance.md was prose only, and the model skipped it: whole sessions ran
+// shell commands, reads and edits without one `skill` call. This plugin refuses a file, shell or
+// subagent tool call in a session that has not loaded a skill yet. The refusal reaches the model as
+// that tool call's error, so it can load the skill and try again.
+//
+// One skill load covers the session, not each prompt: reloading a long SKILL.md on every turn of a
+// `--continue` chain would fill the context. Compaction drops the loaded skill from the context, so
+// it re-arms the gate. A subagent session (one with a parent) is let through: the parent's `task`
+// call that created it already passed the gate. The exact request "Stop all" needs no skill, as
+// agent-guidance.md says. I4H_AGENT_SKILL_GATE=0 turns the gate off.
+//
+// Hooks from @opencode-ai/plugin 1.19.3: tool.execute.before, chat.message,
+// experimental.session.compacting.
+
+import { readFileSync } from "node:fs";
+
+// Tools that read, change or run something in the checkout, or start a subagent.
+const GATED_TOOLS = new Set([
+  "bash",
+  "read",
+  "edit",
+  "write",
+  "patch",
+  "apply_patch",
+  "multiedit",
+  "grep",
+  "glob",
+  "list",
+  "task",
+]);
+
+const FALLBACK_SKILL = "i4h-workflow";
+const STOP_ALL = /^\s*stop all[\s.!]*$/i;
+
+// The rows of agent-guidance.md's "Load the matching skill first" table, as "request: skill".
+function routingTable() {
+  try {
+    const guidance = readFileSync(new URL("../agent-guidance.md", import.meta.url), "utf8");
+    return guidance
+      .split("\n")
+      .map((line) => line.match(/^\|\s*([^|]+?)\s*\|\s*`([a-z0-9-]+)`\s*\|$/))
+      .filter(Boolean)
+      .map((match) => `- ${match[1]}: ${match[2]}`);
+  } catch {
+    return [];
+  }
+}
+
+function refusal(tool, rows) {
+  return [
+    `i4h skill gate: no repository skill is loaded in this session, so this ${tool} call did not run.`,
+    "Call the skill tool first with the skill that matches the user's request:",
+    ...rows,
+    `If no row matches, load ${FALLBACK_SKILL}. Then follow that skill and repeat this call.`,
+  ].join("\n");
+}
+
+export const I4hSkillGate = async ({ client } = {}) => {
+  if ((process.env.I4H_AGENT_SKILL_GATE ?? "1") === "0") {
+    return {};
+  }
+  const rows = routingTable();
+  const loaded = new Set();
+  const stopAll = new Set();
+  const children = new Map();
+
+  async function isChild(sessionID) {
+    if (!children.has(sessionID)) {
+      let parent = false;
+      try {
+        const session = await client?.session?.get?.({ path: { id: sessionID } });
+        parent = Boolean((session?.data ?? session)?.parentID);
+      } catch {
+        parent = false;
+      }
+      children.set(sessionID, parent);
+    }
+    return children.get(sessionID);
+  }
+
+  return {
+    "chat.message": async (input, output) => {
+      const text = (output?.parts ?? [])
+        .filter((part) => part?.type === "text" && !part.synthetic)
+        .map((part) => part.text ?? "")
+        .join("\n");
+      if (STOP_ALL.test(text)) {
+        stopAll.add(input.sessionID);
+      } else {
+        stopAll.delete(input.sessionID);
+      }
+    },
+    "tool.execute.before": async (input) => {
+      if (input.tool === "skill") {
+        loaded.add(input.sessionID);
+        return;
+      }
+      if (!GATED_TOOLS.has(input.tool) || loaded.has(input.sessionID) || stopAll.has(input.sessionID)) {
+        return;
+      }
+      if (await isChild(input.sessionID)) {
+        return;
+      }
+      throw new Error(refusal(input.tool, rows));
+    },
+    "experimental.session.compacting": async (input) => {
+      loaded.delete(input.sessionID);
+    },
+  };
+};

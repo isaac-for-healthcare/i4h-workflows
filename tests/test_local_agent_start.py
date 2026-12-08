@@ -710,3 +710,27 @@ def test_the_annotator_keeps_the_same_guard() -> None:
     ours = re.search(pattern, RUN_SH.read_text(), re.S | re.M).group(0)
     theirs = re.search(pattern, vllm, re.S | re.M).group(0)
     assert ours == theirs
+
+
+# NVBug 7184853: the routing gate was prose only, and whole sessions ran without one skill call.
+SKILL_GATE = ROOT / "local-agent" / "opencode-plugin" / "skill-gate.js"
+
+
+def test_the_agent_config_loads_the_skill_gate_plugin(tmp_path) -> None:
+    done, root = _write_agent_config(tmp_path)
+    assert done.returncode == 0, done.stderr
+    assert _agent_config(root)["plugin"] == [SKILL_GATE.as_uri()]
+    assert SKILL_GATE.is_file()
+
+
+def test_skill_gate_zero_leaves_the_plugin_out(tmp_path) -> None:
+    done, root = _write_agent_config(tmp_path, I4H_AGENT_SKILL_GATE="0")
+    assert done.returncode == 0, done.stderr
+    assert _agent_config(root)["plugin"] == []
+
+
+def test_an_invalid_skill_gate_setting_stops_the_agent(tmp_path) -> None:
+    done, root = _write_agent_config(tmp_path, I4H_AGENT_SKILL_GATE="off")
+    assert done.returncode != 0
+    assert "I4H_AGENT_SKILL_GATE must be 1 (on) or 0 (off)" in done.stderr
+    _assert_no_config_left(root)
