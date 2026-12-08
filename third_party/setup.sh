@@ -428,6 +428,14 @@ if [[ -d "${THIRD_PARTY_DIR}/${RLINF_DIR}/.git" ]]; then
     "${THIRD_PARTY_DIR}/rlinf_channel_failures.patch"
 fi
 
+if [[ -d "${THIRD_PARTY_DIR}/${GR00T_17_DIR}/.git" ]]; then
+  # NVBug 7203814: lets nvidia/GR00T-H-N1.7 load as a fine-tune base. Training, serving and
+  # RLinf all import this one checkout.
+  apply_patch_once "Isaac-GR00T N1.7 GR00T-H checkpoint support" \
+    "${THIRD_PARTY_DIR}/${GR00T_17_DIR}" \
+    "${THIRD_PARTY_DIR}/gr00t_n17_gr00t_h_base.patch"
+fi
+
 OPENPI_DIR="${THIRD_PARTY_DIR}/${OPENPI_DIR_NAME}"
 OPENPI_PYPROJECT="${OPENPI_DIR}/pyproject.toml"
 OPENPI_UTILS="${OPENPI_DIR}/src/openpi/training/utils.py"
