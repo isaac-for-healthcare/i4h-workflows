@@ -325,6 +325,11 @@ if [[ -d "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}/.git" ]]; then
   apply_patch_once "Isaac Lab Pink IK local mesh directory" \
     "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}" \
     "${THIRD_PARTY_DIR}/isaaclab_pink_ik_local_mesh_dir.patch"
+  # A hard sim.reset() (record_demos.py, first reset) dispatched the Newton rebind before the asset's
+  # view exists again; NVBug 7216433.
+  apply_patch_once "Isaac Lab Newton rigid object and articulation rebind after a hard reset" \
+    "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}" \
+    "${THIRD_PARTY_DIR}/isaaclab_newton_rebind_after_reset.patch"
   # Recognizes fresh, previous and current isaaclab_teleop_no_record.patch installations, also
   # under the accept patch below, which it lifts while it checks and then puts back.
   python3 "${SCRIPT_DIR}/../scripts/apply_teleop_patch.py" "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}"
