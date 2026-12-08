@@ -122,9 +122,9 @@ python scripts/run_tests.py --suite dependency-pins
 
 Release candidates (`vX.Y.Z-rcN`) are tagged from `main` as it is, and `CHANGELOG.md` keeps their notes under `## [Unreleased]`. The final release needs one more PR, merged last before its tag, so that the tag carries its own changelog entry. The 0.8.0 and 0.9.0 tags shipped without one.
 
-1. In `CHANGELOG.md`, rename `## [Unreleased] - <title>` to `## [X.Y.Z] - <title>` and add an empty `## [Unreleased]` heading above it. A fix merged after this PR adds its bullet under `[X.Y.Z]` until the tag is cut.
+1. In `CHANGELOG.md`, rename `## [Unreleased] - <title>` to `## [X.Y.Z] - <title>` and add an empty `## [Unreleased]` heading above it.
 2. Close the entry the way `[0.9.0]` does: a `Pins:` line naming the physics simulation, sensor simulation and digital twin commits from `third_party/setup.sh` and the asset build from `arena/i4h_arena/assets/constants.py`, and a link to the `vX.Y.Z` release notes.
-3. Add `X.Y.Z` to the front of `RELEASED` in `tests/test_release_docs.py`. The test fails until the newest changelog heading and `RELEASED` agree, and until the newest entry has its `Pins:` line and release-notes link.
+3. Add `X.Y.Z` to the front of `RELEASED` in `tests/test_release_docs.py`. The test fails when the newest changelog heading and `RELEASED` disagree, or the newest entry lacks its `Pins:` line or release-notes link. It cannot tell that a release is being cut: a skipped release PR shows only once the tag exists, when a checkout of `vX.Y.Z` fails the test until `## [X.Y.Z]` is there.
 4. Run `python3 scripts/check_skill_signatures.py --all`. A skill edited since its last signing needs a new signature first ([TESTING.md](TESTING.md#verify-skill-signatures)), or the entry must say which skills ship unsigned.
 5. Run `python scripts/run_tests.py --suite light`, merge, and tag the merge commit: `gh release create vX.Y.Z --target <merge sha> --generate-notes`. A release candidate takes `--prerelease` and skips steps 1 to 4.
 

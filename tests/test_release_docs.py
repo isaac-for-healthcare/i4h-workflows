@@ -5,9 +5,11 @@
 from __future__ import annotations
 
 import re
+import subprocess
 import tomllib
 from pathlib import Path
 
+import pytest
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
@@ -110,9 +112,33 @@ def test_changelog_versions_descend_and_cover_releases() -> None:
     versions = [Version(m.group(1)) for h in headings if (m := re.match(r"\[(\d+\.\d+\.\d+)\]", h))]
     assert versions == sorted(versions, reverse=True) and len(set(versions)) == len(versions), versions
     assert {Version(v) for v in RELEASED} <= set(versions)
-    # Renaming [Unreleased] without listing the version here, or the reverse, fails: the step the
-    # 0.8.0 and 0.9.0 tags missed is then a failing test in the release PR.
+    # A release PR that renames [Unreleased] without listing the version here, or the reverse,
+    # fails. A release with no such PR passes: test_a_final_release_tag_has_its_changelog_entry
+    # catches that, once the tag exists.
     assert versions[0] == Version(RELEASED[0]), (versions[0], RELEASED[0])
+
+
+def _final_release_tags_at_head() -> list[str]:
+    try:
+        tags = subprocess.run(
+            ["git", "tag", "--points-at", "HEAD"], cwd=ROOT, capture_output=True, text=True, timeout=30, check=True
+        ).stdout.split()
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return [m.group(1) for tag in tags if (m := re.fullmatch(r"v(\d+\.\d+\.\d+)", tag))]
+
+
+def test_a_final_release_tag_has_its_changelog_entry() -> None:
+    # NVBug 7035531: the v0.8.0 and v0.9.0 tags kept [Unreleased]. Nothing knows a release is being
+    # cut before its tag, so this checks a checkout of the final tag (QA's WF-SETUP-015); release
+    # candidates (vX.Y.Z-rcN) keep [Unreleased] and are not checked.
+    versions = _final_release_tags_at_head()
+    if not versions:
+        pytest.skip("HEAD carries no final vX.Y.Z tag")
+    headings = _changelog_headings()
+    for version in versions:
+        assert any(h.startswith(f"[{version}]") for h in headings), f"CHANGELOG.md has no ## [{version}] at v{version}"
+        assert version == RELEASED[0], (version, RELEASED[0])
 
 
 def test_the_newest_release_entry_names_its_pins_and_release_notes() -> None:
