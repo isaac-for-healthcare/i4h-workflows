@@ -26,6 +26,7 @@ from accelerate import init_empty_weights
 from gr00t.configs.model.gr00t_n1d7 import Gr00tN1d7Config
 from gr00t.model.gr00t_n1d7 import processing_gr00t_n1d7
 from gr00t.model.gr00t_n1d7.gr00t_n1d7 import Gr00tN1d7ActionHead
+from PIL import Image
 from transformers.feature_extraction_utils import BatchFeature
 
 HUB = json.loads((Path(__file__).parent / "fixtures" / "gr00t_h_n1d7_hub.json").read_text())
@@ -66,10 +67,17 @@ def test_only_gr00t_h_registers_the_dropout_buffer(tmp_path: Path) -> None:
     assert (gr00t_h.action_horizon, base.action_horizon) == (50, 40)
 
 
-def test_gr00t_h_never_drops_the_new_embodiment_state() -> None:
+def test_gr00t_h_never_drops_the_new_embodiment_state(tmp_path: Path) -> None:
     # Every tag GR00T-H drops state for is an Open-H robot; the catheter trains as new_embodiment.
+    # The patched head built from GR00T-H's config leaves the catheter's slot at 0. The Open-H
+    # tags are unknown to the pinned tag table, so their values (slots 3-5, 11, 12, 14-18, 23 and
+    # 25-27) come from the checkpoint's buffer when the weights load, not from the config.
     dropped = HUB[GR00T_H]["config"]["state_dropout_prob_per_embodiment"]
     assert "new_embodiment" not in dropped
+    with init_empty_weights():
+        head = Gr00tN1d7ActionHead(_config(GR00T_H, tmp_path))
+    assert float(head.dropout_prob_by_embodiment[NEW_EMBODIMENT]) == 0.0
+    assert "dropout_prob_by_embodiment" in head.state_dict()
 
 
 def _tiny_config(per_embodiment: dict[str, float] | None) -> Gr00tN1d7Config:
@@ -267,3 +275,54 @@ def test_gr00t_h_images_keep_their_aspect_ratio(tmp_path: Path) -> None:
 
     torch.manual_seed(0)
     assert tuple(processor.train_image_transform(_square_frame()).shape) == (1, 1, 3, 224, 392)
+
+
+@pytest.mark.usefixtures("no_backbone_processor")
+def test_base_processor_is_unchanged_by_the_patch(tmp_path: Path) -> None:
+    # The default base, nvidia/GR00T-N1.7-3B, selects albumentations and 40-step chunks in its
+    # hub processor_config.json. Loaded the way the trainer loads it, nothing is skipped, no
+    # warning is raised, and a square frame stays square at 256 x 256: the ported torchvision
+    # resize and the embodiment skip do not reach the default path.
+    kwargs = HUB[BASE]["processor_kwargs"]
+    assert kwargs["use_albumentations"] is True
+    assert kwargs["max_action_horizon"] == HUB[BASE]["config"]["action_horizon"] == 40
+    directory = tmp_path / "base"
+    directory.mkdir()
+    (directory / "processor_config.json").write_text(
+        json.dumps({"processor_class": "Gr00tN1d7Processor", "processor_kwargs": kwargs})
+    )
+    tags = sorted(kwargs["modality_configs"])
+    stats = {"min": [0.0], "max": [1.0], "q01": [0.0], "q99": [1.0], "mean": [0.5], "std": [0.1]}
+    statistics = {}
+    for tag in tags:
+        action = kwargs["modality_configs"][tag]["action"]
+        relative = [
+            key
+            for key, config in zip(action["modality_keys"], action.get("action_configs") or [])
+            if (config or {}).get("rep") == "RELATIVE"
+        ]
+        statistics[tag] = {
+            "state": {key: stats for key in kwargs["modality_configs"][tag]["state"]["modality_keys"]},
+            "action": {key: stats for key in action["modality_keys"]},
+            "relative_action": {key: stats for key in relative},
+        }
+    (directory / "statistics.json").write_text(json.dumps(statistics))
+    (directory / "embodiment_id.json").write_text(
+        json.dumps({tag: processing_gr00t_n1d7.EMBODIMENT_TAG_TO_PROJECTOR_INDEX[tag] for tag in tags})
+    )
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        processor = processing_gr00t_n1d7.Gr00tN1d7Processor.from_pretrained(directory, **_trainer_overrides())
+
+    assert not [w for w in caught if "skipped" in str(w.message)]
+    assert sorted(processor.modality_configs) == sorted([*tags, "new_embodiment"])
+    assert processor.use_albumentations
+    assert processor.max_action_horizon == 40
+    # The albumentations path takes PIL images, as the inference server passes them.
+    frame = Image.fromarray(_square_frame()[0, 0].permute(1, 2, 0).numpy())
+    (image,), _ = processing_gr00t_n1d7.apply_with_replay(processor.eval_image_transform, [frame])
+    assert tuple(image.shape) == (3, 256, 256)
+    rows, cols = torch.nonzero(image[0] > 127, as_tuple=True)
+    height, width = int(rows.max() - rows.min()) + 1, int(cols.max() - cols.min()) + 1
+    assert abs(height - width) <= 1, (height, width)
