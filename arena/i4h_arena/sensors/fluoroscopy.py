@@ -213,8 +213,11 @@ class FluoroscopySensor(SensorBase):
             self._update_frames(env_mask)
 
     def _update_frames(self, env_mask: wp.array) -> None:
-        mask = wp.to_torch(env_mask).to(device=self._device, dtype=torch.bool)
-        if not bool(mask.any()):
+        # The one read of the mask per update, before any frame is queued: the renderer, the
+        # output writes and the counters all index from this host copy, so none of them waits
+        # for the GPU in the middle of a frame (NVBug 7202940).
+        mask = wp.to_torch(env_mask).cpu().numpy().astype(bool)
+        if not mask.any():
             return
         if self._data.frame_id is None:
             raise RuntimeError("fluoroscopy sensor has not been initialized")
@@ -234,8 +237,7 @@ class FluoroscopySensor(SensorBase):
         if self.cfg.backend == "slang" and self._group_twins:
             assert carm is not None
             self._render_each_patient(catheter, carm, mask, motion)
-            self._data.frame_id[mask] += 1
-            self.display_revision[mask.cpu().numpy()] += 1
+            self._count_frame(mask)
             return
         self._ensure_renderer(carm)
         if isinstance(self._renderer, SlangFluoroscopyRenderer):
@@ -244,9 +246,19 @@ class FluoroscopySensor(SensorBase):
             )
         else:
             rendered = self._renderer.render(catheter, carm)
-        self._write(rendered, mask, slice(None))
-        self._data.frame_id[mask] += 1
-        self.display_revision[mask.cpu().numpy()] += 1
+        self._write(rendered, mask, None)
+        self._count_frame(mask)
+
+    def _count_frame(self, mask: np.ndarray) -> None:
+        if mask.all():
+            self._data.frame_id += 1
+        else:
+            self._data.frame_id[self._device_rows(np.flatnonzero(mask))] += 1
+        self.display_revision[mask] += 1
+
+    def _device_rows(self, rows: np.ndarray) -> torch.Tensor:
+        """Row indices on the sensor's device; uploading them does not wait for queued kernels."""
+        return torch.from_numpy(np.asarray(rows, dtype=np.int64)).to(self._device, non_blocking=True)
 
     def _ensure_renderer(self, carm=None):
         if self._renderer is None:
@@ -257,7 +269,7 @@ class FluoroscopySensor(SensorBase):
             self._renderer = self._slang_renderer(self._patient_twin, carm)
 
     def _render_each_patient(
-        self, catheter: CatheterState, carm: Any, mask: torch.Tensor, motion: VesselMotion | None
+        self, catheter: CatheterState, carm: Any, mask: np.ndarray, motion: VesselMotion | None
     ) -> None:
         """Image each environment through its own patient's volume.
 
@@ -277,10 +289,9 @@ class FluoroscopySensor(SensorBase):
                 catheter.take(env_ids),
                 carm.take(env_ids),
                 vessel=self._vessel_state(renderer, group),
-                env_mask=mask[torch.as_tensor(env_ids, device=self._device)],
+                env_mask=mask[env_ids],
             )
-            rows = torch.as_tensor(env_ids, device=self._device)
-            self._write(rendered, mask, rows)
+            self._write(rendered, mask, np.asarray(env_ids))
 
     def _vessel_state(self, renderer: Any, motion: VesselMotion | None) -> Any:
         """Pose the renderer's own vessel by this frame's motion, when there is one of each.
@@ -293,16 +304,23 @@ class FluoroscopySensor(SensorBase):
             return None
         return renderer.vessel_state(motion) if self.cfg.vessel_contrast else None
 
-    def _write(self, rendered: dict[str, Any], mask: torch.Tensor, rows: Any) -> None:
-        """Store rendered frames into ``rows`` of the outputs, for rows the mask selects."""
-        selected = mask[rows]
+    def _write(self, rendered: dict[str, Any], mask: np.ndarray, rows: np.ndarray | None) -> None:
+        """Store rendered frames into ``rows`` of the outputs (all rows for ``None``), where the mask selects.
+
+        The host mask picks the rows, so no boolean indexing waits for the GPU to count them.
+        """
+        selected = mask if rows is None else mask[rows]
+        every = bool(selected.all())
+        if not every:
+            picked = np.flatnonzero(selected)
+            source = self._device_rows(picked)
+        if rows is None:
+            target_rows = slice(None) if every else source
+        else:
+            target_rows = self._device_rows(rows if every else rows[picked])
         for name, values in rendered.items():
             tensor = torch.as_tensor(values, device=self._device)
-            target = self._data.output[name]
-            if isinstance(rows, slice):
-                target[selected] = tensor[selected]
-            else:
-                target[rows[selected]] = tensor[selected]
+            self._data.output[name][target_rows] = tensor if every else tensor[source]
 
     def _slang_renderer(
         self,

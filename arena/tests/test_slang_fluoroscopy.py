@@ -1427,6 +1427,132 @@ def test_display_group_all_worlds_fast_path_keeps_distinct_frames(tmp_path, monk
     assert not torch.equal(plain[0], plain[1])
 
 
+def test_a_host_env_mask_renders_what_a_device_one_does(tmp_path, monkeypatch):
+    """The sensor passes its mask as numpy so a frame never waits on reading it (NVBug 7202940)."""
+    import torch
+
+    _ramp_renderer_class(monkeypatch)
+    patient = _patient_volume(tmp_path, with_vessel_mask=True)
+    renderers = [
+        _renderer_with(patient, _carm(patient), dsa=True, visual_style="cinematic", catheter_device="cpu")
+        for _ in range(2)
+    ]
+    catheter = CatheterState(np.repeat(_shaft_catheter(patient).positions_world_m, 3, axis=0), np.asarray([2, 2, 2]))
+    for selection in ([True, True, True], [False, True, False], [True, False, True]):
+        device_frames = _host(renderers[0].render(catheter, env_mask=torch.tensor(selection)))
+        host_frames = _host(renderers[1].render(catheter, env_mask=np.asarray(selection)))
+        for key, value in device_frames.items():
+            np.testing.assert_array_equal(host_frames[key], value)
+    for key, value in renderers[0].continuation_arrays(3).items():
+        other = renderers[1].continuation_arrays(3)[key]
+        np.testing.assert_array_equal(np.asarray(other), np.asarray(value))
+
+
+def test_the_dsa_gamma_is_uploaded_only_when_it_changes(tmp_path, monkeypatch):
+    import torch
+
+    _ramp_renderer_class(monkeypatch)
+    patient = _patient_volume(tmp_path)
+    renderer = _renderer_with(patient, _carm(patient))
+    transmission = torch.linspace(0.2, 0.8, 2 * 4096).reshape(2, 64, 64)
+    first = renderer._map_display(transmission, transmission, None)[2]
+    assert renderer._map_display(transmission, transmission, None)[2] is first
+    renderer.set_dsa_gamma(0.5)
+    changed = renderer._map_display(transmission, transmission, None)[2]
+    assert changed.shape == (2, 1, 1)
+    assert changed.flatten().tolist() == pytest.approx([0.5, 0.5])
+
+
+class _GroupRenderer:
+    """Stands in for one patient's renderer: frames that name the environment and the call."""
+
+    def __init__(self, env_ids):
+        self.env_ids = np.asarray(env_ids)
+        self.masks = []
+
+    def render(self, catheter, carm, vessel=None, *, env_mask=None):
+        import torch
+
+        self.masks.append(env_mask)
+        values = torch.as_tensor(100 + self.env_ids + 10 * len(self.masks), dtype=torch.float32)
+        frame = values[:, None, None, None].expand(-1, 3, 4, 3)
+        return {
+            "rgb": frame.to(torch.uint8),
+            "guidance": frame.to(torch.uint8),
+            "dsa": frame.to(torch.uint8),
+            "dsa_guidance": frame.to(torch.uint8),
+            "attenuation": frame[..., :1] / 1000.0,
+        }
+
+
+def _sensor_with_patient_groups(groups):
+    import torch
+
+    from i4h_arena.sensors.fluoroscopy import FluoroscopySensor, FluoroscopySensorData
+
+    num_envs = sum(len(group) for group in groups)
+    sensor = object.__new__(FluoroscopySensor)
+    sensor._clear_callbacks = lambda: None
+    sensor.cfg = types.SimpleNamespace(backend="slang", vessel_contrast=False)
+    sensor._num_envs = num_envs
+    sensor._device = "cpu"
+    sensor.display_revision = np.zeros(num_envs, dtype=np.int64)
+    sensor._group_twins = tuple(object() for _ in groups)
+    sensor._group_env_ids = tuple(np.asarray(group) for group in groups)
+    sensor._patient_renderers = [_GroupRenderer(group) for group in groups]
+    sensor._renderer = sensor._patient_renderers[0]
+    sensor._catheter_provider = None
+    sensor._vessel_provider = None
+    carm = types.SimpleNamespace(take=lambda env_ids: None)
+    sensor._carm_provider = types.SimpleNamespace(snapshot=lambda count: carm)
+    sensor._data = FluoroscopySensorData(
+        output={
+            name: torch.zeros((num_envs, 3, 4, channels), dtype=dtype)
+            for name, channels, dtype in (
+                ("rgb", 3, torch.uint8),
+                ("guidance", 3, torch.uint8),
+                ("dsa", 3, torch.uint8),
+                ("dsa_guidance", 3, torch.uint8),
+                ("attenuation", 1, torch.float32),
+            )
+        },
+        frame_id=torch.zeros(num_envs, dtype=torch.int64),
+    )
+    return sensor
+
+
+def test_the_sensor_writes_and_counts_only_the_environments_its_mask_selects():
+    """One host read of the mask drives the renderers, the writes and the counters (NVBug 7202940)."""
+    import warp as wp
+
+    sensor = _sensor_with_patient_groups([[0, 2], [1, 3]])
+    sensor._update_frames(wp.array([True] * 4, dtype=wp.bool, device="cpu"))
+    assert sensor._data.output["rgb"][:, 0, 0, 0].tolist() == [110, 111, 112, 113]
+    sensor._update_frames(wp.array([False, True, True, False], dtype=wp.bool, device="cpu"))
+    sensor._update_frames(wp.array([False] * 4, dtype=wp.bool, device="cpu"))
+
+    first, second = sensor._patient_renderers
+    assert all(isinstance(mask, np.ndarray) for mask in first.masks + second.masks)
+    assert [mask.tolist() for mask in first.masks] == [[True, True], [False, True]]
+    assert [mask.tolist() for mask in second.masks] == [[True, True], [True, False]]
+    # Environment 2 is the second row of the first group, 1 the first of the second.
+    assert sensor._data.output["rgb"][:, 0, 0, 0].tolist() == [110, 121, 122, 113]
+    assert sensor._data.output["attenuation"][:, 0, 0, 0].tolist() == pytest.approx([0.11, 0.121, 0.122, 0.113])
+    assert sensor._data.frame_id.tolist() == [1, 2, 2, 1]
+    assert sensor.display_revision.tolist() == [1, 2, 2, 1]
+
+
+def test_a_single_renderer_sensor_writes_only_the_masked_rows():
+    import warp as wp
+
+    sensor = _sensor_with_patient_groups([[0, 1, 2]])
+    sensor._group_twins = ()
+    sensor._update_frames(wp.array([True, True, True], dtype=wp.bool, device="cpu"))
+    sensor._update_frames(wp.array([True, False, True], dtype=wp.bool, device="cpu"))
+    assert sensor._data.output["dsa_guidance"][:, 0, 0, 0].tolist() == [120, 111, 122]
+    assert sensor._data.frame_id.tolist() == [2, 1, 2]
+
+
 # Per-frame render time in the run's log (NVBug 7048557).
 
 

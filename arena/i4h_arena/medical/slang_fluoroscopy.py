@@ -24,7 +24,7 @@ from i4h_arena.profiling import phase as nvtx_range
 from .carm import CArmState
 from .catheter import CatheterState
 from .centerline import ordered_centerline_path
-from .fluoroscopy_display import CinematicStyle, display_frames, percentile, vessel_overlay
+from .fluoroscopy_display import CinematicStyle, display_frames, host_env_mask, percentile, vessel_overlay
 from .fluoroscopy_guidance import OVERLAY_PALETTE, draw_catheter_annotation_layer, draw_catheter_guidance_layer
 from .patient_volume import PatientVolume
 from .slang_cuda import DEVICE_FAILURE, cuda_device_error
@@ -413,6 +413,7 @@ class SlangFluoroscopyRenderer:
         self._patient = patient
         self._display = display if display is not None else DisplaySettings()
         self._display_states = None
+        self._gamma: tuple[tuple[float, ...], torch.Tensor] | None = None
         self._display_calibrated = False
         self._base_log_window: tuple[float, float] | None = None
         self._window_level = 0.0
@@ -608,15 +609,14 @@ class SlangFluoroscopyRenderer:
         """Map each world through its own display settings, one batch per distinct setting.
 
         Worlds normally share one fitted window, so this is one ``display_frames`` call per
-        stream rather than one per world, and the mask is read to the host once.
+        stream rather than one per world. ``env_mask`` is best a host mask: a device one is read
+        back here, which waits for the frame's queued renders.
         """
         num_envs = len(transmission)
         self.continuation_arrays(num_envs)
-        selected = (
-            np.ones(num_envs, dtype=bool) if env_mask is None else torch.as_tensor(env_mask).cpu().numpy().astype(bool)
-        )
+        selected = host_env_mask(env_mask, num_envs)
         states = [self._decode_display(row) for row in self._display_states]
-        for world in np.flatnonzero(selected):
+        for world in range(num_envs) if selected is None else np.flatnonzero(selected):
             if not states[world]["calibrated"]:
                 self._load_display(states[world])
                 self._calibrate_display(transmission[world].cpu().numpy())
@@ -635,8 +635,11 @@ class SlangFluoroscopyRenderer:
             plain[rows] = display_frames(transmission[rows], settings)
             contrast[rows] = display_frames(boosted[rows], settings)
         self.sync_display_state()
-        gamma = torch.tensor([state["gamma"] for state in states], device=self._device)
-        return plain, contrast, gamma[:, None, None]
+        # Uploaded only when a world's gamma changes: a per-frame upload is a device sync.
+        gammas = tuple(state["gamma"] for state in states)
+        if self._gamma is None or self._gamma[0] != gammas:
+            self._gamma = (gammas, torch.tensor(gammas, device=self._device)[:, None, None])
+        return plain, contrast, self._gamma[1]
 
     def render(
         self,
@@ -680,10 +683,14 @@ class SlangFluoroscopyRenderer:
                 built with ``vessel_contrast``. Omitting it renders the vessel undeformed at the
                 scan's own contrast, which reproduces the uncarved image and is the check the
                 carve has to pass.
+            env_mask: The environments whose display and cine state this frame advances, or
+                ``None`` for all. A host (numpy) mask costs nothing; a device mask is read back
+                once here, before any render is queued, rather than after (NVBug 7202940).
         """
         num_envs = catheter.num_envs
         if carm is not None and carm.num_envs != num_envs:
             raise ValueError(f"C-arm state has {carm.num_envs} environments; catheter has {num_envs}")
+        env_mask = host_env_mask(env_mask, num_envs)
         projections = [self._projection_for(carm, env_index) for env_index in range(num_envs)]
         # Carved anatomy with no contrast and no instrument: exactly the mask frame a DSA run
         # acquires before injecting, held here rather than recorded because it is deterministic.

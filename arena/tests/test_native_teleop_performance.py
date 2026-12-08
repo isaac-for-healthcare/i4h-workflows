@@ -233,6 +233,8 @@ def test_partial_sensor_mask_preserves_unselected_buffers_and_frames():
 
     class Renderer:
         def render(self, *args, env_mask, vessel=None):
+            # The sensor reads its mask to the host once and hands that on (NVBug 7202940).
+            assert isinstance(env_mask, __import__("numpy").ndarray)
             assert env_mask.tolist() == [False, True, False]
             return {"rgb": torch.full((3, 2, 2, 3), 255, dtype=torch.uint8)}
 
@@ -243,6 +245,7 @@ def test_partial_sensor_mask_preserves_unselected_buffers_and_frames():
             SensorBase=object,
             wp=SimpleNamespace(to_torch=lambda x: x),
             torch=torch,
+            np=__import__("numpy"),
             CatheterState=CatheterState,
             SlangFluoroscopyRenderer=Renderer,
             nvtx_range=lambda name: contextlib.nullcontext(),

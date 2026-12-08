@@ -15,6 +15,7 @@ from i4h_arena.medical.fluoroscopy_display import (
     CinematicStyle,
     display_frames,
     gaussian_blur,
+    host_env_mask,
     percentile,
     vessel_overlay,
 )
@@ -168,3 +169,43 @@ def test_cinematic_worlds_have_distinct_noise_streams():
     style = CinematicStyle(height=48, width=48, device=torch.device("cpu"))
     output = style(frames, key="drr")
     assert not torch.equal(output[0], output[1])
+
+
+def _cine_run(mask_form: str) -> tuple[list[torch.Tensor], dict]:
+    style = CinematicStyle(height=48, width=48, device=torch.device("cpu"))
+    frames = torch.from_numpy(_grayscale(count=3).astype(np.float32))
+    selections = ([True, True, True], [False, True, False], [True, False, True], [False, False, False])
+    outputs = []
+    for selection in selections:
+        if mask_form == "tensor":
+            mask = torch.tensor(selection)
+        elif mask_form == "numpy":
+            mask = np.asarray(selection)
+        else:
+            mask = None if all(selection) else torch.tensor(selection)
+        outputs.append(style(frames, key="drr", env_mask=mask))
+        frames = 255.0 - frames
+    state = {
+        key: value.copy() if isinstance(value, np.ndarray) else value.clone()
+        for key, value in style.continuation_arrays(3).items()
+    }
+    return outputs, state
+
+
+def test_cinematic_takes_a_host_mask_with_the_same_result_as_a_device_one() -> None:
+    """The cine reads a host mask without a device sync and advances the same worlds (NVBug 7202940)."""
+    reference_outputs, reference_state = _cine_run("tensor")
+    for form in ("numpy", "none-when-all"):
+        outputs, state = _cine_run(form)
+        for actual, expected in zip(outputs, reference_outputs, strict=True):
+            torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+        for key, expected in reference_state.items():
+            np.testing.assert_array_equal(np.asarray(state[key]), np.asarray(expected))
+
+
+def test_host_env_mask_is_none_for_every_environment_and_checks_its_length() -> None:
+    assert host_env_mask(None, 3) is None
+    assert host_env_mask(torch.ones(3, dtype=torch.bool), 3) is None
+    np.testing.assert_array_equal(host_env_mask(np.array([1, 0, 1]), 3), [True, False, True])
+    with pytest.raises(ValueError, match="2 entries; expected 3"):
+        host_env_mask(np.array([True, False]), 3)

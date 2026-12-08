@@ -51,6 +51,21 @@ def display_frames(intensity: torch.Tensor, settings: DisplaySettings, i0: float
     return scaled.clamp(0.0, 1.0)
 
 
+def host_env_mask(env_mask, count: int) -> np.ndarray | None:
+    """``env_mask`` as a host bool array, or ``None`` when it selects all ``count`` environments.
+
+    A host mask is used as it is. A tensor is read to the host here, which on a GPU waits for
+    every kernel queued before it, so callers read it once per frame and pass the result on.
+    """
+    if env_mask is None:
+        return None
+    mask = env_mask.cpu().numpy() if isinstance(env_mask, torch.Tensor) else np.asarray(env_mask)
+    mask = mask.astype(bool, copy=False).reshape(-1)
+    if len(mask) != count:
+        raise ValueError(f"environment mask has {len(mask)} entries; expected {count}")
+    return None if mask.all() else mask
+
+
 def percentile(frames: torch.Tensor, q: float) -> torch.Tensor:
     """Per-frame ``numpy.percentile`` with linear interpolation, shape ``(N,)``.
 
@@ -159,12 +174,19 @@ class CinematicStyle:
         self.continuation_arrays(len(frame))
         previous = self._persistence[key]
         persisted = torch.where(self._valid[key][:, None, None], 0.76 * previous + 0.24 * frame, frame)
-        mask = torch.ones(len(frame), dtype=torch.bool, device=frame.device) if env_mask is None else env_mask
-        previous[mask] = persisted[mask]
-        self._valid[key][mask] = True
+        # The mask is read on the host and the selected rows indexed on the device, so neither
+        # the history update nor the noise loop waits for the GPU (NVBug 7202940).
+        selected = host_env_mask(env_mask, len(frame))
+        if selected is None:
+            previous.copy_(persisted)
+            self._valid[key].fill_(True)
+        else:
+            rows = torch.from_numpy(np.flatnonzero(selected)).to(frame.device, non_blocking=True)
+            previous[rows] = persisted[rows]
+            self._valid[key][rows] = True
         noise = torch.zeros_like(frame)
         for world, generator in enumerate(self._generators):
-            if not bool(mask[world]):
+            if selected is not None and not selected[world]:
                 continue
             # RNG state belongs to an episode, so restoring one world cannot rewind a peer.
             generator.set_state(torch.from_numpy(self._rng_states[world].copy()))
