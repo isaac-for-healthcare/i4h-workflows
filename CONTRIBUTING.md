@@ -125,7 +125,8 @@ Release candidates (`vX.Y.Z-rcN`) are tagged from `main` as it is, and `CHANGELO
 1. In `CHANGELOG.md`, rename `## [Unreleased] - <title>` to `## [X.Y.Z] - <title>` and add an empty `## [Unreleased]` heading above it. A fix merged after this PR adds its bullet under `[X.Y.Z]` until the tag is cut.
 2. Close the entry the way `[0.9.0]` does: a `Pins:` line naming the physics simulation, sensor simulation and digital twin commits from `third_party/setup.sh` and the asset build from `arena/i4h_arena/assets/constants.py`, and a link to the `vX.Y.Z` release notes.
 3. Add `X.Y.Z` to the front of `RELEASED` in `tests/test_release_docs.py`. The test fails until the newest changelog heading and `RELEASED` agree, and until the newest entry has its `Pins:` line and release-notes link.
-4. Run `python scripts/run_tests.py --suite light`, merge, and tag the merge commit: `gh release create vX.Y.Z --target <merge sha> --generate-notes`. A release candidate takes `--prerelease` and skips steps 1 to 3.
+4. Run `python3 scripts/check_skill_signatures.py --all`. A skill edited since its last signing needs a new signature first ([TESTING.md](TESTING.md#verify-skill-signatures)), or the entry must say which skills ship unsigned.
+5. Run `python scripts/run_tests.py --suite light`, merge, and tag the merge commit: `gh release create vX.Y.Z --target <merge sha> --generate-notes`. A release candidate takes `--prerelease` and skips steps 1 to 4.
 
 ## Reporting issues
 

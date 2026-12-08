@@ -262,6 +262,27 @@ nv-base validate skills \
 
 If this hangs during `skillspector`, reports connection errors, or cannot access internal evaluation services, use the recommended `--no-llm` local validation command and report that networked validation was not run.
 
+## Verify Skill Signatures
+
+Each signed skill ships `skill.oms.sig`, a detached OMS signature from the central NVSkills signing service. It records the sha256 of every file in the skill directory: `SKILL.md`, `skill-card.md`, `BENCHMARK.md`, `evals/evals.json` and everything under `references/`, not only the generated files. Any edit to a skill therefore invalidates its signature, and the [NVIDIA/skills](https://github.com/NVIDIA/skills) catalog, which syncs from this repository's `main`, keeps serving the last signed copy of a skill whose signature no longer verifies.
+
+Check every skill against its signature, with no dependencies and no certificate:
+
+```bash
+python3 scripts/check_skill_signatures.py         # report only, exits 0
+python3 scripts/check_skill_signatures.py --all   # exits 1 if any skill drifted
+```
+
+For each skill it prints `OK`, or the files whose digest differs, signed files that are gone, tracked files the signature does not cover (strict verification fails on those), and a missing `skill.oms.sig` or `BENCHMARK.md`. It compares digests only. To verify the signature itself, follow NVIDIA/skills' [signing guide](https://github.com/NVIDIA/skills/blob/main/docs/signing-agent-skills.mdx):
+
+```bash
+curl -L -o nv-agent-root-cert.pem https://raw.githubusercontent.com/NVIDIA/skills/main/nv-agent-root-cert.pem
+uvx --with pyopenssl --with certifi --from model-signing model_signing verify certificate skills/<name> \
+  --signature skills/<name>/skill.oms.sig --certificate_chain nv-agent-root-cert.pem
+```
+
+Signatures cannot be produced locally. `BENCHMARK.md`, `skill-card.md` and `skill.oms.sig` come together from the NVSkills service, which evaluates and signs a skill directory: through `/nvskills-ci` on a pull request once this repository is onboarded to NVSkills CI, or by a maintainer with signing access who returns the bundles to commit byte for byte. Commit them unedited; pre-commit leaves them alone. Request one signing round for every drifted skill after the last skill edit of a release, and make no skill edits between that round and the release tag. Until then `--all` fails, and the release notes must say which skills ship unsigned.
+
 ## Acceptance Criteria
 
 Before reporting skill work as ready:
