@@ -12,6 +12,7 @@ import subprocess
 import textwrap
 import weakref
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -110,6 +111,69 @@ def test_registration_uses_the_guarded_method_and_drops_the_previous_handle(patc
         r"self\._physics_ready_handle\.deregister\(\)",
         source,
     )
+
+
+class Registry:
+    """The part of SimulationManager the assets use: ordered callbacks, handles that deregister."""
+
+    def __init__(self):
+        self.callbacks = {}
+        self._next = 0
+
+    def register_callback(self, callback, event, order=0, name=None):
+        self._next += 1
+        cid = self._next
+        self.callbacks[cid] = (event, callback, order, name)
+        return SimpleNamespace(deregister=lambda: self.callbacks.pop(cid, None))
+
+    def dispatch(self, event):
+        # Like PhysicsManager.dispatch_event: a snapshot, run in order.
+        for _event, callback, _order, _name in sorted(
+            (entry for entry in self.callbacks.values() if entry[0] == event), key=lambda entry: entry[2]
+        ):
+            callback(None)
+
+    def names(self):
+        return sorted(name for _event, _callback, _order, name in self.callbacks.values() if name)
+
+
+def registration(source, registry):
+    """The patched registration block of ``_initialize_impl``, as a function of the asset."""
+    block = re.search(r'(?ms)^        if getattr\(self, "_physics_ready_handle", None\).*?^        \)\n', source)
+    assert block, "the patch must deregister the previous handle before registering"
+    namespace = {"SimulationManager": registry, "PhysicsEvent": SimpleNamespace(PHYSICS_READY="ready")}
+    exec("def register(self):\n" + block[0], namespace)
+    return namespace["register"]
+
+
+@pytest.mark.parametrize("name", FILES)
+def test_repeated_hard_resets_keep_one_rebind_and_rebind_live_data(patched, name):
+    registry = Registry()
+    register = registration(patched[name], registry)
+    rebind = rebind_method(patched[name])
+
+    asset = SimpleNamespace(_is_initialized=False, _root_view=None, _data=None, cfg=SimpleNamespace(prim_path="/p"))
+    asset._rebind_simulation_data = lambda: rebind(asset)
+
+    def initialize_callback(_):  # AssetBase._initialize_callback, order 10
+        if not asset._is_initialized:
+            asset._root_view = View()
+            asset._data = Data(asset._root_view)
+            register(asset)
+            asset._is_initialized = True
+
+    registry.register_callback(initialize_callback, "ready", order=10, name=None)
+    registry.dispatch("ready")  # first start
+    for _ in range(3):
+        # Hard reset: STOP drops the view, PHYSICS_READY rebinds (order 0) and then re-initializes (order 10).
+        asset._is_initialized = False
+        asset._root_view = None
+        registry.dispatch("ready")
+        assert asset._is_initialized and len(registry.names()) == 1
+
+    # A model re-created under the live view rebinds its data exactly once.
+    registry.dispatch("ready")
+    assert asset._data.bound == 1
 
 
 def test_setup_applies_the_patch():
