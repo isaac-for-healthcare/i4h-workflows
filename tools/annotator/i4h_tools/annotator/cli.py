@@ -14,8 +14,9 @@ placement is judged by where the object ends up (``--judge terminal``, the
 default); a scan or sweep is judged by whether the motion happens at all
 (``--judge trajectory``), because its end state looks much like its start.
 ``--camera`` may name several cameras when no single view shows the task. A
-scene declares these choices in its manifest's ``annotate`` block, and
-``scripts/e2e/run.sh`` passes them here.
+scene declares these choices in its manifest's ``annotate`` block;
+``--scene <scene or workflow>`` reads them from it, any flag given as well
+overrides its field, and ``scripts/e2e/run.sh`` passes them here.
 
 A task whose success needs a state to last, such as a probe resting on a
 phantom for most of a scan, names that state with ``--state``. The model is
@@ -50,6 +51,7 @@ from typing import NamedTuple
 import h5py
 import numpy as np
 
+from i4h_common.annotate import Annotate
 from i4h_common.episode import (
     DATA_GROUP,
     RECORDING_VERSION,
@@ -63,6 +65,11 @@ from i4h_common.episode import (
 )
 
 logger = logging.getLogger("i4h_tools.annotator")
+
+#: The checkout this tool runs from: ``tools/annotator`` is installed editable from it.
+REPO_ROOT = Path(__file__).resolve().parents[4]
+SCENE_MANIFESTS = REPO_ROOT / "arena" / "i4h_arena" / "scenes" / "manifest"
+WORKFLOWS = REPO_ROOT / "workflows"
 
 DEFAULT_MODEL = os.environ.get("I4H_ANNOTATOR_VLLM_MODEL", "Qwen/Qwen3-VL-8B-Instruct")
 
@@ -138,9 +145,47 @@ def build_state_prompt(state: str, *, cameras: int = 1) -> str:
     return _STATE_QUESTION.format(view=view, state=state)
 
 
+def scene_annotate(value: str) -> tuple[Path, Annotate]:
+    """The manifest and ``annotate`` block of the scene ``value`` names.
+
+    ``value`` is a scene (``panda_phantom``), a workflow (``ultrasound_liver_scan``, read for
+    its ``scene:``), or a scene manifest's path. Recordings do not carry their scene's name
+    (Arena stores ``env_args.env_name`` empty), so the caller names it.
+
+    Raises:
+        ValueError: If no scene manifest matches, or the scene declares no ``annotate`` block.
+    """
+    import yaml  # noqa: PLC0415
+
+    from i4h_common.manifest import ManifestError, load_scene_spec  # noqa: PLC0415
+
+    path = Path(value).expanduser()
+    if not (path.suffix in {".yaml", ".yml"} or path.is_file()):
+        path = SCENE_MANIFESTS / f"{value}.yaml"
+        workflow = next(iter(sorted(WORKFLOWS.glob(f"*/{value}.yaml"))), None)
+        if not path.is_file() and workflow is not None:
+            scene = (yaml.safe_load(workflow.read_text()) or {}).get("scene")
+            path = SCENE_MANIFESTS / f"{scene}.yaml"
+    if not path.is_file():
+        raise ValueError(f"no scene manifest for {value!r}: name a scene in {SCENE_MANIFESTS}, a workflow, or a path")
+    try:
+        annotate = load_scene_spec(path).annotate
+    except ManifestError as exc:
+        raise ValueError(str(exc)) from exc
+    if annotate is None:
+        raise ValueError(f"{path} declares no annotate block; pass --task and the other grading flags")
+    return path, annotate
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="i4h-annotator", description="Label episodes with a VLM.")
-    parser.add_argument("--task", required=True, help="what success looks like, in words")
+    parser.add_argument(
+        "--scene",
+        default=None,
+        help="grade with the annotate block of this scene's manifest (a scene, a workflow, or a manifest path): "
+        "its criterion, cameras, judge, frames, state and min_fraction; flags given as well override them",
+    )
+    parser.add_argument("--task", default=None, help="what success looks like, in words (required without --scene)")
     parser.add_argument(
         "--camera",
         action="append",
@@ -150,8 +195,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--judge",
         choices=sorted(JUDGES),
-        default="terminal",
-        help="terminal: judge the end state (placements); trajectory: judge whether the action happens (scans)",
+        default=None,
+        help="terminal: judge the end state (placements, the default); trajectory: judge whether the action "
+        "happens (scans)",
     )
     parser.add_argument(
         "--frames",
@@ -164,7 +210,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--state",
-        default="",
+        default=None,
         help="a statement about one instant that must hold for much of the attempt, such as the probe touching "
         "the phantom; asked as a yes/no question at evenly spaced instants from the first frame to the last",
     )
@@ -561,9 +607,31 @@ def _resolve_api_key(args: argparse.Namespace, environ: Mapping[str, str]) -> st
     return environ.get("OPENAI_API_KEY", "EMPTY")
 
 
+def _apply_scene(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    """Fill the grading flags the caller left out from ``--scene``'s annotate block (NVBug 7066075)."""
+    if args.scene is not None:
+        try:
+            path, annotate = scene_annotate(args.scene)
+        except ValueError as exc:
+            parser.error(f"--scene: {exc}")
+        args.task = args.task if args.task is not None else (annotate.criterion or None)
+        args.camera = args.camera if args.camera is not None else (list(annotate.cameras) or None)
+        args.judge = args.judge if args.judge is not None else (annotate.judge or None)
+        args.frames = args.frames if args.frames is not None else (annotate.frames or None)
+        args.state = args.state if args.state is not None else annotate.state
+        args.min_fraction = args.min_fraction if args.min_fraction is not None else (annotate.min_fraction or None)
+        if args.task is None:
+            parser.error(f"--scene: {path} declares no criterion; pass --task")
+    if args.task is None:
+        parser.error("--task is required without --scene")
+    args.judge = args.judge or "terminal"
+    args.state = args.state or ""
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    _apply_scene(args, parser)
     if not args.state.strip() and (args.min_fraction is not None or args.state_samples is not None):
         parser.error("--min-fraction and --state-samples need --state")
     if args.min_fraction is not None and not 0 < args.min_fraction <= 1:
@@ -573,6 +641,16 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="[annotator] %(message)s")
 
     cameras = camera_list(args.camera)
+    if args.scene is not None:
+        state = f' state="{args.state}" min_fraction={args.min_fraction or DEFAULT_MIN_FRACTION}' if args.state else ""
+        logger.info(
+            "grading as scene %s: judge=%s cameras=%s%s task=%r",
+            args.scene,
+            args.judge,
+            ",".join(cameras) or "(first)",
+            state,
+            args.task,
+        )
     if not args.dataset.is_file():
         print(f"error: no recording at {args.dataset}")
         return 1
