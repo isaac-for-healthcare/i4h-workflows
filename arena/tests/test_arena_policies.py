@@ -16,6 +16,7 @@ from i4h_arena import environments
 from i4h_arena.envcfg._surgical import object_above_root, tcps_reached_commands
 from i4h_arena.policies import _cartesian, lift
 from i4h_arena.policies._cartesian import Arm, ease_pose, nlerp, smoothstep
+from i4h_arena.scenes.base import load_scene
 
 IDENTITY = torch.tensor([[0.0, 0.0, 0.0, 1.0]])
 
@@ -168,10 +169,34 @@ def test_lift_waits_for_an_object_that_is_still_moving_and_says_so(monkeypatch, 
     caplog.set_level("WARNING", logger="i4h_arena.policies.lift")
     actions = _run_lift(policy, env, 240, script=drift)
 
-    # rest 0-24, locate times out at its 100th tick (25-124), approach 125-174, descend 175-204
-    assert int(torch.nonzero(actions[:, 7] < 0)[0]) == 205
+    # rest 0-24, locate times out at its 50th tick (25-74), approach 75-124, descend 125-154
+    assert int(torch.nonzero(actions[:, 7] < 0)[0]) == 155
     [warning] = _lift_warnings(caplog, "did not settle")
-    assert "2.0 s" in warning and "0.100 m/s" in warning
+    assert "1.0 s" in warning and "0.100 m/s" in warning
+
+
+@pytest.mark.parametrize("scene", ["psm_block", "psm_needle", "psm_needle_organs"])
+def test_lift_finishes_inside_the_time_out_when_the_object_never_settles(monkeypatch, scene: str) -> None:
+    # NVBug 7192053: rest 0.5 + settle 2.0 + approach 1.0 + descend 0.6 + grasp 0.4 + lift 1.0 s
+    # was 5.5 s, so a needle that never settled timed out at step 250 before it was lifted.
+    lift_scene = load_scene(scene, argparse.Namespace(), register_assets=False)
+    max_steps = lift_scene.spec.max_steps
+    env = _TrackingEnv()
+    env.step_dt = lift_scene.sim_dt * lift_scene.sim_decimation
+    obj = env.scene["object"].data
+    obj.root_lin_vel_w = torch.tensor([[0.1, 0.0, 0.0]])
+    policy = _lift_policy(monkeypatch, env)
+
+    def drift(_step, _action):
+        obj.root_pos_w = obj.root_pos_w + torch.tensor([[0.002, 0.0, 0.0]])
+
+    actions = _run_lift(policy, env, max_steps, script=drift)
+    z = actions[:, 2]
+    grasp = int(torch.nonzero(actions[:, 7] < 0)[0])
+    lifted = torch.nonzero(z >= z[grasp] + 0.10 - 1e-6)
+    # The lift reaches its goal 0.10 m above the grasp, at step 224, before the time-out.
+    assert len(lifted) > 0 and int(lifted[0]) < max_steps
+    assert max_steps * env.step_dt == lift_scene.envcfg().get_episode_length_s()
 
 
 def test_lift_warns_once_per_episode_when_a_phase_cannot_arrive(monkeypatch, caplog) -> None:

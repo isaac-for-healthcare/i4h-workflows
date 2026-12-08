@@ -45,8 +45,10 @@ class CartesianLiftPolicyCfg(PolicyCfg):
     rest_s: float = 0.5
     """Time the arm holds its measured pose while the object settles [s]."""
 
-    settle_timeout_s: float = 2.0
-    """Longest wait for the object to settle (linear speed below 1 cm/s) before snapshotting it [s]."""
+    settle_timeout_s: float = 1.0
+    """Longest wait for the object to settle (linear speed below 1 cm/s) before snapshotting it [s].
+    With it, the longest schedule (rest, settle, approach, descend, grasp, lift) is 4.5 s and fits
+    the lift scenes' 5 s time-out."""
 
     standoff_m: float = 0.05
     """Height of the approach pose above the object [m]."""
