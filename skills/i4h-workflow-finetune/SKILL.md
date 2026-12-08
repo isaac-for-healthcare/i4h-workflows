@@ -145,4 +145,6 @@ Inference-only tasks cannot be fine-tuned, and this skill does not claim rollout
 
 ## Completion gate
 
+Before the final reply, check it against every item below: give each one, or say why it does not apply.
+
 Report workflow, stack and task id and manifest, dataset compatibility, resolved config, requested/completed steps, batch/GPU/vision settings, checkpoint path, load-check result and ready line, output/checkpoint disk sizes, exact validation handoff, exit summary, and any inference-only or resource blocker.

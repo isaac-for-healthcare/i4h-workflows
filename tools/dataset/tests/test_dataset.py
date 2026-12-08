@@ -667,7 +667,11 @@ def test_viz_dry_run_shows_the_stored_id_of_the_newest_cache_dataset(tmp_path) -
 
     older = _dataset_dir(tmp_path / "cache" / "local" / "older", {"repo_id": "qa/older"})
     newest = _dataset_dir(tmp_path / "cache" / "local" / "newest", {"repo_id": "qa/custom"})
-    os.utime(older / "meta", (1_000_000, 1_000_000))
+    # viz.sh orders datasets by the mtime of the dataset directory (the parent of
+    # meta/), so date those two directories. Backdating only meta/ left the order to
+    # their creation times, which tie on coarse-clock filesystems (NVBug 7211438).
+    os.utime(older, (1_000_000, 1_000_000))
+    os.utime(newest, (2_000_000, 2_000_000))
     result = _viz_dry_run(tmp_path)
 
     assert result.returncode == 0, result.stdout + result.stderr

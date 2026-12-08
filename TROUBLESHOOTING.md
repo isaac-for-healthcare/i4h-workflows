@@ -157,9 +157,11 @@ there is none. If the subject is a few pixels in the graded camera, name a bette
 `cameras`; any camera the scene records will do. If the prompt names no state a camera can
 see, as `Perform a liver ultrasound.` does not, write one as the `criterion`. If success is a
 motion rather than a resting place, as for a probe sweep, set `judge: trajectory` so the model
-is not asked to find it in the last frame. Grade the same file by hand with `--camera`,
-`--judge` and `--task` until the verdicts match what the frames show, then put those values in
-the manifest.
+is not asked to find it in the last frame. If the model passes attempts whose action is only
+brief, such as a probe that touches down at the very end, name the state that must last as
+`state` with a `min_fraction`; the annotator then counts it instant by instant. Grade the same
+file by hand with `--camera`, `--judge`, `--task` and `--state` until the verdicts match what
+the frames show, then put those values in the manifest.
 
 ## `PermissionError` under `~/.cache/huggingface` after serving a model
 

@@ -118,7 +118,35 @@ Pass the generated manifest to any command with `--patient-twin`:
 ./run.sh endoluminal_navigation --mode demo --patient-twin ./data/patient_twins/s0011_aorta/patient_twin.yaml
 ```
 
-With a twin, an episode succeeds when the catheter tip reaches the distal end of the vessel centerline and holds there, and times out after 600 steps. Patient-CT fluoroscopy renders with Slang on Vulkan.
+With a twin, an episode succeeds when the catheter tip reaches the distal end of the vessel centerline and holds there, and times out after 600 steps. Patient-CT fluoroscopy renders with Slang on CUDA or Vulkan; see [Fluoroscopy device](#fluoroscopy-device).
+
+### Fluoroscopy device
+
+Patient runs default to `--fluoro-device auto`, which renders on CUDA after a successful preflight and falls back to Vulkan otherwise; `--fluoro-device cuda` or `vulkan` picks one. CUDA needs the CUDA Toolkit's NVRTC on the host ([TROUBLESHOOTING.md](../../TROUBLESHOOTING.md#failed-to-create-device-from-slang-fluoroscopy)). The online RL profiles render on CUDA.
+
+Each run prints the renderer's frame time when the simulation stops, and every 500 frames during a long run. It leaves out the first 10 frames, which compile shaders and allocate. A frame is one render of every environment, timed until its pixels are complete on the simulation GPU; the navigation scenes render at 1024 px with DSA and the cinematic look, one frame every other control step:
+
+```text
+[fluoroscopy] frame time on cuda at close: 41.95 ms per frame (max 142.49 ms) over 88 frames of 1 env, after 10 warm-up frames
+```
+
+On an NVIDIA RTX PRO 6000 Blackwell Workstation Edition (driver 595.112.07, x86_64) with a 1-environment `--mode demo --seed 0` run of an NV-Generate patient twin, CUDA took 40.4 to 42.0 ms per frame and Vulkan 67.2 to 72.2 ms over three runs each, so Vulkan takes about **1.7 times** as long. Vulkan hands each frame to PyTorch through the host; CUDA keeps it on the GPU. The GPU was shared with other jobs during the measurement, so treat the absolute times as an upper bound and the ratio as approximate; other GPUs and hosts give other figures.
+
+The two devices do not produce bit-identical frames, and the catheter drawn into each frame changes it more than the device does, so compare the devices only along the same catheter path. Record the same scripted run on each device, for example `--mode demo --seed 0 --record` with `--fluoro-device cuda` and then `vulkan`, and check that the two recordings' `diagnostics/tip_world_m` are identical before comparing their `obs/fluoroscopy_attenuation` frames:
+
+```bash
+arena/.venv/bin/python - <cuda-run>/demos.hdf5 <vulkan-run>/demos.hdf5 <<'EOF'
+import sys, h5py, numpy as np
+a, b = (h5py.File(path)["data/demo_0"] for path in sys.argv[1:])
+print("same tip path:", np.array_equal(a["diagnostics/tip_world_m"], b["diagnostics/tip_world_m"]))
+x, y = a["obs/fluoroscopy_attenuation"][:], b["obs/fluoroscopy_attenuation"][:]
+d = np.abs(x - y).reshape(len(x), -1)
+print(f"largest per-frame mean {d.mean(axis=1).max():.2e}, largest pixel {d.max():.2e}")
+EOF
+```
+
+On pairs with the same tip path, a CUDA and a Vulkan recording differed by a per-frame mean absolute difference of at most 1.1e-7 and by at most 2.4e-4 in any pixel, on a signal that averages 0.14, and two recordings on one device were bit-identical. Along the same catheter path, expect the devices to agree within a per-frame mean absolute difference of at most **1e-4** and a largest pixel difference of at most **1e-3**; a larger difference there is a renderer difference worth reporting.
+These bounds do not apply when the tip paths differ, because the pixels around the catheter change with it: a CUDA run whose tip drifted by 0.037 mm differed from a Vulkan run by 6.9e-6 in per-frame mean but 1.2e-2 in a single pixel, and paths further apart differ more. Record such a pair again rather than judging the renderer by it.
 
 ### Keyboard teleoperation
 
@@ -164,9 +192,32 @@ Replay a recording with Isaac Lab's `replay_demos.py`, against the patient twin 
   --patient-twin ./data/patient_twins/s0011_aorta/patient_twin.yaml
 ```
 
+Replay restores the recorded initial state, so its first step matches the recording exactly, and then reapplies the stored actions. It is not bit-exact: GPU float atomics in either catheter solver can change a step by a fraction of a micrometre, and contact can amplify that for a few steps before it settles.
+
+Every navigation replay through `run.sh` checks itself against the recording. Before each replayed step it samples the catheter tip, the point a recording stores as `diagnostics/tip_world_m` at that step, and when an episode's recorded steps are done it prints how far the replayed tip strayed, for example:
+
+```text
+[replay] demo_0: tip deviates at most 0.0186 mm from diagnostics/tip_world_m (step 126) over 192 of 192 recorded steps, within the 0.1 mm replay tolerance
+```
+
+The replayed paths, one array per episode, are saved to `replay_tip_world_m.npz` in the run directory. Replay writes no recording (`--record` does not apply to `--replay`); this line and file are its record of the path. A recording without `diagnostics/tip_world_m` replays unchecked, and the line says so.
+
+For scripted recordings replayed on the same checkout, patient twin and host, the replayed tip stays within **0.1 mm** of the recording at every step; a larger deviation there is a replay regression, not noise. The bound comes from 192-step `--mode demo --seed 0` recordings of an NV-Generate patient twin on an NVIDIA RTX PRO 6000 Blackwell Workstation Edition (driver 595.112.07, x86_64), each replayed three to nine times. Eight of the 18 replays were bit-exact; the largest deviations were:
+
+| Scene | Catheter solver | Replays | Largest deviation |
+| --- | --- | --- | --- |
+| `endoluminal_navigation` | numerical | 9 | 0.037 mm |
+| `endoluminal_navigation` | legacy | 3 | 0.002 mm |
+| `endoluminal_navigation_arm` | numerical | 3 | 0.019 mm |
+| `endoluminal_navigation_arm` | legacy | 3 | 0.029 mm |
+
+A fresh recording of the armless demo also differed from the first by 0.037 mm. Teleoperated recordings and longer or more contact-heavy episodes were not measured; there a deviation above 0.1 mm is not by itself a regression, so compare it with a scripted replay on the same host before reporting it. Across checkouts, dependency pins or hosts no bound is promised, and a numerical recording refuses to replay on another revision (see [Catheter solver](#catheter-solver)).
+
 ### Policy rollout
 
-Roll out a finetuned GR00T N1.7 checkpoint against the same goal the demonstrations were terminated on. [`gr00t_n17/catheter_navigation`](../../tasks/gr00t_n17/i4h_tasks/gr00t_n17/manifest/catheter_navigation.yaml) declares no published checkpoint, so pass one with `--checkpoint`:
+Roll out a finetuned GR00T N1.7 checkpoint against the same goal the demonstrations were terminated on. [`gr00t_n17/catheter_navigation`](../../tasks/gr00t_n17/i4h_tasks/gr00t_n17/manifest/catheter_navigation.yaml) declares no published checkpoint, so pass one with `--checkpoint`.
+
+Catheter navigation in this release is post-trained from the generic GR00T N1.7 base model (`nvidia/GR00T-N1.7-3B`), not from GR00T-H. No GR00T-H weights and no catheter-navigation SFT checkpoint are published, so train your own checkpoint with [Fine-tune and evaluate GR00T N1.7](#2-fine-tune-and-evaluate-gr00t-n17) and pass it here:
 
 ```bash
 ./run.sh endoluminal_navigation --mode policy_n17 --checkpoint /path/to/checkpoint --episodes 10 \
@@ -254,6 +305,8 @@ uv run --project tasks/gr00t_n17 i4h-tasks-gr00t-n17-train \
 
 Remove `--dry-run` to train. These example values match the Task defaults: base model `nvidia/GR00T-N1.7-3B`, 10,000 optimizer steps, and checkpoints every 1,000 steps. The training wrapper defaults to learning rate `1e-4`, training the projector and diffusion model while leaving the language backbone and vision tower frozen. The resolved dry-run output is the authority for an individual run.
 
+For reference, QA measured this configuration on one NVIDIA RTX PRO 6000 Blackwell Server Edition (96 GB) with the v0.9.0 code: 0.325 s per step of wall time, or 54 minutes for the 10,000 steps including start-up and checkpoint saves (the trainer itself reported 3.11 steps/s, 0.32 s per step), and a peak of about 39 GB of GPU memory. This is a measurement on that GPU, not a guarantee for others. It was measured with one dataset; a multi-dataset run should take about the same time per step at the same batch size. A run several times slower points to the bf16 Conv3d patch-embed path having returned (see `tasks/gr00t_n17/i4h_tasks/gr00t_n17/_patch_embed.py`); before it was fixed, a step took about 40 s. Leave about 40 GB of the GPU free before training next to other jobs.
+
 Select an actual saved checkpoint directory and establish a baseline with the [policy rollout command](#policy-rollout), using `--catheter-backend legacy` and the arm environment for arm deployment. Compare success, final route distance, and wall behavior across repeated episodes. A lower IL loss means closer agreement with demonstration commands; it does not establish navigation success.
 
 ### 3. Post-train with RLinf PPO
@@ -312,7 +365,7 @@ Remaining distance is measured along an ordered 3-D centerline polyline, includi
 
 The wall cost approximates the lumen with route points and local radii; it is not a tissue-damage model. If radii are absent, both lateral and penetration weights are zero. No approach bonus, arrival bonus, fold flag penalty, or action-rate penalty is configured. Reward is feedback used during training, rather than another observation passed to GR00T.
 
-Success is a separate [termination criterion](../../arena/i4h_arena/medical/navigation_goal.py): the tip must stay within the configured straight-line target tolerance for 15 consecutive control steps (about 0.5 seconds). The endoluminal default is **8 mm**, overridable with `I4H_CATHETER_ARRIVAL_MM`; the generic medical helper defaults to 5 mm. Keep the same tolerance when collecting, training, and comparing evaluations. The 600-step budget is a timeout/truncation, not success. High route progress alone cannot establish arrival or safe navigation.
+Success is a separate [termination criterion](../../arena/i4h_arena/medical/navigation_goal.py): the tip must stay within the configured straight-line target tolerance for 15 consecutive control steps (about 0.5 seconds). The endoluminal default is **12 mm**, overridable with `I4H_CATHETER_ARRIVAL_MM`; the generic medical helper defaults to 5 mm. Keep the same tolerance when collecting, training, and comparing evaluations. The 600-step budget is a timeout/truncation, not success. High route progress alone cannot establish arrival or safe navigation.
 
 ### Monitoring in TensorBoard and Weights & Biases
 
@@ -337,7 +390,7 @@ Look in **Scalars** (or the scalar cards in the **Time Series** view). The [roll
 
 `rollout_progress.json` in the run directory provides the same small batch-progress summary for external monitoring. A process being alive, a monitor event file, and a successful rollout are different observations. For assessing learning, prioritize success over repeated evaluations, remaining curved-route distance, lateral deviation, and wall penetration. The latter geometry diagnostics must be read from available simulator logs or explicitly added as metrics; the monitor above does not currently emit them.
 
-During PPO optimization, `rollout_progress.json` stays at `rollouts_complete_waiting_for_optimizer` until collection resumes. Follow the actor log for `PPO optimization started` and one `PPO optimizer step ... finished` line per step, including the count within the current update and elapsed seconds. GR00T N1.7 actor and rollout workers install the same linear Qwen3-VL patch embedding used by fine-tuning and inference, avoiding the slow bf16 Conv3d path while preserving checkpoint parameters and gradients. Existing checkouts should rerun `./third_party/setup.sh tasks/gr00t_n17` to apply the worker patch before restarting training.
+During PPO optimization, `rollout_progress.json` stays at `rollouts_complete_waiting_for_optimizer` until collection resumes. Follow the actor log for `PPO optimization started` and one `PPO optimizer step ... finished` line per step, including the count within the current update and elapsed seconds. GR00T N1.7 actor and rollout workers install the same linear Qwen3-VL patch embedding used by fine-tuning and inference, avoiding the slow bf16 Conv3d path (about 40 s per fine-tune step instead of about 0.3 s; see [Fine-tune and evaluate GR00T N1.7](#2-fine-tune-and-evaluate-gr00t-n17)) while preserving checkpoint parameters and gradients. Existing checkouts should rerun `./third_party/setup.sh tasks/gr00t_n17` to apply the worker patch before restarting training.
 
 RLinf defaults to TensorBoard. After authenticating with `tasks/gr00t_n17/.venv/bin/wandb login`, enable both trainer backends with the additional argument `--set 'runner.logger.logger_backends=[tensorboard,wandb]'`. The custom `monitor/*` writer remains a TensorBoard writer; enabling the trainer's W&B backend does not automatically mirror that writer's scalars.
 
@@ -497,7 +550,8 @@ For the `s0011` twin this yields a 431x311x311 grid at 1.5 mm isotropic spacing 
 
 ### Control
 
-Keyboard and UI input becomes one action tensor per control step: three components for the catheter and one for the C-arm. `CatheterVelocityAction` clamps insertion to +/-0.060 m/s, axial rotation to +/-1.5 rad/s, and the tip bend rate to +/-1.5 rad/s, integrating the last into a tip bend angle held within +/-1.5 rad. The panel's velocity slider spans 1 to 60 mm/s and defaults to 9 mm/s, because a sustained 30 mm/s feed drives the shaft through the wall on this scene. `CArmOrbitAction` clamps the orbit rate to +/-0.6 rad/s and integrates it into an angle bounded to `[-30, +90]` degrees, starting at 45. The runner additionally refuses to step on a non-finite action, which localises a bad command to the step that produced it.
+Keyboard and UI input becomes one action tensor per control step: three components for the catheter and one for the C-arm. `CatheterVelocityAction` clamps insertion to +/-0.060 m/s, axial rotation to +/-1.5 rad/s, and the tip bend rate to +/-1.5 rad/s, integrating the last into a tip bend angle held within +/-1.5 rad. The panel's velocity slider spans 1 to 60 mm/s and defaults to 9 mm/s, because a sustained 30 mm/s feed drives the shaft through the wall on this scene. `CArmOrbitAction` clamps the orbit rate to +/-0.6 rad/s and integrates it into an angle bounded to `[-30, +90]` degrees, starting at 45.
+Each action term, including the arm-driven catheter's, refuses a non-finite action before the physics step, naming the episode step, environment and action, so a bad command stops the run at its step.
 
 ### Physics advance
 

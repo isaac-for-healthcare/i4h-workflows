@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """``tools/annotator/scripts/vllm.sh`` with ``docker``, ``uname`` and ``id`` stubbed (NVBug 7035673).
 
-The ``docker`` stub records the arguments of ``docker run`` instead of starting a container, answers
+The ``docker`` stub records the arguments of ``docker run`` (NUL-separated) instead of starting a container, answers
 ``docker info``/``docker --version`` from ``STUB_SECURITY``/``STUB_VERSION``, or reports the annotator's
 container as running; ``uname`` reports x86_64 so the script never takes its DGX Spark branch; ``id``
 reports ``STUB_UID`` (4242 unless set) so the tests do not depend on whether CI runs as root. The health
@@ -32,7 +32,7 @@ pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="bash is no
 
 DOCKER = """#!/bin/sh
 case "$1" in
-  run) printf '%s\\n' "$@" > "$STUB/docker_args" ;;
+  run) printf '%s\\0' "$@" > "$STUB/docker_args" ;;
   info) printf '%s\\n' "${STUB_SECURITY:-[]}" ;;
   --version) printf '%s\\n' "${STUB_VERSION:-Docker version 27.0.0}" ;;
   *) : ;;
@@ -60,7 +60,7 @@ def _start_with_stderr(tmp_path: Path, **overrides: str) -> tuple[list[str], str
         ["bash", str(VLLM_SH), "start"], env=env, capture_output=True, text=True, timeout=60, check=False
     )
     assert result.returncode == 0, result.stderr
-    return (stub / "docker_args").read_text().splitlines(), result.stderr
+    return (stub / "docker_args").read_text().split("\0")[:-1], result.stderr
 
 
 def _start(tmp_path: Path, **overrides: str) -> list[str]:
@@ -317,3 +317,31 @@ def test_health_checks_reach_vllm_directly_whatever_the_proxy_settings(
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert stand_in_vllm.paths == (["/health"] if mode == "wait" else ["/health", "/v1/models"])
+
+
+# NVBug 7208602: a server run as the caller cannot write the image's root-owned flashinfer_cubin/cubins.
+def test_a_server_run_as_the_caller_starts_through_the_flashinfer_guard(tmp_path) -> None:
+    args = _start(tmp_path)
+
+    _assert_runs_as_caller(args, tmp_path / ".cache" / "huggingface")
+    wrapper = args.index("bash")
+    assert args[wrapper + 1] == "-c"
+    script = args[wrapper + 2]
+    assert "i4h_pyshadow" in script and script.rstrip().endswith('exec "$@"')
+    assert args[wrapper + 3 : wrapper + 6] == ["i4h-serve", "vllm", "serve"]
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"STUB_UID": "0"},
+        {"I4H_ANNOTATOR_VLLM_DOCKER_USER": "image"},
+        {"STUB_SECURITY": '["name=seccomp,profile=builtin","name=rootless"]'},
+    ],
+    ids=["root-caller", "image", "rootless-docker"],
+)
+def test_a_server_run_as_the_image_user_serves_vllm_directly(tmp_path, overrides) -> None:
+    args = _start(tmp_path, **overrides)
+
+    assert "bash" not in args and not any("i4h_pyshadow" in a for a in args)
+    assert args[args.index("vllm") + 1] == "serve"

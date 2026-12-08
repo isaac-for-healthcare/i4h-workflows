@@ -93,7 +93,20 @@ if LC_ALL=C grep -qiE "${git_re}" <<< "${git_text}"; then
     exit 1
 fi
 
-command -v tmux >/dev/null 2>&1 || { echo "tmux-shell: install tmux" >&2; exit 127; }
+# Never stop processes by name: other sessions run the same tools (NVBug 7083316, where a live scene was closed
+# with pkill -f <scene>). Refuse pkill and killall where a command starts, as for git above, and kill fed by
+# pgrep or pidof through a pipe (not ||). Here timeout [-k DURATION] [-s SIGNAL] DURATION is a wrapper too.
+kill_timeout="timeout(${git_opt}|[[:space:]]+(-[v]*[ks]|--[ks][a-z-]*)${git_val})*${git_val}"
+kill_wrap="((${git_path}(${git_wrappers}|${kill_timeout})|${git_set})[[:space:]]+)*"
+kill_name_re="${git_start}${git_open}${kill_wrap}${git_path}(pkill|killall)([[:space:];&|)]|$)"
+kill_name_re+='|(pgrep|pidof)[^;&|]*(\|[^;&|]+)*\|[[:space:]]*(xargs([[:space:]]+-[^[:space:];&|]+)*[[:space:]]+)?kill([[:space:];&|)]|$)'
+# shellcheck disable=SC2016 # $( and backticks are literal in the regex
+kill_name_re+='|(^|[^[:alnum:]_.-])kill[[:space:]][^;&|]*(\$\(|`)[[:space:]]*([^[:space:];&|()]*/)?(pgrep|pidof)([[:space:]]|$)'
+if LC_ALL=C grep -qE "${kill_name_re}" <<< "${git_text}"; then
+    echo "tmux-shell: BLOCKED stop by name. Stop a live scene with ./local-agent/bridge.sh stop <scene>, a run" \
+        "with ./stop.sh <workflow>, and anything else you started with kill <pid>: other sessions run the same tools." >&2
+    exit 1
+fi
 
 # OpenCode may issue shell tools concurrently. One tmux pane cannot safely accept
 # interleaved commands, so serialize each complete command while preserving the
@@ -110,12 +123,63 @@ while ! mkdir "${lock_dir}" 2>/dev/null; do
 done
 printf '%s\n' "$$" > "${lock_dir}/owner"
 env_file=""
+snapshot_receipt=""
+bake_used=()
 release_lock() {
+    # The helper records completed snapshots, including one followed by a failing command.
+    # A missing/skipped/failed snapshot leaves the user's request available for a retry.
+    if [[ -f "${snapshot_receipt}" ]]; then
+        for scene in "${bake_used[@]}"; do
+            if grep -Fxq -- "$scene" "${snapshot_receipt}"; then
+                mv -f "${bridge_dir}/${scene}.bake" "${bridge_dir}/${scene}.baked"
+            fi
+        done
+    fi
     [[ -z "${env_file}" ]] || rm -f "${env_file}"
+    [[ -z "${snapshot_receipt}" ]] || rm -f "${snapshot_receipt}"
     rm -f "${lock_dir}/owner"
     rmdir "${lock_dir}" 2>/dev/null || true
 }
 trap release_lock EXIT INT TERM
+
+# Check authorizations under the same lock as execution, including queued shell calls.
+# An edit request changes only the live stage (NVBug 7083316). While a live scene session that
+# ./local-agent/bridge.sh started is open, refuse the bake steps (exporting the live stage and resolving its
+# authoring facts) until `bridge.sh bake <scene> "<the user's words>"` has recorded that the user asked to bake,
+# save or persist. A record covers one bake: once the snapshot helper succeeds, it becomes <scene>.baked, so
+# an edit asked for after that bake stays live until the user asks again. bridge.sh start and stop clear both.
+bake_re='(live_scene_edit\.py[^;&|]*[[:space:]]export-scene|authoring_info\.py[^;&|]*[[:space:]]snapshot)([[:space:];&|)]|$)'
+if LC_ALL=C grep -qE "${bake_re}" <<< "${git_text}"; then
+    bridge_dir="${REPO_ROOT}/.run/local-agent-bridge"
+    for pid_path in "${bridge_dir}"/*.pid; do
+        [[ -s "${pid_path}" ]] || continue
+        scene="${pid_path##*/}"
+        scene="${scene%.pid}"
+        live_pid=""
+        read -r live_pid < "${pid_path}" || true
+        if [[ ! "${live_pid}" =~ ^[0-9]+$ ]] || ! kill -0 "${live_pid}" 2>/dev/null; then
+            continue
+        fi
+        if [[ -s "${bridge_dir}/${scene}.bake" ]]; then
+            bake_used+=("${scene}")
+            continue
+        fi
+        if [[ -s "${bridge_dir}/${scene}.baked" ]]; then
+            echo "tmux-shell: BLOCKED bake: scene ${scene} is open live and its last bake request was used by the" \
+                "snapshot already taken. Edits made since then stay live: report the live result and wait. Only" \
+                "when the user's own message asks again to bake, save or persist, run ./local-agent/bridge.sh" \
+                "bake ${scene} \"<their words>\" first." >&2
+            exit 1
+        fi
+        echo "tmux-shell: BLOCKED bake: scene ${scene} is open live and the user has not asked to bake, save or" \
+            "persist. An edit request changes only the live stage: report the live result and wait. Only when the" \
+            "user's own message asks to bake, save or persist, run ./local-agent/bridge.sh bake ${scene}" \
+            "\"<their words>\" first." >&2
+        exit 1
+    done
+fi
+
+command -v tmux >/dev/null 2>&1 || { echo "tmux-shell: install tmux" >&2; exit 127; }
 
 if ! tmux has-session -t "=${SESSION}" 2>/dev/null; then
     # Keep credentials out of pane text and scrollback. Only the private file's
@@ -145,10 +209,11 @@ cmd_file="${RUNDIR}/cmd.${id}.sh"
 output_file="${RUNDIR}/out.${id}"
 rc_file="${RUNDIR}/rc.${id}"
 started_file="${RUNDIR}/started.${id}"
+snapshot_receipt="${RUNDIR}/snapshot.${id}"
 printf '%s\n' "${cmd}" > "${cmd_file}"
 : > "${output_file}"
 
-runline="touch $(printf '%q' "${started_file}") ; { source $(printf '%q' "${cmd_file}") ; } > $(printf '%q' "${output_file}") 2>&1 ; echo \$? > $(printf '%q' "${rc_file}")"
+runline="export I4H_BAKE_SNAPSHOT_RECEIPT=$(printf '%q' "${snapshot_receipt}"); touch $(printf '%q' "${started_file}") ; { source $(printf '%q' "${cmd_file}") ; } > $(printf '%q' "${output_file}") 2>&1 ; echo \$? > $(printf '%q' "${rc_file}"); unset I4H_BAKE_SNAPSHOT_RECEIPT"
 tmux send-keys -t "=${SESSION}:" "${runline}" Enter
 
 grace="${I4H_TMUX_START_GRACE:-25}"

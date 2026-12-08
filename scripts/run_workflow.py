@@ -535,6 +535,12 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
             raise UsageError(
                 "--record does not apply to --replay: Isaac Lab's replay_demos.py writes no recording; "
                 "record a rule-based, policy, or teleop run instead"
+                + (
+                    "; a navigation replay already compares its catheter tip with the recording and saves "
+                    "the replayed path to replay_tip_world_m.npz in its run directory"
+                    if workflow.scene in DEFAULT_BACKENDS
+                    else ""
+                )
             )
         record = _caller_path(args.record) if args.record else run_dir / "demos.hdf5"
         if record.suffix != ".hdf5":
@@ -599,6 +605,9 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
         if fluoro_device not in ("auto", "cuda", "vulkan"):
             raise UsageError(f"unsupported recorded fluoroscopy device {fluoro_device!r}")
         env["I4H_FLUORO_DEVICE_REQUEST"] = fluoro_device
+        if mode == "replay":
+            # The bootstrap prints how far each replayed tip path strays from the recorded one.
+            env["I4H_REPLAY_TIP_CHECK"] = str(run_dir / "replay_tip_world_m.npz")
     elif args.fluoro_device is not None:
         raise UsageError("--fluoro-device applies only to navigation workflows")
 

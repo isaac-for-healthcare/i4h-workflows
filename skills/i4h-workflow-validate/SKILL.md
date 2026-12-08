@@ -193,4 +193,6 @@ Default run directories are atomically reserved, with a collision suffix when ne
 
 ## Completion gate
 
+Before the final reply, check it against every item below: give each one, or say why it does not apply.
+
 Report workflow, mode, environment class and scene, policy class and flags and server command (from `./run.sh show`), model/checkpoint source, server log when served, requested and succeeded episodes with episode lengths, step budget, visible outcome, run directory, results file, HDF5 path and inspection, collision-negative/reset evidence when applicable, readiness level reached, final exit status, and first unresolved failure if any.

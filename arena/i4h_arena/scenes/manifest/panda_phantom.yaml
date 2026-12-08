@@ -23,13 +23,33 @@ control_hz: 30.0
 # so the grader is told what contact looks like, shown both views (the probe tip
 # is a few pixels in the 224 px room camera, and the wrist camera alone cannot
 # show where on the phantom it is), and asked whether the scan happens across
-# the attempt rather than how it ends. "Most of the attempt" is what rejects a
-# probe that only touches down at the very end. Six frames cannot measure the
-# success term's 10 cm of travel: this catches scans that never reach or leave
-# the phantom, not ones that stop short.
+# the attempt rather than how it ends. Asked once over all the frames, the model
+# also passed attempts that never or only just touch down (NVBug 7066075), so
+# "most of the attempt" is counted, not left to it: the annotator asks at 8
+# evenly spaced instants, from the first frame to the last, whether the probe
+# has touched down, naming what each camera shows then, and fails an attempt
+# where it has at fewer than 60% (5 of 8). The first instant is the start pose,
+# off the phantom, so a scan must touch down by the fourth instant, 3/7 (43%) of
+# the way in. With Qwen3-VL-8B, 6 PI0 policy attempts (the e2e pipeline's
+# input; 5 succeeded in simulation, one stopped short), which touch down within
+# the first 15 steps, counted 7-8; 9 rule-based scans,
+# which touch down about 70 of 245 steps (29%) in, counted 6-8; 13 attempts cut
+# at 40, 80 or 110 steps (before touchdown, just after it, or 40 steps into the
+# sweep) counted 0-5, and 11 or 12 of them failed in each of three runs. The
+# count errs near touchdown, when the wrist camera shows the phantom against
+# the probe before the room camera does, and once in a while says YES at the
+# start pose. Asking at the middle of each eighth instead, which leaves out the
+# first and last frames, passed 3 or 4 of the cut attempts. The frames cannot
+# measure the success term's 10 cm of travel: this catches scans that never
+# reach, leave or barely touch the phantom, not ones that stop short.
 annotate:
   criterion: >-
     The ultrasound probe on the robot's wrist rests on the abdominal phantom
     (the orange organ model on the table) for most of the attempt and scans along its surface.
   cameras: [room, wrist]
   judge: trajectory
+  state: >-
+    The probe has touched down: in the room camera the white probe's tip sits on
+    the top surface of the orange phantom, and in the wrist camera the orange
+    phantom is pressed against the white probe at the bottom of the image.
+  min_fraction: 0.6

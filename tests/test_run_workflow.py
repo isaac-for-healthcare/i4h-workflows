@@ -1222,6 +1222,23 @@ def test_fluoroscopy_replay_device(recorded, override, expected, tmp_path):
     assert built.env["I4H_FLUORO_DEVICE_REQUEST"] == expected
 
 
+def test_navigation_replay_checks_the_tip_path_in_its_run_directory(tmp_path):
+    """A navigation replay reports its tip deviation; other replays and runs do not (NVBug 7048574)."""
+    import h5py
+
+    path = tmp_path / "demos.hdf5"
+    with h5py.File(path, "w") as handle:
+        handle.create_group("data").attrs["env_args"] = json.dumps({"catheter_backend": "legacy"})
+    built = _plan("endoluminal_navigation", "--replay", str(path), "--run-dir", str(tmp_path / "replay"))
+    assert built.env["I4H_REPLAY_TIP_CHECK"] == str(tmp_path / "replay" / "replay_tip_world_m.npz")
+    assert "I4H_REPLAY_TIP_CHECK" not in _plan("endoluminal_navigation", "--mode", "demo").env
+    recording = tmp_path / "psm.hdf5"
+    recording.touch()
+    assert "I4H_REPLAY_TIP_CHECK" not in _plan("surgical_reach_psm", "--replay", str(recording)).env
+    with pytest.raises(run_workflow.UsageError, match="replay_tip_world_m.npz"):
+        _plan("endoluminal_navigation", "--replay", str(path), "--record")
+
+
 def test_navigation_discovery_and_device_selection_stay_dependency_light():
     script = f"""
 import importlib.util, sys
