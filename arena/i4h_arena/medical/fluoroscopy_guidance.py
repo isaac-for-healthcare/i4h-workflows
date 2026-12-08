@@ -7,18 +7,23 @@ from __future__ import annotations
 import numpy as np
 from PIL import Image, ImageDraw
 
+#: Colours of the overlay layers, by the index :func:`draw_catheter_guidance_layer` and
+#: :func:`draw_catheter_annotation_layer` write. Index 0 leaves the frame's own pixel.
+OVERLAY_PALETTE = np.array(
+    [
+        (0, 0, 0),
+        (96, 255, 64),  # path, nodes and tip
+        (16, 32, 16),  # tip outline
+        (245, 255, 245),  # tip centre
+        (12, 12, 12),  # catheter drawn as an annotation, when it is not in the beam
+    ],
+    dtype=np.uint8,
+)
+_GREEN, _TIP_OUTLINE, _TIP_CENTER, _ANNOTATION = 1, 2, 3, 4
 
-def draw_catheter_guidance(image: np.ndarray, pixels: np.ndarray, visible: np.ndarray | None = None) -> np.ndarray:
-    """Return an RGB frame with a green catheter path and emphasized distal tip.
 
-    The source image is not modified. This is deliberately separate from the
-    raw fluoroscopy output so recordings can retain the unannotated sensor
-    image while the operator uses a more legible presentation.
-    """
-    frame = np.asarray(image)
+def _valid_points(pixels: np.ndarray, visible: np.ndarray | None) -> tuple[np.ndarray, np.ndarray]:
     points = np.asarray(pixels, dtype=np.float64)
-    if frame.ndim != 3 or frame.shape[-1] != 3 or frame.dtype != np.uint8:
-        raise ValueError("image must be an HxWx3 uint8 RGB array")
     if points.ndim != 2 or points.shape[-1] != 2:
         raise ValueError("pixels must have shape (N, 2)")
     if visible is None:
@@ -28,15 +33,16 @@ def draw_catheter_guidance(image: np.ndarray, pixels: np.ndarray, visible: np.nd
         if valid.shape != (points.shape[0],):
             raise ValueError("visible must contain one value per pixel point")
     valid &= np.isfinite(points).all(axis=1)
+    return points, valid
 
-    canvas = Image.fromarray(frame.copy())
-    draw = ImageDraw.Draw(canvas)
-    height, width = frame.shape[:2]
+
+def _draw_guidance(draw: ImageDraw.ImageDraw, height: int, width: int, points, valid, ink) -> None:
+    """The guidance strokes with ``ink`` as (path, tip outline, tip centre); every fill is opaque."""
+    green, outline, center = ink
     extent = float(max(height, width))
     line_width = max(3, round(extent / 160.0))
     node_radius = max(3, round(extent / 128.0))
     tip_radius = max(6, round(extent / 85.0))
-    green = (96, 255, 64)
 
     for index in range(1, points.shape[0]):
         if not valid[index - 1] or not valid[index]:
@@ -60,13 +66,57 @@ def draw_catheter_guidance(image: np.ndarray, pixels: np.ndarray, visible: np.nd
             x, y = float(tip[0]), float(tip[1])
             draw.ellipse(
                 (x - tip_radius - 2, y - tip_radius - 2, x + tip_radius + 2, y + tip_radius + 2),
-                fill=(16, 32, 16),
+                fill=outline,
             )
             draw.ellipse((x - tip_radius, y - tip_radius, x + tip_radius, y + tip_radius), fill=green)
             center_radius = max(1, tip_radius // 3)
             draw.ellipse(
                 (x - center_radius, y - center_radius, x + center_radius, y + center_radius),
-                fill=(245, 255, 245),
+                fill=center,
             )
 
+
+def draw_catheter_guidance(image: np.ndarray, pixels: np.ndarray, visible: np.ndarray | None = None) -> np.ndarray:
+    """Return an RGB frame with a green catheter path and emphasized distal tip.
+
+    The source image is not modified. This is deliberately separate from the
+    raw fluoroscopy output so recordings can retain the unannotated sensor
+    image while the operator uses a more legible presentation.
+    """
+    frame = np.asarray(image)
+    if frame.ndim != 3 or frame.shape[-1] != 3 or frame.dtype != np.uint8:
+        raise ValueError("image must be an HxWx3 uint8 RGB array")
+    points, valid = _valid_points(pixels, visible)
+    canvas = Image.fromarray(frame.copy())
+    height, width = frame.shape[:2]
+    ink = tuple(tuple(int(value) for value in OVERLAY_PALETTE[index]) for index in (_GREEN, _TIP_OUTLINE, _TIP_CENTER))
+    _draw_guidance(ImageDraw.Draw(canvas), height, width, points, valid, ink)
     return np.asarray(canvas)
+
+
+def draw_catheter_guidance_layer(layer: np.ndarray, pixels: np.ndarray, visible: np.ndarray | None = None) -> None:
+    """Draw :func:`draw_catheter_guidance`'s strokes into an ``(H, W)`` uint8 index layer, in place.
+
+    Every stroke is an opaque, unantialiased fill, so the pixels it covers do not depend on the
+    frame under it: a frame with ``OVERLAY_PALETTE[layer]`` put wherever ``layer > 0`` is the
+    frame :func:`draw_catheter_guidance` returns, and the frame itself never has to leave its device.
+    """
+    if layer.ndim != 2 or layer.dtype != np.uint8:
+        raise ValueError("layer must be an HxW uint8 array")
+    points, valid = _valid_points(pixels, visible)
+    canvas = Image.fromarray(layer)
+    _draw_guidance(ImageDraw.Draw(canvas), *layer.shape, points, valid, (_GREEN, _TIP_OUTLINE, _TIP_CENTER))
+    layer[...] = np.asarray(canvas)
+
+
+def draw_catheter_annotation_layer(layer: np.ndarray, pixels: np.ndarray, visible: np.ndarray) -> None:
+    """Draw the catheter as a dark 3 px polyline over its visible nodes into an index layer, in place.
+
+    This is the catheter's only image when it is not composited into the beam.
+    """
+    valid_pixels = [tuple(point) for point, keep in zip(pixels, visible, strict=True) if keep]
+    if len(valid_pixels) < 2:
+        return
+    canvas = Image.fromarray(layer)
+    ImageDraw.Draw(canvas).line(valid_pixels, fill=_ANNOTATION, width=3, joint="curve")
+    layer[...] = np.asarray(canvas)
