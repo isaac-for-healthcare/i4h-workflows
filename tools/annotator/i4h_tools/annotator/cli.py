@@ -183,7 +183,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--scene",
         default=None,
         help="grade with the annotate block of this scene's manifest (a scene, a workflow, or a manifest path): "
-        "its criterion, cameras, judge, frames, state and min_fraction; flags given as well override them",
+        "its criterion, cameras, judge, frames, state and min_fraction; flags given as well override them "
+        "(--state '' grades without the state count)",
     )
     parser.add_argument("--task", default=None, help="what success looks like, in words (required without --scene)")
     parser.add_argument(
@@ -618,8 +619,10 @@ def _apply_scene(args: argparse.Namespace, parser: argparse.ArgumentParser) -> N
         args.camera = args.camera if args.camera is not None else (list(annotate.cameras) or None)
         args.judge = args.judge if args.judge is not None else (annotate.judge or None)
         args.frames = args.frames if args.frames is not None else (annotate.frames or None)
-        args.state = args.state if args.state is not None else annotate.state
-        args.min_fraction = args.min_fraction if args.min_fraction is not None else (annotate.min_fraction or None)
+        # The block's min_fraction belongs to the block's state: --state '' turns the count off.
+        if args.state is None:
+            args.state = annotate.state
+            args.min_fraction = args.min_fraction if args.min_fraction is not None else (annotate.min_fraction or None)
         if args.task is None:
             parser.error(f"--scene: {path} declares no criterion; pass --task")
     if args.task is None:

@@ -895,6 +895,18 @@ def test_flags_given_with_scene_override_its_fields(tmp_path, annotate_kwargs) -
     assert annotate_kwargs["state"] == _panda_phantom().state
 
 
+def test_an_empty_state_with_scene_turns_the_count_off(tmp_path, annotate_kwargs) -> None:
+    # The block's min_fraction belongs to its state: --state '' grades with the scene's
+    # criterion and cameras but without the touchdown count, instead of a usage error.
+    path = _recording(tmp_path / "r.hdf5", {"demo_0": {"room": _video(8, 200)}})
+
+    assert cli.main(["--scene", "panda_phantom", "--state", "", "offline", str(path)]) == 0
+
+    assert (annotate_kwargs["state"], annotate_kwargs["min_fraction"]) == ("", None)
+    assert annotate_kwargs["task"] == _panda_phantom().criterion
+    assert annotate_kwargs["camera"] == ["room", "wrist"]
+
+
 def test_without_scene_the_defaults_are_unchanged(tmp_path, annotate_kwargs) -> None:
     path = _recording(tmp_path / "r.hdf5", {"demo_0": {"room": _video(8, 200)}})
 
