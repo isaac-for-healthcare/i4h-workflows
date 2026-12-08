@@ -190,3 +190,27 @@ def test_native_recording_provenance_tracks_every_patient(tmp_path):
     patients[1].write_text("different anatomy")
     with pytest.raises(ValueError, match="patient_twin_sha256s"):
         recorder.record_post_reset([1])
+
+
+@pytest.mark.parametrize("hardware_sampling", [None, False, True])
+def test_native_recording_provenance_records_the_fluoroscopy_sampling(hardware_sampling):
+    """Hardware sampling changes the pixels, so a recording says which sampling made it (NVBug 7202940)."""
+    import json
+
+    written = []
+    handler = SimpleNamespace(_hdf5_data_group=SimpleNamespace(attrs={}), add_env_args=written.append)
+    fluoroscopy = SimpleNamespace(slang_device_type="cuda")
+    if hardware_sampling is not None:
+        fluoroscopy.hardware_sampling = hardware_sampling
+    recorder = object.__new__(catheter_recording.NavigationProvenanceRecorder)
+    recorder._env = SimpleNamespace(
+        cfg=SimpleNamespace(navigation_backend="legacy"),
+        scene={"fluoroscopy": SimpleNamespace(cfg=fluoroscopy)},
+        recorder_manager=SimpleNamespace(_dataset_file_handler=handler),
+    )
+    recorder.record_post_reset([0])
+    assert written[0]["fluoro_hardware_sampling"] is bool(hardware_sampling)
+    handler._hdf5_data_group.attrs["env_args"] = json.dumps(written[0])
+    fluoroscopy.hardware_sampling = not hardware_sampling
+    with pytest.raises(ValueError, match="fluoro_hardware_sampling"):
+        recorder.record_post_reset([0])

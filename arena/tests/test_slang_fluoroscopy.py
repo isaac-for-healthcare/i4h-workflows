@@ -985,6 +985,27 @@ def test_the_sensor_passes_hardware_sampling_to_its_renderer(monkeypatch, hardwa
     assert fluoroscopy.FluoroscopySensorCfg().hardware_sampling is False
 
 
+@pytest.mark.parametrize("name", ["endoluminal_navigation", "endoluminal_navigation_arm"])
+def test_the_navigation_scenes_take_hardware_sampling_from_the_command_line(name) -> None:
+    import argparse
+
+    from i4h_arena.assets.fluoroscopy_catheter_navigation import make_assets
+    from i4h_arena.scenes.base import load_scene
+
+    parser = argparse.ArgumentParser()
+    load_scene(name, types.SimpleNamespace(), register_assets=False).add_cli_args(parser)
+    assert parser.parse_args(["--fluoro_hardware_sampling"]).fluoro_hardware_sampling is True
+    assert parser.parse_args([]).fluoro_hardware_sampling is False
+
+    def sensor(assets):
+        return next(asset for asset in assets if asset.name == "fluoroscopy").get_object_cfg()[1]
+
+    assert sensor(make_assets(fluoro_backend="slang")).hardware_sampling is False
+    assert sensor(make_assets(fluoro_backend="slang", fluoro_hardware_sampling=True)).hardware_sampling is True
+    with pytest.raises(ValueError, match="hardware sampling needs the Slang"):
+        make_assets(fluoro_backend="synthetic", fluoro_hardware_sampling=True)
+
+
 def test_the_shared_state_is_what_upstream_init_slang_creates() -> None:
     """Fails when an xray_simulator pin changes what the device setup creates, before rendering breaks."""
     import inspect

@@ -257,6 +257,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--patient-twin", action="append")
     parser.add_argument("--envs", "--num-envs", "--num_envs", dest="num_envs", type=int)
     parser.add_argument("--vessel-contrast", action="store_true")
+    parser.add_argument("--fluoro-hardware-sampling", action="store_true")
     parser.add_argument(
         "--catheter-backend",
         choices=BACKENDS,
@@ -605,11 +606,28 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
         if fluoro_device not in ("auto", "cuda", "vulkan"):
             raise UsageError(f"unsupported recorded fluoroscopy device {fluoro_device!r}")
         env["I4H_FLUORO_DEVICE_REQUEST"] = fluoro_device
+        hardware_sampling = args.fluoro_hardware_sampling
+        if mode == "replay":
+            # Hardware sampling changes the pixels, so a replay renders as the recording did.
+            recorded = bool(provenance.get("fluoro_hardware_sampling", False))
+            if any(option.split("=", 1)[0] == "--fluoro_hardware_sampling" for option in extra) or (
+                hardware_sampling and not recorded
+            ):
+                raise UsageError(
+                    "replay renders with the recorded fluoroscopy sampling; omit --fluoro-hardware-sampling"
+                )
+            hardware_sampling = recorded
+        if hardware_sampling:
+            if (args.fluoro_backend or ("slang" if args.patient_twin else "synthetic")) != "slang":
+                raise UsageError("--fluoro-hardware-sampling needs Slang fluoroscopy (a --patient-twin)")
+            environment += ["--fluoro_hardware_sampling"]
         if mode == "replay":
             # The bootstrap prints how far each replayed tip path strays from the recorded one.
             env["I4H_REPLAY_TIP_CHECK"] = str(run_dir / "replay_tip_world_m.npz")
     elif args.fluoro_device is not None:
         raise UsageError("--fluoro-device applies only to navigation workflows")
+    elif args.fluoro_hardware_sampling:
+        raise UsageError("--fluoro-hardware-sampling applies only to navigation workflows")
 
     if mode in ("teleop", "replay"):
         command, record = _isaaclab_tool(
@@ -1662,6 +1680,8 @@ Options:
   --fluoro-device DEVICE    auto, cuda or vulkan (patient default: auto)
   --vessel-contrast         the contrast-filled vessel follows the deformable vessel (patient twins)
   --hu-to-mu PRESET         interventional or linear HU-to-attenuation preset for patient twins
+  --fluoro-hardware-sampling  march the patient CT with hardware texture filtering (faster, slightly
+                            different pixels; recorded, and replays follow the recording)
   --cloudxr-env PATH        start CloudXR with this environment file for XR teleop
   --nsys-range              open an Nsight capture range over steady-state steps, for
                             nsys profile --capture-range=cudaProfilerApi --capture-range-end=stop
