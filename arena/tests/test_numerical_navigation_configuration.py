@@ -106,6 +106,36 @@ def test_a_twin_in_pieces_walls_only_the_route_piece(write_patient_bundle, caplo
     np.testing.assert_allclose(world, twin.patient_mm_to_world(twin.centerline().points_mm[3:]), atol=1e-6)
 
 
+def test_the_route_piece_starts_its_edges_at_the_root():
+    # add_lumen pins segment 0, so segment 0 must touch the root even when the route's start is not
+    # the piece's lowest node index (here node 2, the lowest end).
+    import numpy as np
+
+    from i4h_arena.envcfg.endoluminal_navigation.numerical import route_piece
+
+    points = np.float32([[0, 0, 50], [0, 0, 40], [0, 0, 0], [0, 0, 99], [0, 0, 120]])
+    edges = np.int64([[0, 1], [1, 2], [3, 4]])
+    kept_points, kept_edges, kept_radii, dropped = route_piece(points, edges, np.float32([1, 2, 3, 4, 5]))
+    assert dropped == 2
+    np.testing.assert_array_equal(kept_points[:, 2], [0, 50, 40])
+    np.testing.assert_array_equal(kept_radii, [3, 1, 2])
+    np.testing.assert_array_equal(kept_edges, [[0, 2], [2, 1]])
+
+
+def test_a_zero_length_edge_does_not_split_a_connected_centerline():
+    # A duplicated node (zero-length edge) is a connection, not a gap: the twin is not cut there.
+    import numpy as np
+
+    from i4h_arena.envcfg.endoluminal_navigation.numerical import route_piece
+
+    points = np.float32([[0, 0, 0], [0, 0, 10], [0, 0, 10], [0, 0, 20], [0, 0, 30]])
+    edges = np.int64([[0, 1], [1, 2], [2, 3], [3, 4]])
+    kept_points, kept_edges, _, dropped = route_piece(points, edges, np.ones(5, np.float32))
+    assert dropped == 0
+    np.testing.assert_array_equal(kept_points, points)
+    np.testing.assert_array_equal(kept_edges, edges)
+
+
 def test_a_connected_centerline_reaches_the_lumen_unchanged():
     import numpy as np
 

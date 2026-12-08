@@ -124,7 +124,8 @@ for subject in s0058 s0223 s0250; do
 done
 ```
 
-NV-Segment leaves the `s0058` aorta centerline in two pieces, of 164 and 15 nodes, 66.4 mm apart at the nearest, farther than the legacy solver stitches across (30 mm). Without the flag the builder refuses that twin ("Navigation centerline for aorta is disconnected (2 components)"). With it, the build prints a warning and records the count as `quality.centerline_components` in `patient_twin.yaml`. Both catheter solvers then build the vessel wall from the piece the catheter route runs through and log a WARNING naming the nodes they leave out. `s0223` and `s0250` give one piece each, so the flag changes nothing for them. These counts come from one NV-Segment-CTMR output per subject, saved in October 2026; check `quality.centerline_components` in your own build.
+NV-Segment leaves the `s0058` aorta centerline in two pieces, of 164 and 15 nodes, 66.4 mm apart at the nearest, farther than the legacy solver stitches across (30 mm). Without the flag the builder refuses that twin ("Navigation centerline for aorta is disconnected (2 components)"). With it, the build prints a warning and records the count as `quality.centerline_components` in `patient_twin.yaml`.
+For `s0058`, whose pieces are too far apart to stitch, both catheter solvers then build the vessel wall from the piece the catheter route runs through and log a WARNING giving how many nodes they leave out. `s0223` and `s0250` give one piece each, so the flag changes nothing for them. These counts come from one NV-Segment-CTMR output per subject, saved in October 2026; check `quality.centerline_components` in your own build.
 
 Pass the generated manifest to any command with `--patient-twin`:
 

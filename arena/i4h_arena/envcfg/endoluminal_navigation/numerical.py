@@ -44,7 +44,8 @@ def route_piece(points_mm, edges, radii):
     piece. The lumen loader would seed each piece separately, so the pieces the route cannot reach
     would get no bend coupling to the root and an infinite arc length from it. The legacy solver
     builds its wall from the route's piece in that case (``vessel_deformation._vessel_tree``), and
-    so does this. A connected centerline is returned unchanged.
+    so does this. A centerline that is connected, counting zero-length edges as connections, is
+    returned unchanged.
 
     Args:
         points_mm: Centerline nodes in patient millimetres, shape ``(N, 3)``.
@@ -53,12 +54,16 @@ def route_piece(points_mm, edges, radii):
 
     Returns:
         ``(points_mm, edges, radii, dropped)``: the piece's nodes with the route's start first, its
-        edges renumbered to match, its radii, and how many nodes on other pieces were left out.
+        edges renumbered to match in breadth-first order from the start (the loader pins segment
+        0 at the root), its radii, and how many nodes on other pieces were left out.
     """
     from i4h_common.centerline import route_component
 
     points_mm, radii = np.asarray(points_mm), np.asarray(radii)
     edges = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
+    if _piece_count(len(points_mm), edges) <= 1:
+        return points_mm, edges, radii, 0
+    # route_component skips zero-length edges, as the route does; only a graph in pieces gets here.
     in_piece = route_component(points_mm, edges)
     on_edge = np.zeros(len(points_mm), dtype=bool)
     on_edge[edges.reshape(-1)] = True
@@ -72,7 +77,42 @@ def route_piece(points_mm, edges, radii):
     order = np.concatenate(([start], kept[kept != start]))
     index = np.full(len(points_mm), -1, dtype=np.int64)
     index[order] = np.arange(len(order))
-    return points_mm[order], index[edges], radii[order], dropped
+    return points_mm[order], _breadth_first_edges(index[edges]), radii[order], dropped
+
+
+def _piece_count(count, edges):
+    """How many connected pieces the nodes on ``edges`` form, zero-length edges included."""
+    parent = np.arange(count)
+
+    def find(node):
+        while parent[node] != node:
+            parent[node] = parent[parent[node]]
+            node = parent[node]
+        return node
+
+    for first, second in edges:
+        parent[find(int(first))] = find(int(second))
+    return len({find(int(node)) for node in np.unique(edges)})
+
+
+def _breadth_first_edges(edges):
+    """``edges`` in breadth-first order from node 0, each directed away from it."""
+    neighbors = [[] for _ in range(int(edges.max()) + 1)]
+    for number, (first, second) in enumerate(edges):
+        neighbors[first].append((number, second))
+        neighbors[second].append((number, first))
+    used = np.zeros(len(edges), dtype=bool)
+    seen, queue, ordered = {0}, [0], []
+    while queue:
+        node = queue.pop(0)
+        for number, other in neighbors[node]:
+            if not used[number]:
+                used[number] = True
+                ordered.append((node, other))
+                if other not in seen:
+                    seen.add(other)
+                    queue.append(other)
+    return np.asarray(ordered, dtype=np.int64).reshape(-1, 2)
 
 
 def add_lumen(scene, name, points, edges, radii, endpoints_locked=True):

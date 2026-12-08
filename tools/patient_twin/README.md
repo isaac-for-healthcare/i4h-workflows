@@ -49,8 +49,9 @@ comma-separated names. Output must be a new directory. For generation, use
 
 By default the builder refuses a twin whose navigation centerline is in more than
 one piece. `--allow-disconnected-centerline` publishes it with a warning and the
-count in `quality.centerline_components`; the workflow then builds the vessel wall
-from the piece the catheter route runs through. The endoluminal guide's training
+count in `quality.centerline_components`. The workflow then builds the vessel wall
+from the piece the catheter route runs through (the legacy solver first stitches pieces
+close enough to join). The endoluminal guide's training
 subjects need it: NV-Segment leaves the `s0058` aorta in two pieces (see
 [Patient CT](../../docs/workflows/endoluminal-robotics.md#patient-ct)).
 
