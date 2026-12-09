@@ -20,7 +20,7 @@ nsys profile --trace=cuda,nvtx,osrt \
 
 The capture opens after 20 completed control steps, excluding startup and first-use compilation, and closes when the rollout finishes. Increase warmup if compilation remains in the capture. `--capture-range-end=stop` stops collection while allowing the workflow to finish and write its results. Teleoperation and replay use different runners and do not support `--nsys-range`.
 
-Add `--record` to include observation/frame export overhead. Rod diagnostics already run on every policy-runner step, even without `--record`, because that term remains in the recorder. Add `--envs 16` for a matched scaling comparison; numerical shares one twin across the batch. Add `--catheter-backend legacy` for the older solver. The mounted-arm workflow defaults to legacy; numerical requires both `--catheter-backend numerical` and `--patient-twin`.
+Add `--record` to include observation/frame export overhead, including the rod diagnostics: like the other observation recorder terms, they run only when a dataset is requested, so compare captures made with and without `--record` only phase by phase. Add `--envs 16` for a matched scaling comparison; numerical shares one twin across the batch. Add `--catheter-backend legacy` for the older solver. The mounted-arm workflow defaults to legacy; numerical requires both `--catheter-backend numerical` and `--patient-twin`.
 
 ## Shared phase ranges
 
@@ -43,7 +43,7 @@ Ranges are opt-in through `--nsys-range`, including the domain phases below. Ord
 | `fluoroscopy.cine` | Blur, persistence, noise and vignette |
 | `fluoroscopy.composite` | Guidance overlays composited onto the frames on the device |
 | `fluoroscopy.wait` | End-of-frame wait for the frame's queued GPU work, when the simulation tensors are on a CUDA device (in navigation, with both `--fluoro-device cuda` and `vulkan`) |
-| `catheter.diagnostics` | Rod measurements on every policy-runner step, including runs without `--record` |
+| `catheter.diagnostics` | Rod measurements on every policy-runner step of a `--record` run; absent without `--record` |
 
 Physics kernels appear in `env.step` outside the sensor and recorder phases. CPU NVTX durations measure host submission and waiting, not completed GPU execution; CUDA operations are generally asynchronous. Compare the CUDA kernel and memory-transfer rows with the launch ranges before attributing cost. CPU work need not synchronize, while device-to-host copies and scalar reads may wait for queued work.
 
