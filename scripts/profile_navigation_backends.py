@@ -18,12 +18,29 @@ def main():
     parser.add_argument("--workflow", default="endoluminal_navigation")
     parser.add_argument("--worlds", type=int, choices=(1, 16, 64), default=1)
     parser.add_argument("--patient-twin")
+    parser.add_argument(
+        "--fluoro-device",
+        choices=("auto", "cuda", "vulkan"),
+        default="auto",
+        help="Slang device for patient-twin runs, resolved as run.sh does (default: auto)",
+    )
+    parser.add_argument(
+        "--fluoro-resolution", type=int, metavar="PIXELS", help="Square detector edge (default: the scene's)"
+    )
     parser.add_argument("--visible", action="store_true")
     parser.add_argument("--steps", type=int, default=30)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     os.environ["I4H_WORKFLOWS"] = str(Path(__file__).resolve().parents[1])
     from qualify_navigation_native import source_revisions
+
+    if args.fluoro_resolution is not None and args.fluoro_resolution <= 0:
+        parser.error(f"--fluoro-resolution takes a positive pixel count, not {args.fluoro_resolution}")
+    fluoro_device = None
+    if args.patient_twin:
+        from native_fluoro_bootstrap import resolve_device
+
+        fluoro_device = resolve_device(args.fluoro_device)
 
     os.environ.setdefault("OMNI_KIT_ACCEPT_EULA", "YES")
     from isaaclab.app import AppLauncher
@@ -41,6 +58,8 @@ def main():
         catheter_backend=args.backend,
         patient_twin=args.patient_twin,
         fluoro_backend=None,
+        fluoro_device=fluoro_device,
+        fluoro_resolution=args.fluoro_resolution,
         episode_steps=600,
     )
     app = AppLauncher(cli).app
@@ -123,6 +142,8 @@ def main():
                 worlds=args.worlds,
                 workflow=args.workflow,
                 patient=args.patient_twin,
+                fluoro_device=fluoro_device,
+                fluoro_resolution=args.fluoro_resolution,
                 control_hz=30,
                 physics_hz=120,
                 decimation=4,
