@@ -239,6 +239,10 @@ class SettledNavigationMixin:
     restore the saved start without stepping.
     """
 
+    def invalidate_navigation_start(self):
+        """Prepare a fresh start on the next whole-batch reset after solver tuning."""
+        self._navigation_settled_start = None
+
     def _reset_idx(self, env_ids):
         # Arena's episode limit can start fewer episodes than were requested and
         # resets only those worlds; its reset_env_ids accumulates them per step.
@@ -276,6 +280,12 @@ class SettledNavigationMixin:
 
         _LOGGER.info("catheter settling: preparing the episode start (one-time, up to 30 s simulated)")
         # No env.step(): actions, rewards, episode counters and recorders do not advance.
-        self.navigation_settling_history = settle(step, candidate.positions, dt, report=report)
-        candidate.capture()
+        try:
+            self.navigation_settling_history = settle(step, candidate.positions, dt, report=report)
+            candidate.capture()
+        except Exception as error:
+            settings = getattr(self, "solver_settings", None)
+            if settings is None or not settings.recover_settling(error, ids):
+                raise
+            return
         self._navigation_settled_start = candidate
