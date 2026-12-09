@@ -156,6 +156,8 @@ def _evaluation_command(
     ]
     if profile.adapter_module:
         command.extend(("--adapter-module", profile.adapter_module))
+    if profile.simulation.catheter_backend is not None:
+        command.extend(("--catheter-backend", profile.simulation.catheter_backend))
     for twin in patient_twins:
         command.extend(("--patient-twin", str(twin)))
     if export_policy is not None:
@@ -178,6 +180,17 @@ def validate_launch(args: argparse.Namespace, _profile: RLProfile, _workflows_ro
         raise SystemExit("RSL-RL evaluation does not accept --set overrides")
 
 
+def _require_checkpoint_file(checkpoint: Path, missing: str) -> None:
+    """RSL-RL loads one ``.pt`` checkpoint file; name the file to pass when given a run directory."""
+    if checkpoint.is_file():
+        return
+    if not checkpoint.is_dir():
+        raise SystemExit(f"{missing}: {checkpoint}")
+    final = checkpoint / "model_final.pt"
+    hint = f"pass {final}" if final.is_file() else "pass one of its .pt checkpoint files"
+    raise SystemExit(f"RSL-RL takes a checkpoint file, not a directory: {checkpoint}; {hint}")
+
+
 def launch(
     args: argparse.Namespace,
     profile: RLProfile,
@@ -197,8 +210,7 @@ def launch(
     checkpoint: Path | None = None
     if args.rl_model_path:
         checkpoint = resolve_input_path(workflows_root, args.rl_model_path)
-        if not checkpoint.is_file():
-            raise SystemExit(f"checkpoint does not exist: {checkpoint}")
+        _require_checkpoint_file(checkpoint, "checkpoint does not exist")
     runtime = _runtime_python(workflows_root, args.runtime_python)
     env = _runtime_env(workflows_root, profile)
     _preflight(runtime, env)
@@ -223,6 +235,8 @@ def launch(
         metadata["patient_twin"] = str(patient_twin)
     if per_env_patients:
         metadata["patient_twins"] = [str(twin) for twin in patient_twins]
+    if profile.simulation.catheter_backend is not None:
+        metadata["catheter_backend"] = profile.simulation.catheter_backend
     if args.only_eval:
         metadata.update({"checkpoint": str(checkpoint), "episodes": args.episodes})
     else:
@@ -281,6 +295,8 @@ def launch(
     ]
     if checkpoint is not None:
         command.extend(("--checkpoint", str(checkpoint), "--resume_optimizer_state"))
+    if profile.simulation.catheter_backend is not None:
+        command.extend(("--catheter-backend", profile.simulation.catheter_backend))
     for twin in patient_twins:
         command.extend(("--patient-twin", str(twin)))
     if args.video:
@@ -316,8 +332,7 @@ def export(args: argparse.Namespace, profile: RLProfile, workflows_root: Path) -
         raise SystemExit("--train-config is only valid when exporting an RLinf checkpoint")
     patient_twin = getattr(args, "resolved_patient_twin", None)
     checkpoint = resolve_input_path(workflows_root, args.rl_model_path)
-    if not checkpoint.is_file():
-        raise SystemExit(f"RSL-RL checkpoint does not exist: {checkpoint}")
+    _require_checkpoint_file(checkpoint, "RSL-RL checkpoint does not exist")
     output = resolve_output_path(workflows_root, args.output_dir)
     runtime = _runtime_python(workflows_root, args.runtime_python)
     env = _runtime_env(workflows_root, profile)
@@ -360,6 +375,8 @@ def export(args: argparse.Namespace, profile: RLProfile, workflows_root: Path) -
     }
     if patient_twin is not None:
         manifest["patient_twin"] = str(patient_twin)
+    if profile.simulation.catheter_backend is not None:
+        manifest["catheter_backend"] = profile.simulation.catheter_backend
     write_json(output / "policy.json", manifest)
     print(f"export complete: {policy}")
     return 0

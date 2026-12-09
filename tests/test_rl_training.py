@@ -6,8 +6,10 @@ from __future__ import annotations
 
 import json
 import os
+import pickle
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -39,6 +41,19 @@ from i4h_rl.profile import RLProfile  # noqa: E402
 from i4h_rl.profile import ProfileError, available_profiles, load_profile
 from i4h_rl.sim_bridge import to_numpy_tree  # noqa: E402
 from i4h_rl.sim_bridge import RemoteIsaacEnv, to_torch_tree
+
+
+@pytest.fixture
+def two_gpus(monkeypatch, tmp_path):
+    """Two physical GPUs for configuration tests, including their subprocess dry runs."""
+    from i4h_rl.backends import rlinf
+
+    monkeypatch.setattr(rlinf, "physical_gpu_ids", lambda: {"0": "GPU-aaaa", "1": "GPU-bbbb"})
+    binary = tmp_path / "bin/nvidia-smi"
+    binary.parent.mkdir()
+    binary.write_text("#!/bin/sh\nprintf '0, GPU-aaaa\\n1, GPU-bbbb\\n'\n")
+    binary.chmod(0o755)
+    monkeypatch.setenv("PATH", str(binary.parent) + os.pathsep + os.environ.get("PATH", ""))
 
 
 def test_trocar_profile_matches_scene_and_rlinf_config() -> None:
@@ -123,6 +138,95 @@ def test_sim_bridge_round_trips_nested_tensor_payloads() -> None:
     torch.testing.assert_close(restored["done"], payload["done"])
 
 
+def test_sim_bridge_transports_arena_progress_state() -> None:
+    """Arena's step info carries its task progress as dataclasses (NVBug 7177341).
+
+    The simulator server could not convert them, so the first RLinf rollout step failed with
+    ``TypeError: cannot transport simulator value of type ProgressState``.
+    """
+
+    # Shaped like IsaacLab-Arena's progress-tracking dataclasses.
+    @dataclass
+    class CompletionCriteriaState:
+        completed_sequences: int
+        total_sequences: int
+        score: float
+        is_complete: bool
+        active_predicates: dict
+
+    @dataclass
+    class ProgressState:
+        criteria_by_name: dict
+        overall_score: float
+        all_complete: bool
+
+    @dataclass
+    class PredicateEvent:
+        env_idx: int
+        step: int
+        criteria_name: str
+        sequence_name: str
+        predicate_index: int
+        predicate_name: str
+        score_delta: float
+
+    @dataclass(frozen=True)
+    class TrackedEventOccurrence:
+        env_idx: int
+        name: str
+        step: int
+
+    criteria = CompletionCriteriaState(1, 2, 0.5, False, {"grasp": None, "insert": "trocar_inserted"})
+    info = {
+        "progress_tracking": {
+            "states": [ProgressState({"success": criteria}, 0.5, False)],
+            "events": [[PredicateEvent(0, 3, "success", "grasp", 0, "trocar_grasped", 0.5)]],
+            "tracked_events": [[TrackedEventOccurrence(0, "drop", 2)]],
+            "tracked_event_names": ["drop"],
+        },
+        "time_outs": np.zeros(1, dtype=bool),
+    }
+    step = ({"policy": np.ones((1, 3), dtype=np.float32)}, np.zeros(1), np.zeros(1, bool), np.zeros(1, bool), info)
+
+    # The server's connection pickles what to_numpy_tree returns.
+    observation, _, _, _, transported = pickle.loads(pickle.dumps(to_numpy_tree(step)))
+
+    np.testing.assert_array_equal(observation["policy"], np.ones((1, 3), dtype=np.float32))
+    np.testing.assert_array_equal(transported["time_outs"], np.zeros(1, dtype=bool))
+    assert transported["progress_tracking"] == {
+        "states": [
+            {
+                "criteria_by_name": {
+                    "success": {
+                        "completed_sequences": 1,
+                        "total_sequences": 2,
+                        "score": 0.5,
+                        "is_complete": False,
+                        "active_predicates": {"grasp": None, "insert": "trocar_inserted"},
+                    }
+                },
+                "overall_score": 0.5,
+                "all_complete": False,
+            }
+        ],
+        "events": [
+            [
+                {
+                    "env_idx": 0,
+                    "step": 3,
+                    "criteria_name": "success",
+                    "sequence_name": "grasp",
+                    "predicate_index": 0,
+                    "predicate_name": "trocar_grasped",
+                    "score_delta": 0.5,
+                }
+            ]
+        ],
+        "tracked_events": [[{"env_idx": 0, "name": "drop", "step": 2}]],
+        "tracked_event_names": ["drop"],
+    }
+
+
 def test_sim_bridge_close_is_idempotent_when_server_has_exited() -> None:
     class ClosedConnection:
         def __init__(self) -> None:
@@ -158,7 +262,7 @@ def _gr00t_n15_checkpoint(path: Path) -> Path:
     return path
 
 
-def test_train_rl_list_and_dry_run_do_not_require_simulator(tmp_path: Path) -> None:
+def test_train_rl_list_and_dry_run_do_not_require_simulator(tmp_path: Path, two_gpus) -> None:
     env = os.environ.copy()
     env["I4H_WORKFLOWS"] = str(ROOT)
     run_parent = ROOT / "runs/assemble_trocar"
@@ -591,6 +695,54 @@ def test_rl_export_rejects_silently_ignored_operation_flags(tmp_path: Path) -> N
     assert "export does not accept --dry-run" in result.stderr
 
 
+def test_rsl_rl_eval_and_export_point_a_run_directory_at_model_final(tmp_path: Path) -> None:
+    """RSL-RL loads one .pt checkpoint file; its run directory was reported as missing (NVBug 7048341)."""
+    from argparse import Namespace
+
+    from i4h_rl.backends import rsl_rl
+    from i4h_rl.cli import _parser
+
+    profile = load_profile("ultrasound_probe_reach")
+    run_dir = (tmp_path / "run").resolve()
+    (run_dir / "trainer").mkdir(parents=True)
+    (run_dir / "trainer" / "model_1.pt").touch()
+    (run_dir / "model_final.pt").touch()
+    missing = run_dir / "missing.pt"
+
+    def evaluate(path: Path) -> None:
+        args = Namespace(only_eval=True, episodes=2, rl_model_path=str(path))
+        rsl_rl.launch(args, profile, ROOT, num_envs=2, epochs=1, overrides=())
+
+    def export(path: Path) -> None:
+        args = Namespace(train_config=None, rl_model_path=str(path), output_dir=str(tmp_path / "export"))
+        rsl_rl.export(args, profile, ROOT)
+
+    def failure(run, path: Path) -> str:
+        with pytest.raises(SystemExit) as stopped:
+            run(path)
+        return stopped.value.code
+
+    for run in (evaluate, export):
+        assert failure(run, run_dir) == (
+            f"RSL-RL takes a checkpoint file, not a directory: {run_dir}; pass {run_dir / 'model_final.pt'}"
+        )
+        # A directory without model_final.pt, such as the trainer's own folder, gets no file named for it.
+        assert failure(run, run_dir / "trainer") == (
+            f"RSL-RL takes a checkpoint file, not a directory: {run_dir / 'trainer'}; "
+            "pass one of its .pt checkpoint files"
+        )
+    assert failure(evaluate, missing) == f"checkpoint does not exist: {missing}"
+    assert failure(export, missing) == f"RSL-RL checkpoint does not exist: {missing}"
+    assert not (tmp_path / "export").exists()
+
+    usage = subprocess.run([str(ROOT / "train.sh"), "--help"], text=True, capture_output=True, check=True).stdout
+    checkpoint_help = " ".join(usage.partition("--checkpoint PATH")[2].partition("--rl-model-path")[0].split())
+    cli_help = _parser()._option_string_actions["--checkpoint"].help
+    for text in (checkpoint_help, cli_help):
+        assert "RSL-RL takes a .pt checkpoint file such as <run dir>/model_final.pt" in text
+        assert "RLinf a run directory (checkpoint.json), a native checkpoint directory or full_weights.pt" in text
+
+
 def test_rlinf_actor_checkpoint_is_resolved_for_export(tmp_path: Path) -> None:
     actor_weights = tmp_path / "checkpoint/actor/model_state_dict/full_weights.pt"
     actor_weights.parent.mkdir(parents=True)
@@ -661,7 +813,7 @@ def test_rlinf_simulator_ready_timeout_must_be_positive_and_finite(monkeypatch, 
         _sim_ready_timeout()
 
 
-def test_no_rlinf_profile_colocates_the_model_and_simulator_by_default(monkeypatch) -> None:
+def test_no_rlinf_profile_colocates_the_model_and_simulator_by_default(monkeypatch, two_gpus) -> None:
     """Separate devices everywhere, including the two that permit sharing.
 
     The catheter profiles were the only ones that declared ``resources`` at
@@ -674,10 +826,10 @@ def test_no_rlinf_profile_colocates_the_model_and_simulator_by_default(monkeypat
     monkeypatch.delenv("I4H_RL_SIM_GPU", raising=False)
 
     for name in ("endoluminal_navigation", "endoluminal_navigation_arm", "assemble_trocar"):
-        assert _gpu_assignment(load_profile(name)) == ("0", "1"), name
+        assert _gpu_assignment(load_profile(name)) == ("GPU-aaaa", "GPU-bbbb"), name
 
 
-def test_a_profile_that_permits_sharing_lets_one_gpu_host_opt_in(monkeypatch) -> None:
+def test_a_profile_that_permits_sharing_lets_one_gpu_host_opt_in(monkeypatch, two_gpus) -> None:
     """``allow_shared_gpu`` is the permission, not the setting.
 
     A single-GPU host cannot use the default above: device 1 does not exist
@@ -687,16 +839,49 @@ def test_a_profile_that_permits_sharing_lets_one_gpu_host_opt_in(monkeypatch) ->
     monkeypatch.setenv("I4H_RL_MODEL_GPU", "0")
     monkeypatch.setenv("I4H_RL_SIM_GPU", "0")
 
-    assert _gpu_assignment(load_profile("endoluminal_navigation")) == ("0", "0")
-    assert _gpu_assignment(load_profile("endoluminal_navigation_arm")) == ("0", "0")
+    assert _gpu_assignment(load_profile("endoluminal_navigation")) == ("GPU-aaaa", "GPU-aaaa")
+    assert _gpu_assignment(load_profile("endoluminal_navigation_arm")) == ("GPU-aaaa", "GPU-aaaa")
 
 
-def test_non_opted_in_rlinf_profile_rejects_shared_gpu_override(monkeypatch) -> None:
+def test_non_opted_in_rlinf_profile_rejects_shared_gpu_override(monkeypatch, two_gpus) -> None:
     monkeypatch.setenv("I4H_RL_MODEL_GPU", "0")
     monkeypatch.setenv("I4H_RL_SIM_GPU", "0")
 
     with pytest.raises(SystemExit, match="does not allow"):
         _gpu_assignment(load_profile("assemble_trocar"))
+
+
+@pytest.mark.parametrize("option", ["I4H_RL_MODEL_GPU", "I4H_RL_SIM_GPU"])
+def test_rl_dry_run_rejects_an_unavailable_physical_gpu(tmp_path, monkeypatch, two_gpus, option):
+    monkeypatch.setenv(option, "9")
+    model = _gr00t_n15_checkpoint(tmp_path / "sft-checkpoint")
+    result = subprocess.run(
+        [str(ROOT / "train.sh"), "rl", "assemble_trocar", "--model-path", str(model), "--dry-run"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert "GPU '9' is unavailable" in result.stderr
+    assert "configuration resolved" not in result.stdout
+
+
+def test_gpu_uuid_alias_cannot_bypass_the_no_sharing_rule(monkeypatch, two_gpus):
+    monkeypatch.setenv("I4H_RL_MODEL_GPU", "0")
+    monkeypatch.setenv("I4H_RL_SIM_GPU", "GPU-aaaa")
+    with pytest.raises(SystemExit, match="does not allow"):
+        _gpu_assignment(load_profile("assemble_trocar"))
+    assert _gpu_assignment(load_profile("endoluminal_navigation")) == ("GPU-aaaa", "GPU-aaaa")
+
+
+@pytest.mark.parametrize("model_gpu,sim_gpu", [("0", "1"), ("0", "GPU-b"), ("GPU-a", "1"), ("GPU-a", "GPU-b")])
+def test_gpu_assignment_returns_full_uuids_for_child_masks(monkeypatch, two_gpus, model_gpu, sim_gpu):
+    """Numeric CUDA ordinals can differ from nvidia-smi indices on mixed-GPU hosts."""
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "FASTEST_FIRST")
+    monkeypatch.setenv("I4H_RL_MODEL_GPU", model_gpu)
+    monkeypatch.setenv("I4H_RL_SIM_GPU", sim_gpu)
+
+    assert _gpu_assignment(load_profile("assemble_trocar")) == ("GPU-aaaa", "GPU-bbbb")
 
 
 def test_rlinf_evaluation_requires_and_records_tensorboard_metrics(tmp_path: Path, monkeypatch) -> None:
@@ -756,7 +941,7 @@ def test_rlinf_evaluation_records_metrics_but_fails_without_task_success(tmp_pat
     assert json.loads((run_dir / "evaluation.json").read_text())["metrics"] == metrics
 
 
-def test_trocar_eval_resolves_base_model_from_checkpoint_bundle(tmp_path: Path) -> None:
+def test_trocar_eval_resolves_base_model_from_checkpoint_bundle(tmp_path: Path, two_gpus) -> None:
     base_model = _gr00t_n15_checkpoint(tmp_path / "groot-sft")
     run_dir = tmp_path / "train-run"
     weights = run_dir / "checkpoints/global_step_4/actor/model_state_dict/full_weights.pt"

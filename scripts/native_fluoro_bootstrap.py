@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES.
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 """Resolve Slang before Kit, then execute the unchanged native simulation runner."""
 
@@ -52,6 +52,11 @@ def main() -> None:
                 os.fsync(stream.fileno())
                 temporary = Path(stream.name)
             temporary.replace(path)
+    tip_check = os.environ.get("I4H_REPLAY_TIP_CHECK")
+    if tip_check:
+        from i4h_arena.medical.replay_tip_check import install
+
+        install(Path(tip_check))
     target = sys.argv[1:]
     sys.argv = [*target, "--fluoro_device", resolved]
     if target[0] == "-m":

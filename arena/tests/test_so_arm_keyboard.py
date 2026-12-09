@@ -96,3 +96,49 @@ def test_without_limits_the_keyboard_steps_as_before(so_arm) -> None:
     for _ in range(100):
         out = keyboard.advance()
     assert out[0].item() == pytest.approx(10.0, abs=1e-3)
+
+
+@pytest.mark.parametrize("joint", range(5))
+@pytest.mark.parametrize("direction", [-1, 1])
+def test_contact_blocked_joint_reverses_without_unwinding(so_arm, monkeypatch, joint, direction):
+    # The joint stays at zero despite input: contact blocks it before any hard limit.
+    names = list(reversed(so_arm.get_robot_config("so101").joint_names))
+    robot = types.SimpleNamespace(
+        data=types.SimpleNamespace(joint_pos=torch.zeros((1, 6))),
+        find_joints=lambda requested, preserve_order: ([names.index(n) for n in requested], requested),
+    )
+    monkeypatch.setattr(so_arm.live, "current_env", lambda: types.SimpleNamespace(scene={"robot": robot}))
+    tensors = types.ModuleType("i4h_arena.tensor_utils")
+    tensors.to_torch = lambda value: value
+    monkeypatch.setitem(sys.modules, "i4h_arena.tensor_utils", tensors)
+    keyboard = _keyboard(so_arm)
+    _Se3Keyboard.command = np.zeros(7, dtype=np.float32)
+    _Se3Keyboard.command[joint] = direction
+    for _ in range(1000):
+        held = keyboard.advance()
+    assert abs(held[joint].item()) <= keyboard.cfg.max_tracking_error_rad + 1e-6
+
+    _Se3Keyboard.command[joint] = -direction
+    assert keyboard.advance()[joint].item() * direction < 0, "the first reverse command crosses the measured pose"
+
+
+def test_feedback_uses_joint_names_and_preserves_a_stationary_hold(so_arm, monkeypatch):
+    names = list(reversed(so_arm.get_robot_config("so101").joint_names))
+    measured = {name: 0.01 * index for index, name in enumerate(reversed(names))}
+    robot = types.SimpleNamespace(
+        data=types.SimpleNamespace(joint_pos=torch.tensor([[measured[n] for n in names]])),
+        find_joints=lambda requested, preserve_order: ([names.index(n) for n in requested], requested),
+    )
+    monkeypatch.setattr(so_arm.live, "current_env", lambda: types.SimpleNamespace(scene={"robot": robot}))
+    tensors = types.ModuleType("i4h_arena.tensor_utils")
+    tensors.to_torch = lambda value: value
+    monkeypatch.setitem(sys.modules, "i4h_arena.tensor_utils", tensors)
+    keyboard = _keyboard(so_arm)
+    _Se3Keyboard.command = np.zeros(7, dtype=np.float32)
+    # Small existing errors are holding targets, not a request to drift with measurements.
+    expected = keyboard.advance().numpy()
+    np.testing.assert_array_equal(keyboard.advance().numpy(), expected)
+    _Se3Keyboard.command[0] = 1
+    output = keyboard.advance().numpy()
+    assert output[0] == pytest.approx(0.05)
+    np.testing.assert_array_equal(output[1:5], expected[1:5])

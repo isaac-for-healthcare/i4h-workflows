@@ -15,6 +15,7 @@ mkdir -p "$STATE_DIR"
 usage() {
     echo "usage: ./local-agent/bridge.sh start <scene> [run-dir] [-- run.sh-options...]" >&2
     echo "       ./local-agent/bridge.sh <status|stop|rundir> <scene>" >&2
+    echo "       ./local-agent/bridge.sh bake <scene> \"<the user's words asking to bake, save or persist>\"" >&2
 }
 
 validate_workflow() {
@@ -26,6 +27,38 @@ validate_workflow() {
 
 pid_file() { printf '%s/%s.pid\n' "$STATE_DIR" "$1"; }
 run_file() { printf '%s/%s.run-dir\n' "$STATE_DIR" "$1"; }
+# Present while the model has quoted the user asking to bake, save or persist this session's live edits; the
+# Local Agent's shell adapter refuses the bake steps of an open live session without it and, once a snapshot
+# step has succeeded, renames it to <scene>.baked so the next bake needs a new request (NVBug 7083316).
+bake_file() { printf '%s/%s.bake\n' "$STATE_DIR" "$1"; }
+baked_file() { printf '%s/%s.baked\n' "$STATE_DIR" "$1"; }
+# The run directory of the scene's newest bake while no verify-bake has finished for it. verify-bake runs in the
+# reopened session, which is a session of its own, so the start after that one no longer finds the bake as the
+# previous run directory (NVBug 7184853).
+unverified_file() { printf '%s/%s.unverified-bake\n' "$STATE_DIR" "$1"; }
+has_bake() { [[ -n "$1" && -f "$1/live_scene.json" && -f "$1/bake_request.txt" ]]; }
+# Why the bake in run directory $1 is not verified yet, or nothing once verify-bake has finished there. A report
+# whose visual_checks is still "pending" was written before the camera captures and is left so when verify-bake
+# --check stopped while capturing, so its visual comparison never ran (NVBug 7184853).
+bake_unverified() {
+    local report="$1/verify_bake.json"
+    [[ -f "$report" ]] || { echo "is not verified"; return; }
+    python3 - "$report" <<'PYCODE'
+import json
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        report = json.load(handle)
+except (OSError, ValueError):
+    print("has an unreadable verify_bake.json")
+else:
+    if not isinstance(report, dict):
+        print("has an unreadable verify_bake.json")
+    elif report.get("visual_checks") == "pending":
+        print("is not verified (its verify-bake --check stopped before the camera comparison finished)")
+PYCODE
+}
 
 port_ready() {
     PYTHONPATH="$ROOT/common${PYTHONPATH:+:$PYTHONPATH}" python3 - "$PORT" "${1:-}" <<'PYCODE'
@@ -61,8 +94,13 @@ default_run_dir() {
 }
 
 remote() {
-    local client
-    client="$(ls "$ROOT"/third_party/IsaacSim-*/skills/isaac-sim-remote/scripts/isaacsim_send.py 2>/dev/null | head -1)"
+    local client pinned
+    # third_party/setup.sh names the pinned checkout; an upgrade leaves older IsaacSim-* checkouts beside it.
+    pinned="$(sed -n 's/^ISAACSIM_SKILLS_DIR="\([^"/]*\)"$/\1/p' "$ROOT/third_party/setup.sh" 2>/dev/null || true)"
+    client="$ROOT/third_party/$pinned/skills/isaac-sim-remote/scripts/isaacsim_send.py"
+    if [[ -z "$pinned" || ! -f "$client" ]]; then
+        client="$(ls "$ROOT"/third_party/IsaacSim-*/skills/isaac-sim-remote/scripts/isaacsim_send.py 2>/dev/null | head -1)"
+    fi
     [[ -n "$client" ]] || { echo "bridge: no pinned Isaac Sim remote client; run ./setup.sh" >&2; return 1; }
     python3 "$client" --raw --timeout 10 "$1"
 }
@@ -73,7 +111,8 @@ env_ready() {
 }
 
 start_bridge() {
-    local workflow="$1" requested_run_dir="${2:-}" pid run_dir log deadline bridge_lock readiness
+    local workflow="$1" requested_run_dir="${2:-}" pid run_dir log deadline bridge_lock readiness previous unverified
+    local bake_dir
     shift 2 || shift $#
     validate_workflow "$workflow"
     exec {bridge_lock}>"$STATE_DIR/$workflow.start.lock"
@@ -82,6 +121,8 @@ start_bridge() {
         echo "bridge: $workflow already managed by pid $pid" >&2
         exit 1
     fi
+    # A new session starts live-only, whatever an earlier session was allowed to bake.
+    rm -f "$(bake_file "$workflow")" "$(baked_file "$workflow")"
     readiness=0
     port_ready || readiness=$?
     if [[ "$readiness" == 2 ]]; then exit 1; fi
@@ -101,6 +142,14 @@ start_bridge() {
     fi
     mkdir -p "$run_dir"
     log="$run_dir/local-agent-live.log"
+    previous="$(cat "$(run_file "$workflow")" 2>/dev/null || true)"
+    # The bake to verify: the previous session's when it baked, else the one an earlier start kept.
+    if has_bake "$previous"; then
+        bake_dir="$previous"
+        echo "$bake_dir" > "$(unverified_file "$workflow")"
+    else
+        bake_dir="$(cat "$(unverified_file "$workflow")" 2>/dev/null || true)"
+    fi
     echo "$run_dir" > "$(run_file "$workflow")"
     # run.sh --live holds the robot still, keeps the episode as long as the session so a
     # reset never undoes an edit, and opens Isaac Sim's Python server.
@@ -129,6 +178,18 @@ start_bridge() {
             # the Python server running, so an edit lands on a still scene.
             remote "import omni.timeline; omni.timeline.get_timeline_interface().pause()" >/dev/null
             echo "[bridge] READY — 127.0.0.1:$PORT (timeline paused)"
+            echo "[bridge] follow skills/i4h-workflow-scene-edit: one live_scene_edit.py operation per edit, check what" \
+                "it shows with capture-camera --check '<rubric>', bake only when the user asks (bridge.sh bake)"
+            # NVBug 7184853: the reopen after a bake is where the baked scene is compared with the live one.
+            # It is named at every start until a verify-bake has finished for it.
+            if [[ "$bake_dir" != "$run_dir" ]] && has_bake "$bake_dir" \
+                && unverified="$(bake_unverified "$bake_dir")" && [[ -n "$unverified" ]]; then
+                echo "[bridge] the bake in $bake_dir $unverified: run arena/.venv/bin/python" \
+                    "scripts/live_scene_edit.py verify-bake --workflow $workflow --snapshot $bake_dir/live_scene.json" \
+                    "--check 'Does the reopened scene show the same objects in the same places as the live one?'"
+            else
+                rm -f "$(unverified_file "$workflow")"
+            fi
             return
         fi
         sleep 2
@@ -151,10 +212,10 @@ status_bridge() {
 }
 
 stop_bridge() {
-    local workflow="$1" pid
+    local workflow="$1" pid baked="" run_dir
     validate_workflow "$workflow"
     if ! pid="$(managed_pid "$workflow")" || ! kill -0 "$pid" 2>/dev/null; then
-        rm -f "$(pid_file "$workflow")"
+        rm -f "$(pid_file "$workflow")" "$(bake_file "$workflow")" "$(baked_file "$workflow")"
         echo "bridge: no managed session for $workflow"
         return
     fi
@@ -168,8 +229,51 @@ stop_bridge() {
         echo "bridge: $workflow did not stop cleanly (pid $pid)" >&2
         return 1
     fi
-    rm -f "$(pid_file "$workflow")"
+    [[ -s "$(bake_file "$workflow")" || -s "$(baked_file "$workflow")" ]] && baked=1
+    rm -f "$(pid_file "$workflow")" "$(bake_file "$workflow")" "$(baked_file "$workflow")"
     echo "bridge: stopped scene=$workflow"
+    run_dir="$(cat "$(run_file "$workflow")" 2>/dev/null || true)"
+    if [[ -n "$baked" && -n "$run_dir" && -f "$run_dir/live_scene.json" ]]; then
+        echo "bridge: baked session; once its sources are edited and tested, reopen once with" \
+            "./local-agent/bridge.sh start $workflow and run arena/.venv/bin/python scripts/live_scene_edit.py" \
+            "verify-bake --workflow $workflow --snapshot $run_dir/live_scene.json --check 'Does the reopened scene show the same objects in the same places as the live one?'"
+    fi
+}
+
+# Record that the user's own message asked to bake, save or persist the open session's live edits, so the
+# Local Agent may export them once (NVBug 7083316). The quote comes from the model, which this cannot check
+# against the user's messages: it is a keyword check that the quote asks for it (a verb no negation such as
+# "don't" or "no need to" comes just before), kept in the run directory as bake_request.txt.
+bake_bridge() {
+    local workflow="$1" request="$2" pid run_dir remaining
+    local verbs='(bake|baked|baking|save|saved|saving|persist|persisted|persisting)'
+    local asks="(^|[^[:alpha:]])${verbs}([^[:alpha:]]|\$)"
+    local negated="(^|[^[:alpha:]])((do|does|did)n['’]?t|(do|does|did) not|no need to|not|never|without)"
+    # Cross common intent/politeness phrases, but not a different action in
+    # requests such as "don't move anything else and save".
+    negated+="[[:space:]]+((want|wish|intend|need|you|us|to|go|ahead|and|please|ever|really|actually|on)[[:space:]]+)*"
+    negated+="([[:alpha:]]+[[:space:]]+)?${verbs}([^[:alpha:]]|\$)"
+    validate_workflow "$workflow"
+    if ! pid="$(managed_pid "$workflow")" || ! kill -0 "$pid" 2>/dev/null; then
+        echo "bridge: no managed session for $workflow; there is no live edit to bake" >&2
+        exit 1
+    fi
+    shopt -s nocasematch
+    remaining="$request"
+    while [[ "$remaining" =~ $negated ]]; do
+        remaining="${remaining/"${BASH_REMATCH[0]}"/ }"
+    done
+    if [[ ! "$remaining" =~ $asks ]]; then
+        echo "bridge: give the user's own words that ask to bake, save or persist; without them the edits stay live-only" >&2
+        exit 2
+    fi
+    shopt -u nocasematch
+    printf '%s\n' "$request" > "$(bake_file "$workflow")"
+    run_dir="$(cat "$(run_file "$workflow")" 2>/dev/null || true)"
+    if [[ -n "$run_dir" && -d "$run_dir" ]]; then
+        printf '%s\n' "$request" > "$run_dir/bake_request.txt"
+    fi
+    echo "bridge: bake authorized for scene=$workflow by: $request"
 }
 
 show_rundir() {
@@ -213,6 +317,10 @@ case "$command" in
     rundir)
         [[ "$#" -eq 2 ]] || { usage; exit 2; }
         show_rundir "$workflow"
+        ;;
+    bake)
+        [[ "$#" -eq 3 ]] || { usage; exit 2; }
+        bake_bridge "$workflow" "$3"
         ;;
     *) usage; exit 2 ;;
 esac

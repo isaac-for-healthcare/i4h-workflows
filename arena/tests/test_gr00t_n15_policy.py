@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
 import torch
 
 from i4h_arena.policies.gr00t_n15 import Gr00tN15RemotePolicy, Gr00tN15RemotePolicyCfg
@@ -175,3 +176,71 @@ def test_pickle_reply_cannot_execute_code(tmp_path):
     assert not marker.exists()
     with pytest.raises(RuntimeError, match="server failed to infer"):
         _wire_call(b"ERROR")
+
+
+# A served chunk of another width is refused before it reaches the robot (NVBug 7048344).
+
+
+@pytest.fixture
+def replying(monkeypatch):
+    """A policy whose server answers ``actions``; its socket is closed even when the test fails."""
+    made: list[Gr00tN15RemotePolicy] = []
+
+    def make(actions: dict, **cfg) -> Gr00tN15RemotePolicy:
+        policy = Gr00tN15RemotePolicy(Gr00tN15RemotePolicyCfg(**cfg))
+        made.append(policy)
+        monkeypatch.setattr(policy, "_call", lambda _request: actions)
+        return policy
+
+    yield make
+    for policy in made:
+        policy.close()
+
+
+TROCAR_PARTS = ("left_arm", "right_arm", "left_hand", "right_hand")
+
+
+def test_a_narrower_trocar_chunk_is_refused_instead_of_zero_padded(replying) -> None:
+    policy = replying({f"action.{part}": torch.zeros(1, 16, 5) for part in TROCAR_PARTS}, remote_port=5599)
+    policy.set_task_description("install trocar from box")
+
+    with pytest.raises(RuntimeError) as raised:
+        policy.get_action(_trocar_env(1), _trocar_observation(1))
+
+    message = str(raised.value)
+    assert "GR00T N1.5 [g1_trocar] from the server at localhost:5599" in message
+    assert "returned 20 action values per step (left_arm 5, right_arm 5, left_hand 5, right_hand 5)" in message
+    assert "applies 28" in message
+    assert "does not match this scene" in message
+
+
+def test_a_wider_trocar_chunk_is_refused_with_the_same_message(replying) -> None:
+    reply = {f"action.{part}": torch.zeros(1, 16, 7) for part in TROCAR_PARTS}
+    reply["action.right_hand"] = torch.zeros(1, 16, 14)
+    policy = replying(reply)
+    policy.set_task_description("install trocar from box")
+
+    with pytest.raises(
+        RuntimeError, match=r"returned 35 action values per step .* applies 28\. The checkpoint does not"
+    ):
+        policy.get_action(_trocar_env(1), _trocar_observation(1))
+
+
+def test_a_narrower_so101_chunk_is_refused_before_joint_conversion(replying) -> None:
+    policy = replying(
+        {"action.single_arm": torch.zeros(16, 4), "action.gripper": torch.zeros(16)}, embodiment="so101_scissors"
+    )
+    policy.set_task_description("Grip the scissors and put it into the tray")
+    observation = {
+        "policy": {
+            "joint_pos": torch.zeros(1, 6),
+            "room": torch.zeros(1, 480, 640, 3, dtype=torch.uint8),
+            "wrist": torch.zeros(1, 480, 640, 3, dtype=torch.uint8),
+        }
+    }
+    env = SimpleNamespace(
+        unwrapped=SimpleNamespace(num_envs=1, action_manager=SimpleNamespace(total_action_dim=6), device="cpu")
+    )
+
+    with pytest.raises(RuntimeError, match=r"returned 5 action values per step \(single_arm 4, gripper 1\) but this"):
+        policy.get_action(env, observation)

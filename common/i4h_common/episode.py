@@ -51,7 +51,17 @@ under this same group. Its arrays retain one episode row, including numerical
 State/Control, host/task history and cached fluoroscopy observations. The file's
 ``data.attrs["env_args"]`` identifies ``catheter_backend``, ``numerical_sim_revision``
 and ``continuation_schema_version``; numerical replay requires matching provenance
-and this complete family.
+and this complete family. Every navigation recording also records
+``fluoro_hardware_sampling``, whether its Slang fluoroscopy used hardware texture
+sampling. A navigation recording without the key was software-sampled. Replay
+renders with the recorded setting, and appending with the other setting is refused.
+
+Every file the arena environments record, a run's ``metrics/`` files included, also
+carries ``physics_preset`` (the ``--presets`` value run.sh passed, None for the
+scene's default) and ``physics_backend`` (``"newton"`` or ``"physx"``, the backend
+the environment was built with) in ``data.attrs["env_args"]``. These are file-level
+values, shared by every demo in the file; Isaac Lab's merge tool keeps only the
+first file's ``env_args``.
 
 ``format_version`` on the file root is Isaac Lab's dataset format attribute
 (:data:`ISAACLAB_FORMAT_VERSION_ATTR`). Isaac Lab's ``HDF5DatasetFileHandler``

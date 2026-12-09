@@ -39,6 +39,9 @@ def test_a_failed_run_returns_its_exit_code_without_the_finish_line(tmp_path: Pa
 
 @pytest.mark.parametrize("returncode", [0, 7])
 def test_run_returns_the_launcher_exit_code(tmp_path: Path, monkeypatch, returncode: int) -> None:
+    # run() pins CUDA_VISIBLE_DEVICES for a one-GPU run; let monkeypatch restore the caller's value.
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES")
     script = tmp_path / "gr00t" / "experiment" / "launch_finetune.py"
     script.parent.mkdir(parents=True)
     script.touch()

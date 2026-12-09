@@ -35,12 +35,25 @@ class Annotate:
         One of :data:`JUDGES`; empty uses the annotator's default, ``terminal``.
     ``frames``
         Frames sampled per camera; ``0`` uses the annotator's default.
+    ``state``
+        A statement about a single instant that must hold for much of the
+        attempt, such as the probe touching the phantom. The annotator asks the
+        model a yes/no question about it at evenly spaced instants, each shown
+        from every camera, and counts the answers itself; empty skips the check.
+        A judge asked once about all the frames cannot be relied on to tell
+        "for most of the attempt" from "at the end" (NVBug 7066075).
+    ``min_fraction``
+        The fraction of those instants at which ``state`` must hold; an attempt
+        below it fails whatever the whole-attempt verdict says. ``0`` uses the
+        annotator's default; it needs ``state``.
     """
 
     criterion: str = ""
     cameras: tuple[str, ...] = ()
     judge: str = ""
     frames: int = 0
+    state: str = ""
+    min_fraction: float = 0.0
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "criterion", " ".join(str(self.criterion).split()))
@@ -56,3 +69,13 @@ class Annotate:
             raise ValueError(f"annotate judge {self.judge!r} is not one of {list(JUDGES)}")
         if isinstance(self.frames, bool) or not isinstance(self.frames, int) or self.frames < 0:
             raise ValueError(f"annotate frames must be a frame count, or 0 for the default; got {self.frames!r}")
+        # An empty ``state:`` key is YAML null: no state, not the statement "None".
+        object.__setattr__(self, "state", " ".join(str(self.state or "").split()))
+        fraction = self.min_fraction
+        if isinstance(fraction, bool) or not isinstance(fraction, int | float) or not 0 <= fraction <= 1:
+            raise ValueError(
+                f"annotate min_fraction must be a fraction from 0 to 1, or 0 for the default; got {fraction!r}"
+            )
+        if fraction and not self.state:
+            raise ValueError("annotate min_fraction needs a state to count")
+        object.__setattr__(self, "min_fraction", float(fraction))

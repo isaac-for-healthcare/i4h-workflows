@@ -147,6 +147,87 @@ def _smooth_along_arc(
     return path + delta
 
 
+def _route_start(points: np.ndarray, degree: np.ndarray) -> int:
+    """Return the node the catheter route starts from: the lowest endpoint by z.
+
+    :func:`ordered_centerline_lumen` and :func:`route_component` both start
+    here, so the vessel piece the wall is built from is always the piece the
+    route runs through.
+    """
+    endpoints = np.flatnonzero(degree == 1)
+    return int(endpoints[np.argmin(points[endpoints, 2])]) if endpoints.size else int(np.argmin(points[:, 2]))
+
+
+def route_start(points_mm: np.ndarray, edges: np.ndarray) -> int:
+    """Return the node the catheter route starts from, by the rule :func:`route_component` uses.
+
+    The start is the lowest endpoint by z, where an endpoint has exactly one edge of non-zero
+    length. Zero-length edges (duplicated nodes) do not count, as on the route.
+
+    Args:
+        points_mm: Centerline nodes, shape ``(N, 3)``.
+        edges: Node index pairs, shape ``(M, 2)``.
+
+    Returns:
+        The index of the start node in ``points_mm``.
+    """
+    points = np.asarray(points_mm, dtype=np.float64)
+    edge_array = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
+    lengths = np.linalg.norm(points[edge_array[:, 0]] - points[edge_array[:, 1]], axis=1)
+    counted = edge_array[np.isfinite(lengths) & (lengths > 1e-6)]
+    degree = np.bincount(counted.reshape(-1), minlength=points.shape[0])
+    return _route_start(points, degree)
+
+
+def route_component(points_mm: np.ndarray, edges: np.ndarray) -> np.ndarray:
+    """Mark the nodes of the connected centerline piece the catheter route uses.
+
+    A segmentation can leave a vessel in more than one piece, for example when
+    the scan cuts through the aortic arch. :func:`ordered_centerline_lumen`
+    only ever follows the piece that holds its start node, so the other pieces
+    are anatomy the catheter cannot reach. This returns that piece, with the
+    same start rule and the same zero-length-edge rule as the route.
+
+    Args:
+        points_mm: Centerline nodes, shape ``(N, 3)``.
+        edges: Node index pairs, shape ``(M, 2)``.
+
+    Returns:
+        A boolean mask of length ``N``, true for the nodes of the route's piece.
+    """
+    points = np.asarray(points_mm, dtype=np.float64)
+    edge_array = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
+    if points.ndim != 2 or points.shape[0] < 1 or points.shape[1] != 3:
+        raise ValueError("centerline points must have shape (N, 3) with N >= 1")
+    if edge_array.size and (edge_array.min() < 0 or edge_array.max() >= points.shape[0]):
+        raise ValueError("centerline edges contain an out-of-range node")
+
+    neighbors: list[list[int]] = [[] for _ in range(points.shape[0])]
+    degree = np.zeros(points.shape[0], dtype=np.int32)
+    for first, second in edge_array:
+        distance = float(np.linalg.norm(points[first] - points[second]))
+        if not np.isfinite(distance):
+            continue
+        neighbors[int(first)].append(int(second))
+        neighbors[int(second)].append(int(first))
+        if distance <= 1e-6:
+            # A duplicated node still joins the piece it sits in, but is not a branch.
+            continue
+        degree[first] += 1
+        degree[second] += 1
+
+    start = _route_start(points, degree)
+    in_piece = np.zeros(points.shape[0], dtype=bool)
+    in_piece[start] = True
+    stack = [start]
+    while stack:
+        for neighbor in neighbors[stack.pop()]:
+            if not in_piece[neighbor]:
+                in_piece[neighbor] = True
+                stack.append(neighbor)
+    return in_piece
+
+
 def ordered_centerline_path(
     points_mm: np.ndarray,
     edges: np.ndarray,
@@ -213,18 +294,22 @@ def ordered_centerline_lumen(
     degree = np.zeros(points.shape[0], dtype=np.int32)
     for first, second in edge_array:
         distance = float(np.linalg.norm(points[first] - points[second]))
-        if not np.isfinite(distance) or distance <= 1e-6:
+        if not np.isfinite(distance):
             continue
-        weight = distance
-        if radii is not None:
+        # A duplicated node joins the path at no cost but is not a branch, so the route can
+        # run through it instead of stopping at it.
+        zero_length = distance <= 1e-6
+        weight = 0.0 if zero_length else distance
+        if radii is not None and not zero_length:
             weight /= max(float(np.sqrt(0.5 * (radii[first] + radii[second]))), 1e-3)
         adjacency[int(first)].append((int(second), weight))
         adjacency[int(second)].append((int(first), weight))
+        if zero_length:
+            continue
         degree[first] += 1
         degree[second] += 1
 
-    endpoints = np.flatnonzero(degree == 1)
-    start = int(endpoints[np.argmin(points[endpoints, 2])]) if endpoints.size else int(np.argmin(points[:, 2]))
+    start = _route_start(points, degree)
     distance = np.full(points.shape[0], np.inf, dtype=np.float64)
     previous = np.full(points.shape[0], -1, dtype=np.int64)
     distance[start] = 0.0
@@ -255,6 +340,10 @@ def ordered_centerline_lumen(
     if len(indices) < 2:
         raise RuntimeError("recovered centerline path is too short")
     ordered = np.asarray(indices)
+    # Drop the repeat of a duplicated node the route ran through.
+    ordered = ordered[np.r_[True, np.linalg.norm(np.diff(points[ordered], axis=0), axis=1) > 1e-6]]
+    if ordered.size < 2:
+        raise RuntimeError("recovered centerline path is too short")
     path = points[ordered]
     path_radii = None if radii is None else radii[ordered]
 

@@ -15,6 +15,15 @@ import torch.nn.functional as F
 logger = logging.getLogger("policy")
 
 
+def assemble_trocar_data_config() -> Any:
+    """The data config the Trocar checkpoint was trained with: its cameras, state and action groups."""
+    from gr00t.experiment.data_config import DATA_CONFIG_MAP
+
+    import i4h_tasks.gr00t_n15.assemble_trocar.infer.data_config  # noqa: F401
+
+    return DATA_CONFIG_MAP["unitree_g1_assemble_trocar"]
+
+
 def load_assemble_trocar_policy(
     model_path: str | Path,
     *,
@@ -26,12 +35,9 @@ def load_assemble_trocar_policy(
     The RL post-trained checkpoint needs bf16 inputs, Eagle tokens padded to 850 and no
     dropout at inference; this policy applies all three.
     """
-    from gr00t.experiment.data_config import DATA_CONFIG_MAP
     from gr00t.model.policy import Gr00tPolicy, squeeze_dict_values, unsqueeze_dict_values
 
-    import i4h_tasks.gr00t_n15.assemble_trocar.infer.data_config  # noqa: F401
-
-    data_config = DATA_CONFIG_MAP["unitree_g1_assemble_trocar"]
+    data_config = assemble_trocar_data_config()
 
     class AssembleTrocarRLPolicy(Gr00tPolicy):
         """GR00T N1.5 policy with the task checkpoint's required preprocessing."""
@@ -94,7 +100,7 @@ def resolve_model_path(model_path: str | None, model_repo: str | None, model_rev
     if not model_repo:
         raise FileNotFoundError("No Assemble Trocar model repo configured.")
 
-    from huggingface_hub import snapshot_download
+    from i4h_tasks.gr00t_n15._hub import snapshot_download
 
     cache_dir = os.environ.get("RHEO_MODEL_CACHE", os.path.expanduser("~/.cache/rheo_models"))
     os.makedirs(cache_dir, exist_ok=True)
@@ -104,4 +110,4 @@ def resolve_model_path(model_path: str | None, model_repo: str | None, model_rev
         model_revision or "<default>",
         cache_dir,
     )
-    return Path(snapshot_download(repo_id=model_repo, revision=model_revision, cache_dir=cache_dir))
+    return snapshot_download(model_repo, revision=model_revision, cache_dir=cache_dir)

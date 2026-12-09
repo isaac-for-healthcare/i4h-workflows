@@ -36,11 +36,12 @@ Without a mode, `run.sh` runs `HoldPolicy` under Arena's policy runner. `HoldPol
 settles where it was reset (the H2 within about 20 steps) and stays there. One
 environment is supported per session.
 
-These scenes require `PXR_WORK_THREAD_LIMIT=1` in the environment Kit starts in,
-which their workflow declarations set, to avoid the USD physics parser's race on bodies with many colliders.
-`run.sh` sets it for the bare `g1_tablecloth` and `h2_tablecloth` scene names too; see
-[Isaac Sim issue #692](https://github.com/isaac-sim/IsaacSim/issues/692). Isaac Sim
-6.2 keeps a value already set. Physics and rendering retain their own worker threads.
+These scenes need no USD thread limit. The USD physics parser's race on bodies with many colliders, which
+`PXR_WORK_THREAD_LIMIT=1` worked around ([Isaac Sim issue #692](https://github.com/isaac-sim/IsaacSim/issues/692)),
+is fixed in the OpenUSD that Isaac Sim 6.1 and later bundle
+([OpenUSD PR #4002](https://github.com/PixarAnimationStudios/OpenUSD/pull/4002)). Isaac Sim 6.2 sets
+`PXR_WORK_THREAD_LIMIT` itself when Kit starts, to the CPU count capped at 16, and replaces a value already in the
+environment, so setting it before `run.sh` has no effect.
 
 The fixed-base G1's intended gravity-free behavior is authored using
 `mjc:gravcomp=1` for Newton/MJWarp. A local compatibility fix registers MuJoCo
@@ -72,11 +73,16 @@ source "$HOME/.cloudxr/run/cloudxr.env"
 
 The teleop mode runs Isaac Lab's `record_demos.py`, which uses Isaac Teleop because
 the environment declares its retargeting configuration, and follows Isaac Lab's
-recording controls for starting, accepting and resetting a demonstration. CloudXR is
+recording controls for starting, accepting and resetting a demonstration. The scenes have
+no success term, so press `A` in the Kit window to accept the demonstration the operator
+just finished: it is saved to the dataset and counted, and the scene resets for the next
+one (`B` starts or resumes, `P` pauses, `R` resets without saving). `./setup.sh` installs
+this control with `third_party/isaaclab_teleop_accept.patch`. CloudXR is
 externally managed here; to have the script start it instead, pass
 `--cloudxr-env /absolute/path/to/handtracking.env`. The first start asks the
 operator to accept the CloudXR EULA. Teleop requires a visible Kit session.
-An episode times out after 3,600 steps for G1 and 9,000 for H2.
+An episode times out after 3,600 steps for G1 and 9,000 for H2; accept a demonstration
+before then, because a timed-out episode resets without being saved.
 
 ## Data and replay
 

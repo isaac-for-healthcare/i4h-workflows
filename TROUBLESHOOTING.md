@@ -25,6 +25,17 @@ Each client waits a bounded time for a reply:
 
 A server on another machine is reached with `--remote_host`.
 
+## A GR00T N1.5 or N1.6 policy server takes minutes to load
+
+On DGX Station (GB300, aarch64) the stock load, which builds the model on the CPU and then
+copies it to the GPU tensor by tensor, took 25-126 s per start. On an aarch64 host with a
+discrete GPU the N1.5 and N1.6 servers therefore read the checkpoint straight into GPU memory
+in bfloat16. `I4H_GR00T_LOAD_ON_DEVICE=1` chooses this load on any host, and `0` restores the
+stock one; in the container, add `-e I4H_GR00T_LOAD_ON_DEVICE=1 \` to the `docker run`
+command. Any other value stops the server at load with
+`ValueError: I4H_GR00T_LOAD_ON_DEVICE must be 1 or 0`. On x86 both loads return the same
+actions. The N1.6 GPU load keeps about 2 GiB more GPU memory reserved; the N1.5 one does not.
+
 ## A policy server stops during inference
 
 Look at the end of the server's output. If it stops at a native error, such as
@@ -35,6 +46,26 @@ Spark GB10, 12.1) the server passes `--xla_gpu_enable_triton_gemm=false` itself,
 those matrix multiplies to cuBLAS. An `XLA_FLAGS` you export that already sets the option is
 left as it is. The PI0 server also compiles its model with one inference while it loads, so
 the first request does not pay for compilation.
+
+## `does not fit ... The checkpoint does not match this scene`
+
+The checkpoint passed with `--checkpoint` (or a stack server's `--model-path`) was trained for
+another robot or camera set. The message names the checkpoint, the task, and each mismatch,
+for example `cameras: the task sends [room, wrist], the checkpoint was trained on
+[left_wrist_view, right_wrist_view, room_view]`.
+
+- From the policy server, in `server.log`: the server compared the cameras and state/action
+  groups the checkpoint records with the task's and exited 1 before loading its weights. The
+  simulator never started and no action was applied.
+- From the Arena client, as `... returned N action values per step ... but this scene applies
+  M`: the served checkpoint's action chunk has another width than the scene's robot. The run
+  stops at the first chunk, before it reaches the robot. This also covers a server reached
+  with `--policy-endpoint`.
+
+Pass a checkpoint trained for this scene. `./run.sh show <workflow> --policy` names the stack and
+task that serve it, and the task manifest under `tasks/<stack>/i4h_tasks/<stack>/manifest/`
+names the published checkpoint. If you are sure the checkpoint was trained for this scene,
+report the message as a bug: there is no option to skip the check.
 
 ## `You are trying to access a gated repo` in a policy server's output
 
@@ -61,10 +92,10 @@ other mistakes are reported roughly 40 seconds in rather than at once:
   `--presets newton`, `--enable_cameras` and `--viz kit`, go before it; the environment's
   own, such as `--episode_steps` or `--patient_twin`, after it. `run.sh` passes options
   after `--` on after the scene name.
-- **A missing recording.** `./run.sh <workflow> --replay` names a file that is not there.
 
 A policy mode whose task names no published checkpoint stops at once instead and asks for
-`--checkpoint`, as do an RSL-RL checkpoint without `params/agent.yaml` beside it and a
+`--checkpoint`, as do an RSL-RL checkpoint without `params/agent.yaml` beside it, a `--replay`
+recording that is not there, and a
 `--presets` backend the workflow's scene cannot run on. A policy server that exits while loading stops the run; its log is
 `server.log` in the run directory.
 
@@ -80,10 +111,23 @@ pip wheels ship only the versioned `libnvrtc.so.N`, so they are not enough. Fix 
 these ways:
 
 - **Render on Vulkan.** Vulkan does not use NVRTC; it reads each frame back through the
-  host, at roughly twice the time per frame.
+  host. How much that costs depends on the host. On an x86 host with a discrete GPU, Vulkan
+  takes several times CUDA's time per rendered frame (RTX PRO 6000: 42.7 ms against 10.5 ms).
+  Before NVBug 7202940's frame changes it was roughly twice (RTX PRO 5000: 61.6 ms against
+  30.1 ms). On Grace Blackwell systems, where host reads are cheap, the two were close before
+  those changes: CUDA's time was about 0.82 of Vulkan's on DGX Station (GB300: 44.1 ms against
+  53.5 ms) and about 0.95 on DGX Spark (GB10) (NVBug 7202940). Compare devices on the time
+  per rendered frame, the `fluoroscopy.update` total over the `fluoroscopy.display` instances
+  in an `--nsys-range` capture, not on single ranges: NVTX ranges time the host, and most of
+  the CUDA path's queued render is charged to `fluoroscopy.wait`, the end-of-frame synchronize
+  inside `fluoroscopy.update`. Before that range existed, it was charged to `fluoroscopy.display`, so
+  single ranges are not comparable across versions either.
 - **Install a CUDA Toolkit.** CUDA 12.x or 13.x works if it is no newer than the CUDA version
-  `nvidia-smi` reports: shaders that a newer NVRTC emits are rejected by an older driver. CUDA
-  12.1 with driver 580 and CUDA 13.2 with driver 610 are known to work. Slang looks under
+  `nvidia-smi` reports: shaders that a newer NVRTC emits are rejected by an older driver. For
+  NVRTC, CUDA 12.1 with driver 580 (standalone `xray-simulator` CLI only) and CUDA 13.2 with
+  driver 610 are known to work. Isaac Sim workflows, including endoluminal RL, also need the
+  driver in [Requirements](README.md#requirements) (`595.99.02` or a newer production-branch
+  driver), whatever toolkit you install. Slang looks under
   `CUDA_PATH` and `/usr/local/cuda*` and on the loader path; set `CUDA_PATH` to choose a
   toolkit when several are installed.
 
@@ -116,22 +160,49 @@ there is none. If the subject is a few pixels in the graded camera, name a bette
 `cameras`; any camera the scene records will do. If the prompt names no state a camera can
 see, as `Perform a liver ultrasound.` does not, write one as the `criterion`. If success is a
 motion rather than a resting place, as for a probe sweep, set `judge: trajectory` so the model
-is not asked to find it in the last frame. Grade the same file by hand with `--camera`,
-`--judge` and `--task` until the verdicts match what the frames show, then put those values in
-the manifest.
+is not asked to find it in the last frame. If the model passes attempts whose action is only
+brief, such as a probe that touches down at the very end, name the state that must last as
+`state` with a `min_fraction`; the annotator then counts it instant by instant. Grade the same
+file by hand with `--camera`, `--judge`, `--task` and `--state` until the verdicts match what
+the frames show, then put those values in the manifest.
+
+## `PermissionError` under `~/.cache/huggingface` after serving a model
+
+An earlier `tools/annotator/scripts/vllm.sh` or `./local-agent/run.sh start` ran its model
+container as root, so the folders it created in your Hugging Face cache are root-owned and a
+later `from_pretrained`, `hf download` or fine-tune cannot write there. Confirm with:
+
+```bash
+find ~/.cache/huggingface ! -user "$(id -u)" | head
+```
+
+Repair the cache once:
+
+```bash
+sudo chown -R "$(id -u):$(id -g)" ~/.cache/huggingface
+```
+
+Both helpers now run the container as you. While the cache still has paths you cannot write,
+they warn, print this command and fall back to the image's default user (root) so the cached
+model still loads. To keep the old behaviour, set `I4H_ANNOTATOR_VLLM_DOCKER_USER=image` or
+`I4H_AGENT_DOCKER_USER=image`.
 
 ## Isaac Lab's dataset tools rotate a recording's object poses
 
 A recording that does not declare Isaac Lab's dataset `format_version` looks to Isaac Lab
 like a legacy WXYZ dataset. Every v0.9.0 recording is one of these. Isaac Lab's
 `HDF5DatasetFileHandler.load_episode` and `convert_dataset_to_xyzw` then reorder the XYZW
-`root_pose` of each asset in `initial_state`, which turns it into a different rotation. i4h's own replay,
-mimic, annotator and dataset converter read these files correctly, and recording into the
-file again declares it. To declare a file without recording into it, run the following.
-This is safe for any i4h recording, because every root pose i4h has recorded is XYZW:
+`root_pose` of each asset in `initial_state`, which turns it into a different rotation.
+`./run.sh --replay` now uses Isaac Lab's `replay_demos.py`; there is no separate i4h
+replay path that avoids this conversion. Before replaying an undeclared v0.9.0 i4h
+recording, copy it and declare the copy's format with the snippet below, then replay
+the copy. The declaration describes the stored quaternion order; it does not convert
+the poses or establish replay fidelity. Use it only for recordings known to have been
+written by i4h with XYZW root poses, not arbitrary legacy WXYZ recordings:
 
 ```bash
-uv run --project tools/mimic python - runs/<workflow>/<run>/demos.hdf5 <<'EOF'
+cp runs/<workflow>/<run>/demos.hdf5 runs/<workflow>/<run>/demos-xyzw-copy.hdf5
+uv run --project tools/mimic python - runs/<workflow>/<run>/demos-xyzw-copy.hdf5 <<'EOF'
 import sys, h5py
 from i4h_common.episode import write_dataset_format_version
 with h5py.File(sys.argv[1], "a") as handle:
@@ -154,9 +225,18 @@ W&B id to resume; pass `--overwrite` or a new `--output-dir` to start a logged r
 ## The same `--seed` produces a different outcome
 
 Episode outcomes can differ between runs at a fixed seed: PhysX contact and GPU scheduling
-are not bit-reproducible. Treat one run as an existence proof
+are not bit-reproducible. A camera-driven policy diverges from the first step: the cameras do
+not render the same frames twice, even from the same reset state, and a GR00T action head
+samples fresh noise on every inference, so two `assemble_trocar` runs at `--seed 0` start
+from the same state but act differently. Treat one run as an existence proof
 rather than a success rate: for anything you intend to report or compare, run several trials
 and quote the ratio.
+
+Results are not the same across hosts either: GPU PhysX contact differs between GPU
+architectures (for example an x86 A40 and a DGX Station GB300), so the same seed can succeed on
+one host and fail on another. In QA runs before the move to Arena's policy runner, the
+rule-based needle lift failed a different seed or two of seeds 0 to 19 on each (NVBug
+7089506). Compare success rates over many seeds across hosts, not one seed's outcome.
 
 ## A G1 recording made on a retry drifts on replay
 
@@ -173,10 +253,59 @@ demo recorded after a reset or a retry can still drift. The rebuild comes from
 `third_party/isaaclab_arena_fresh_physics_per_episode.patch`, which `third_party/setup.sh`
 applies to Arena.
 
+## Isaac Sim exits 139 while it starts
+
+On DGX Station (GB300) and DGX Spark (GB10), about one Isaac Sim start in 75 crashes one to two
+seconds into Kit, before any workflow code runs: the log shows `[carb.crashreporter-breakpad.plugin]
+[crash] Crash detected` with frames in `libnvidia-eglcore` (headless) or `libnvidia-glcore`
+(windowed) under `libcarb.graphics-vulkan.plugin.so`, and the process ends with exit code 139.
+The crash is in the NVIDIA driver while Kit creates its graphics device (NVBug 7049218);
+newer R580 and R595 drivers have it too. The same command runs when started again.
+
+On aarch64, `run.sh` does that for you once: a rule-based, policy or idle run whose simulator
+ends with exit code 139 before Arena has loaded the workflow's environment prints
+`the simulator crashed while Kit started ... starting it once more` and starts it again,
+keeping the policy server running. A crash after the environment has loaded, or one that
+already wrote to `--record`, is the run's own and ends it. Teleoperation and replay are not
+restarted. Set `I4H_KIT_STARTUP_GUARD=0` to turn the restart off, or `1` to turn it on on
+another host.
+
+## Isaac Sim hangs while it starts
+
+On DGX Spark (GB10), about one Isaac Sim start in ten, headless or windowed, stops after
+`Loading experience file: .../isaaclab.python[.headless].rendering.kit` and never continues:
+the simulator process has two threads, both waiting in `futex`, inside Kit's plugin startup
+(`carbOnPluginPreStartup` in `libcarb.dictionary.plugin.so`), before any workflow code runs
+(NVBug 7042290). The same command runs when started again.
+
+On aarch64, `run.sh` stops a simulator that keeps two threads or fewer for 180 seconds
+while Kit starts, prints `made no progress ... starting it once more`, and starts it again;
+a second stuck start is stopped and the run exits with code 124. Only the startup is
+watched: once Arena has loaded the workflow's environment, or the simulator has run more
+than eight threads, as a started Kit does, it is waited for to the end, however few threads
+it keeps while it shuts down. `I4H_KIT_STARTUP_TIMEOUT_S` sets the wait, and
+`I4H_KIT_STARTUP_GUARD=0` turns the watchdog off, with the restart above. `./train.sh rl`
+starts are not watched: stop a stuck trainer with `./stop.sh rl-<workflow>` and start it
+again.
+
+## A run on a second GPU stalls or uses GPU 0
+
+On a host with several GPUs, Isaac Sim renders on all of them unless told otherwise. For
+`--device cuda:N` with N other than 0, `run.sh` keeps the renderer on GPU N
+(`--/renderer/multiGpu/enabled=false --/renderer/multiGpu/activeCudaGpus=N,` in the
+command `./run.sh show` prints), so the window, the cameras and physics share one GPU. The
+default device and `cuda:0` keep Isaac Sim's multi-GPU rendering. Kit settings you pass
+after `--` with `--kit_args` come last and override these. If a run on GPU N still
+stalls, start it with `CUDA_VISIBLE_DEVICES=N` and without `--device`, so the simulator sees
+only that GPU.
+
 ## Processes or GPU memory left behind
 
 Stop a run with Ctrl+C, or a background one with `./stop.sh <workflow>`, which stops the
-simulator and policy server that `run.sh` started and recorded under `.run/pids.d/`. Stop
+simulator and policy server that `run.sh` started and recorded under `.run/pids.d/`. Stop a
+background `./train.sh rl` run with `./stop.sh rl-<workflow>`; `./stop.sh all` also stops
+trainers and the e2e visualizer. `stop.sh` stops only processes that are still the ones this
+checkout recorded, and reports and skips a recorded PID that now belongs to another process. Stop
 anything you started yourself by its process ID; matching on a tool or module name also stops
 other people's runs on a shared machine. Stop a live scene session with `./local-agent/bridge.sh stop <scene>`. To find what is
 holding a GPU, run `nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv`.
@@ -212,7 +341,7 @@ docker run --rm -i ...
 
 [Warp issue #2426](https://github.com/NVIDIA/warp/issues/2426) tracks incorrect neighbor queries when a CUDA graph replays a captured `HashGrid.build()` after another grid build. Rebuilding one grid at different cell widths can also expose the defect. This is an upstream Warp issue, not a reason to require a private binary for all Workflows installations.
 
-Normal setup uses stock `warp-lang==1.17.0` from the package index. It does not require `I4H_WARP_WHEEL`, a local wheel file, or a particular native-library hash. `scripts/arena_stack_artifacts.py verify-native` reports the installed library and hash as provenance only. Historical qualification reports retain the patched binary hashes actually used in those runs; their results should not be relabeled as stock-Warp qualification.
+Normal setup uses stock `warp-lang==1.19.0` from the package index. It does not require `I4H_WARP_WHEEL`, a local wheel file, or a particular native-library hash. `scripts/arena_stack_artifacts.py verify-native` reports the installed library and hash as provenance only. Historical qualification reports retain the patched binary hashes actually used in those runs; their results should not be relabeled as stock-Warp qualification.
 
 The liver retraction fixture uses mesh/BVH contact and no fluids; its adapter discards Newton's unused particle grid. A workload that captures HashGrid builds, such as a fluid scene, needs its own correctness check. The physics repository retains the regression assertions as an explicit build diagnostic:
 

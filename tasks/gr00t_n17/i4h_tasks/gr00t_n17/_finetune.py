@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib
 import logging
+import os
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -183,6 +184,10 @@ def _build_cmd(cfg: TrainConfig, launch_script: Path, dataset_path: str) -> list
     shim_args = []
     if cfg.video_backend is not None:
         shim_args.append(f"--video-backend={cfg.video_backend}")
+    # launch_finetune.py takes one --dataset_path; the shim puts every dataset in
+    # the dataset spec it builds from it.
+    if len(cfg.dataset_path) > 1:
+        shim_args.extend(f"--dataset-path={path}" for path in cfg.dataset_path)
     cmd = [
         sys.executable,
         "-m",
@@ -235,6 +240,12 @@ def run(cfg: TrainConfig) -> int:
     """Launch the fine-tune and return its exit code; the caller decides whether to exit."""
     if not cfg.dataset_path:
         raise SystemExit("--dataset-path is required")
+    # The launcher is one process: with several GPUs visible, the Hugging Face Trainer wraps
+    # the model in nn.DataParallel, whose replicas have no parameters for GR00T's `device`
+    # property (StopIteration at step 0). Pin one GPU before the first CUDA query unless the
+    # caller chose, as the N1.5 trainer does; the launcher inherits it.
+    if cfg.num_gpus == 1:
+        os.environ.setdefault("CUDA_VISIBLE_DEVICES", "0")
     available_gpus = torch.cuda.device_count() if torch.cuda.is_available() else 1
     if cfg.num_gpus > available_gpus:
         raise SystemExit(f"requested {cfg.num_gpus} GPUs but only {available_gpus} available")
@@ -248,7 +259,8 @@ def run(cfg: TrainConfig) -> int:
     for k, v in vars(cfg).items():
         logger.info("  %s = %s", k, v)
     logger.info("decoding camera videos with %s", cfg.video_backend)
-    check_video_codecs(cfg.dataset_path[0], cfg.video_backend)
+    for dataset_path in cfg.dataset_path:
+        check_video_codecs(dataset_path, cfg.video_backend)
 
     cmd = _build_cmd(cfg, launch_script, cfg.dataset_path[0])
     logger.info("Running: %s", " ".join(cmd))

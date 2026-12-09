@@ -6,8 +6,12 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import importlib.util
 import json
 import logging
+import os
+import platform
+import re
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -27,6 +31,120 @@ from i4h_common.navigation_route import (
 
 logger = logging.getLogger("i4h_tools.dataset")
 
+# Hugging Face repo-id rule, which LeRobot's visualizer also relies on:
+# exactly one "/", each part starts and ends with [A-Za-z0-9_], no "--" or "..".
+_REPO_ID_PART = r"[A-Za-z0-9_](?:[A-Za-z0-9._-]*[A-Za-z0-9_])?"
+_REPO_ID_RE = re.compile(rf"{_REPO_ID_PART}/{_REPO_ID_PART}")
+
+
+def _is_valid_repo_id(value: str) -> bool:
+    return bool(_REPO_ID_RE.fullmatch(value)) and "--" not in value and ".." not in value
+
+
+def _video_backend() -> str | None:
+    """LeRobot's decoder for the dataset: its own choice where torchcodec is installed, else PyAV.
+
+    LeRobot depends on torchcodec only off aarch64, and when it is missing its default choice logs a
+    root-logger warning before falling back to PyAV. convert() only encodes, so naming PyAV keeps
+    that fallback without the warning on DGX Station and Spark (NVBug 7211436).
+    """
+    return None if importlib.util.find_spec("torchcodec") else "pyav"
+
+
+#: x265 settings for hevc on hosts where its own thread-pool sizing can hang: no pools, a few frame
+#: threads. On a DGX Station (72 CPUs, NUMA nodes without CPUs) the x265 in PyAV's aarch64 wheel
+#: sometimes created a second pool of a garbage size and spawned threads until it was killed
+#: (NVBug 7067129); an encode without pools, which x265 itself sometimes falls back to there,
+#: finished in the usual time.
+X265_NO_POOLS = "pools=none:frame-threads=4"
+#: Overrides the x265 settings for hevc on any host; empty leaves x265 to size its own pools.
+X265_PARAMS_ENV = "I4H_X265_PARAMS"
+
+
+def _cpuless_numa_node(root: Path = Path("/sys/devices/system/node")) -> bool:
+    """Whether a NUMA node has memory but no CPUs, as on a DGX Station."""
+    for cpulist in root.glob("node[0-9]*/cpulist"):
+        with contextlib.suppress(OSError):
+            if not cpulist.read_text().strip():
+                return True
+    return False
+
+
+def _x265_params() -> str | None:
+    """The x265-params to encode hevc with, or None to keep LeRobot's encoder settings.
+
+    Pools are turned off on aarch64 hosts with more than 64 CPUs, x265's cap for one pool, or
+    with a NUMA node without CPUs; ``I4H_X265_PARAMS`` overrides that on any host.
+    """
+    if X265_PARAMS_ENV in os.environ:
+        return os.environ[X265_PARAMS_ENV].strip() or None
+    if platform.machine() == "aarch64" and ((os.cpu_count() or 0) > 64 or _cpuless_numa_node()):
+        return X265_NO_POOLS
+    return None
+
+
+def _encode_video_frames(imgs_dir: Path, video_path: Path, fps: int, vcodec: str, options: dict[str, str]) -> None:
+    """LeRobot's ``encode_video_frames`` with its defaults (yuv420p, g=2, crf=30) plus codec
+    ``options``, which LeRobot's helper cannot pass."""
+    import av
+    from PIL import Image
+
+    frames = sorted(Path(imgs_dir).glob("frame_" + "[0-9]" * 6 + ".png"), key=lambda path: int(path.stem[6:]))
+    if not frames:
+        raise FileNotFoundError(f"No images found in {imgs_dir}.")
+    width, height = Image.open(frames[0]).size
+    video_path = Path(video_path)
+    video_path.parent.mkdir(parents=True, exist_ok=True)
+    logging.getLogger("libav").setLevel(av.logging.ERROR)
+    try:
+        with av.open(str(video_path), "w") as output:
+            stream = output.add_stream(vcodec, fps, options={"g": "2", "crf": "30", **options})
+            stream.pix_fmt = "yuv420p"
+            stream.width = width
+            stream.height = height
+            for frame in frames:
+                output.mux(stream.encode(av.VideoFrame.from_image(Image.open(frame).convert("RGB"))))
+            output.mux(stream.encode())
+    finally:
+        av.logging.restore_default_callback()
+    if not video_path.exists():
+        raise OSError(f"Video encoding did not work. File not found: {video_path}.")
+
+
+def _normalize_repo_id(value: str) -> str:
+    """An explicit --repo-id: a bare name becomes local/<name>; anything else must be <namespace>/<name>."""
+    repo_id = value if "/" in value else f"local/{value}"
+    if not _is_valid_repo_id(repo_id):
+        raise ValueError(
+            f"--repo-id {value!r} must be <namespace>/<name> (letters, digits, '_', '-', '.'; "
+            "one '/'; no '--' or '..'), or a bare <name> for local/<name>"
+        )
+    return repo_id
+
+
+def _default_repo_id(target: Path) -> str | None:
+    """The id viz.sh shows today for this directory, or None when that id is not valid."""
+    target = Path(os.path.abspath(target))  # abspath, not .absolute(): normalises ../x
+    cache_root = Path(
+        os.path.abspath(os.path.expanduser(os.environ.get("HF_LEROBOT_HOME", "~/.cache/huggingface/lerobot")))
+    )
+    try:
+        relative = target.relative_to(cache_root).as_posix()
+    except ValueError:
+        relative = ""
+    if _is_valid_repo_id(relative):
+        return relative
+    candidate = f"local/{target.name}"
+    return candidate if _is_valid_repo_id(candidate) else None
+
+
+def _repo_id_arg(value: str) -> str:
+    """argparse ``type=`` for --repo-id, so a malformed id is a usage error."""
+    try:
+        return _normalize_repo_id(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="i4h-dataset", description="Convert and inspect workflow recordings.")
@@ -44,13 +162,28 @@ def build_parser() -> argparse.ArgumentParser:
     )
     convert_cmd.add_argument("output", type=Path)
     convert_cmd.add_argument("--robot", required=True, help="embodiment descriptor name")
-    convert_cmd.add_argument("--repo-id", default=None, help="LeRobot repo id; defaults to the output dir name")
+    convert_cmd.add_argument(
+        "--repo-id",
+        type=_repo_id_arg,
+        default=None,
+        help=(
+            "LeRobot repo id <namespace>/<name>, recorded as repo_id in meta/info.json and shown by "
+            "viz.sh; a bare name becomes local/<name>; defaults to the id viz.sh derives from the output "
+            "directory (local/<dir name>, or its path inside HF_LEROBOT_HOME). Trainers still find the "
+            "dataset by its path, and openpi names it <parent dir>/<dir name>."
+        ),
+    )
     convert_cmd.add_argument("--fps", type=int, default=30)
     convert_cmd.add_argument(
         "--video-codec",
         choices=("h264", "hevc", "libsvtav1"),
         default="h264",
-        help="video codec; h264 is the default because GR00T's decord backend cannot read AV1 reliably",
+        help=(
+            "video codec; h264 is the default because GR00T's decord backend cannot read AV1 reliably. "
+            "On aarch64 hosts with more than 64 CPUs or CPU-less NUMA nodes (DGX Station) hevc runs x265 "
+            f"without thread pools ({X265_NO_POOLS}), where its own pool sizing can hang; "
+            f"{X265_PARAMS_ENV} overrides the x265 settings"
+        ),
     )
     convert_cmd.add_argument("--skip-frames", type=int, default=0, help="drop N leading frames per demo")
     convert_cmd.add_argument("--successful-only", action="store_true")
@@ -163,6 +296,14 @@ G1_WBC_ACTION_NAMES = (
 
 def _column_names(config, kind: str, width: int) -> list[str]:
     """Return truthful column labels for the tensor actually recorded."""
+    if kind == "action":
+        # A robot can record several controllers with distinct action widths.
+        layouts = getattr(config, "extra", {}).get("action_names_by_width", {})
+        names = layouts.get(width)
+        if names is not None:
+            if len(names) != width:
+                raise ValueError(f"{config.name}: action_names_by_width[{width}] must contain {width} names")
+            return list(names)
     declared = list(getattr(config, f"{kind}_names"))
     if len(declared) == width:
         return declared
@@ -212,7 +353,9 @@ def _to_policy_joint_coordinates(values: np.ndarray, config) -> np.ndarray:
 
 #: GR00T video keys for G1 cameras whose policy-facing name differs from the
 #: recorded one. The N1.6 G1 checkpoints call the head camera ``ego_view``.
-G1_VIDEO_KEYS = {"head": "ego_view"}
+#: Native Arena recordings name it after the G1 observation term ``robot_head_cam``;
+#: recordings from the pre-v0.10 i4h runtime named it ``head``.
+G1_VIDEO_KEYS = {"head": "ego_view", "robot_head_cam": "ego_view"}
 
 
 def _write_g1_wbc_modality(target: Path, *, cameras: tuple[str, ...]) -> Path:
@@ -555,12 +698,14 @@ def convert(
     Returns the number of episodes written.
     """
     from lerobot.common.datasets.lerobot_dataset import LeRobotDataset
+    from lerobot.common.datasets.utils import write_info
     from lerobot.common.datasets.video_utils import encode_video_frames
 
     class _CodecLeRobotDataset(LeRobotDataset):
         """Use the caller-selected codec instead of LeRobot's hard-coded AV1 default."""
 
         def encode_episode_videos(self, episode_index: int) -> dict:
+            x265_params = _x265_params() if video_codec == "hevc" else None
             video_paths = {}
             for key in self.meta.video_keys:
                 video_path = self.root / self.meta.get_video_file_path(episode_index, key)
@@ -572,6 +717,9 @@ def convert(
                     image_key=key,
                     frame_index=0,
                 ).parent
+                if x265_params:
+                    _encode_video_frames(image_dir, video_path, self.fps, video_codec, {"x265-params": x265_params})
+                    continue
                 encode_video_frames(
                     image_dir,
                     video_path,
@@ -584,6 +732,25 @@ def convert(
     sources = [Path(source) for source in sources]
     if not sources:
         raise ValueError("no recordings to convert")
+    absolute_target = Path(os.path.abspath(target))
+    if repo_id is not None:
+        repo_id = _normalize_repo_id(repo_id)  # idempotent for CLI-normalised ids; guards API callers
+        path_id = f"{absolute_target.parent.name}/{absolute_target.name}"
+        if repo_id != path_id:
+            logger.warning(
+                "repo id %s is recorded in meta/info.json and shown by viz.sh; trainers find the dataset "
+                "by its path, and openpi names it %s",
+                repo_id,
+                path_id,
+            )
+        recorded_id = repo_id
+    else:
+        recorded_id = _default_repo_id(target)
+        if recorded_id is None:
+            logger.info(
+                "not recording a repo id: %s is not a valid <namespace>/<name>; viz.sh derives one from the path",
+                f"local/{absolute_target.name}",
+            )
     twins = [Path(patient_twin)] if isinstance(patient_twin, str | Path) else list(patient_twin or ())
     if twins and len(twins) != len(sources):
         raise ValueError(
@@ -673,12 +840,20 @@ def convert(
             }
 
         dataset = _CodecLeRobotDataset.create(
-            repo_id=repo_id or target.name,
+            repo_id=recorded_id or target.name,
             fps=fps,
             root=target,
             features=features,
             use_videos=bool(cameras),
+            video_backend=_video_backend(),
         )
+        if recorded_id is not None:
+            # LeRobot v2.1's info.json has no repo-id field. Record it in meta.info so
+            # that create()'s file and every save_episode() rewrite carry it,
+            # including a dataset left partial by a failed conversion.
+            dataset.meta.info["repo_id"] = recorded_id
+            write_info(dataset.meta.info, target)
+            logger.info("recorded repo id %s in meta/info.json", recorded_id)
 
         written = 0
         for source, route, data, names in inputs:

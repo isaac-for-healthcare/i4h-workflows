@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import os
 from contextlib import suppress
 from multiprocessing.connection import Client
@@ -42,6 +43,9 @@ def to_numpy_tree(value: Any) -> Any:
     torch_view = getattr(value, "torch", None)
     if torch_view is not None:
         return to_numpy_tree(torch_view)
+    # Arena publishes task progress in the step info as dataclasses (ProgressState and its events).
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return {field.name: to_numpy_tree(getattr(value, field.name)) for field in dataclasses.fields(value)}
     raise TypeError(f"cannot transport simulator value of type {type(value).__name__}")
 
 

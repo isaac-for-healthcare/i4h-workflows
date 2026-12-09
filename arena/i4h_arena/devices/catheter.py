@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import logging
 import math
-import os
 import time
 import weakref
 from collections.abc import Callable
@@ -30,10 +29,19 @@ from i4h_arena.ui import live
 
 logger = logging.getLogger("i4h_arena.devices.catheter")
 
+#: Named C-arm views as ``(label, key, orbit radians)``, shared by the panel combo box and the keyboard.
+PROJECTION_PRESETS = (
+    ("1 AP", "1", 0.0),
+    ("2 LAO-45", "2", math.radians(45.0)),
+    ("3 Lateral", "3", math.radians(90.0)),
+    ("4 RAO-30", "4", math.radians(-30.0)),
+)
+
+
 # Keys whose command lasts as long as they are held.
 MOTION_KEYS = frozenset({"W", "S", "A", "D", "Q", "E", "Z", "C"})
 # Named C-arm projections, in orbit radians.
-PROJECTION_KEYS = {"1": 0.0, "2": math.radians(45.0), "3": math.radians(90.0), "4": math.radians(-30.0)}
+PROJECTION_KEYS = {key: orbit_rad for _label, key, orbit_rad in PROJECTION_PRESETS}
 
 
 @configclass
@@ -68,7 +76,6 @@ class CatheterKeyboard(DeviceBase):
         self._callbacks: dict[str, Callable] = {}
         self._held_since: dict[str, float] = {}
         self._orbit_target_rad: float | None = None
-        self._key_log = os.environ.get("I4H_TELEOP_KEY_LOG", "").strip().lower() not in ("", "0", "false", "no", "off")
         self._input = carb.input.acquire_input_interface()
         self._keyboard = omni.appwindow.get_default_app_window().get_keyboard()
         self._buttons = {
@@ -109,8 +116,8 @@ class CatheterKeyboard(DeviceBase):
             tip_bend * self.cfg.tip_bend_rate_radps,
             orbit * self.cfg.orbit_rate_radps,
         ]
-        if self._key_log and any(command):
-            print(f"[teleop command] {[round(value, 4) for value in command]}", flush=True)
+        if any(command):
+            logger.debug("teleop command %s", [round(value, 4) for value in command])
         return torch.tensor(command, dtype=torch.float32, device=self.cfg.sim_device)
 
     def _servo_orbit(self) -> float:
@@ -147,8 +154,7 @@ class CatheterKeyboard(DeviceBase):
 
         # Across carb versions the input is an enum or its name, and digits arrive as KEY_1.
         key = str(getattr(event.input, "name", event.input)).rsplit(".", maxsplit=1)[-1].removeprefix("KEY_").upper()
-        if self._key_log:
-            print(f"[teleop keys] {event.type} {key} held={sorted(self._held_since)}", flush=True)
+        logger.debug("teleop key %s %s held=%s", event.type, key, sorted(self._held_since))
         types = carb.input.KeyboardEventType
         if key in MOTION_KEYS and event.type in (types.KEY_PRESS, types.KEY_REPEAT):
             self._held_since[key] = time.monotonic()

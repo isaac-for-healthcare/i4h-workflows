@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import math
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -40,11 +39,32 @@ class EndoluminalNavigationScene(Scene):
         """
         return bool(getattr(self.args, "rl_observations", False)) or bool(getattr(self.args, "rl_training_mode", False))
 
+    @property
+    def _catheter_backend(self) -> str:
+        """``--catheter_backend``, or this scene's launcher default when a caller leaves it unset."""
+        from i4h_common.catheter_backend import resolve_backend
+
+        return resolve_backend(getattr(self.args, "catheter_backend", None), scene=self.name)
+
     @classmethod
     def add_cli_args(cls, parser: Any) -> None:
+        from i4h_common.catheter_backend import BACKENDS, DEFAULT_BACKENDS
+
         parser.add_argument("--fluoro_device", choices=("cuda", "vulkan"), default=None)
         parser.add_argument("--vessel_contrast", action="store_true", default=False)
-        parser.add_argument("--catheter_backend", choices=("numerical", "legacy"), default="legacy")
+        parser.add_argument(
+            "--fluoro_hardware_sampling",
+            action="store_true",
+            default=False,
+            help="March the patient CT with hardware texture filtering (Slang): faster, slightly different pixels.",
+        )
+        parser.add_argument(
+            "--catheter_backend",
+            choices=BACKENDS,
+            default=None,
+            help=f"Catheter and vessel solver (default: {DEFAULT_BACKENDS[cls.name]}; "
+            "numerical arm requires --patient_twin; use legacy for per-environment anatomy).",
+        )
         parser.add_argument(
             "--patient_twin",
             action="append",
@@ -56,6 +76,15 @@ class EndoluminalNavigationScene(Scene):
             choices=("synthetic", "slang"),
             default=None,
             help="Fluoroscopy renderer (default: Slang with --patient_twin, otherwise synthetic).",
+        )
+        parser.add_argument(
+            "--fluoro_resolution",
+            type=int,
+            default=None,
+            metavar="PIXELS",
+            help="Edge of the square fluoroscopy detector in pixels (default: 1024). The render sets the "
+            "scene's wall-clock step rate, and keyboard teleop is tuned at the default. Recordings and GR00T "
+            "box-average to 256, so use a multiple of 256 for training data.",
         )
         parser.add_argument(
             "--hu_to_mu",
@@ -90,7 +119,7 @@ class EndoluminalNavigationScene(Scene):
         from i4h_arena.embodiments.catheter import CatheterEmbodiment
 
         embodiment = CatheterEmbodiment
-        if getattr(self.args, "catheter_backend", "legacy") == "numerical":
+        if self._catheter_backend == "numerical":
             from i4h_arena.envcfg.endoluminal_navigation.numerical import NumericalCatheterEmbodiment
 
             embodiment = NumericalCatheterEmbodiment
@@ -137,11 +166,13 @@ class EndoluminalNavigationScene(Scene):
                 getattr(self.args, "fluoro_backend", None), getattr(self.args, "patient_twin", None)
             ),
             fluoro_device=getattr(self.args, "fluoro_device", None) or "vulkan",
+            fluoro_resolution=getattr(self.args, "fluoro_resolution", None),
             patient_twin_manifest=getattr(self.args, "patient_twin", None),
             hu_to_mu_preset=getattr(self.args, "hu_to_mu", None),
             vessel_contrast=getattr(self.args, "vessel_contrast", None),
+            fluoro_hardware_sampling=bool(getattr(self.args, "fluoro_hardware_sampling", False)),
         )
-        if getattr(self.args, "catheter_backend", "legacy") == "numerical":
+        if self._catheter_backend == "numerical":
             import copy
 
             from i4h_isaaclab.manager import I4H_ROOT
@@ -166,10 +197,14 @@ class EndoluminalNavigationScene(Scene):
             default_physics_backend=PhysicsBackend.NEWTON,
         )
 
-        if getattr(self.args, "catheter_backend", "legacy") == "numerical":
+        if self._catheter_backend == "numerical":
             from i4h_arena.envcfg.endoluminal_navigation.numerical import NumericalNavigationEnv
 
             environment.env_entry_point = NumericalNavigationEnv
+        else:
+            from i4h_arena.envcfg.endoluminal_navigation.legacy import LegacyNavigationEnv
+
+            environment.env_entry_point = LegacyNavigationEnv
         return environment
 
     def configure_env_cfg(self, env_cfg: Any) -> None:
@@ -178,7 +213,7 @@ class EndoluminalNavigationScene(Scene):
 
         from i4h_arena.devices.catheter import CatheterKeyboardCfg
 
-        env_cfg.navigation_backend = getattr(self.args, "catheter_backend", "legacy")
+        env_cfg.navigation_backend = self._catheter_backend
         env_cfg.navigation_patient_twin = getattr(self.args, "patient_twin", None)
         # A wider three-quarter view keeps the detector, arc, support, patient, and table
         # visible together in the viewport's narrower docked layout.
@@ -236,14 +271,9 @@ class EndoluminalNavigationScene(Scene):
         }
 
     def sensor_view_projection_presets(self) -> dict[str, tuple[tuple[str, str, float], ...]]:
-        return {
-            "fluoroscopy": (
-                ("1 AP", "1", 0.0),
-                ("2 LAO-45", "2", math.radians(45.0)),
-                ("3 Lateral", "3", math.radians(90.0)),
-                ("4 RAO-30", "4", math.radians(-30.0)),
-            )
-        }
+        from i4h_arena.devices.catheter import PROJECTION_PRESETS
+
+        return {"fluoroscopy": PROJECTION_PRESETS}
 
     def sensor_view_projection_defaults(self) -> dict[str, int]:
         return {"fluoroscopy": 1}

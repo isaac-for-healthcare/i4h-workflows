@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES.
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 """Navigation read/drive adapter over the merged Numerical Sim component.
 
@@ -13,6 +13,8 @@ import torch
 import warp as wp
 from isaaclab.sensors.sensor_base import SensorBase
 from isaaclab.utils import configclass
+
+from i4h_arena.profiling import phase as nvtx_range
 
 from .catheter import CatheterState
 from .catheter_drive import _quat_mul, quat_about_axis, quat_to_w_first, quat_to_xyzw
@@ -72,16 +74,18 @@ class NumericalCatheterAsset(XpbdCatheterAsset):
         self.place_proximal(position, quat, commands, dt)
 
     def place_proximal(self, positions, orientations, commands, dt):
-        control = self._control()
-        self._record_spent(commands, dt)
-        if control.root_mode == "external_pose":
-            # Component is authored at the world origin; commands use that frame.
-            control.write_root_poses(positions, quat_to_xyzw(orientations).contiguous())
-        # Mounted rods retain rigid ownership. Only relative feed/twist/bend are commands.
-        target = wp.to_torch(control.absolute_targets)
-        target[:, 0] = self._data.insertion_m
-        target[:, 1] = self._data.rotation_rad
-        self._component.order_inputs()
+        with nvtx_range("catheter.control"):
+            control = self._control()
+            self._record_spent(commands, dt)
+            if control.root_mode == "external_pose":
+                # Component is authored at the world origin; commands use that frame.
+                control.write_root_poses(positions, quat_to_xyzw(orientations).contiguous())
+            # The native controller retains its configured root ownership;
+            # only relative feed/twist/bend are commands here.
+            target = wp.to_torch(control.absolute_targets)
+            target[:, 0] = self._data.insertion_m
+            target[:, 1] = self._data.rotation_rad
+            self._component.order_inputs()
 
     def set_tip_bend(self, angles_rad):
         self._tip_bend_rad = angles_rad

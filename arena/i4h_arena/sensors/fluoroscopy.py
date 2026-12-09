@@ -18,18 +18,25 @@ from xray_simulator.config import DisplaySettings
 
 from i4h_arena.medical.carm import CArmStateProvider
 from i4h_arena.medical.catheter import CatheterState, CatheterStateProvider, StaticCatheterStateProvider
+from i4h_arena.medical.fluoroscopy_display import device_rows
 from i4h_arena.medical.patient_twin import PatientTwin
 from i4h_arena.medical.patient_volume import PatientVolume
 from i4h_arena.medical.slang_fluoroscopy import SlangFluoroscopyRenderer
 from i4h_arena.medical.synthetic_fluoroscopy import SyntheticFluoroscopyRenderer
 from i4h_arena.medical.vessel_motion import VesselMotion, VesselMotionProvider
+from i4h_arena.profiling import phase as nvtx_range
 
 
 def _take_motion(motion: VesselMotion, env_ids: Any) -> VesselMotion:
     """Narrow a frame of motion to the environments one patient's renderer owns."""
     concentration = motion.concentration_mg_per_ml
+    displacement = motion.displacement_world_m
+    if isinstance(displacement, torch.Tensor):
+        displacement = displacement[torch.as_tensor(env_ids, dtype=torch.long, device=displacement.device)]
+    else:
+        displacement = displacement[env_ids]
     return VesselMotion(
-        displacement_world_m=motion.displacement_world_m[env_ids],
+        displacement_world_m=displacement,
         concentration_mg_per_ml=None if concentration is None or concentration.ndim < 2 else concentration[env_ids],
     )
 
@@ -177,6 +184,12 @@ class FluoroscopySensor(SensorBase):
                 )
             )
 
+    def _invalidate_initialize_callback(self, event) -> None:
+        """Log each renderer's frame-time summary when the simulation stops, as ``env.close()`` does."""
+        super()._invalidate_initialize_callback(event)
+        for renderer in self._slang_renderers():
+            renderer.frame_time.close()
+
     def reset(self, env_ids=None, env_mask=None) -> None:
         super().reset(env_ids=env_ids, env_mask=env_mask)
         if env_mask is not None:
@@ -188,27 +201,44 @@ class FluoroscopySensor(SensorBase):
         else:
             selected = env_ids
         self.display_revision[selected] += 1
+        reset = np.zeros(self._num_envs, dtype=bool)
+        reset[selected] = True
+        if self._patient_renderers:
+            for renderer, group in zip(self._patient_renderers, self._group_env_ids):
+                renderer.forget_history(reset[np.asarray(group)])
+        elif isinstance(self._renderer, SlangFluoroscopyRenderer):
+            self._renderer.forget_history(reset)
 
     def _update_buffers_impl(self, env_mask: wp.array) -> None:
-        mask = wp.to_torch(env_mask).to(device=self._device, dtype=torch.bool)
-        if not bool(mask.any()):
+        with nvtx_range("fluoroscopy.update"):
+            self._update_frames(env_mask)
+
+    def _update_frames(self, env_mask: wp.array) -> None:
+        # The one read of the mask per update, before any frame is queued: the renderer, the
+        # output writes and the counters all index from this host copy, so none of them waits
+        # for the GPU in the middle of a frame (NVBug 7202940).
+        mask = wp.to_torch(env_mask).cpu().numpy().astype(bool)
+        if not mask.any():
             return
         if self._data.frame_id is None:
             raise RuntimeError("fluoroscopy sensor has not been initialized")
-        provider = self._catheter_provider
-        catheter = provider.snapshot(self._num_envs) if provider is not None else CatheterState.empty(self._num_envs)
-        if catheter.num_envs != self._num_envs:
-            raise ValueError(f"catheter provider returned {catheter.num_envs} environments; expected {self._num_envs}")
-        carm = self._carm_provider.snapshot(self._num_envs) if self._carm_provider is not None else None
-        if self.cfg.backend == "slang" and carm is None:
-            raise RuntimeError("the slang fluoroscopy backend requires a bound C-arm provider")
-        mask = wp.to_torch(env_mask).to(device=self._device, dtype=torch.bool)
-        motion = self._vessel_provider.snapshot(self._num_envs) if self._vessel_provider is not None else None
+        with nvtx_range("fluoroscopy.inputs"):
+            provider = self._catheter_provider
+            catheter = (
+                provider.snapshot(self._num_envs) if provider is not None else CatheterState.empty(self._num_envs)
+            )
+            if catheter.num_envs != self._num_envs:
+                raise ValueError(
+                    f"catheter provider returned {catheter.num_envs} environments; expected {self._num_envs}"
+                )
+            carm = self._carm_provider.snapshot(self._num_envs) if self._carm_provider is not None else None
+            if self.cfg.backend == "slang" and carm is None:
+                raise RuntimeError("the slang fluoroscopy backend requires a bound C-arm provider")
+            motion = self._vessel_provider.snapshot(self._num_envs) if self._vessel_provider is not None else None
         if self.cfg.backend == "slang" and self._group_twins:
             assert carm is not None
             self._render_each_patient(catheter, carm, mask, motion)
-            self._data.frame_id[mask] += 1
-            self.display_revision[mask.cpu().numpy()] += 1
+            self._count_frame(mask)
             return
         self._ensure_renderer(carm)
         if isinstance(self._renderer, SlangFluoroscopyRenderer):
@@ -217,9 +247,19 @@ class FluoroscopySensor(SensorBase):
             )
         else:
             rendered = self._renderer.render(catheter, carm)
-        self._write(rendered, mask, slice(None))
-        self._data.frame_id[mask] += 1
-        self.display_revision[mask.cpu().numpy()] += 1
+        self._write(rendered, mask, None)
+        self._count_frame(mask)
+
+    def _count_frame(self, mask: np.ndarray) -> None:
+        if mask.all():
+            self._data.frame_id += 1
+        else:
+            self._data.frame_id[self._device_rows(np.flatnonzero(mask))] += 1
+        self.display_revision[mask] += 1
+
+    def _device_rows(self, rows: np.ndarray) -> torch.Tensor:
+        """Row indices on the sensor's device, through pinned memory on CUDA (see :func:`device_rows`)."""
+        return device_rows(rows, self._device)
 
     def _ensure_renderer(self, carm=None):
         if self._renderer is None:
@@ -230,7 +270,7 @@ class FluoroscopySensor(SensorBase):
             self._renderer = self._slang_renderer(self._patient_twin, carm)
 
     def _render_each_patient(
-        self, catheter: CatheterState, carm: Any, mask: torch.Tensor, motion: VesselMotion | None
+        self, catheter: CatheterState, carm: Any, mask: np.ndarray, motion: VesselMotion | None
     ) -> None:
         """Image each environment through its own patient's volume.
 
@@ -238,9 +278,11 @@ class FluoroscopySensor(SensorBase):
         and each renders only the environments holding its patient.
         """
         if not self._patient_renderers:
-            for twin, env_ids in self.patient_groups:
+            groups = self.patient_groups
+            for index, (twin, env_ids) in enumerate(groups):
                 shared = self._patient_renderers[0] if self._patient_renderers else None
-                self._patient_renderers.append(self._slang_renderer(twin, carm.take(env_ids), shared))
+                label = f"patient {index + 1} of {len(groups)}"
+                self._patient_renderers.append(self._slang_renderer(twin, carm.take(env_ids), shared, label=label))
             self._renderer = self._patient_renderers[0]
         for renderer, env_ids in zip(self._patient_renderers, self._group_env_ids):
             group = None if motion is None else _take_motion(motion, env_ids)
@@ -248,10 +290,9 @@ class FluoroscopySensor(SensorBase):
                 catheter.take(env_ids),
                 carm.take(env_ids),
                 vessel=self._vessel_state(renderer, group),
-                env_mask=mask[torch.as_tensor(env_ids, device=self._device)],
+                env_mask=mask[env_ids],
             )
-            rows = torch.as_tensor(env_ids, device=self._device)
-            self._write(rendered, mask, rows)
+            self._write(rendered, mask, np.asarray(env_ids))
 
     def _vessel_state(self, renderer: Any, motion: VesselMotion | None) -> Any:
         """Pose the renderer's own vessel by this frame's motion, when there is one of each.
@@ -264,19 +305,30 @@ class FluoroscopySensor(SensorBase):
             return None
         return renderer.vessel_state(motion) if self.cfg.vessel_contrast else None
 
-    def _write(self, rendered: dict[str, Any], mask: torch.Tensor, rows: Any) -> None:
-        """Store rendered frames into ``rows`` of the outputs, for rows the mask selects."""
-        selected = mask[rows]
+    def _write(self, rendered: dict[str, Any], mask: np.ndarray, rows: np.ndarray | None) -> None:
+        """Store rendered frames into ``rows`` of the outputs (all rows for ``None``), where the mask selects.
+
+        The host mask picks the rows, so no boolean indexing waits for the GPU to count them.
+        """
+        selected = mask if rows is None else mask[rows]
+        if selected.all():
+            source = None
+            target_rows = slice(None) if rows is None else self._device_rows(rows)
+        else:
+            picked = np.flatnonzero(selected)
+            source = self._device_rows(picked)
+            target_rows = source if rows is None else self._device_rows(rows[picked])
         for name, values in rendered.items():
             tensor = torch.as_tensor(values, device=self._device)
-            target = self._data.output[name]
-            if isinstance(rows, slice):
-                target[selected] = tensor[selected]
-            else:
-                target[rows[selected]] = tensor[selected]
+            self._data.output[name][target_rows] = tensor if source is None else tensor[source]
 
     def _slang_renderer(
-        self, twin: PatientTwin, carm: Any, share_device_with: SlangFluoroscopyRenderer | None = None
+        self,
+        twin: PatientTwin,
+        carm: Any,
+        share_device_with: SlangFluoroscopyRenderer | None = None,
+        *,
+        label: str | None = None,
     ) -> SlangFluoroscopyRenderer:
         return SlangFluoroscopyRenderer(
             PatientVolume.load(twin, hu_to_mu_preset=self.cfg.hu_to_mu_preset),
@@ -303,6 +355,8 @@ class FluoroscopySensor(SensorBase):
                 tip_length_mm=self.cfg.catheter_tip_length_mm,
             ),
             share_device_with=share_device_with,
+            label=label,
+            hardware_sampling=self.cfg.hardware_sampling,
         )
 
     def _slang_renderers(self) -> list[SlangFluoroscopyRenderer]:
@@ -381,6 +435,10 @@ class FluoroscopySensorCfg(SensorBaseCfg):
     world_bounds_m: tuple[float, float, float, float] = (-0.35, 0.35, -0.30, 0.30)
     demo_catheter: bool = False
     step_mm: float = 1.0
+    #: March the CT with hardware texture filtering (Slang backend). Faster, but off by default:
+    #: it changes pixels slightly, so recordings and checkpoints made without it do not match it
+    #: exactly (NVBug 7202940).
+    hardware_sampling: bool = False
     slang_device_type: str = "vulkan"
     dsa: bool = False
     dsa_boost: float = 6.0

@@ -126,16 +126,123 @@ def test_dsa_transfer_exactness_and_lifetime(monkeypatch, annotate, worlds, vali
     cpu_calls.clear()
     before = tuple(t.clone() for t in frames)
     actual = renderer._draw_catheter_overlays(state, [None] * worlds, annotate=annotate, frames=frames)
-    # Preserve outputs and avoid extra host round trips relative to the reference.
-    assert len(cpu_calls) <= (0 if valid < 2 else 4 if annotate else 3)
+    # Preserve outputs, with no frame read back to the host at all (NVBug 7202940).
+    assert cpu_calls == []
     if not annotate or valid < 2:
         assert actual[0] is frames[0] and actual[2] is frames[2]
-    for a, b, source, old_source in zip(actual, expected, frames, old_frames, strict=True):
+    # The reference drew into its inputs on the CPU, where .cpu().numpy() shares their memory;
+    # the composite never writes to its inputs on any device.
+    for a, b, source, unchanged in zip(actual, expected, frames, before, strict=True):
         torch.testing.assert_close(a, b, rtol=0, atol=0)
-        torch.testing.assert_close(source, old_source, rtol=0, atol=0)
+        torch.testing.assert_close(source, unchanged, rtol=0, atol=0)
     if not annotate:
         torch.testing.assert_close(frames[0], before[0], rtol=0, atol=0)
         torch.testing.assert_close(frames[2], before[2], rtol=0, atol=0)
+
+
+def _random_catheter(rng, worlds: int, height: int, width: int) -> CatheterState:
+    """Paths that cross the detector edges, with hidden, non-finite and exploded nodes.
+
+    The fake projection below reads a node's pixel from x, y and its visibility from z; a z of 2
+    projects to a non-finite pixel, which no catheter state can hold but a projection can give.
+    """
+    nodes = 40
+    points = np.empty((worlds, nodes, 3))
+    for world in range(worlds):
+        start = rng.uniform((-0.2 * width, -0.2 * height), (1.2 * width, 1.2 * height))
+        steps = rng.normal(0.0, 0.08 * max(height, width), (nodes, 2))
+        points[world, :, :2] = start + np.cumsum(steps, axis=0)
+        points[world, :, 2] = np.where(rng.random(nodes) < 0.85, 1.0, -1.0)
+        if world % 3 == 1:
+            points[world, rng.integers(nodes), :2] = rng.choice([1e7, -1e7])
+            points[world, rng.integers(nodes), 2] = 2.0
+    valid = rng.integers(0, nodes + 1, worlds)
+    valid[0] = nodes
+    return CatheterState(points, valid)
+
+
+def _fake_projection(points: np.ndarray, projection) -> tuple[np.ndarray, np.ndarray]:
+    del projection
+    pixels = points[:, :2].astype(np.float64)
+    pixels[points[:, 2] == 2.0] = np.nan
+    return pixels, points[:, 2] > 0
+
+
+@pytest.mark.parametrize("annotate", [False, True])
+@pytest.mark.parametrize("height,width,worlds", [(48, 64, 6), (97, 131, 4), (1024, 1024, 2)])
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_overlay_layers_composite_to_the_frozen_host_drawing(annotate, height, width, worlds, device):
+    """The palette-layer composite equals drawing on host copies of the frames (NVBug 7202940)."""
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+    renderer = object.__new__(SlangFluoroscopyRenderer)
+    renderer._project_catheter = _fake_projection
+    rng = np.random.default_rng(height * 7 + worlds + annotate)
+    for _ in range(4):
+        catheter = _random_catheter(rng, worlds, height, width)
+        rgb, dsa = (
+            torch.randint(0, 256, (worlds, height, width, 3), dtype=torch.uint8, device=device) for _ in range(2)
+        )
+        guidance = torch.randint(0, 256, (worlds, height, width, 3), dtype=torch.uint8, device=device)
+        frames = rgb, guidance, dsa, dsa.clone()
+        before = tuple(frame.clone() for frame in frames)
+        expected = reference._draw_catheter_overlays(
+            renderer, catheter, [None] * worlds, annotate=annotate, frames=tuple(frame.clone() for frame in frames)
+        )
+        actual = renderer._draw_catheter_overlays(catheter, [None] * worlds, annotate=annotate, frames=frames)
+        for a, b, frame, unchanged in zip(actual, expected, frames, before, strict=True):
+            assert a.device == frame.device
+            torch.testing.assert_close(a, b, rtol=0, atol=0)
+            torch.testing.assert_close(frame, unchanged, rtol=0, atol=0)
+        # The strokes reached the frames: every case draws at least the first world's path.
+        assert not torch.equal(actual[1], frames[1])
+
+
+def test_the_overlays_read_no_frame_back_to_the_host(monkeypatch):
+    renderer = object.__new__(SlangFluoroscopyRenderer)
+    renderer._project_catheter = lambda points, projection: (points[:, :2], np.ones(len(points), dtype=bool))
+    state = CatheterState(np.repeat([[[10, 10, 0], [30, 20, 0]]], 2, axis=0), np.full(2, 2))
+    frames = tuple(torch.zeros((2, 48, 64, 3), dtype=torch.uint8) for _ in range(4))
+    reads = []
+    for name in ("cpu", "numpy"):
+        original = getattr(torch.Tensor, name)
+        monkeypatch.setattr(
+            torch.Tensor,
+            name,
+            lambda tensor, *args, _original=original, **kwargs: (
+                reads.append(tuple(tensor.shape)),
+                _original(tensor, *args, **kwargs),
+            )[1],
+        )
+    for annotate in (False, True):
+        renderer._draw_catheter_overlays(state, [None, None], annotate=annotate, frames=frames)
+    assert (2, 48, 64, 3) not in reads
+
+
+def test_guidance_drawing_matches_the_frozen_reference():
+    """``draw_catheter_guidance`` still draws what it did before it shared its strokes."""
+    from i4h_arena.medical.fluoroscopy_guidance import draw_catheter_guidance
+
+    rng = np.random.default_rng(5)
+    for height, width in ((48, 64), (300, 200), (1024, 1024)):
+        catheter = _random_catheter(rng, 3, height, width)
+        for world in range(3):
+            image = rng.integers(0, 256, (height, width, 3), dtype=np.uint8)
+            pixels, visible = _fake_projection(catheter.positions_world_m[world], None)
+            np.testing.assert_array_equal(
+                draw_catheter_guidance(image, pixels, visible),
+                reference.draw_catheter_guidance(image, pixels, visible),
+            )
+
+
+@pytest.mark.parametrize("layer", [np.zeros((4, 5, 3), dtype=np.uint8), np.zeros((4, 5), dtype=np.int32)])
+def test_the_overlay_layers_must_be_2d_uint8(layer):
+    from i4h_arena.medical.fluoroscopy_guidance import draw_catheter_annotation_layer, draw_catheter_guidance_layer
+
+    pixels, visible = np.array([[0.0, 0.0], [3.0, 2.0]]), np.ones(2, dtype=bool)
+    for draw in (draw_catheter_guidance_layer, draw_catheter_annotation_layer):
+        with pytest.raises(ValueError, match="HxW uint8"):
+            draw(layer, pixels, visible)
 
 
 def test_window_retains_owned_payload_after_provider_borrows_it():

@@ -143,15 +143,47 @@ if [ "$1" = "clean" ]; then
     echo "clean: removed $count external venvs from $VENV_ROOT"
   fi
 
-  # Everything that is not ours: the keep-list is exactly what
-  # third_party/.gitignore whitelists, so clean leaves the tracked files and
-  # takes the rest — checkouts, stray downloads, anything.
+  # Everything that is not ours: the keep-list is read from the `!` lines of
+  # third_party/.gitignore, so clean leaves exactly the tracked files that file
+  # whitelists (LICENSE.setup included) and takes the rest — checkouts, stray
+  # downloads, anything. Reading the file, not git, also works in a tarball or
+  # a docker COPY. Bash 3.2 compatible (macOS): no mapfile, no assoc arrays.
+  keep=()
+  if [ -f third_party/.gitignore ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      line="${line%$'\r'}"
+      case "$line" in
+        '!'*)
+          pattern="${line#!}"; pattern="${pattern#/}"; pattern="${pattern%/}"
+          if [ -n "$pattern" ]; then keep+=("$pattern"); fi
+          ;;
+      esac
+    done < third_party/.gitignore
+  fi
+  if [ "${#keep[@]}" -eq 0 ]; then
+    keep=(.gitignore setup.sh LICENSE.setup '*.patch')
+  fi
+  not_kept=()
+  for pattern in "${keep[@]}"; do
+    not_kept+=(! -name "$pattern")
+  done
   count=0
   while IFS= read -r -d '' path; do
     rm -rf "$path"; count=$((count + 1))
-  done < <(find third_party -mindepth 1 -maxdepth 1 \
-    ! -name .gitignore ! -name setup.sh ! -name '*.patch' -print0)
-  echo "clean: removed $count third_party entries (kept .gitignore, setup.sh, $(ls third_party/*.patch 2>/dev/null | wc -l) patches)"
+  done < <(find third_party -mindepth 1 -maxdepth 1 "${not_kept[@]}" -print0)
+  kept=""
+  for pattern in "${keep[@]}"; do
+    case "$pattern" in
+      *[*?[]*)
+        n=0
+        for match in third_party/$pattern; do
+          if [ -e "$match" ]; then n=$((n + 1)); fi
+        done
+        kept="$kept, $n $pattern" ;;
+      *) kept="$kept, $pattern" ;;
+    esac
+  done
+  echo "clean: removed $count third_party entries (kept ${kept#, })"
   echo "clean: run ./setup.sh to rebuild"
   exit 0
 fi
@@ -194,12 +226,14 @@ for project in "${ordered[@]}"; do
   # elsewhere is a hard error in uv, not a no-op.
   # Install from the committed uv.lock: a stale lock fails here instead of being
   # silently re-resolved (and dirtying the tree) on each setup. The GR00T task
-  # projects are excluded: uv newer than the pinned 0.11.8 re-resolves their
-  # editable gr00t path dependency even when the lock is current, so --locked
-  # would fail on every up-to-date developer machine.
+  # projects install with --frozen instead: uv newer than the pinned 0.11.8
+  # re-resolves their editable gr00t path dependency even when the lock is
+  # current, so --locked would fail on every up-to-date developer machine, and
+  # a plain sync would rewrite the tracked uv.lock. --frozen installs exactly
+  # the committed lock and never writes it. Refresh these locks with uv 0.11.8.
   extra=()
   case "$project" in
-    tasks/gr00t_n15|tasks/gr00t_n16|tasks/gr00t_n17) ;;
+    tasks/gr00t_n15|tasks/gr00t_n16|tasks/gr00t_n17|tasks/gr00t_n17_tactile) extra+=(--frozen) ;;
     *) extra+=(--locked) ;;
   esac
   grep -q '^dev = ' "$project/pyproject.toml" 2>/dev/null && extra+=(--extra dev)

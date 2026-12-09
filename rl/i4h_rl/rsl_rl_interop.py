@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import argparse
 
+from i4h_rl.profile import CATHETER_BACKENDS
+
 _APP_LAUNCHER = None
 
 
@@ -46,6 +48,7 @@ def environment_registration_callback() -> list[str]:
     parser.add_argument("--fluoro-device", dest="fluoro_device", default=None)
     parser.add_argument("--vessel-contrast", dest="vessel_contrast", action="store_true")
     parser.add_argument("--hu-to-mu", dest="hu_to_mu", choices=("interventional", "linear"), default=None)
+    parser.add_argument("--catheter-backend", dest="catheter_backend", choices=CATHETER_BACKENDS, default=None)
     args, remaining_args = parser.parse_known_args()
 
     if not _simulation_is_running():

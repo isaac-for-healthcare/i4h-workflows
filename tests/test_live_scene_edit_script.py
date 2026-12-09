@@ -3,9 +3,16 @@
 
 from __future__ import annotations
 
+import ast
 import importlib.util
+import json
+import math
+import os
+import re
+import subprocess
+import sys
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -18,6 +25,57 @@ def _load_script() -> ModuleType:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+REMOTE_CLIENT = Path("skills/isaac-sim-remote/scripts/isaacsim_send.py")
+
+
+def _remote_clients(root: Path, *checkouts: str) -> dict[str, Path]:
+    clients = {checkout: root / "third_party" / checkout / REMOTE_CLIENT for checkout in checkouts}
+    for client in clients.values():
+        client.parent.mkdir(parents=True)
+        client.touch()
+    return clients
+
+
+def test_remote_client_is_the_checkout_setup_sh_pins_beside_a_stale_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = _load_script()
+    # A checkout set up at v0.9.0 and again after the repin keeps both Isaac Sim checkouts.
+    clients = _remote_clients(tmp_path, "IsaacSim-045ca8b", "IsaacSim-74a9356")
+    (tmp_path / "third_party" / "setup.sh").write_text('ISAACSIM_SKILLS_DIR="IsaacSim-74a9356"\n', encoding="utf-8")
+    monkeypatch.setattr(module, "WORKFLOWS_ROOT", tmp_path)
+
+    assert module._remote_client() == clients["IsaacSim-74a9356"]
+
+
+def test_remote_client_reads_the_pin_from_third_party_setup_sh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    module = _load_script()
+    setup = (Path(__file__).parents[1] / "third_party" / "setup.sh").read_text(encoding="utf-8")
+    pinned = re.search(r'^ISAACSIM_SKILLS_DIR="(IsaacSim-[0-9a-f]+)"$', setup, re.MULTILINE)
+    assert pinned, "live_scene_edit.py and bridge.sh read the literal ISAACSIM_SKILLS_DIR line of setup.sh"
+    clients = _remote_clients(tmp_path, "IsaacSim-045ca8b", pinned.group(1))
+    (tmp_path / "third_party" / "setup.sh").write_text(setup, encoding="utf-8")
+    monkeypatch.setattr(module, "WORKFLOWS_ROOT", tmp_path)
+
+    assert module._remote_client() == clients[pinned.group(1)]
+
+
+def test_remote_client_without_the_pinned_checkout_keeps_the_single_match_rule(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = _load_script()
+    clients = _remote_clients(tmp_path, "IsaacSim-fixture")
+    monkeypatch.setattr(module, "WORKFLOWS_ROOT", tmp_path)
+
+    assert module._remote_client() == clients["IsaacSim-fixture"]
+
+    _remote_clients(tmp_path, "IsaacSim-045ca8b")
+    (tmp_path / "third_party" / "setup.sh").write_text('ISAACSIM_SKILLS_DIR="IsaacSim-74a9356"\n', encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match=r"expected one pinned Isaac Sim remote client; .*\(found 2\)"):
+        module._remote_client()
 
 
 def test_add_usd_uses_transform_wrapper_and_visible_update() -> None:
@@ -345,3 +403,735 @@ def test_first_export_requires_explicit_environment_root(tmp_path: Path) -> None
         assert "requires --root-path" in str(exc)
     else:
         raise AssertionError("expected root-free first export to be rejected")
+
+
+def test_agents_md_export_scene_command_runs_without_an_authoring_baseline(tmp_path: Path) -> None:
+    module = _load_script()
+    guide = (Path(__file__).parents[1] / "AGENTS.md").read_text(encoding="utf-8")
+    commands = [span for span in guide.split("`")[1::2] if "live_scene_edit.py export-scene" in span]
+    assert commands
+
+    for command in commands:
+        argv = command.replace("<scene>", "my_workflow").replace("<run-dir>", str(tmp_path)).split()
+        args = module.build_parser().parse_args(argv[argv.index("export-scene") :])
+
+        # No shipped workflow has an authoring baseline, so the command must name the environment root.
+        compile(args.code_builder(args), "export_scene_remote.py", "exec")
+
+
+# NVBug 7184853: the Local Agent captured cameras but never ran vlcheck.py, then reported the scene as
+# "visually verified", and never compared the reopened, baked scene with the live one.
+
+VLCHECK_STUB = """import sys
+args = sys.argv[1:]
+images = [args[i + 1] for i, arg in enumerate(args) if arg == "--image"]
+prompt = args[args.index("--prompt") + 1]
+if "unavailable" in prompt:
+    print("VLCHECK ERROR (http://vlm) after 3 attempt(s): connection refused", file=sys.stderr)
+    raise SystemExit(1)
+print("PASS: blue cube on the table in " + " + ".join(images))
+"""
+
+
+def _written_paths(code: str) -> list[Path]:
+    """The files a remote export or capture writes: each ``output_path = '...'`` it assigns."""
+    return [Path(ast.literal_eval(value)) for value in re.findall(r"^output_path = (.+)$", code, re.M)]
+
+
+def _fake_checkout(
+    tmp_path: Path, module: ModuleType, monkeypatch: pytest.MonkeyPatch, snapshot: dict | None = None
+) -> list[str]:
+    (tmp_path / "local-agent").mkdir()
+    (tmp_path / "local-agent" / "vlcheck.py").write_text(VLCHECK_STUB, encoding="utf-8")
+    monkeypatch.setattr(module, "WORKFLOWS_ROOT", tmp_path)
+    sent: list[str] = []
+
+    def fake_kit(code: str, timeout: float) -> None:
+        # What Kit leaves behind: an export writes its snapshot (a capture's image is the test's to write).
+        sent.append(code)
+        if "live_export_complete" in code:
+            for path in _written_paths(code):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(snapshot or {"schema_version": 1, "items": []}))
+
+    monkeypatch.setattr(module, "_send", fake_kit)
+    return sent
+
+
+@pytest.mark.parametrize("command", ["capture-camera", "capture-viewport"])
+def test_capture_check_runs_vlcheck_and_records_the_verdict(tmp_path, monkeypatch, capsys, command) -> None:
+    module = _load_script()
+    sent = _fake_checkout(tmp_path, module, monkeypatch)
+    image = tmp_path / "run" / "room.png"
+    image.parent.mkdir()
+    image.write_bytes(b"png")  # what Kit's capture leaves behind
+    camera = ["--prim-path", "/World/envs/env_0/RoomCamera"] if command == "capture-camera" else []
+
+    argv = [command, *camera, "--output-path", str(image), "--check", "Is the blue cube on the table?"]
+    assert module.main(argv) == 0
+
+    assert len(sent) == 1
+    record = json.loads((tmp_path / "run" / "room.png.vlcheck.json").read_text())
+    assert record["status"] == "verdict"
+    assert record["verdict"] == f"PASS: blue cube on the table in {image}"
+    assert record["rubric"] == "Is the blue cube on the table?"
+    assert "vlcheck verdict: PASS" in capsys.readouterr().out
+
+
+def test_capture_check_records_a_deferred_visual_check(tmp_path, monkeypatch, capsys) -> None:
+    module = _load_script()
+    _fake_checkout(tmp_path, module, monkeypatch)
+    image = tmp_path / "run" / "room.png"
+    image.parent.mkdir()
+    image.write_bytes(b"png")  # what Kit's capture leaves behind
+
+    argv = ["capture-viewport", "--output-path", str(image), "--check", "unavailable"]
+    assert module.main(argv) == 0
+
+    record = json.loads((tmp_path / "run" / "room.png.vlcheck.json").read_text())
+    assert record["status"] == "deferred"
+    assert "connection refused" in record["error"]
+    assert "visual validation deferred" in capsys.readouterr().out
+
+
+def test_capture_without_check_runs_no_vlcheck(tmp_path, monkeypatch) -> None:
+    module = _load_script()
+    sent = _fake_checkout(tmp_path, module, monkeypatch)
+
+    assert module.main(["capture-viewport", "--output-path", str(tmp_path / "run" / "view.png")]) == 0
+
+    assert len(sent) == 1
+    assert not list(tmp_path.rglob("*.vlcheck.json"))
+
+
+def _export_argv(run_dir: Path) -> list[str]:
+    return [
+        "export-scene",
+        "--workflow",
+        "my_workflow",
+        "--root-path",
+        "/World/envs/env_0",
+        "--output-path",
+        str(run_dir / "live_scene.json"),
+    ]
+
+
+def test_local_agent_export_needs_a_visual_check_in_the_run_directory(tmp_path, monkeypatch) -> None:
+    module = _load_script()
+    sent = _fake_checkout(tmp_path, module, monkeypatch)
+    run_dir = tmp_path / "runs" / "my_workflow" / "20261207_120000"
+    run_dir.mkdir(parents=True)
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+
+    with pytest.raises(SystemExit, match="no visual check in .*--check"):
+        module.main(_export_argv(run_dir))
+    assert sent == []
+
+    (run_dir / "captures").mkdir()
+    (run_dir / "captures" / "room.png.vlcheck.json").write_text('{"status": "deferred"}\n')
+    assert module.main(_export_argv(run_dir)) == 0
+    assert len(sent) == 1
+
+
+def _check_capture(module: ModuleType, image: Path) -> None:
+    image.parent.mkdir(parents=True, exist_ok=True)
+    image.write_bytes(b"png")
+    assert module.main(["capture-viewport", "--output-path", str(image), "--check", "Is the cube visible?"]) == 0
+
+
+def test_local_agent_export_needs_a_visual_check_newer_than_the_last_live_edit(tmp_path, monkeypatch) -> None:
+    module = _load_script()
+    sent = _fake_checkout(tmp_path, module, monkeypatch)
+    run_dir = tmp_path / "runs" / "my_workflow" / "20261207_120000"
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    _check_capture(module, run_dir / "room.png")
+
+    # "Now move the cube": the check above shows the scene before this edit.
+    cube = ["--prim-path", "/World/envs/env_0/BlueCube"]
+    assert module.main(["set-transform", *cube, "--position=-0.1,0,0.8"]) == 0
+    stamp = tmp_path / ".run" / "local-agent-bridge" / "live_edit.stamp"
+    assert stamp.is_file()
+    record = run_dir / "room.png.vlcheck.json"
+    os.utime(record, ns=(stamp.stat().st_mtime_ns - 1_000_000,) * 2)
+    sent.clear()
+
+    with pytest.raises(SystemExit, match="only checks older than the last live edit"):
+        module.main(_export_argv(run_dir))
+    assert sent == []
+
+    _check_capture(module, run_dir / "room-after-move.png")
+    sent.clear()
+    assert module.main(_export_argv(run_dir)) == 0
+    assert len(sent) == 1
+
+
+def test_local_agent_export_looks_for_the_check_in_the_bridge_run_directory(tmp_path, monkeypatch) -> None:
+    module = _load_script()
+    sent = _fake_checkout(tmp_path, module, monkeypatch)
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    monkeypatch.chdir(tmp_path)
+    run_dir = tmp_path / "runs" / "my_workflow" / "20261207_120000"
+    run_dir.mkdir(parents=True)
+    state = tmp_path / ".run" / "local-agent-bridge"
+    state.mkdir(parents=True)
+    (state / "my_workflow.run-dir").write_text(f"{run_dir}\n")
+    # A check from an earlier session, deep under the checkout, is not one of this session's.
+    _check_capture(module, tmp_path / "runs" / "my_workflow" / "20261201_090000" / "captures" / "room.png")
+    sent.clear()
+    argv = [*_export_argv(run_dir)[:-1], "x.json"]
+
+    with pytest.raises(SystemExit, match=f"no visual check in {run_dir}"):
+        module.main(argv)
+    assert sent == []
+
+    _check_capture(module, run_dir / "captures" / "room.png")
+    sent.clear()
+    assert module.main(argv) == 0
+    assert len(sent) == 1
+
+
+def test_live_edits_outside_the_local_agent_leave_no_stamp(tmp_path, monkeypatch) -> None:
+    module = _load_script()
+    _fake_checkout(tmp_path, module, monkeypatch)
+    monkeypatch.delenv("I4H_LOCAL_AGENT", raising=False)
+
+    assert module.main(["add-cube", "--prim-path", "/World/envs/env_0/BlueCube"]) == 0
+
+    assert not (tmp_path / ".run").exists()
+
+
+def test_export_outside_the_local_agent_needs_no_visual_check(tmp_path, monkeypatch) -> None:
+    module = _load_script()
+    sent = _fake_checkout(tmp_path, module, monkeypatch)
+    monkeypatch.delenv("I4H_LOCAL_AGENT", raising=False)
+
+    assert module.main(_export_argv(tmp_path)) == 0
+    assert len(sent) == 1
+
+
+def _item(path: str, **overrides: object) -> dict:
+    item = {
+        "kind": "primitive",
+        "relative_prim_path": path,
+        "position_m": [0.5, 0.0, 0.8],
+        "rotation_xyzw": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.0, 1.0, 1.0],
+    }
+    item.update(overrides)
+    return item
+
+
+CAMERA = {
+    "kind": "camera",
+    "focal_length": 18.0,
+    "focus_distance": 1.5,
+    "horizontal_aperture": 20.955,
+    "vertical_aperture": 15.29,
+    "clipping_range_m": [0.01, 100.0],
+}
+
+
+def _snapshot(*items: dict) -> dict:
+    root = "/World/envs/env_0"
+    return {"schema_version": 1, "workflow": "my_workflow", "environment_root": root, "items": list(items)}
+
+
+def test_compare_snapshots_accepts_a_faithful_bake() -> None:
+    module = _load_script()
+    live = _snapshot(_item("BlueCube"), _item("RoomCamera", **CAMERA))
+    baked = _snapshot(_item("BlueCube", position_m=[0.501, 0.0, 0.8]), _item("RoomCamera", **CAMERA))
+
+    assert module.compare_snapshots(live, baked) == []
+
+
+def test_compare_snapshots_names_each_difference() -> None:
+    module = _load_script()
+    roll = [math.sin(math.pi / 4), 0.0, 0.0, math.cos(math.pi / 4)]  # (w, x, y, z) written as (x, y, z, w)
+    live = _snapshot(
+        _item("BlueCube"),
+        _item("Table"),
+        _item("Tray", scale=[1.0, 1.0, 1.0]),
+        _item("RoomCamera", **CAMERA),
+        _item("WristCamera", **CAMERA),
+        _item("HeadCamera", **CAMERA),
+    )
+    baked = _snapshot(
+        _item("BlueCube", position_m=[0.6, 0.0, 0.8]),
+        _item("Table", rotation_xyzw=roll),
+        _item("Tray", scale=[1.2, 1.0, 1.0]),
+        _item("RoomCamera", **{**CAMERA, "focal_length": 24.0}),
+        _item("WristCamera", **{**CAMERA, "focus_distance": 0.4}),
+    )
+
+    mismatches = module.compare_snapshots(live, baked)
+
+    assert len(mismatches) == 6, mismatches
+    assert mismatches[0].startswith("BlueCube: position")
+    assert mismatches[1].startswith("Table: rotation differs by 90.0 deg")
+    assert mismatches[2].startswith("Tray: scale")
+    assert mismatches[3].startswith("RoomCamera: focal_length 24.0")
+    assert mismatches[4].startswith("WristCamera: focus_distance 0.4")
+    assert mismatches[5] == "HeadCamera: missing from the reopened scene"
+
+
+@pytest.mark.parametrize("faithful", [True, False])
+def test_verify_bake_exports_the_reopened_stage_and_writes_its_report(tmp_path, monkeypatch, faithful) -> None:
+    module = _load_script()
+    run_dir = tmp_path / "runs" / "my_workflow" / "20261207_120000"
+    run_dir.mkdir(parents=True)
+    live = _snapshot(_item("BlueCube"), _item("RoomCamera", **CAMERA))
+    (run_dir / "live_scene.json").write_text(json.dumps(live))
+    reopened = live if faithful else _snapshot(_item("BlueCube"))
+    sent: list[str] = []
+
+    def fake_kit(code: str, timeout: float) -> None:
+        # The reopened stage, exported with the live snapshot as its baseline.
+        compile(code, "verify_bake_remote.py", "exec")
+        sent.append(code)
+        (run_dir / "reopened_scene.json").write_text(json.dumps(reopened))
+
+    monkeypatch.setattr(module, "_send", fake_kit)
+
+    argv = ["verify-bake", "--workflow", "my_workflow", "--snapshot", str(run_dir / "live_scene.json")]
+    assert module.main(argv) == (0 if faithful else 1)
+
+    assert str(run_dir / "live_scene.json") in sent[0]
+    assert str(run_dir / "reopened_scene.json") in sent[0]
+    report = json.loads((run_dir / "verify_bake.json").read_text())
+    assert report["passed"] is faithful
+    assert report["items_checked"] == 2
+    assert report["mismatches"] == ([] if faithful else ["RoomCamera: missing from the reopened scene"])
+
+
+@pytest.mark.parametrize("change", ["extra_prim", "focus_distance", "missing_focus_distance"])
+def test_verify_bake_rejects_extra_prims_and_changed_focus(tmp_path, monkeypatch, change) -> None:
+    module = _load_script()
+    live = _snapshot(_item("RoomCamera", **CAMERA))
+    baked_camera = _item("RoomCamera", **CAMERA)
+    if change == "focus_distance":
+        baked_camera["focus_distance"] = 50.0
+    elif change == "missing_focus_distance":
+        del baked_camera["focus_distance"]
+    baked = _snapshot(baked_camera)
+    if change == "extra_prim":
+        baked["items"].append(_item("ShouldHaveBeenRemoved"))
+    snapshot = tmp_path / "live_scene.json"
+    snapshot.write_text(json.dumps(live))
+
+    def fake_kit(code, timeout):
+        (tmp_path / "reopened_scene.json").write_text(json.dumps(baked))
+
+    monkeypatch.setattr(module, "_send", fake_kit)
+    assert module.main(["verify-bake", "--workflow", "my_workflow", "--snapshot", str(snapshot)]) == 1
+    report = json.loads((tmp_path / "verify_bake.json").read_text())
+    assert report["passed"] is False
+    assert len(report["mismatches"]) == 1
+    expected = "ShouldHaveBeenRemoved: unexpected" if change == "extra_prim" else "RoomCamera: focus_distance"
+    assert report["mismatches"][0].startswith(expected)
+
+
+def test_verify_bake_needs_the_bake_snapshot(tmp_path) -> None:
+    module = _load_script()
+
+    with pytest.raises(SystemExit, match="no snapshot at"):
+        module.main(["verify-bake", "--workflow", "my_workflow", "--snapshot", str(tmp_path / "live_scene.json")])
+
+
+# NVBug 7184853: live_scene.json could never list the G1's head camera, which add-known-asset creates
+# unmarked below the robot, and verify-bake compared only transforms and optics, not what the cameras show.
+ROOT = "/World/envs/env_0"
+LIVE_HEAD = f"{ROOT}/Robot/Asset/head_link/RobotHeadCam"
+BAKED_HEAD = f"{ROOT}/Robot/head_link/RobotHeadCam"
+HEAD_OPTICS = {
+    "focal_length": 15.0,
+    "focus_distance": 400.0,
+    "horizontal_aperture": 20.955,
+    "vertical_aperture": 15.71625,
+    "clipping_range_m": [0.1, 5.0],
+}
+
+
+def _g1(head: str | None, **optics: object) -> dict:
+    camera = {"alias": "head", "prim_path": head, **({**HEAD_OPTICS, **optics} if head else {"expected": LIVE_HEAD})}
+    return _item("Robot", kind="known_asset", preset="g1", prim_path=f"{ROOT}/Robot", attached_cameras=[camera])
+
+
+def test_export_scene_looks_up_each_attached_camera_live_and_baked() -> None:
+    module = _load_script()
+    args = module.build_parser().parse_args(_export_argv(Path("/tmp/run")))
+
+    code = args.code_builder(args)
+
+    compile(code, "export_scene_remote.py", "exec")
+    assert (
+        "'g1': [{'alias': 'head', 'live': 'Asset/head_link/RobotHeadCam', 'runtime': 'head_link/RobotHeadCam'}]" in code
+    )
+    assert 'item["attached_cameras"] = attached' in code
+
+
+def test_export_scene_refuses_a_g1_without_its_head_camera(tmp_path, monkeypatch) -> None:
+    module = _load_script()
+    _fake_checkout(tmp_path, module, monkeypatch, snapshot=_snapshot(_item("Table"), _g1(None)))
+
+    with pytest.raises(SystemExit, match=f"Robot \\(g1\\): no head camera at {LIVE_HEAD}"):
+        module.main(_export_argv(tmp_path))
+    assert not (tmp_path / "live_scene.json").exists()
+
+
+def test_export_scene_refuses_a_head_camera_kit_recreated_with_default_optics(tmp_path, monkeypatch) -> None:
+    """On the x86 GPU check, `remove` of the head camera left a camera at the same path: Kit recreated it for the
+    viewport (live preview) or the camera sensor (embodiment) with USD's defaults, and the export took it."""
+    module = _load_script()
+    default = {
+        "focal_length": 50.0,
+        "focus_distance": 0.0,
+        "vertical_aperture": 15.2908,
+        "clipping_range_m": [1.0, 1e6],
+    }
+    for case, head in enumerate((LIVE_HEAD, BAKED_HEAD)):
+        checkout = tmp_path / str(case)
+        checkout.mkdir()
+        _fake_checkout(checkout, module, monkeypatch, snapshot=_snapshot(_g1(head, **default)))
+
+        with pytest.raises(SystemExit, match="does not have its preset's optics") as refused:
+            module.main(_export_argv(checkout))
+        assert f"Robot (g1): head camera at {head} has focal_length 50.0 (preset 15.0)" in str(refused.value)
+        assert "clipping_range_m [1.0, 1000000.0] (preset [0.1, 5.0])" in str(refused.value)
+        assert not (checkout / "live_scene.json").exists()
+        # Each path gets its own remedy: a live preview is re-added; the embodiment path may be one a removed
+        # preview left behind (session 2 of the GPU check), or a reopened embodiment's.
+        if head == LIVE_HEAD:
+            assert "This is the live preview's camera" in str(refused.value)
+            assert "reopen the scene" not in str(refused.value)
+        else:
+            assert "This is the registered embodiment's camera path" in str(refused.value)
+            assert f"the live preview's own camera ({LIVE_HEAD}) was not found" in str(refused.value)
+            assert "reopen the scene" in str(refused.value)
+    # Float32 USD values of the preset's optics are the preset's.
+    float32 = {"horizontal_aperture": 20.954999923706055, "vertical_aperture": 15.7162504196167}
+    checkout = tmp_path / "float32"
+    checkout.mkdir()
+    _fake_checkout(checkout, module, monkeypatch, snapshot=_snapshot(_g1(LIVE_HEAD, **float32)))
+    assert module.main(_export_argv(checkout)) == 0
+
+
+def test_export_scene_lists_the_g1_head_camera(tmp_path, monkeypatch, capsys) -> None:
+    module = _load_script()
+    _fake_checkout(tmp_path, module, monkeypatch, snapshot=_snapshot(_g1(LIVE_HEAD)))
+
+    assert module.main(_export_argv(tmp_path)) == 0
+
+    assert f"attached_camera Robot:head={LIVE_HEAD}" in capsys.readouterr().out
+    exported = json.loads((tmp_path / "live_scene.json").read_text())
+    assert exported["items"][0]["attached_cameras"][0]["prim_path"] == LIVE_HEAD
+
+
+def test_compare_snapshots_checks_the_baked_embodiment_camera() -> None:
+    module = _load_script()
+    live = _snapshot(_g1(LIVE_HEAD))
+
+    assert module.compare_snapshots(live, _snapshot(_g1(BAKED_HEAD))) == []
+    assert module.compare_snapshots(live, _snapshot(_g1(BAKED_HEAD, focal_length=24.0))) == [
+        "Robot: head camera focal_length 24.0, live 15.0"
+    ]
+    # A G1 baked as a plain USD, or a scene manifest without the head camera, spawns no RobotHeadCam.
+    for reopened in (_g1(None), _item("Robot")):
+        (mismatch,) = module.compare_snapshots(live, _snapshot(reopened))
+        assert mismatch.startswith("Robot: attached head camera missing from the reopened scene")
+
+
+class _Prim:
+    """Just enough of a USD prim for the export code: a path, a type and an authoring marker."""
+
+    def __init__(self, path: str, type_name: str = "Xform", marker: dict | None = None) -> None:
+        self.path, self.type_name, self.marker = path, type_name, marker
+
+    def IsValid(self) -> bool:  # noqa: N802 - pxr API
+        return True
+
+    def GetPath(self) -> str:  # noqa: N802
+        return self.path
+
+    def GetTypeName(self) -> str:  # noqa: N802
+        return self.type_name
+
+    def GetCustomDataByKey(self, key: str) -> str | None:  # noqa: N802
+        return json.dumps(self.marker) if self.marker else None
+
+
+def _run_export_code(code: str, prims: list[_Prim], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Execute a remote export against a stand-in stage: identity transforms, fixed camera optics."""
+    by_path = {prim.path: prim for prim in prims}
+    stage = SimpleNamespace(GetPrimAtPath=lambda path: by_path.get(path))
+    value = lambda result: SimpleNamespace(Get=lambda: result)  # noqa: E731
+    transform = SimpleNamespace(
+        GetRotation=lambda: SimpleNamespace(
+            GetQuat=lambda: SimpleNamespace(GetImaginary=lambda: (0.0, 0.0, 0.0), GetReal=lambda: 1.0)
+        ),
+        GetTranslation=lambda: (0.0, 0.0, 0.0),
+        GetScale=lambda: (1.0, 1.0, 1.0),
+    )
+    camera = SimpleNamespace(
+        GetFocalLengthAttr=lambda: value(HEAD_OPTICS["focal_length"]),
+        GetFocusDistanceAttr=lambda: value(HEAD_OPTICS["focus_distance"]),
+        GetHorizontalApertureAttr=lambda: value(HEAD_OPTICS["horizontal_aperture"]),
+        GetVerticalApertureAttr=lambda: value(HEAD_OPTICS["vertical_aperture"]),
+        GetClippingRangeAttr=lambda: value(HEAD_OPTICS["clipping_range_m"]),
+    )
+    pxr = SimpleNamespace(
+        Gf=SimpleNamespace(Transform=lambda matrix: transform),
+        Usd=SimpleNamespace(PrimRange=lambda root: [prim for prim in prims if prim.path.startswith(root.path)]),
+        UsdGeom=SimpleNamespace(
+            Xformable=lambda prim: SimpleNamespace(GetLocalTransformation=lambda: None), Camera=lambda prim: camera
+        ),
+    )
+    omni = SimpleNamespace(usd=SimpleNamespace(get_context=lambda: SimpleNamespace(get_stage=lambda: stage)))
+    monkeypatch.setitem(sys.modules, "pxr", pxr)
+    monkeypatch.setitem(sys.modules, "omni", omni)
+    monkeypatch.setitem(sys.modules, "omni.usd", omni.usd)
+    exec(compile(code, "export_remote.py", "exec"), {})  # noqa: S102 - the generated Kit script
+
+
+def _g1_stage(camera_path: str) -> list[_Prim]:
+    return [
+        _Prim(ROOT),
+        _Prim(f"{ROOT}/Robot", marker={"kind": "known_asset", "preset": "g1", "name": "robot"}),
+        _Prim(camera_path, type_name="Camera"),
+    ]
+
+
+@pytest.mark.parametrize("camera_path", [LIVE_HEAD, BAKED_HEAD])
+def test_export_scene_finds_the_head_camera_of_a_live_preview_or_an_embodiment(
+    tmp_path, monkeypatch, camera_path
+) -> None:
+    module = _load_script()
+    args = module.build_parser().parse_args(_export_argv(tmp_path))
+
+    _run_export_code(args.code_builder(args), _g1_stage(camera_path), monkeypatch)
+
+    (robot,) = json.loads((tmp_path / "live_scene.json").read_text())["items"]
+    assert robot["attached_cameras"][0]["prim_path"] == camera_path
+    assert robot["attached_cameras"][0]["focal_length"] == HEAD_OPTICS["focal_length"]
+
+
+def test_verify_bake_accepts_the_head_camera_only_under_the_embodiment(tmp_path, monkeypatch) -> None:
+    module = _load_script()
+    snapshot = tmp_path / "live_scene.json"
+    live = _snapshot({**_g1(LIVE_HEAD), "position_m": [0.0, 0.0, 0.0]})
+    snapshot.write_text(json.dumps(live))
+    args = module.build_parser().parse_args(["verify-bake", "--workflow", "my_workflow", "--snapshot", str(snapshot)])
+    reopened = tmp_path / "reopened_scene.json"
+
+    # A G1 baked as a plain USD below Robot/Asset keeps its camera at the live preview's path.
+    _run_export_code(args.code_builder(args), _g1_stage(LIVE_HEAD), monkeypatch)
+    (robot,) = json.loads(reopened.read_text())["items"]
+    assert robot["attached_cameras"] == [{"alias": "head", "prim_path": None, "expected": BAKED_HEAD}]
+    (mismatch,) = module.compare_snapshots(live, json.loads(reopened.read_text()))
+    assert mismatch.startswith("Robot: attached head camera missing from the reopened scene")
+
+    _run_export_code(args.code_builder(args), _g1_stage(BAKED_HEAD), monkeypatch)
+    assert module.compare_snapshots(live, json.loads(reopened.read_text())) == []
+
+
+def test_capture_check_records_which_camera_it_captured(tmp_path, monkeypatch) -> None:
+    module = _load_script()
+    _fake_checkout(tmp_path, module, monkeypatch)
+    image = tmp_path / "run" / "head.png"
+    image.parent.mkdir()
+    image.write_bytes(b"png")
+
+    argv = ["capture-camera", "--prim-path", LIVE_HEAD, "--output-path", str(image), "--check", "Is the table ahead?"]
+    assert module.main(argv) == 0
+
+    assert json.loads((tmp_path / "run" / "head.png.vlcheck.json").read_text())["camera"] == LIVE_HEAD
+
+
+def _bake_run(tmp_path: Path, module: ModuleType, monkeypatch: pytest.MonkeyPatch, rubric: str) -> tuple[Path, list]:
+    """A bake run directory with live checks of the room and head cameras, and a reopened scene to compare."""
+    _fake_checkout(tmp_path, module, monkeypatch)
+    run_dir = tmp_path / "runs" / "my_workflow" / "20261207_120000"
+    live = _snapshot(
+        _item("BlueCube"),
+        _item("RoomCamera", **CAMERA),
+        _item("WristCamera", **CAMERA),  # never captured live
+        _g1(LIVE_HEAD),
+    )
+    for camera, name in ((f"{ROOT}/RoomCamera", "room"), (LIVE_HEAD, "head")):
+        image = run_dir / "captures" / f"{name}.png"
+        image.parent.mkdir(parents=True, exist_ok=True)
+        image.write_bytes(b"png")
+        argv = ["capture-camera", "--prim-path", camera, "--output-path", str(image), "--check", rubric]
+        assert module.main(argv) == 0
+    (run_dir / "live_scene.json").write_text(json.dumps(live))
+    reopened = _snapshot(
+        _item("BlueCube"), _item("RoomCamera", **CAMERA), _item("WristCamera", **CAMERA), _g1(BAKED_HEAD)
+    )
+    sent: list[str] = []
+
+    def fake_kit(code: str, timeout: float) -> None:
+        sent.append(code)
+        if "live_export_complete" in code:
+            (run_dir / "reopened_scene.json").write_text(json.dumps(reopened))
+            return
+        for path in _written_paths(code):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"png")
+
+    monkeypatch.setattr(module, "_send", fake_kit)
+    return run_dir, sent
+
+
+def test_verify_bake_check_judges_each_reopened_camera_beside_its_live_capture(tmp_path, monkeypatch, capsys) -> None:
+    module = _load_script()
+    run_dir, sent = _bake_run(tmp_path, module, monkeypatch, "Is the blue cube on the table?")
+    argv = ["verify-bake", "--workflow", "my_workflow", "--snapshot", str(run_dir / "live_scene.json")]
+
+    assert module.main([*argv, "--check", "Is the blue cube on the table?"]) == 0
+
+    # One export of the reopened stage, then one capture per camera that has a live capture to compare with.
+    assert len(sent) == 3
+    assert f"path = '{ROOT}/RoomCamera'" in sent[1] and f"path = {BAKED_HEAD!r}" in sent[2]
+    report = json.loads((run_dir / "verify_bake.json").read_text())
+    assert report["passed"] is True
+    checks = {check["camera"]: check for check in report["visual_checks"]}
+    assert set(checks) == {"RoomCamera", "WristCamera", "Robot:head"}
+    head = checks["Robot:head"]
+    assert head["status"] == "verdict"
+    assert head["reopened_prim"] == BAKED_HEAD
+    live_image, reopened_image = run_dir / "captures" / "head.png", run_dir / "verify_bake" / "Robot_head.png"
+    assert head["verdict"] == f"PASS: blue cube on the table in {live_image} + {reopened_image}"
+    assert checks["RoomCamera"]["status"] == "verdict"
+    assert checks["WristCamera"]["status"] == "no live capture"
+    out = capsys.readouterr().out
+    assert "bake_visual WristCamera no live capture" in out and "report it as unverified" in out
+
+
+def test_verify_bake_check_records_a_deferred_comparison(tmp_path, monkeypatch, capsys) -> None:
+    module = _load_script()
+    run_dir, _ = _bake_run(tmp_path, module, monkeypatch, "unavailable")
+    argv = ["verify-bake", "--workflow", "my_workflow", "--snapshot", str(run_dir / "live_scene.json")]
+
+    assert module.main([*argv, "--check", "unavailable"]) == 0
+
+    checks = json.loads((run_dir / "verify_bake.json").read_text())["visual_checks"]
+    assert {check["status"] for check in checks} == {"deferred", "no live capture"}
+    assert "bake_visual Robot:head deferred: VLCHECK ERROR" in capsys.readouterr().out
+
+
+def test_verify_bake_keeps_its_report_when_a_capture_fails(tmp_path, monkeypatch, capsys) -> None:
+    module = _load_script()
+    run_dir, sent = _bake_run(tmp_path, module, monkeypatch, "Is the blue cube on the table?")
+    kit = module._send
+
+    def head_capture_fails(code: str, timeout: float) -> None:
+        if BAKED_HEAD in code and "live_export_complete" not in code:
+            # The transform and optics result is already on disk, its visual part still pending.
+            assert json.loads((run_dir / "verify_bake.json").read_text())["visual_checks"] == "pending"
+            sent.append(code)
+            raise subprocess.CalledProcessError(1, ["isaacsim_send.py"])
+        kit(code, timeout)
+
+    monkeypatch.setattr(module, "_send", head_capture_fails)
+    argv = ["verify-bake", "--workflow", "my_workflow", "--snapshot", str(run_dir / "live_scene.json")]
+
+    assert module.main([*argv, "--check", "Is the blue cube on the table?"]) == 0
+
+    report = json.loads((run_dir / "verify_bake.json").read_text())
+    assert report["passed"] is True
+    checks = {check["camera"]: check for check in report["visual_checks"]}
+    assert checks["Robot:head"]["status"] == "capture failed"
+    assert checks["Robot:head"]["error"] == "Kit capture exited 1"
+    assert checks["RoomCamera"]["status"] == "verdict"
+    assert "bake_visual Robot:head capture failed" in capsys.readouterr().out
+
+
+def test_verify_bake_flags_a_live_capture_older_than_the_last_edit(tmp_path, monkeypatch, capsys) -> None:
+    module = _load_script()
+    run_dir, _ = _bake_run(tmp_path, module, monkeypatch, "Is the blue cube on the table?")
+    # The robot was moved after its head camera was checked; the room camera was checked again afterwards.
+    stamp = tmp_path / ".run" / "local-agent-bridge" / "live_edit.stamp"
+    stamp.parent.mkdir(parents=True)
+    stamp.touch()
+    edit = stamp.stat().st_mtime_ns
+    os.utime(run_dir / "captures" / "head.png.vlcheck.json", ns=(edit - 1_000_000,) * 2)
+    os.utime(run_dir / "captures" / "room.png.vlcheck.json", ns=(edit - 1_000_000,) * 2)
+    newer = run_dir / "captures" / "room-after-move.png"
+    newer.write_bytes(b"png")
+    record = {"image": str(newer), "camera": f"{ROOT}/RoomCamera", "status": "verdict"}
+    (run_dir / "captures" / "room-after-move.png.vlcheck.json").write_text(json.dumps(record))
+    os.utime(run_dir / "captures" / "room-after-move.png.vlcheck.json", ns=(edit + 1_000_000,) * 2)
+    argv = ["verify-bake", "--workflow", "my_workflow", "--snapshot", str(run_dir / "live_scene.json")]
+
+    assert module.main([*argv, "--check", "Is the blue cube on the table?"]) == 0
+
+    checks = {
+        check["camera"]: check for check in json.loads((run_dir / "verify_bake.json").read_text())["visual_checks"]
+    }
+    assert checks["RoomCamera"]["live_image"] == str(newer)
+    assert "live_capture_stale" not in checks["RoomCamera"]
+    assert checks["Robot:head"]["live_capture_stale"] is True
+    assert "bake_visual Robot:head (stale live capture: the live capture predates" in capsys.readouterr().out
+
+
+def test_verify_bake_judges_staleness_by_the_edit_the_snapshot_recorded(tmp_path, monkeypatch, capsys) -> None:
+    """The edit stamp is shared by every scene and session: an edit after the bake must not stale its captures."""
+    module = _load_script()
+    run_dir, _ = _bake_run(tmp_path, module, monkeypatch, "Is the blue cube on the table?")
+    stamp = tmp_path / ".run" / "local-agent-bridge" / "live_edit.stamp"
+    stamp.parent.mkdir(parents=True)
+    stamp.touch()
+    edit = stamp.stat().st_mtime_ns
+    for name in ("head", "room"):
+        os.utime(run_dir / "captures" / f"{name}.png.vlcheck.json", ns=(edit + 1_000_000,) * 2)
+    snapshot = run_dir / "live_scene.json"
+    snapshot.write_text(json.dumps({**json.loads(snapshot.read_text()), "last_live_edit_ns": edit}))
+    # An edit in the reopened session, after the bake.
+    os.utime(stamp, ns=(edit + 5_000_000_000,) * 2)
+    argv = ["verify-bake", "--workflow", "my_workflow", "--snapshot", str(snapshot)]
+
+    assert module.main([*argv, "--check", "Is the blue cube on the table?"]) == 0
+
+    checks = json.loads((run_dir / "verify_bake.json").read_text())["visual_checks"]
+    assert [check["camera"] for check in checks if check["status"] == "verdict"]
+    assert not [check for check in checks if check.get("live_capture_stale")]
+    assert "stale live capture" not in capsys.readouterr().out
+
+
+def test_export_scene_records_the_last_live_edit(tmp_path, monkeypatch) -> None:
+    module = _load_script()
+    monkeypatch.setattr(module, "WORKFLOWS_ROOT", tmp_path)
+    args = module.build_parser().parse_args(_export_argv(Path("/tmp/run")))
+    assert '"last_live_edit_ns": 0,' in args.code_builder(args)
+    stamp = tmp_path / ".run" / "local-agent-bridge" / "live_edit.stamp"
+    stamp.parent.mkdir(parents=True)
+    stamp.touch()
+    assert f'"last_live_edit_ns": {stamp.stat().st_mtime_ns},' in args.code_builder(args)
+
+
+def test_local_agent_export_needs_a_check_of_each_attached_camera(tmp_path, monkeypatch) -> None:
+    module = _load_script()
+    sent = _fake_checkout(tmp_path, module, monkeypatch, snapshot=_snapshot(_g1(LIVE_HEAD)))
+    run_dir = tmp_path / "runs" / "my_workflow" / "20261207_120000"
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    # A room-camera check satisfies the visual gate, but nobody looked through the G1's eyes.
+    _check_capture(module, run_dir / "room.png")
+
+    with pytest.raises(SystemExit, match=f"(?s)no visual check of an attached camera .*Robot:head \\({LIVE_HEAD}\\)"):
+        module.main(_export_argv(run_dir))
+    assert not (run_dir / "live_scene.json").exists()
+
+    image = run_dir / "head.png"
+    image.write_bytes(b"png")
+    capture = ["capture-camera", "--prim-path", LIVE_HEAD, "--output-path", str(image), "--check", "Table ahead?"]
+    assert module.main(capture) == 0
+    sent.clear()
+    assert module.main(_export_argv(run_dir)) == 0
+    assert (run_dir / "live_scene.json").is_file()
+
+
+def test_the_missing_camera_refusal_names_the_manifest_for_an_embodiment(tmp_path, monkeypatch) -> None:
+    module = _load_script()
+    _fake_checkout(tmp_path, module, monkeypatch, snapshot=_snapshot(_g1(None)))
+
+    with pytest.raises(SystemExit, match="(?s)add-known-asset.*arena/i4h_arena/scenes/manifest/my_workflow.yaml"):
+        module.main(_export_argv(tmp_path))

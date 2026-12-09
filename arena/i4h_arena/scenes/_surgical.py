@@ -77,7 +77,7 @@ class SurgicalScene(Scene):
         if self.spec.embodiment == "star":
             from i4h_arena.embodiments.star import StarEmbodiment  # noqa: PLC0415
 
-            return StarEmbodiment(**shared)
+            return StarEmbodiment(**shared, newton=self._newton())
         if self.spec.embodiment == "dvrk_dual_psm":
             from i4h_arena.embodiments.psm import DualPsmEmbodiment  # noqa: PLC0415
 
@@ -96,8 +96,6 @@ class SurgicalScene(Scene):
             shared["newton"] = True
             if self.asset_mode != "reach_psm":
                 shared["ik_body_offset"] = (0.0, 0.0, _psm_newton.GRASP_DEPTH_M)
-            if self.asset_mode in ("lift_needle", "lift_needle_organs"):
-                shared["gripper_close"] = _psm_newton.NEEDLE_GRIPPER_CLOSE
         return PsmEmbodiment(**shared)
 
     def _newton(self) -> bool:
@@ -108,11 +106,19 @@ class SurgicalScene(Scene):
         super().configure_env_cfg(env_cfg)
         if not self._newton():
             return
-        from i4h_arena.embodiments._psm_newton import compensate_gravity_if_disabled  # noqa: PLC0415
+        from i4h_arena.embodiments._psm_newton import (  # noqa: PLC0415
+            compensate_gravity_if_disabled,
+            stiffen_needle_contacts,
+        )
 
         manipulandum = getattr(env_cfg.scene, "object", None)
         if manipulandum is not None:
             compensate_gravity_if_disabled(manipulandum)
+            if self.asset_mode in ("lift_needle", "lift_needle_organs"):
+                # Newton-only branch: a cfg without num_substeps should fail here, not
+                # silently halve the needle's contact stiffness.
+                solver_dt = env_cfg.sim.dt / env_cfg.sim.physics.num_substeps
+                stiffen_needle_contacts(manipulandum, solver_dt=solver_dt)
             if self.asset_mode != "reach_psm":
                 from i4h_arena.newton_meshes import decompose_bodies  # noqa: PLC0415
 

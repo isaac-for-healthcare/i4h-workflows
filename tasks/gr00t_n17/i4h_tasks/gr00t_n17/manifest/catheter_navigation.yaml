@@ -59,6 +59,8 @@ observation:
   - route_lateral_m
 train:
   output_dir: /tmp/gr00t_catheter_n17
+  # `--base-model nvidia/GR00T-H-N1.7` is an experimental base; see the
+  # fine-tune section of docs/workflows/endoluminal-robotics.md.
   base_model: nvidia/GR00T-N1.7-3B
   max_steps: 10000
   save_steps: 1000

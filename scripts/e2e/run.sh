@@ -21,7 +21,7 @@ RECORD_EPISODES="${RECORD_EPISODES:-3}"
 MIMIC_EPISODES="${MIMIC_EPISODES:-3}"
 FINETUNE_STEPS="${FINETUNE_STEPS:-500}"
 FINETUNE_BATCH_SIZE="${FINETUNE_BATCH_SIZE:-32}"
-VALIDATE_EPISODES="${VALIDATE_EPISODES:-3}"
+VALIDATE_EPISODES="${VALIDATE_EPISODES:-10}"
 
 usage() {
   cat <<EOF
@@ -43,6 +43,13 @@ Options:
   --headless             record and replay without the interactive viewport
                          (checkpoint validation always runs headless)
   -h, --help
+
+Environment:
+  RECORD_EPISODES        policy episodes to record (default 3)
+  MIMIC_EPISODES         mimic variants generated from the successful recordings (default 3)
+  FINETUNE_STEPS         fine-tuning steps (default 500)
+  FINETUNE_BATCH_SIZE    fine-tuning batch size (default 32)
+  VALIDATE_EPISODES      episodes that validate the fine-tuned checkpoint (default 10)
 EOF
 }
 
@@ -127,6 +134,8 @@ print((annotate and annotate.criterion) or prompt)
 print(",".join(annotate.cameras) if annotate else "")
 print(annotate.judge if annotate else "")
 print((annotate and annotate.frames) or "")
+print(annotate.state if annotate else "")
+print((annotate and annotate.min_fraction) or "")
 PY
 )
 readarray -t META <<<"$META_TEXT"
@@ -138,10 +147,16 @@ ANNOTATE_CRITERION="${META[3]}"
 ANNOTATE_CAMERAS="${META[4]:-}"
 ANNOTATE_JUDGE="${META[5]:-}"
 ANNOTATE_FRAMES="${META[6]:-}"
+ANNOTATE_STATE="${META[7]:-}"
+ANNOTATE_MIN_FRACTION="${META[8]:-}"
 ANNOTATE_ARGS=(--task "$ANNOTATE_CRITERION")
 [ -z "$ANNOTATE_CAMERAS" ] || ANNOTATE_ARGS+=(--camera "$ANNOTATE_CAMERAS")
 [ -z "$ANNOTATE_JUDGE" ] || ANNOTATE_ARGS+=(--judge "$ANNOTATE_JUDGE")
 [ -z "$ANNOTATE_FRAMES" ] || ANNOTATE_ARGS+=(--frames "$ANNOTATE_FRAMES")
+[ -z "$ANNOTATE_STATE" ] || ANNOTATE_ARGS+=(--state "$ANNOTATE_STATE")
+[ -z "$ANNOTATE_MIN_FRACTION" ] || ANNOTATE_ARGS+=(--min-fraction "$ANNOTATE_MIN_FRACTION")
+ANNOTATE_STATE_NOTE=""
+[ -z "$ANNOTATE_STATE" ] || ANNOTATE_STATE_NOTE=" state=\"$ANNOTATE_STATE\" min_fraction=${ANNOTATE_MIN_FRACTION:-default}"
 
 if [ -n "$RUN_DIR" ]; then
   case "$RUN_DIR" in /*) ;; *) RUN_DIR="$CALLER_CWD/$RUN_DIR" ;; esac
@@ -159,6 +174,8 @@ VERIFY_DIR="$RUN_DIR/validate"
 VIZ_STATE="$RUN_DIR/viz-state"
 VLLM_CONTAINER="${I4H_ANNOTATOR_VLLM_CONTAINER:-i4h-workflows-annotator-vllm}"
 VLLM_OWNED=0
+VIZ_STARTED=0
+VIZ_HINTED=0
 
 stage() { printf '\n========== %s ==========\n' "$1"; }
 run() {
@@ -167,7 +184,8 @@ run() {
   printf '\n'
   [ "$DRY_RUN" -eq 1 ] || "$@"
 }
-# Fail the stage unless at least one episode of the run in $1 succeeded.
+# Fail the stage unless at least one episode of the run in $1 succeeded. The 500-step smoke
+# checkpoint wins about 40% of its episodes, so 3 episodes would all fail about 1 run in 5.
 require_success() {
   printf '+ require a successful episode under %q\n' "$1"
   [ "$DRY_RUN" -eq 1 ] && return
@@ -182,16 +200,38 @@ print(f"[e2e] {successes}/{len(results)} validation episodes succeeded")
 raise SystemExit(0 if successes else 1)
 PY
 }
+# The visualizer stays up after the run, for the user to browse the dataset; say how to stop it.
+viz_hint() {
+  [ "$VIZ_HINTED" -eq 0 ] || return 0
+  VIZ_HINTED=1
+  local stop_all="(or ./stop.sh $ENV_ID)"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "[e2e] the visualizer stays up after the run; stop it with:" \
+      "tools/dataset/scripts/viz.sh --stop --port <port> --state-dir $VIZ_STATE $stop_all"
+    return 0
+  fi
+  local pid_file port
+  for pid_file in "$VIZ_STATE"/lerobot-viz.*.pid; do
+    [ -f "$pid_file" ] || continue
+    port="${pid_file##*/lerobot-viz.}"
+    port="${port%.pid}"
+    echo "[e2e] visualizer on port $port stays up; stop it with:" \
+      "tools/dataset/scripts/viz.sh --stop --port $port --state-dir $VIZ_STATE $stop_all"
+  done
+}
 cleanup() {
   if [ "$VLLM_OWNED" -eq 1 ]; then
     tools/annotator/scripts/vllm.sh stop >/dev/null 2>&1 || true
+  fi
+  if [ "$VIZ_STARTED" -eq 1 ]; then
+    viz_hint
   fi
 }
 trap cleanup EXIT INT TERM
 
 cat <<EOF
 [e2e] env=$ENV_ID scene=$SCENE stack=$STACK task=$TASK_ID robot=$ROBOT trainable=$TRAINABLE
-[e2e] annotate: judge=${ANNOTATE_JUDGE:-terminal} cameras=${ANNOTATE_CAMERAS:-first} criterion="$ANNOTATE_CRITERION"
+[e2e] annotate: judge=${ANNOTATE_JUDGE:-terminal} cameras=${ANNOTATE_CAMERAS:-first} criterion="$ANNOTATE_CRITERION"$ANNOTATE_STATE_NOTE
 [e2e] run_dir=$RUN_DIR
 EOF
 
@@ -244,7 +284,11 @@ run uv run --project tools/dataset i4h-dataset convert "$FILTERED" "$DATASET" \
   --robot "$ROBOT" --repo-id "local/${ENV_ID}_e2e" --successful-only --task "$TASK_DESCRIPTION"
 
 stage visualize
-[ "$SKIP_VIZ" -eq 1 ] || run tools/dataset/scripts/viz.sh "$DATASET" --state-dir "$VIZ_STATE"
+if [ "$SKIP_VIZ" -eq 0 ]; then
+  # Recorded as the workflow, so ./stop.sh <workflow> and ./stop.sh all stop it too.
+  run tools/dataset/scripts/viz.sh "$DATASET" --state-dir "$VIZ_STATE" --track "$ENV_ID"
+  VIZ_STARTED=1
+fi
 
 stage finetune
 if [ "$TRAINABLE" -eq 0 ]; then

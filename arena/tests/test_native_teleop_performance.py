@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES.
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 """Exercise the pinned native tool without booting Kit or requiring input hardware."""
 
@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 import torch
 
@@ -39,7 +40,14 @@ def tool_namespace(no_record):
     )
     return functions(
         ROOT / "third_party/IsaacLab-3939445/scripts/tools/record_demos.py",
-        {"setup_output_directories", "process_success_condition", "handle_reset", "run_simulation_loop"},
+        # process_accept_request is the tablecloth accept control's (isaaclab_teleop_accept.patch).
+        {
+            "setup_output_directories",
+            "process_success_condition",
+            "process_accept_request",
+            "handle_reset",
+            "run_simulation_loop",
+        },
         dict(args_cli=args, torch=torch, contextlib=contextlib, time=SimpleNamespace(time=lambda: 0)),
     )
 
@@ -170,7 +178,12 @@ def test_empty_sensor_mask_skips_even_provider_and_renderer_initialization():
     ns = functions(
         ROOT / "arena/i4h_arena/sensors/fluoroscopy.py",
         {"FluoroscopySensor"},
-        dict(SensorBase=object, wp=SimpleNamespace(to_torch=lambda x: x), torch=torch),
+        dict(
+            SensorBase=object,
+            wp=SimpleNamespace(to_torch=lambda x: x),
+            torch=torch,
+            nvtx_range=lambda name: contextlib.nullcontext(),
+        ),
     )
     sensor = object.__new__(ns["FluoroscopySensor"])
     sensor._device = "cpu"
@@ -218,9 +231,12 @@ def test_config_disables_all_dataset_terms_and_keeps_progress_hook(record, monke
 
 def test_partial_sensor_mask_preserves_unselected_buffers_and_frames():
     from i4h_arena.medical.catheter import CatheterState
+    from i4h_arena.medical.fluoroscopy_display import device_rows
 
     class Renderer:
         def render(self, *args, env_mask, vessel=None):
+            # The sensor reads its mask to the host once and hands that on (NVBug 7202940).
+            assert isinstance(env_mask, np.ndarray)
             assert env_mask.tolist() == [False, True, False]
             return {"rgb": torch.full((3, 2, 2, 3), 255, dtype=torch.uint8)}
 
@@ -231,14 +247,17 @@ def test_partial_sensor_mask_preserves_unselected_buffers_and_frames():
             SensorBase=object,
             wp=SimpleNamespace(to_torch=lambda x: x),
             torch=torch,
+            np=np,
+            device_rows=device_rows,
             CatheterState=CatheterState,
             SlangFluoroscopyRenderer=Renderer,
+            nvtx_range=lambda name: contextlib.nullcontext(),
         ),
     )
     sensor = object.__new__(ns["FluoroscopySensor"])
     sensor._device = "cpu"
     sensor._num_envs = 3
-    sensor.display_revision = __import__("numpy").array([4, 5, 6])
+    sensor.display_revision = np.array([4, 5, 6])
     sensor._data = SimpleNamespace(
         frame_id=torch.tensor([4, 5, 6]), output={"rgb": torch.zeros((3, 2, 2, 3), dtype=torch.uint8)}
     )
@@ -388,10 +407,13 @@ def test_sensor_reset_invalidates_only_selected_display_environments(selected):
     ns = functions(
         ROOT / "arena/i4h_arena/sensors/fluoroscopy.py",
         {"FluoroscopySensor"},
-        dict(SensorBase=Base, np=np, torch=torch),
+        dict(SensorBase=Base, SlangFluoroscopyRenderer=type("Renderer", (), {}), np=np, torch=torch),
     )
     sensor = object.__new__(ns["FluoroscopySensor"])
     sensor.display_revision = np.array([4, 6, 8])
+    sensor._num_envs = 3
+    sensor._patient_renderers = []
+    sensor._renderer = None
     expected = sensor.display_revision.copy()
     expected[slice(None) if selected is None else selected] += 1
     sensor.reset(env_ids=selected)
@@ -408,9 +430,18 @@ def test_sensor_reset_mask_has_priority_and_preserves_peer_revisions():
     ns = functions(
         ROOT / "arena/i4h_arena/sensors/fluoroscopy.py",
         {"FluoroscopySensor"},
-        dict(SensorBase=Base, np=np, torch=torch, wp=SimpleNamespace(to_torch=lambda value: value)),
+        dict(
+            SensorBase=Base,
+            SlangFluoroscopyRenderer=type("Renderer", (), {}),
+            np=np,
+            torch=torch,
+            wp=SimpleNamespace(to_torch=lambda value: value),
+        ),
     )
     sensor = object.__new__(ns["FluoroscopySensor"])
     sensor.display_revision = np.array([4, 6, 8])
+    sensor._num_envs = 3
+    sensor._patient_renderers = []
+    sensor._renderer = None
     sensor.reset(env_ids=[0, 2], env_mask=torch.tensor([False, True, False]))
     np.testing.assert_array_equal(sensor.display_revision, [4, 7, 8])

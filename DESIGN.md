@@ -44,7 +44,7 @@ Use Isaac Lab for anything it expresses, IsaacLab-Arena for a concept Isaac Lab 
 | Robot | Arena `EmbodimentBase` subclasses, including subclasses of Arena's own G1 embodiments | None |
 | Goal | Arena `TaskBase` subclasses returning `TaskTerminationCfg`, built from Isaac Lab manager term cfgs | None |
 | Running an environment | Arena's `policy_runner`: `get_action`, then `env.step`, until each episode ends on a termination | `environments.py` times episodes out at the step budget each scene was validated with |
-| Launching a workflow | The policy runner, `record_demos.py`, `replay_demos.py`, and each stack's server, each a separate command | `run.sh` (`scripts/run_workflow.py`) composes a mode's commands from its workflow declaration, starts its policy server and waits for it, and stops what it started; `stop.sh` stops a background run. It runs nothing those tools cannot, and `run.sh show` prints the commands |
+| Launching a workflow | The policy runner, `record_demos.py`, `replay_demos.py`, and each stack's server, each a separate command | `run.sh` (`scripts/run_workflow.py`) composes a mode's commands from its workflow declaration, starts its policy server and waits for it, and stops what it started; `stop.sh` stops a background run, `train.sh` run (`rl-<workflow>`) or e2e visualizer, only while each recorded process is still the one started. It runs nothing those tools cannot, and `run.sh show` prints the commands |
 | Rule-based controllers | Arena `PolicyBase` | Controllers for each procedure: reach, lift, probe sweep, scissor keyframes, catheter sweeps, holding still |
 | Policies whose dependencies conflict with Isaac Sim | Arena's remote policies and clients (GR00T's `PolicyClient`, openpi's websocket client) | Client policies that build each i4h checkpoint's request from the environment's observations, and `serve` modules that start the stack's own server with i4h's modality configs and fixes |
 | Teleoperation | Isaac Lab devices, `record_demos.py`, Isaac Teleop | Devices for the SO-ARM, the G1 and the catheter where Isaac Lab has none |
@@ -101,7 +101,7 @@ Tools consume recordings or derived datasets in their own uv environments. They 
 | LeRobot viewer | `tools/dataset/scripts/viz.sh` | LeRobot dataset | Local HTML viewer |
 | Cosmos adapter | `uv run --project tools/cosmos i4h-cosmos` | HDF5 recording or augmented MP4 files | Per-camera MP4 exports or an HDF5 recording with imported visual variants |
 
-`tools/annotator/scripts/vllm.sh` manages the default local Qwen VLM container for annotation. `tools/cosmos/scripts/serve.sh` manages the optional local Cosmos service; it needs an `HF_TOKEN` whose account has been granted the gated Cosmos 3 and `nvidia/Cosmos-1.0-Guardrail` repositories, and passes it into the container when it is set.
+`tools/annotator/scripts/vllm.sh` manages the default local Qwen VLM container for annotation. `tools/cosmos/scripts/serve.sh` manages the optional local Cosmos service; it needs an `HF_TOKEN` whose account has been granted the gated Cosmos 3 and `nvidia/Cosmos-1.0-Guardrail` repositories, and passes it into the container when it is set. The round trip is `i4h-cosmos export`, one transfer request per clip to that service, then `i4h-cosmos import`; the header of `serve.sh` gives the request (endpoint, control hints, frame count and the resize back to the camera's size that import needs) and links the pinned upstream recipes.
 
 ### Imports
 
@@ -122,7 +122,7 @@ Manifests make facts available without importing the code or environment that ow
 | `arena/i4h_arena/embodiments/manifest/*.yaml` | Cross-process robot metadata such as state/action labels, joint names, calibration, and home pose | Devices, policy clients, dataset conversion |
 | `tasks/*/i4h_tasks/*/manifest/*.yaml` | A policy task's summary and optional prompt, embodiment, cameras, requirements, model, observation, and training configuration | The stack's `serve` and `train` modules, e2e |
 
-The scene manifest's `annotate` block tells the VLM annotator what success looks like on camera: the criterion, the cameras to show, and whether to judge the final state or the motion. It belongs to the scene because it holds for every recording of it, whichever controller, checkpoint, or operator produced it.
+The scene manifest's `annotate` block tells the VLM annotator what success looks like on camera: the criterion, the cameras to show, whether to judge the final state or the motion, and optionally a `state` that must hold at a `min_fraction` of evenly spaced instants, which the annotator counts from one yes/no question per instant rather than leaving to the model. It belongs to the scene because it holds for every recording of it, whichever controller, checkpoint, or operator produced it.
 
 ## Policies
 
@@ -148,7 +148,7 @@ Each step stores the action beside the state and observations it was chosen from
 
 | Consumer | Use of the recording |
 | --- | --- |
-| Replay | `replay_demos.py` restores the initial state and reapplies the stored actions |
+| Replay | `replay_demos.py` restores the initial state and reapplies the stored actions; GPU physics keeps the result close to the recording but not bit-exact, and a scene's guide states how close (navigation replays print their tip deviation from `diagnostics/tip_world_m`; the endoluminal guide gives 0.1 mm for scripted recordings) |
 | Mimic | Perturbs whole episodes |
 | Annotation | Grades episodes against the scene's `annotate` criterion |
 | Dataset conversion | Converts arrays and embodiment labels into a LeRobot dataset |

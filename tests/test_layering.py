@@ -507,7 +507,8 @@ ROBOT_MANIFEST = ROOT / "arena" / "i4h_arena" / "embodiments" / "manifest"
 
 
 def test_every_scene_embodiment_has_a_descriptor():
-    scenes = [dict(body, name=name) for name, body in _scenes()]
+    # "none" is a scene without a robot, as create_blank_environment.py and the authoring snapshot write it.
+    scenes = [dict(body, name=name) for name, body in _scenes() if body["embodiment"] != "none"]
     missing = sorted({s["embodiment"] for s in scenes if not (ROBOT_MANIFEST / f"{s['embodiment']}.yaml").is_file()})
     assert not missing, f"scenes name robots with no descriptor in {ROBOT_MANIFEST}: {missing}"
 

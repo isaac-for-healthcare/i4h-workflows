@@ -106,4 +106,6 @@ The tool adds no independent state noise, does not rerun physics or re-label suc
 
 ## Completion gate
 
+Before the final reply, check it against every item below: give each one, or say why it does not apply.
+
 Report input and output paths, source and generated counts, final total, action-noise value, seed, optional node, the inherited-success and frame-copy limitations, and the conversion and visualizer result when requested.

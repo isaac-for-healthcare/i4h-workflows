@@ -19,22 +19,9 @@ Licensed under BSD-3-Clause (https://github.com/Kitware/CMake/blob/master/LICENS
 coverage (https://pypi.org/project/coverage/)
 Licensed under Apache 2.0 (https://github.com/nedbat/coveragepy/blob/master/LICENSE.txt)
 
-CuPy (https://pypi.org/project/cupy-cuda12x)
-Copyright (c) 2015 Preferred Infrastructure, Inc.
-Copyright (c) 2015 Preferred Networks, Inc.
-Licensed under MIT (https://raw.githubusercontent.com/cupy/cupy/v12.2.0/LICENSE)
-
-dearpygui (https://pypi.org/project/dearpygui/)
-2025 Dear PyGui, LLC
-Licensed under MIT (https://github.com/hoffstadt/DearPyGui/blob/master/LICENSE)
-
 flash-attn (https://github.com/Dao-AILab/flash-attention)
 Copyright (c) 2022, the respective contributors (primary author: Tri Dao)
 Licensed under BSD-3-Clause (https://github.com/Dao-AILab/flash-attention/blob/main/LICENSE)
-
-gcc (https://anaconda.org/conda-forge/gcc)
-1988-2025 Free Software Foundation, Inc.
-Licensed under GPL-3.0 (https://gcc.gnu.org/onlinedocs/gcc/Copying.html)
 
 JAX (https://github.com/jax-ml/jax)
 Licensed under Apache 2.0 (https://github.com/jax-ml/jax/blob/main/LICENSE)
@@ -42,13 +29,6 @@ Licensed under Apache 2.0 (https://github.com/jax-ml/jax/blob/main/LICENSE)
 lerobot (https://github.com/huggingface/lerobot)
 2024 The Hugging Face team. All rights reserved.; 2023 Columbia Artificial Intelligence and Robotics Lab; 2023 Yunhai Feng; 2023 Nicklas Hansen & Yanjie Ze; 2023 Tony Z. Zhao; 2020 - present, Facebook, Inc
 Licensed under Apache 2.0 (https://github.com/huggingface/lerobot/blob/main/LICENSE)
-
-libstdcxx-ng (https://anaconda.org/conda-forge/libstdcxx-ng)
-2009 Free Software Foundation, Inc.
-Licensed under GPL-3.0 (https://gcc.gnu.org/onlinedocs/libstdc++/manual/license.html)
-
-libxcb-cursor0 (https://launchpad.net/ubuntu/mantic/amd64/libxcb-cursor0)
-Licensed under MIT (https://gitlab.freedesktop.org/xorg/lib/libxcb-cursor/-/blob/master/COPYING)
 
 opencv-python (https://github.com/opencv/opencv-python)
 Copyright (c) Olli-Pekka Heinisuo
@@ -61,26 +41,6 @@ Orbit Surgical (https://github.com/orbit-surgical/orbit-surgical)
 2024, The ORBIT-Surgical Project Developers.
 Licensed under BSD-3-Clause (https://github.com/orbit-surgical/orbit-surgical/blob/main/LICENCE)
 
-Orbit-Surgical (https://github.com/orbit-surgical/orbit-surgical)
-2024-2025, The ORBIT-Surgical Project Developers.
-Licensed under BSD-3-Clause (https://github.com/orbit-surgical/orbit-surgical/blob/main/LICENCE)
-
-parametrized (parameterized · PyPI)
-2010 David
-Licensed under BSD License (https://github.com/wolever/parameterized/blob/master/LICENSE.txt)
-
-pybind11-dev (https://github.com/pybind/pybind11)
-2016 Wenzel Jakob , All rights reserved.
-Licensed under BSD-3-Clause (https://github.com/pybind/pybind11/blob/master/LICENSE)
-
-pyrealsense2 (https://pypi.org/project/pyrealsense2/)
-2017 Intel Corporation
-Licensed under Apache 2.0 (https://github.com/IntelRealSense/librealsense/blob/master/LICENSE)
-
-rti.connext (https://pypi.org/project/rti.connext/)
-2024 Real-Time Innovations, Inc. |br|
-Licensed under Commercial (https://community.rti.com/static/documentation/connext-dds/7.3.0/doc/api/connext_dds/api_python/_sources/copyright.rst.txt)
-
 toml (https://pypi.org/project/toml/)
 2013-2019 William Pearson; 2015-2016 Julien Enselme; 2016 Google Inc.; 2017 Samuel Vasko; 2017 Nate Prewitt; 2017 Jack Evans; 2019 Filippo Broggini
 Licensed under MIT (https://github.com/uiri/toml/blob/master/LICENSE)
@@ -88,20 +48,6 @@ Licensed under MIT (https://github.com/uiri/toml/blob/master/LICENSE)
 torch (https://pypi.org/project/torch/)
 2016- Facebook, Inc (Adam Paszke); 2014- Facebook, Inc (Soumith Chintala); 2011-2014 Idiap Research Institute (Ronan Collobert); 2012-2014 Deepmind Technologies (Koray Kavukcuoglu); 2011-2012 NEC Laboratories America (Koray Kavukcuoglu); 2011-2013 NYU (Clement Farabet); 2006-2010 NEC Laboratories America (Ronan Collobert, Leon Bottou, Iain Melvin, Jason Weston); 2006 Idiap Research Institute (Samy Bengio); 2001-2004 Idiap Research Institute (Ronan Collobert, Samy Bengio, Johnny Mariethoz); 2016 Facebook Inc.; 2015 Google Inc.; 2015 Yangqing Jia; 2019-2020 Kakao Brain; 2022 Cruise LLC.; 2024 Tri Dao.
 Licensed under BSD-3-Clause (https://github.com/pytorch/pytorch/blob/main/LICENSE)
-
-v4l-utils (https://github.com/gjasny/v4l-utils)
-Copyright (C) 1989, 1991 Free Software Foundation, Inc.
-Licensed under GPL-2.0 (https://github.com/gjasny/v4l-utils/blob/master/COPYING)
-
-x11-utils (https://launchpad.net/ubuntu/+source/x11-utils)
-2011 Gaetan Nadon; 1994-2003 The XFree86 Project, Inc. All Rights Reserved.; 1993
-The Regents of the University of California. All rights reserved.; 2003 The NetBSD Foundation, Inc.; 2001-2002 Damien Miller. All rights reserved.; 1998 Todd C. Miller &lt;Todd.Miller@courtesan.com&gt;; 2001-2004 Thomas Winischhofer; 1991-2000 Silicon Graphics, Inc. All Rights Reserved.; 2001 by Bigelow &amp; Holmes Inc. Luxi font; 2001 by URW++ GmbH. All Rights
-Licensed under MIT (https://www.x.org/releases/current/doc/xorg-docs/License.html)
-
-xvfb (https://launchpad.net/ubuntu/jammy/+package/xvfb)
-2011 Gaetan Nadon; 1994-2003 The XFree86 Project, Inc. All Rights Reserved.; 1993
-The Regents of the University of California. All rights reserved.; 2003 The NetBSD Foundation, Inc.; 2001-2002 Damien Miller. All rights reserved.; 1998 Todd C. Miller &lt;Todd.Miller@courtesan.com&gt;; 2001-2004 Thomas Winischhofer; 1991-2000 Silicon Graphics, Inc. All Rights Reserved.; 2001 by Bigelow &amp; Holmes Inc. Luxi font; 2001 by URW++ GmbH. All Rights
-Licensed under MIT (https://www.x.org/releases/current/doc/xorg-docs/License.html)
 
 tyro (https://pypi.org/project/tyro/)
 Licensed under MIT (https://github.com/brentyi/tyro/blob/main/LICENSE)
@@ -114,14 +60,17 @@ matplotlib (https://pypi.org/project/matplotlib/)
 Licensed under Python Software Foundation License (https://github.com/matplotlib/matplotlib/blob/main/LICENSE/LICENSE)
 
 Isaac Lab (https://github.com/isaac-sim/IsaacLab)
-Copyright (c) 2022-2025, The Isaac Lab Project Developers.
-Licensed under BSD-3-Clause (https://github.com/isaac-sim/IsaacLab/blob/ffff603eafc6b74264a5261cc0183d6a65390d78/LICENSE)
+Copyright (c) 2022-2026, The Isaac Lab Project Developers.
+Licensed under BSD-3-Clause (https://github.com/isaac-sim/IsaacLab/blob/39394453ceaac256349ad822e675a93485373667/LICENSE)
 
 Isaac Lab Arena (https://github.com/isaac-sim/IsaacLab-Arena)
-Licensed under Apache 2.0 (https://github.com/isaac-sim/IsaacLab-Arena/blob/0a1b8c2345691c2f225b4a01b96dbe4d0aeb221c/LICENSE.md)
+Licensed under Apache 2.0 (https://github.com/isaac-sim/IsaacLab-Arena/blob/67f5b19fd604859fecbe1aa91a6361b815e80f5c/LICENSE.md)
+
+Isaac Lab Arena, GR00T N1.6 policy service (https://github.com/isaac-sim/IsaacLab-Arena)
+Licensed under Apache 2.0 (https://github.com/isaac-sim/IsaacLab-Arena/blob/c7edf3a9d5d8276565208f72422f8f8a0806d6cf/LICENSE.md)
 
 Isaac Sim (https://github.com/isaac-sim/IsaacSim)
-Repository software licensed under Apache 2.0 (https://github.com/isaac-sim/IsaacSim/blob/045ca8b59622b99a408092124377c66346e8d9c2/LICENSE)
+Repository software licensed under Apache 2.0 (https://github.com/isaac-sim/IsaacSim/blob/74a9356b20250dd60337d90b4b4d913c9454d32b/LICENSE)
 Additional NVIDIA components required to build or use it are under https://www.nvidia.com/en-us/agreements/enterprise-software/isaac-sim-additional-software-and-materials-license/
 
 leisaac (https://github.com/LightwheelAI/leisaac)
@@ -136,19 +85,24 @@ Licensed under the NVIDIA License (https://github.com/NVIDIA/Isaac-GR00T/blob/e8
 Isaac GR00T 1.7 (https://github.com/NVIDIA/Isaac-GR00T)
 Licensed under Apache 2.0 (https://github.com/NVIDIA/Isaac-GR00T/blob/4b1dca9d88d2a0b9ea5a65aa61c82ff89f5c4f0e/LICENSE)
 
+GR00T-H (https://github.com/NVIDIA-Medtech/GR00T-H)
+Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+Licensed under Apache 2.0 (https://github.com/NVIDIA-Medtech/GR00T-H/blob/d8369db7c85ae0ae9f2cbd08b5ec2ca52d69af55/LICENSE)
+third_party/gr00t_n17_gr00t_h_base.patch ports code from GR00T-H commit d8369db7.
+
 RLinf (https://github.com/RLinf/RLinf)
 Licensed under Apache 2.0 (https://github.com/RLinf/RLinf/blob/a4b6abe205d7942f45cf3e8843c3e72ce818729d/LICENSE)
 
 i4h-physics-simulation (https://github.com/isaac-for-healthcare/i4h-physics-simulation)
 Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
-Licensed under Apache 2.0 (https://github.com/isaac-for-healthcare/i4h-physics-simulation/blob/827dc426888b614d4e75d4cd309e66f1ae9ce753/LICENSE)
+Licensed under Apache 2.0 (https://github.com/isaac-for-healthcare/i4h-physics-simulation/blob/311ef937281efaad801a4f8f5b61030f65994d95/LICENSE)
 
 i4h-sensor-simulation (https://github.com/isaac-for-healthcare/i4h-sensor-simulation)
-Licensed under Apache 2.0 (https://github.com/isaac-for-healthcare/i4h-sensor-simulation/blob/5d6ba8547a4c6e25af7eaf551f6a34371ccd6350/LICENSE)
+Licensed under Apache 2.0 (https://github.com/isaac-for-healthcare/i4h-sensor-simulation/blob/2f0a54b396ea395216a27a9ae02dd182dfe71ea2/LICENSE)
 
 i4h-digital-twin (https://github.com/isaac-for-healthcare/i4h-digital-twin)
 Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
-Licensed under Apache 2.0 (https://github.com/isaac-for-healthcare/i4h-digital-twin/blob/6b6470cff156ba15b573ae1b4b44c3a77654b8b3/LICENSE)
+Licensed under Apache 2.0 (https://github.com/isaac-for-healthcare/i4h-digital-twin/blob/a01431d9f3de77f8a0fbffbf70444f57bdfa88cc/LICENSE)
 
 xr_teleoperate (https://github.com/unitreerobotics/xr_teleoperate, fetched from the fork https://github.com/isaac-for-healthcare/xr_teleoperate)
 2025 HangZhou YuShu TECHNOLOGY CO.,LTD. ("Unitree Robotics")
@@ -169,3 +123,10 @@ Licensed under Apache 2.0 (https://github.com/sharpa-robotics/sharpa-urdf-usd-xm
 T-Rex (https://github.com/ZhuoyangLiu2005/T-Rex)
 2026 The Regents of the University of California
 Licensed under MIT (https://github.com/ZhuoyangLiu2005/T-Rex/blob/ba4047ce3e9f3d2013d60de600e136897e90ccb8/LICENSE)
+
+third_party/setup.sh (i4h-workflows dependency setup helper)
+Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+Licensed under Apache 2.0; the complete license is in third_party/LICENSE.setup.
+This notice covers the local setup helper. Downloaded dependency checkouts and
+patches to their sources retain their respective upstream license terms, listed
+above. The downloaded checkouts are not tracked in this repository.

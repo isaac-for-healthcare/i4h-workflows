@@ -97,12 +97,14 @@ def test_patient_twin_reaches_rsl_rl_scene_and_artifacts(
         assert cwd == ROOT
         assert env["I4H_RL_TRAINER_CONFIG"] == str(navigation_profile.trainer_config)
         assert command[command.index("--patient-twin") + 1] == str(twin.resolve())
+        assert command[command.index("--catheter-backend") + 1] == navigation_profile.simulation.catheter_backend
         if operation == "train":
             scenes = []
 
             def load_scene(task, args):
                 assert task == navigation_profile.scene
                 assert args.patient_twin == str(twin.resolve())
+                assert args.catheter_backend == navigation_profile.simulation.catheter_backend
                 assert args.fluoro_backend is None and args.fluoro_device is None and args.hu_to_mu is None
                 scenes.append(task)
                 return SimpleNamespace(
@@ -129,6 +131,7 @@ def test_patient_twin_reaches_rsl_rl_scene_and_artifacts(
         else:
             args = rsl_rl_eval._parser().parse_args(command[3:])
             assert args.patient_twin == [str(twin.resolve())]
+            assert args.catheter_backend == navigation_profile.simulation.catheter_backend
             assert args.fluoro_backend is None and args.fluoro_device is None and args.hu_to_mu is None
             Path(args.output).write_text('{"episodes": 1}\n')
             if args.export_policy:
@@ -148,6 +151,7 @@ def test_patient_twin_reaches_rsl_rl_scene_and_artifacts(
     assert len(launched) == 1
     metadata = json.loads((output / ("policy.json" if operation == "export" else "run.json")).read_text())
     assert metadata["patient_twin"] == str(twin.resolve())
+    assert metadata["catheter_backend"] == navigation_profile.simulation.catheter_backend
 
 
 @pytest.mark.parametrize("operation", ["train", "eval", "export"])

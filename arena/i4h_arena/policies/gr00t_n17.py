@@ -24,7 +24,7 @@ from isaaclab_arena.assets.register import register_policy
 from isaaclab_arena.policy.policy_base import PolicyBase, PolicyCfg
 
 from i4h_arena.medical.catheter_recording import downsample_frame
-from i4h_arena.policies._chunks import ChunkReplay, from_lerobot, to_lerobot, uint8_image
+from i4h_arena.policies._chunks import ChunkReplay, check_chunk_width, from_lerobot, to_lerobot, uint8_image
 
 #: Per checkpoint: the observation group, the terms concatenated into its state vector,
 #: (camera term -> video key), (state group -> slice of that vector), the action groups
@@ -80,6 +80,7 @@ class Gr00tN17RemotePolicy(ChunkReplay, PolicyBase[Gr00tN17RemotePolicyCfg]):
         self.layout = LAYOUTS[config.embodiment]
         self.horizon = config.open_loop_horizon or self.layout["open_loop_horizon"]
         self._client = PolicyClient(host=config.remote_host, port=config.remote_port)
+        self._endpoint = f"{config.remote_host}:{config.remote_port}"
         self._language_key: str | None = None
         self.task_description: str | None = None
 
@@ -107,6 +108,9 @@ class Gr00tN17RemotePolicy(ChunkReplay, PolicyBase[Gr00tN17RemotePolicyCfg]):
         # One (1, horizon, width) or (horizon,) chunk per action group, in action order.
         parts = [np.asarray(_group(actions, key), dtype=np.float64) for key in layout["action"]]
         chunk = np.concatenate([part.reshape(-1, part.shape[-1] if part.ndim > 1 else 1) for part in parts], axis=-1)
+        check_chunk_width(
+            "GR00T N1.7", self.config.embodiment, _widths(layout["action"], parts), action_dim, self._endpoint
+        )
         if layout["lerobot_units"]:
             chunk = from_lerobot(chunk, layout["lerobot_units"])
         full = torch.zeros(chunk.shape[0], action_dim)
@@ -116,7 +120,20 @@ class Gr00tN17RemotePolicy(ChunkReplay, PolicyBase[Gr00tN17RemotePolicyCfg]):
     def _frame(self, image: torch.Tensor) -> np.ndarray:
         frame = uint8_image(image.cpu()).numpy()
         edge = self.layout["frame_edge"]
-        return downsample_frame(frame, edge) if edge else frame
+        if not edge:
+            return frame
+        reduced = downsample_frame(frame, edge)
+        if reduced.shape[:2] != (edge, edge):
+            raise ValueError(
+                f"a {frame.shape[1]}x{frame.shape[0]} frame does not box-average to the {edge}x{edge} the checkpoint "
+                f"was trained on; render a square detector at a multiple of {edge}"
+            )
+        return reduced
+
+
+def _widths(keys: tuple[str, ...], parts: list[np.ndarray]) -> dict[str, int]:
+    """Each action group's width as served: the last axis, or 1 for a ``(horizon,)`` chunk."""
+    return {key: (part.shape[-1] if part.ndim > 1 else 1) for key, part in zip(keys, parts, strict=True)}
 
 
 def _group(actions: dict, key: str) -> np.ndarray:

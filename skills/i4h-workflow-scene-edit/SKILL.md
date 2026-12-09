@@ -90,54 +90,19 @@ Once ready, inspect and modify the running stage with `scripts/live_scene_edit.p
 
 Treat a compound prompt as an ordered stream of edits, not as one batch script. Run one bridge transaction for one user-visible operation, wait for its viewport update, inspect its result, and only then apply the next operation. For example, adding a table, two tools, two trays, and a robot is six live transactions. Never hide all requested edits inside one remote Python file or patch owning source while the user is waiting for the stage to change.
 
-Use the one-operation helper from the repository root for common edits:
-
-```bash
-arena/.venv/bin/python scripts/live_scene_edit.py add-known-asset \
-  --asset surgical_table \
-  --prim-path /World/envs/env_0/Table \
-  --position 0,0,0
-
-arena/.venv/bin/python scripts/live_scene_edit.py add-cube \
-  --prim-path /World/envs/env_0/RedCube \
-  --position 0,0,0.3 \
-  --size 0.1 \
-  --color 1,0,0
-
-arena/.venv/bin/python scripts/live_scene_edit.py scale-by \
-  --prim-path /World/envs/env_0/RedCube \
-  --factor 2
-
-arena/.venv/bin/python scripts/live_scene_edit.py set-transform \
-  --prim-path /World/envs/env_0/Robot \
-  --position=-4.64,0,0.8 \
-  --rotation 0,0,0
-
-arena/.venv/bin/python scripts/live_scene_edit.py set-view \
-  --eye 2.6,-7,3.4 \
-  --target=-1.8,0,0.75
-
-arena/.venv/bin/python scripts/live_scene_edit.py camera-from-view \
-  --prim-path /World/envs/env_0/RoomCamera
-
-arena/.venv/bin/python scripts/live_scene_edit.py capture-camera \
-  --prim-path /World/envs/env_0/RoomCamera \
-  --output-path "$I4H_RUN_DIR/room-camera.png"
-```
-
-When a comma-separated vector begins with a negative number, bind it with `=` (for example, `--position=-0.5,0.5,0.1`) so the argument parser does not treat the value as another option.
+Use the one-operation helper from the repository root for common edits; `references/live-scene-edit-commands.md` shows each command form (`add-known-asset`, `add-cube`, `scale-by`, `set-transform`, `set-view`, `camera-from-view`, `capture-camera`).
 
 <!-- markdownlint-disable-next-line MD013 -->
 The helper intentionally accepts one operation per invocation, selects the affected prim, advances visible render updates, and prints the resulting world bounds. Prefer `add-known-asset` for catalogued Healthcare assets: it reuses canonical USD, scale, orientation, physics metadata, attached-camera metadata, embodiment metadata, and expected metric bounds, then rejects a result whose size differs by more than 20%. The `g1` preset must create the standard `head` camera below the live robot preview; treat a missing camera prim as a failed robot edit, activate it, and verify its view before continuing. If no executable preset exists, warm-start from `references/existing-scene-assets.md` and its owning source before using generic `add-usd`. `add-known-asset`, `add-usd`, `add-cube`, and `camera-from-view` tag their prims for deterministic export; pass `--name` or `--alias` when the source/manifest name cannot be derived generically from the prim path. Inspect bounds before continuing. Use `capture-camera` for fast visible camera checks: it activates the requested camera, schedules a synchronous `FileCapture`, advances the renderer, and rejects an absent, empty, or stale output. Do not use the upstream asynchronous viewport screenshot helper in the persistent bridge session. Use `activate-camera` when capture is unnecessary, `inspect` for one-prim verification, and `--help` for the other operations. Use raw `isaacsim_send.py` only for an operation the helper does not support, and still send one observable edit per call; record any untagged prim explicitly when baking.
 
-Infer ordinary support relationships from the requested workspace and measured bounds. A robot or object intended for a table, cart, tray, pad, or floor must have its lower support bound aligned with that surface and its footprint plausibly contained by it; do not accept a floor-mounted, floating, or visibly interpenetrating placement merely because every named asset is present. Include those support relationships in the bounded visual rubric before baking.
+Infer ordinary support relationships from the requested workspace and measured bounds. A robot or object intended for a table, cart, tray, pad, or floor must have its lower support bound aligned with that surface and its footprint plausibly contained by it; do not accept a floor-mounted, floating, or visibly interpenetrating placement merely because every named asset is present. Judge those support relationships with `capture-camera ... --check "<bounded rubric>"`, which runs `local-agent/vlcheck.py`, before baking.
 
 Send a short progress update while the scene visibly changes; design the source representation and prepare baking only after the live result exists.
 
 ## Session lifecycle
 
 - On every later scene prompt, use `./local-agent/bridge.sh status <scene>` and `rundir <scene>` to find the managed session and its run directory; a listening port alone is insufficient. Reuse that session; do not reset or relaunch the scene unless the requested change requires it.
-- After adding a robot, verify every camera declared by its authoring preset. For G1, require the live `Robot/Asset/head_link/RobotHeadCam` preview and bake with the registered G1 embodiment, whose `robot_head_cam` sensor the scene manifest declares as the `head` camera.
+- After adding a robot, check each camera its preset attaches (G1: `Robot/Asset/head_link/RobotHeadCam`) with `capture-camera --check`; `export-scene` refuses a robot without that camera or, under the Local Agent, without that check. Bake the registered G1 embodiment with `head` in the scene manifest, or `verify-bake` reports the camera missing.
 - Return control to the user after each prompt while leaving the simulator and bridge running. Baking does not imply stop.
 - On stop/exit, close the session with `./local-agent/bridge.sh stop <scene>`; without a bake, leave source unchanged.
 - Use offline/source-first editing only when the user explicitly disables live mode or the bridge cannot operate; report the blocker first. An offline edit followed by a reopen is not live authoring.
@@ -148,7 +113,7 @@ Read `references/isaacsim-skill-routing.md`, then load only the upstream skills 
 
 ## Iterate live, then let the coding agent bake
 
-Apply requested changes through port 8226 first; do not preemptively patch files merely because their eventual owner is known. When explicitly asked to bake/save/persist, export the confirmed live values into the session's run directory and resolve the reusable catalog facts without launching another simulator:
+Apply requested changes through port 8226 first; do not preemptively patch files merely because their eventual owner is known. An edit request ends at the live result: report it and wait. Only when the user's own message asks to bake, save, or persist, record it with `./local-agent/bridge.sh bake <scene> "<their words>"` (the Local Agent refuses export without it), then export the confirmed live values into the session's run directory and resolve the reusable catalog facts without launching another simulator:
 
 ```bash
 I4H_RUN_DIR="$(./local-agent/bridge.sh rundir <scene>)"
@@ -156,8 +121,7 @@ I4H_RUN_DIR="$(./local-agent/bridge.sh rundir <scene>)"
 arena/.venv/bin/python scripts/live_scene_edit.py export-scene \
   --workflow <scene> \
   --root-path /World/envs/env_0 \
-  --output-path "$I4H_RUN_DIR/live_scene.json"
-
+  --output-path "$I4H_RUN_DIR/live_scene.json" &&
 arena/.venv/bin/python scripts/authoring_info.py snapshot \
   <scene> "$I4H_RUN_DIR/live_scene.json"
 ```
@@ -187,7 +151,7 @@ arena/.venv/bin/python -m pytest arena/tests/test_scene.py <focused-arena-tests.
 uvx ruff==0.5.2 check --config pyproject.toml <changed-python-files...>
 ```
 
-The light suite checks the scene's contract test, manifests, and layering; the Arena scene test checks that the scene is still an Arena environment named after it. Use the Ruff version pinned in `.pre-commit-config.yaml`. Run focused tests through each affected component's uv project. Then stop the exported live session and reopen once with `./local-agent/bridge.sh start <scene>`, compare every requested visual change, transform, world bound, and declared camera against the exported snapshot with `inspect` and `capture-camera`, and stop when requested; static tests cannot catch a wrong quaternion convention. Do not add extra restarts between export, source editing, and this check.
+The light suite checks the scene's contract test, manifests, and layering; the Arena scene test checks that the scene is still an Arena environment named after it. Use the Ruff version pinned in `.pre-commit-config.yaml`. Run focused tests through each affected component's uv project. Then stop the exported live session, reopen once with `./local-agent/bridge.sh start <scene>`, run `live_scene_edit.py verify-bake --workflow <scene> --snapshot <bake-run-dir>/live_scene.json --check "<rubric>"` (it compares every exported prim and camera, judges each declared camera's reopened capture beside its live one, and writes `verify_bake.json`), and stop when requested; static tests cannot catch a wrong quaternion convention. Do not add extra restarts between export, source editing, and this check.
 
 When physics, reset, actuation, policy observations, behavior, or success changed, run every mode of the workflow that consumes the change, as `./run.sh list` shows them; holding the robot still is insufficient:
 
@@ -220,4 +184,6 @@ Use `i4h-workflow-create` for a new workflow. A paused live session validates st
 
 ## Completion gate
 
-Report upstream skills used, live session/bridge status, edits applied live, whether persistence was authorized, owning sources changed only during bake, static tests, live and persisted visible observations, camera checks, dynamic rollout results including collision-negative evidence when applicable, clean stop status, and any unresolved mismatch.
+Before the final reply, check it against every item below: give each one, or say why it does not apply.
+
+Report upstream skills used, live session/bridge status, edits applied live, whether persistence was authorized, owning sources changed only during bake, static tests, live and persisted `vlcheck` verdicts (or deferred), camera checks, the `verify-bake` result, dynamic rollout results including collision-negative evidence when applicable, clean stop status, and any unresolved mismatch.

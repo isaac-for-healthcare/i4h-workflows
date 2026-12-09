@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES.
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 """Portable, selected-episode continuation for native navigation."""
 
@@ -15,6 +15,8 @@ import warp as wp
 from isaaclab.managers import RecorderTerm
 
 from i4h_common.catheter_backend import CONTINUATION_SCHEMA
+
+from .navigation_settling import CONTROL_FIELDS, STATE_FIELDS, resolve_fields
 
 
 def tensor_bundle(bundle):
@@ -56,10 +58,12 @@ def _source_identity(env):
         "medical/carm.py",
         "medical/catheter_drive.py",
         "medical/numerical_catheter.py",
+        "medical/mounted_catheter.py",
         "embodiments/catheter.py",
         "embodiments/franka_catheter.py",
         "envcfg/endoluminal_navigation/numerical.py",
         "medical/navigation_continuation.py",
+        "medical/navigation_settling.py",
         "medical/navigation_reward.py",
         "medical/navigation_goal.py",
         "medical/navigation_observation.py",
@@ -98,13 +102,25 @@ def configuration_identity(env):
     # override. It does not change the continuation layout or the torch RNG device.
     # Keep every image-formation setting and the complete source/anatomy hash checked.
     sensor_settings.pop("slang_device_type", None)
-    settings = json.dumps(sensor_settings, sort_keys=True, default=str).encode()
+    solver = getattr(getattr(getattr(env.cfg, "sim", None), "physics", None), "solver_cfg", None)
+    coupling = {
+        name: getattr(solver, name, None)
+        for name in (
+            "mounts",
+            "coupling_mode",
+            "coupling_solver",
+            "coupling_iterations",
+            "coupling_relaxation",
+            "proxy_mode",
+        )
+    }
+    settings = json.dumps({"sensor": sensor_settings, "coupling": coupling}, sort_keys=True, default=str).encode()
     digest = hashlib.sha256(_source_identity(env).tobytes() + settings).hexdigest()
     return np.frombuffer(f"numerical:{CONTINUATION_SCHEMA}:{digest}".encode(), np.uint8).copy()
 
 
 def host_arrays(env):
-    from .navigation_goal import HOLD_COUNTER_ATTR, hold_counter
+    from .navigation_goal import hold_counter
     from .navigation_reward import REMAINING_ARC_ATTR
 
     catheter = env.scene["catheter"]
@@ -114,6 +130,7 @@ def host_arrays(env):
         "episode_length": env.episode_length_buf,
         "action": env.action_manager.action,
         "previous_action": env.action_manager.prev_action,
+        # Capture the current tensor: arrival replaces this env attribute each evaluation.
         "arrival_hold": hold_counter(env),
     }
     if not hasattr(env, "reward_buf"):
@@ -129,8 +146,6 @@ def host_arrays(env):
         result[f"reward{name}"] = getattr(env.reward_manager, name)
     for name in ("_term_dones", "_last_episode_dones", "_truncated_buf", "_terminated_buf"):
         result[f"termination{name}"] = getattr(env.termination_manager, name)
-    # Capture the current tensor: arrival replaces this env attribute each evaluation.
-    result["arrival_hold"] = getattr(env, HOLD_COUNTER_ATTR)
     if not hasattr(env, REMAINING_ARC_ATTR):
         setattr(env, REMAINING_ARC_ATTR, torch.full((env.num_envs,), float("nan"), device=env.device))
     result["remaining_arc"] = getattr(env, REMAINING_ARC_ATTR)
@@ -139,7 +154,7 @@ def host_arrays(env):
         ("drive", drive, ("_raw_actions", "_processed_actions", "_tip_bend_angle")),
         ("carm", carm, ("_raw_actions", "_processed_actions", "_angle_rad", "_root_position", "_root_orientation")),
         ("catheter", catheter._data, ("insertion_m", "rotation_rad", "command")),
-        ("rail", getattr(drive, "_rail", None), ("_arc_m", "_twist_rad")),
+        ("rail", getattr(drive, "_rail", None), ("_arc_m", "_twist_rad", "_seed", "_seeded", "_orientation")),
         ("introducer", getattr(drive, "_introducer", None), ("_depth_m", "_prev_flange_pos", "_primed")),
         (
             "approach",
@@ -161,17 +176,19 @@ def host_arrays(env):
                 result[f"{label}{name}"] = getattr(owner, name)
     coupled = env.i4h.physics.coupled
     if coupled is not None:
+        feedback = getattr(coupled, "feedback_state", None)
+        if feedback is not None:
+            for name, array in feedback().items():
+                result[f"feedback_{name}"] = wp.to_torch(array).view(env.num_envs, -1, *array.shape[1:])
         rigid = coupled.rigid
         for name in ("qacc_warmstart", "qfrc_applied", "xfrc_applied", "ctrl", "act", "time"):
             result[f"mj_{name}"] = wp.to_torch(getattr(rigid.mjw_data, name))
-        for family, container, names in (
-            ("rigid_state", env.i4h.physics.state, ("body_q", "body_qd", "body_f", "joint_q", "joint_qd")),
-            ("rigid_control", env.i4h.physics.control, ("joint_target_pos", "joint_target_vel", "joint_f")),
+        for family, container, groups in (
+            ("rigid_state", env.i4h.physics.state, STATE_FIELDS),
+            ("rigid_control", env.i4h.physics.control, CONTROL_FIELDS),
         ):
-            for name in names:
-                value = getattr(container, name, None)
-                if value is not None:
-                    result[f"{family}_{name}"] = wp.to_torch(value).view(env.num_envs, -1, *value.numpy().shape[1:])
+            for name, value in resolve_fields(container, groups):
+                result[f"{family}_{name}"] = wp.to_torch(value).view(env.num_envs, -1, *value.numpy().shape[1:])
         robot = env.scene["robot"]
         result["robot_joint_pos"] = robot.data.joint_pos.torch
         result["robot_joint_vel"] = robot.data.joint_vel.torch
@@ -247,7 +264,11 @@ def validate(env, bundle, env_ids=None):
     expected = np.repeat(configuration_identity(env)[None], len(ids), axis=0)
     actual = np.asarray(bundle["identity"])
     if actual.dtype != expected.dtype or actual.shape != expected.shape or actual.tobytes() != expected.tobytes():
-        raise ValueError("navigation continuation backend/schema/source/configuration/anatomy mismatch")
+        raise ValueError(
+            "navigation continuation backend/schema/source/configuration/anatomy mismatch: requested numerical replay "
+            "must use the recording's numerical backend, original anatomy and matching Workflows/Numerical Sim checkout; "
+            "restore the recorded revisions and configuration before replaying"
+        )
     env.i4h.validate_continuation(bundle["numerical"], ids)
     destinations = host_arrays(env)
     if set(destinations) | {"progress_events"} != set(bundle["host"]):
@@ -285,21 +306,23 @@ def restore(env, bundle, env_ids=None):
     invalidate_arrival_readout(env)
     # Host scene assets are restored by reset_to before this boundary. Flush the
     # host's deferred solver cache reset before writing numerical history.
+    device_ids = torch.as_tensor(ids, device=env.device)
     if env.i4h.physics.coupled is not None:
         robot = env.scene["robot"]
-        device_ids = torch.as_tensor(ids, device=env.device)
         robot.write_joint_state_to_sim(
             torch.as_tensor(bundle["host"]["robot_joint_pos"], device=env.device),
             torch.as_tensor(bundle["host"]["robot_joint_vel"], device=env.device),
             env_ids=device_ids,
         )
     env.sim.forward()
-    device_ids = torch.as_tensor(ids, device=env.device)
     for key, destination in destinations.items():
         if isinstance(destination, torch.Tensor):
             destination[device_ids] = torch.as_tensor(bundle["host"][key], device=destination.device)
         else:
             destination[ids] = bundle["host"][key]
+    rail = getattr(env.action_manager.get_term("catheter"), "_rail", None)
+    if rail is not None:
+        rail.request_seed()
     env.action_manager.get_term("carm_orbit")._write_pose()
     env.i4h.restore_continuation(bundle["numerical"], ids)
     env.i4h.order_inputs()

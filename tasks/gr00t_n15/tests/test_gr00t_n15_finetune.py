@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -49,6 +50,24 @@ def test_a_dry_run_does_not_download_a_hugging_face_dataset(monkeypatch, capsys)
 
     assert train.main(_train_argv("--max-steps", "1", "--dry-run")) == 0
     assert "dataset_path = ['lerobot/svla_so101_pickplace']" in capsys.readouterr().out
+
+
+def test_a_dry_run_says_it_did_not_check_the_dataset(monkeypatch, capsys, tmp_path) -> None:
+    """NVBug 7176561: a dry run with a missing dataset path exited 0 and looked like a full check."""
+    from i4h_common import training
+    from i4h_tasks.gr00t_n15 import _finetune, train
+
+    monkeypatch.setattr(_finetune.importlib.util, "find_spec", lambda _name: object())
+    monkeypatch.setattr(training, "resolve_dataset", lambda _d: pytest.fail("a dry run must not resolve datasets"))
+    missing = str(tmp_path / "qa_missing_dataset")
+    argv = ["--task", "gr00t_n15/scissor_pick_and_place", "--dataset", missing, "lerobot/svla_so101_pickplace"]
+
+    assert train.main([*argv, "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert f"dataset not checked in a dry run: {missing}\n" in out
+    assert "dataset not checked in a dry run: lerobot/svla_so101_pickplace\n" in out
+    # The wording QA's WF-TRAIN-011 looks for.
+    assert re.search(r"(?i)dataset.*(not|un)\s*(checked|validated|resolved|verified)", out)
 
 
 def test_multi_gpu_from_train_py_relaunches_train_py_not_the_trainer_file(monkeypatch) -> None:

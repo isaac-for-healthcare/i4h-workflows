@@ -13,14 +13,16 @@ Every workflow runs as an IsaacLab-Arena environment: an i4h scene, exposed by `
 If a component environment is missing, run `./setup.sh`. Run a workflow with `./run.sh`; it runs rule-based, policy, and idle modes with Arena's policy runner, teleoperation with Isaac Lab's `record_demos.py`, and replay with `replay_demos.py`. A policy mode starts the checkpoint's server from its own stack, waits for it, and stops it after the run:
 
 ```bash
-./run.sh surgical_reach_psm --rule-based --episodes 1 --headless --record
-./run.sh scissor_pick_and_place --policy --episodes 1 --headless
+./run.sh surgical_reach_psm --rule-based --episodes 1
+./run.sh scissor_pick_and_place --policy --episodes 1
 ./run.sh show scissor_pick_and_place --policy
 ```
 
+`run.sh` opens the simulator window by default. Add `--headless`, `--record`, `--no-cameras`, or any other option only when the user asks for it or the loaded skill requires it, and say which option and why before launch.
+
 `./run.sh show` prints the server and Arena or Isaac Lab commands without running them; use it to explain or debug a run. Each run writes to `runs/<workflow>/<YYYYMMDD_HHMMSS>/` unless `--run-dir` names a directory, and prints how many episodes succeeded. A bare scene name runs too, for viewing, live editing, and replay.
 
-Stop a foreground run with Ctrl+C and a background one with `./stop.sh <workflow>`, which stops only the runs `run.sh` started in this checkout. Never stop a run by a tool or module name that other sessions may also be running. Stop a live scene session with `./local-agent/bridge.sh stop <scene>`.
+Stop a foreground run with Ctrl+C and a background one with `./stop.sh <workflow>`, and a background `./train.sh rl` run with `./stop.sh rl-<workflow>`; `stop.sh` stops only processes this checkout's launchers recorded that are still running as recorded. Never stop a run by a tool or module name that other sessions may also be running. Stop a live scene session with `./local-agent/bridge.sh stop <scene>`.
 
 Create a blank workflow with `./scripts/create_blank_environment.py <scene_id> --specialty <specialty>`; it writes the scene and its `workflows/<specialty>/<scene_id>.yaml` declaration. Pass `--dry-run` to preview the generated files or `--validate` to run its contract, scene, and declaration tests after creation.
 
@@ -52,7 +54,9 @@ cd "$ROOT"
 
 `I4H_WORKFLOWS_REPO_URL` chooses the clone source and `I4H_WORKFLOWS` chooses or reuses a specific checkout. Never replace an existing checkout. The resolver clones only the maintained URL: any other `I4H_WORKFLOWS_REPO_URL` stops it until the user has confirmed that source and `I4H_WORKFLOWS_REPO_URL_TRUSTED` is set to the same URL.
 
-To edit a scene live, open it with `./local-agent/bridge.sh start <scene>`, which runs `./run.sh <scene> --live` with its timeline paused and Isaac Sim's Python server open, then apply one edit at a time with `arena/.venv/bin/python scripts/live_scene_edit.py`. Export confirmed edits with `scripts/live_scene_edit.py export-scene --workflow <scene> --output-path <run-dir>/live_scene.json` and resolve reusable facts with `arena/.venv/bin/python scripts/authoring_info.py snapshot <scene> <run-dir>/live_scene.json`. These utilities do not generate code; the coding agent patches the owning scene, asset source, and manifest while the snapshot remains a run artifact.
+To edit a scene live, open it with `./local-agent/bridge.sh start <scene>`, which runs `./run.sh <scene> --live` with its timeline paused and Isaac Sim's Python server open, then apply one edit at a time with `arena/.venv/bin/python scripts/live_scene_edit.py`. An edit request changes only the live stage: report the result and wait.
+
+Only when the user asks to bake, save, or persist, record their words with `./local-agent/bridge.sh bake <scene> "<request>"` (the Local Agent's shell refuses the export without it, and each bake needs its own request), then export confirmed edits with `scripts/live_scene_edit.py export-scene --workflow <scene> --root-path /World/envs/env_0 --output-path <run-dir>/live_scene.json` and resolve reusable facts with `arena/.venv/bin/python scripts/authoring_info.py snapshot <scene> <run-dir>/live_scene.json`. These utilities do not generate code; the coding agent patches the owning scene, asset source, and manifest while the snapshot remains a run artifact.
 
 Keep generated runtime artifacts under `runs/<workflow>/<YYYYMMDD_HHMMSS>/`, where `run.sh` puts them by default.
 
@@ -88,7 +92,12 @@ For generic Isaac Sim physics, cameras, USD, rendering, or spatial authoring, ro
 - Use `skills/i4h-workflow-create/` for a new blank scene and `skills/i4h-workflow-scene-edit/` for an existing scene or task contract.
 - Use the matching `skills/i4h-workflow-dataset-*` skill for teleoperation, replay, mimic, annotation, or conversion.
 - Use `skills/i4h-workflow-finetune/` for offline policy training, `skills/i4h-workflow-train-rl/` for online RL, and `skills/i4h-workflow-validate/` for rollouts.
+- Use `skills/i4h-workflow-profile/` for Nsight Systems profiling and measured step-time optimization.
 - Use `skills/i4h-workflow-e2e/` only for the full maintained data-to-policy pipeline and `skills/i4h-lerobot-viz/` for browser inspection of converted data.
+
+## Final Report
+
+Before the final reply, re-read the loaded skill's `## Completion gate` and go through it item by item: give each item, or say why it does not apply. Never drop a gate item to keep the reply short.
 
 ## Skill Validation
 

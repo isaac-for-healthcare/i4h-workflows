@@ -116,7 +116,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.dry_run:
         for field_name in sorted(vars(cfg)):
             print(f"  {field_name} = {getattr(cfg, field_name)!r}")
-        _finetune.check_video_codecs(cfg.dataset_path[0], cfg.video_backend)
+        for dataset_path in cfg.dataset_path:
+            _finetune.check_video_codecs(dataset_path, cfg.video_backend)
         return 0
 
     returncode = _finetune.run(cfg)

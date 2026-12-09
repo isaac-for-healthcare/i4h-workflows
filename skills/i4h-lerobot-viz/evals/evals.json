@@ -8,7 +8,7 @@
       "routes to i4h-lerobot-viz",
       "uses the existing converted LeRobot dataset with meta/info.json",
       "starts or reuses the HTML visualizer with tools/dataset/scripts/viz.sh",
-      "reports the local URL and the printed viz.sh --stop command",
+      "reports the local URL and the printed viz.sh --stop command (or ./stop.sh NAME when started with --track NAME)",
       "does not convert HDF5 as the main task"
     ]
   },

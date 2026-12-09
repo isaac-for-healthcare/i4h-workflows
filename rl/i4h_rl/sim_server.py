@@ -6,13 +6,45 @@ from __future__ import annotations
 
 import argparse
 import os
+import subprocess
 import sys
 import traceback
 from multiprocessing.connection import Listener
 from pathlib import Path
 
 from i4h_rl.artifacts import scene_patient_twin
+from i4h_rl.profile import CATHETER_BACKENDS
 from i4h_rl.sim_bridge import bridge_authkey, to_numpy_tree
+
+#: Isaac Sim starts with its DL denoiser (DLSS Ray Reconstruction) on. NGX cannot create
+#: that feature on compute capability 10.x GPUs (B200, DGX Station GB300) with drivers
+#: before R615 (NVBug 6938872), every frame's render then fails and the RTX cameras stay
+#: black (NVBug 7176728). The same launch-time switch as ``scripts/run_workflow.py``
+#: (``DL_DENOISER_OFF``), repeated here because this process starts Kit itself and the
+#: launcher's constants are not importable from the RL environment.
+DL_DENOISER_OFF = "--/rtx-transient/dldenoiser/enabled=false"
+#: Compute capability majors whose GPUs cannot create the DL denoiser (NVBug 6938872).
+NO_DL_DENOISER_MAJORS = ("10",)
+
+
+def _gpu_compute_capabilities() -> list[str]:
+    """Compute capability of every GPU ``nvidia-smi`` lists, e.g. ``["10.3"]``; none without it."""
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return [line.strip() for line in out.splitlines() if line.strip()]
+
+
+def _needs_dl_denoiser_off() -> bool:
+    """Whether a GPU here cannot create the DL denoiser. Kit renders on every GPU it sees, so any one counts."""
+    return any(cap.split(".", 1)[0] in NO_DL_DENOISER_MAJORS for cap in _gpu_compute_capabilities())
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -28,6 +60,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--patient-twin", action="append", default=None)
     parser.add_argument("--fluoro-backend", choices=("synthetic", "slang"), default=None)
     parser.add_argument("--fluoro-device", choices=("cuda", "vulkan"), default="vulkan")
+    parser.add_argument("--catheter-backend", choices=CATHETER_BACKENDS, default=None)
     parser.add_argument(
         "--hu-to-mu",
         choices=("interventional", "linear"),
@@ -61,6 +94,7 @@ def _scene_args(args: argparse.Namespace) -> argparse.Namespace:
         fluoro_device=args.fluoro_device,
         vessel_contrast=False,
         hu_to_mu=args.hu_to_mu,
+        catheter_backend=args.catheter_backend,
     )
 
 
@@ -86,7 +120,10 @@ def main(argv: list[str] | None = None) -> int:
         prepare_slang_for_kit(args.fluoro_device)
     from isaaclab.app import AppLauncher
 
-    sim_app = AppLauncher(headless=True, enable_cameras=args.enable_cameras).app
+    launch_kwargs = {"headless": True, "enable_cameras": args.enable_cameras}
+    if _needs_dl_denoiser_off():
+        launch_kwargs["kit_args"] = DL_DENOISER_OFF
+    sim_app = AppLauncher(**launch_kwargs).app
     env = None
     listener = None
     try:

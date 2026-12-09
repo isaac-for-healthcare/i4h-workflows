@@ -36,7 +36,8 @@ class CatheterNavigationTask(TaskBase):
     The route comes from the patient twin and is resolved while the embodiment
     seeds the rod along it, so the task is built from that resolved route
     rather than deriving a second copy. Without a twin there is no vessel to
-    navigate and every term getter returns ``None``: a workflow reading
+    navigate: observations fall back to the drive's own state, there are no
+    rewards, and episodes end only on the step budget. A workflow reading
     ``success`` then gets the absent-term zeros instead of a goal it can never
     meet, and the remaining arc and lumen width the rewards measure are
     undefined. Teleop and replay drive the action terms directly and never read
@@ -99,7 +100,7 @@ class CatheterNavigationTask(TaskBase):
     def get_scene_cfg(self) -> None:
         return None
 
-    def get_observation_cfg(self) -> CatheterNavigationObservationsCfg | None:
+    def get_observation_cfg(self) -> CatheterNavigationObservationsCfg | CatheterDriveObservationsCfg:
         """Low-dimensional navigation state, bound to this scene's route and target."""
         if self.target_world_m is None:
             return CatheterDriveObservationsCfg()

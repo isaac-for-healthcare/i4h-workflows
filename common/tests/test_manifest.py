@@ -139,6 +139,14 @@ def test_scene_directory_must_exist(tmp_path):
         load_scene_manifest(tmp_path / "nope")
 
 
+def test_scene_max_envs_is_optional_and_positive(tmp_path):
+    assert load_scene_spec(_write(tmp_path, SCENE, "soarm_scissors.yaml")).max_envs is None
+    assert load_scene_spec(_write(tmp_path, SCENE + "max_envs: 1\n", "one.yaml")).max_envs == 1
+    for bad in ("0", "-1", "1.5", "true", "one"):
+        with pytest.raises(ManifestError, match="max_envs must be a positive integer"):
+            load_scene_spec(_write(tmp_path, SCENE + f"max_envs: {bad}\n", "bad.yaml"))
+
+
 PHANTOM_SCENE = """\
 impl: i4h_arena.scenes.panda_phantom:PandaPhantomScene
 embodiment: panda
@@ -160,7 +168,27 @@ def test_a_scene_declares_how_its_recordings_are_graded(tmp_path):
     assert spec.annotate.criterion == "The probe rests on the phantom."
     assert spec.annotate.cameras == ("room", "wrist")
     assert spec.annotate.judge == "trajectory"
+    assert spec.annotate.state == "" and spec.annotate.min_fraction == 0.0
     assert load_scene_spec(_write(tmp_path, PHANTOM_SCENE, "psm_reach.yaml")).annotate is None
+
+
+def test_a_scene_declares_a_state_that_must_hold_for_much_of_the_attempt(tmp_path):
+    body = PHANTOM_SCENE + "annotate:\n  state: >-\n    The probe touches\n    the phantom.\n  min_fraction: 0.5\n"
+    spec = load_scene_spec(_write(tmp_path, body, "panda_phantom.yaml"))
+
+    assert spec.annotate.state == "The probe touches the phantom."
+    assert spec.annotate.min_fraction == 0.5
+
+
+def test_an_empty_state_key_declares_no_state(tmp_path):
+    """YAML reads ``state:`` with no value as null, which must not become the statement "None"."""
+    body = PHANTOM_SCENE + "annotate:\n  criterion: The probe scans.\n  state:\n"
+    spec = load_scene_spec(_write(tmp_path, body, "panda_phantom.yaml"))
+
+    assert spec.annotate.state == ""
+    assert spec.annotate.min_fraction == 0.0
+    with pytest.raises(ValueError, match="needs a state"):
+        load_scene_spec(_write(tmp_path, body + "  min_fraction: 0.6\n", "panda_phantom.yaml"))
 
 
 @pytest.mark.parametrize(
@@ -169,6 +197,7 @@ def test_a_scene_declares_how_its_recordings_are_graded(tmp_path):
         ("  cameras: [room, overview]\n", r"\['overview'\] the scene does not record \['room', 'wrist'\]"),
         ("  judge: final\n", "judge"),
         ("  cameras: room\n", "sequence of camera names"),
+        ("  state: The probe touches the phantom.\n  min_fraction: 50\n", "min_fraction"),
     ],
 )
 def test_a_scene_cannot_grade_with_what_it_does_not_record(tmp_path, annotate, message):

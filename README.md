@@ -1,7 +1,7 @@
 # Isaac for Healthcare - Workflows
 
 [![Isaac Sim](https://img.shields.io/badge/Isaac%20Sim-6.2.0-silver.svg)](https://docs.isaacsim.omniverse.nvidia.com/6.2.0/index.html)
-[![Python](https://img.shields.io/badge/Python-3.11%2B-blue.svg)](https://docs.python.org/3/)
+[![Python](https://img.shields.io/badge/Python-3.11%20%7C%203.12-blue.svg)](https://docs.python.org/3/)
 [![License](https://img.shields.io/badge/License-Apache--2.0-yellow.svg)](LICENSE)
 [![General Linting](https://github.com/isaac-for-healthcare/i4h-workflows/actions/workflows/pre-commit.yml/badge.svg?branch=main)](https://github.com/isaac-for-healthcare/i4h-workflows/actions/workflows/pre-commit.yml)
 
@@ -27,11 +27,17 @@ See [DESIGN.md](DESIGN.md) for detailed architecture and ownership rules.
 
 ## Requirements
 
-- Ubuntu 22.04 or 24.04 on `x86_64` or `aarch64`
+- Ubuntu 22.04 or 24.04 on `x86_64` or `aarch64`. On `aarch64`, policy serving targets DGX Spark, DGX Station and Jetson AGX Thor, not Jetson or IGX Orin; the [Docker guide](docker/README.md#supported-arm64-policy-targets) says which stacks have been tested on each
 - RTX-capable NVIDIA GPU with 16 GB VRAM minimum for Isaac Sim; 48 GB recommended for i4h workflows
-- Linux driver `595.58.03` (the Isaac Sim 6.2 tested version) or a compatible newer production-branch driver
+- Linux driver `595.99.02` or a compatible newer production-branch driver. On DGX Spark, install Ubuntu's `nvidia-driver-595-open` with the prebuilt `linux-modules-nvidia-595-open-$(uname -r)` module; driver `595.58.03` crashes Isaac Sim there with `ERROR_DEVICE_LOST`
 - Some training profiles require more VRAM or multiple GPUs; see the workflow-specific documentation
 - `uv` and `git`
+- Python 3.11 or 3.12. `./setup.sh` has `uv` install the right one per environment, so no system Python is needed:
+  - 3.12 for `arena` and `tools/patient_twin` (Isaac Sim 6.2)
+  - 3.11 for the GR00T and openpi policy stacks and the `annotator`, `dataset` and `mimic` tools
+  - either version for `common`, `rl` and `tools/cosmos`
+
+  Python 3.13 is not supported.
 - CUDA Toolkit 12.x or 13.x, no newer than the driver supports, for endoluminal RL (CUDA fluoroscopy by default) or the standalone `xray-simulator` CLI; the endoluminal environments otherwise render patient-CT fluoroscopy on Vulkan. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md#failed-to-create-device-from-slang-fluoroscopy)
 - Network access for Python packages, third-party checkouts, models, and assets
 - Tens of GB for dependencies, plus additional model-cache space (large checkpoints such as GR00T N1.7 can require several dozen GB)
@@ -43,6 +49,8 @@ Workflows are organized by clinical robotics specialty. Each specialty page list
 
 `✓` means available, `—` means unavailable, and “RL training required” means you must train and export a policy first.
 
+SO-ARM Starter, Telesurgery, the standalone Robotic Surgery and Robotic Ultrasound trees, the in-repo tutorials and the `./i4h` CLI were replaced or removed in 0.8.0; see the [CHANGELOG](CHANGELOG.md#080---unified-workflow-runtime-on-isaac-sim-6) for what replaced each.
+
 ### [Laparoscopic Robotics](docs/workflows/laparoscopic-robotics.md)
 
 | Preview | Workflow | Purpose | Robot | Policy readiness | Rule-based |
@@ -53,6 +61,7 @@ Workflows are organized by clinical robotics specialty. Each specialty page list
 | ![Dual PSM reach scene](docs/workflows/images/thumbnail-surgical_reach_dual_psm.webp) | [`surgical_reach_dual_psm`](docs/workflows/laparoscopic-robotics.md) | Reach two targets with two arms. | dual dVRK PSM | — | ✓ |
 | ![PSM reach scene](docs/workflows/images/thumbnail-surgical_reach_psm.webp) | [`surgical_reach_psm`](docs/workflows/laparoscopic-robotics.md) | Reach a target with one PSM arm. | dVRK PSM | — | ✓ |
 | ![STAR reach scene](docs/workflows/images/thumbnail-surgical_reach_star.webp) | [`surgical_reach_star`](docs/workflows/laparoscopic-robotics.md) | Reach a target with a STAR arm. | STAR | — | ✓ |
+| | [`liver_reach_retract`](docs/workflows/liver_reach_retract.md) | Reach, acquire, retract, hold and release a pinned liver patch. | Virtual grasper | RL training required | ✓ |
 
 ### [Ultrasound Robotics](docs/workflows/ultrasound-robotics.md)
 
@@ -65,8 +74,9 @@ Workflows are organized by clinical robotics specialty. Each specialty page list
 
 | Preview | Workflow | Purpose | Robot | Policy readiness | Rule-based |
 | --- | --- | --- | --- | --- | --- |
-| ![Fluoroscopy scene](docs/workflows/images/thumbnail-fluoroscopy_catheter_navigation.webp) | [`endoluminal_navigation`](docs/workflows/endoluminal-robotics.md) | Navigate a catheter with live fluoroscopy. | XPBD catheter + orbital C-arm | — | — |
+| ![Fluoroscopy scene](docs/workflows/images/thumbnail-fluoroscopy_catheter_navigation.webp) | [`endoluminal_navigation`](docs/workflows/endoluminal-robotics.md) | Navigate a catheter with live fluoroscopy. | XPBD catheter + orbital C-arm | GR00T N1.7 training required | — |
 | ![Fluoroscopy scene](docs/workflows/images/thumbnail-fluoroscopy_catheter_navigation.webp) | [`endoluminal_navigation_arm`](docs/workflows/endoluminal-robotics.md) | Navigate a catheter carried on a Franka Panda flange with live fluoroscopy. | Franka Panda + XPBD catheter + orbital C-arm | GR00T N1.7 training required | — |
+| | [`endoluminal_aorta_fluoroscopy`](docs/workflows/endoluminal-robotics.md#static-numerical-aorta) | Exercise the numerical static-aorta catheter under fixed fluoroscopy. | Numerical Sim catheter + fixed fluoroscopy detector | — | — |
 
 ### [Hospital Automation Robotics](docs/workflows/hospital-automation-robotics.md)
 
@@ -228,12 +238,19 @@ Use this interface when running, debugging, scripting, or integrating the workfl
 ./setup.sh
 ```
 
-This is the command-line equivalent of asking an AI agent to set up the repository. Arena installs stock `warp-lang==1.17.0` from the package index; no locally patched wheel is required. The upstream captured-HashGrid issue is tracked as [Warp #2426](https://github.com/NVIDIA/warp/issues/2426); see [the known-issue notes](TROUBLESHOOTING.md#warp-hashgrid-queries-return-incorrect-results-after-cuda-graph-replay).
+This is the command-line equivalent of asking an AI agent to set up the repository. Arena installs stock `warp-lang==1.19.0` from the package index; no locally patched wheel is required. The upstream captured-HashGrid issue is tracked as [Warp #2426](https://github.com/NVIDIA/warp/issues/2426); see [the known-issue notes](TROUBLESHOOTING.md#warp-hashgrid-queries-return-incorrect-results-after-cuda-graph-replay).
 
-Sensor simulation and the patient digital twin are now checked out as `third_party/i4h-sensor-simulation` and `third_party/i4h-digital-twin`. An older checkout still has `*-internal` copies that nothing reads any more; setup names them, and you can remove them:
+Physics simulation, sensor simulation and the patient digital twin are now checked out as `third_party/i4h-physics-simulation`, `third_party/i4h-sensor-simulation` and `third_party/i4h-digital-twin`. An older checkout still has `*-internal` copies that nothing reads any more; setup names them, and you can remove them:
 
 ```bash
-rm -rf third_party/i4h-sensor-simulation-internal third_party/i4h-digital-twin-internal && ./setup.sh
+rm -rf third_party/i4h-physics-simulation-internal third_party/i4h-sensor-simulation-internal third_party/i4h-digital-twin-internal && ./setup.sh
+```
+
+A checkout upgraded from v0.9.0 also keeps the environments of the projects this release removed and the third-party checkouts at v0.9.0's pins. Nothing reads them either, and you can remove them:
+
+```bash
+rm -rf engine/.venv workflows/.venv tasks/basic/.venv tasks/ik/.venv tasks/rsl_rl/.venv tasks/teleop/.venv \
+  third_party/IsaacLab-ffff603 third_party/IsaacLab-Arena-0a1b8c2 third_party/IsaacSim-045ca8b
 ```
 
 Container builds, DGX Spark, Jetson AGX Thor, and sibling vLLM usage are documented in the [Docker guide](docker/README.md). On `aarch64` hosts, apply the OpenMP preload Isaac Sim and torch need before launching anything that runs Isaac Sim:
@@ -262,7 +279,8 @@ Run a workflow with `./run.sh <workflow>` and a mode. Every workflow runs as an 
 
 Teleoperation with `--teleop` runs without dataset capture. Add `--record` to save successful demonstrations to `demos.hdf5` in the run directory, or `--record <path>.hdf5` to choose a file. `--episodes N` stops after N successful episodes with or without recording; otherwise teleop stays open until stopped.
 
-Each run writes its outputs, recordings and policy-server log to `runs/<workflow>/<timestamp>/` and prints how many episodes succeeded. A policy mode starts the checkpoint's server from its own environment, runs the episodes once the server listens, and stops it afterwards. Each episode ends on its environment's success term or after the step budget its workflow was validated with. `./run.sh show <workflow> [mode] [options]` prints the Arena or Isaac Lab commands a run would execute; [`workflows/<specialty>/<workflow>.yaml`](workflows/) declares them. Stop a run with Ctrl+C or by closing its window, or a background one with `./stop.sh <workflow>`; `./stop.sh` stops every run `run.sh` started in this checkout. Run `./run.sh --help` for every option.
+Each run writes its outputs, recordings and policy-server log to `runs/<workflow>/<timestamp>/` and prints how many episodes succeeded. A policy mode starts the checkpoint's server from its own environment, runs the episodes once the server listens, and stops it afterwards. Each episode ends on its environment's success term or after the step budget its workflow was validated with. `./run.sh show <workflow> [mode] [options]` prints the Arena or Isaac Lab commands a run would execute; [`workflows/<specialty>/<workflow>.yaml`](workflows/) declares them.
+Stop a run with Ctrl+C or by closing its window, or a background one with `./stop.sh <workflow>`, and a background `./train.sh rl` run with `./stop.sh rl-<workflow>`; `./stop.sh` stops everything `run.sh`, `train.sh` and the e2e visualizer started in this checkout, and only while each process is still the one it recorded. Run `./run.sh --help` for every option.
 
 <!-- markdownlint-disable MD033 -->
 
@@ -312,7 +330,7 @@ arena/.venv/bin/python scripts/live_scene_edit.py export-scene \
   --output-path "$RUN_DIR/live_scene.json"
 
 arena/.venv/bin/python scripts/authoring_info.py snapshot \
-  my_workflow "$RUN_DIR/live_scene.json"
+  my_workflow "$RUN_DIR/live_scene.json" > "$RUN_DIR/authoring_info.json"
 
 ./local-agent/bridge.sh stop my_workflow
 ```
@@ -337,6 +355,8 @@ common/.venv/bin/python -m pytest tests/test_my_workflow_contract.py tests/test_
 arena/.venv/bin/python -m pytest arena/tests/test_scene.py -q
 ./run.sh my_workflow --rule-based --episodes 1
 ```
+
+A scene with no success termination yet, such as a fresh blank scene, still ends each episode at its step budget, and the run reports `1 episode(s) ran; the scene has no success term`.
 
 ### Author New Workflow with an RL Policy from the Command Line
 
@@ -369,12 +389,14 @@ After the dry run succeeds, repeat the training command without `--dry-run`. Eva
 
 ```bash
 ./train.sh rl <workflow> \
-  --eval --checkpoint <checkpoint-or-run> --episodes 20
+  --eval --checkpoint <checkpoint> --episodes 20
 
 ./train.sh rl export <workflow> \
-  --checkpoint <checkpoint-or-run> \
+  --checkpoint <checkpoint> \
   --output-dir <export-directory>
 ```
+
+The checkpoint depends on the trainer. RSL-RL (`ultrasound_probe_reach`, `liver_reach_retract`) takes the `model_final.pt` (or a `model_<N>.pt`) that its training run wrote. RLinf (`assemble_trocar`, `endoluminal_navigation`, `endoluminal_navigation_arm`) takes the run directory (its `checkpoint.json`), a native checkpoint directory, or `full_weights.pt`.
 
 Then evaluate the checkpoint with `./run.sh <workflow> --policy --checkpoint <path>`: an RSL-RL checkpoint runs with Arena's `rsl_rl` policy (see [Ultrasound Robotics](docs/workflows/ultrasound-robotics.md#rl-training)), and an exported GR00T checkpoint behind its stack's server with the matching Arena client policy (see [Assemble trocar RL post-training](docs/workflows/hospital-automation-robotics.md#assemble-trocar-rl-post-training), which also documents the two-GPU runtime). `ultrasound_probe_reach` demonstrates RSL-RL PPO training from scratch; `assemble_trocar` demonstrates RLinf post-training from a GR00T checkpoint.
 
@@ -399,9 +421,29 @@ From the command line:
 ./scripts/e2e/run.sh --env scissor_pick_and_place
 ```
 
-The runner streams progress to the terminal and prints the exact per-run `workflow.log` path. It performs setup, policy recording, mimic expansion, VLM filtering, replay, LeRobot conversion, visualization, fine-tuning, and checkpoint validation. Use its `--skip-*` flags to omit optional stages, and `--headless` on a host without a display.
+The runner streams progress to the terminal and prints the exact per-run `workflow.log` path. It performs setup, policy recording, mimic expansion, VLM filtering, replay, LeRobot conversion, visualization, fine-tuning, and checkpoint validation. Use its `--skip-*` flags to omit optional stages, and `--headless` on a host without a display. The smoke fine-tune (500 steps on 3 recorded and 3 mimic demos) yields a checkpoint that succeeds in roughly 40% of its episodes, so checkpoint validation runs 10 episodes and the run exits 1 only when none succeeds; set `VALIDATE_EPISODES` for more or fewer, and `RECORD_EPISODES`, `MIMIC_EPISODES` or `FINETUNE_STEPS` for a stronger checkpoint.
 
-VLM filtering grades each episode against the `annotate` block of the scene manifest (`arena/i4h_arena/scenes/manifest/<scene>.yaml`), which names the visible success criterion, the cameras to show, and whether to judge the final state or the motion; a scene without one is graded on its policy task's prompt. Fine-tuning needs no Weights & Biases account: PI0 logs there only with `--wandb` or `train.wandb: true` in its task manifest, and GR00T N1.5 logs to TensorBoard, and GR00T N1.6 and N1.7 print the training loss to the console without writing TensorBoard events.
+VLM filtering grades each episode against the `annotate` block of the scene manifest (`arena/i4h_arena/scenes/manifest/<scene>.yaml`), which names the visible success criterion, the cameras to show, whether to judge the final state or the motion, and optionally a `state`, such as the probe touching the phantom, that must hold at a `min_fraction` of sampled instants; a scene without one is graded on its policy task's prompt. Fine-tuning needs no Weights & Biases account: PI0 logs there only with `--wandb` or `train.wandb: true` in its task manifest, and GR00T N1.5 logs to TensorBoard, and GR00T N1.6 and N1.7 print the training loss to the console without writing TensorBoard events.
+
+## Profile a Workflow
+
+With an AI agent, through the [`i4h-workflow-profile`](skills/i4h-workflow-profile/SKILL.md) skill:
+
+```text
+Profile surgical_reach_psm in rule-based mode with Nsight and tell me where the step time goes.
+```
+
+From the command line, with [Nsight Systems](https://developer.nvidia.com/nsight-systems) 2024.5 or newer:
+
+```bash
+RUN_DIR="$PWD/runs/surgical_reach_psm/$(date +%Y%m%d_%H%M%S)"
+mkdir -p "$RUN_DIR"
+nsys profile --output "$RUN_DIR/profile" --trace=cuda,nvtx \
+  --capture-range=cudaProfilerApi --capture-range-end=stop \
+  ./run.sh surgical_reach_psm --rule-based --headless --episodes 1 --run-dir "$RUN_DIR" --nsys-range
+```
+
+`--nsys-range` opens the capture after `--nsys-warmup` steps (default 20), so the report holds only warm steps. `profile.json` beside the report records the workflow, mode and requested warmup, including runs without recording. This metadata describes the requested run; confirm the capture opened in the console output. Each step's policy inference is marked as `tick`, its environment step as `env.step`, and Isaac Lab's recorder inside that step as `record`. Teleop and replay run Isaac Lab's own tools and cannot be captured this way. The skill's [analysis reference](skills/i4h-workflow-profile/references/nsys-analysis.md) turns the report into a per-step cost table.
 
 ## Further Documentation
 

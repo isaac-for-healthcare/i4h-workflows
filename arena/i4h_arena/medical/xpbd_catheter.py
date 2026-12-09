@@ -26,6 +26,7 @@ from isaaclab.sensors import SensorBaseCfg
 from isaaclab.sensors.sensor_base import SensorBase
 from isaaclab.utils.configclass import configclass
 
+from i4h_arena.profiling import phase as nvtx_range
 from i4h_common.types import JointState
 
 from .catheter import CatheterState
@@ -179,13 +180,14 @@ class XpbdCatheterAsset(SensorBase):
         command = commands.detach().to(device=self._device, dtype=torch.float32)
         if command.shape != (self._num_envs, 2):
             raise ValueError(f"catheter command must have shape ({self._num_envs}, 2), got {tuple(command.shape)}")
-        # Sample the result of previous physics steps before accounting for
-        # this command, which has not yet been integrated by Newton.
-        self._log_insertion()
-        self._log_probe()
-        rod = require_active_handle().rod
-        rod.apply_proximal_control_gpu(command[:, 0], command[:, 1], float(dt))
-        self._record_spent(command, dt)
+        with nvtx_range("catheter.control"):
+            # Sample the result of previous physics steps before accounting for
+            # this command, which has not yet been integrated by Newton.
+            self._log_insertion()
+            self._log_probe()
+            rod = require_active_handle().rod
+            rod.apply_proximal_control_gpu(command[:, 0], command[:, 1], float(dt))
+            self._record_spent(command, dt)
 
     def set_tip_bend(self, angles_rad: torch.Tensor) -> None:
         """Shape the distal tip to an absolute bend angle per environment.
@@ -293,8 +295,9 @@ class XpbdCatheterAsset(SensorBase):
         # that particle, so nothing but the readout will say it went wrong.
         self._log_insertion()
         self._log_probe()
-        require_active_handle().rod.set_root_pose_gpu(pos, quat_to_xyzw(quat))
-        self._record_spent(command, dt)
+        with nvtx_range("catheter.control"):
+            require_active_handle().rod.set_root_pose_gpu(pos, quat_to_xyzw(quat))
+            self._record_spent(command, dt)
 
     def _log_insertion(self) -> None:
         """Report integrated feed and endpoint progress per simulation second."""

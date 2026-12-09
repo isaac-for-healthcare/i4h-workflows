@@ -6,11 +6,14 @@ Per env: hold the measured tool tip, wait for the object to settle and snapshot 
 pose, approach a standoff above it, descend onto it, close the jaw, then lift. The
 scene's success term ends the episode once the object is high enough; its time-out or
 drop term ends it otherwise. A phase that has not converged within its settle budget
-keeps commanding its goal until the episode ends.
+keeps commanding its goal until the episode ends; the policy logs a warning naming the
+phase, its error and tolerance once it is 1 s late, when the object did not settle, and
+when a lift leaves the object behind.
 """
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 
 import gymnasium as gym
@@ -23,7 +26,24 @@ from i4h_arena.envcfg._surgical import tcp_pose_in_root
 from i4h_arena.policies._cartesian import arms_of, ease_pose
 from i4h_arena.tensor_utils import to_torch
 
+logger = logging.getLogger("i4h_arena.policies.lift")
+
 REST, LOCATE, APPROACH, DESCEND, GRASP, LIFT = range(6)
+_PHASES = ("rest", "locate", "approach", "descend", "grasp", "lift")
+
+#: How late a moving phase may arrive before the policy warns that it stalled [s].
+_STALL_WARNING_S = 1.0
+#: The lift check: this long into LIFT, a tool that rose more than ``_LIFT_TOOL_RISE_M``
+#: while the object rose less than ``_LIFT_OBJECT_RISE_M`` has lost its grasp.
+_LIFT_CHECK_S = 0.5
+_LIFT_TOOL_RISE_M = 0.03
+_LIFT_OBJECT_RISE_M = 0.01
+#: An object counts as settled when its speed is below ``_SETTLE_SPEED_MS``, or when it has
+#: stayed within ``_SETTLE_DISTANCE_M`` of one point for ``_SETTLE_STILL_S``. The second test
+#: lets contact jitter on an object at rest, which can keep its speed up, count as rest.
+_SETTLE_SPEED_MS = 0.01
+_SETTLE_DISTANCE_M = 0.001
+_SETTLE_STILL_S = 0.2
 
 
 @dataclass
@@ -31,8 +51,11 @@ class CartesianLiftPolicyCfg(PolicyCfg):
     rest_s: float = 0.5
     """Time the arm holds its measured pose while the object settles [s]."""
 
-    settle_timeout_s: float = 2.0
-    """Longest wait for the object to settle (linear speed below 1 cm/s) before snapshotting it [s]."""
+    settle_timeout_s: float = 1.0
+    """Longest wait for the object to settle (linear speed below 1 cm/s, or within 1 mm of one point
+    for 0.2 s) before snapshotting it [s]. With it, the longest schedule (rest 0.5, settle 1.0,
+    approach 1.0, descend 0.6, grasp 0.4 and lift 1.0 s) is 4.5 s, inside the lift scenes' 5 s
+    time-out. An object already below 1 cm/s when the rest ends is located on the first locate step."""
 
     standoff_m: float = 0.05
     """Height of the approach pose above the object [m]."""
@@ -67,6 +90,8 @@ class CartesianLiftPolicy(PolicyBase[CartesianLiftPolicyCfg]):
         ids = slice(None) if env_ids is None else env_ids
         self._phase[ids] = REST
         self._tick[ids] = 0
+        self._warned[ids] = -1
+        self._still_ticks[ids] = -1
 
     def get_action(self, env: gym.Env, observation) -> torch.Tensor:
         env = env.unwrapped
@@ -80,6 +105,13 @@ class CartesianLiftPolicy(PolicyBase[CartesianLiftPolicyCfg]):
             self._object = torch.zeros(n, 7, device=env.device)
             self._start = torch.zeros(n, 7, device=env.device)
             self._goal = torch.zeros(n, 7, device=env.device)
+            # The last phase each env warned about (-1: none). Phases only increase,
+            # so ``_warned < phase`` means "not yet warned in this phase".
+            self._warned = torch.full((n,), -1, dtype=torch.long, device=env.device)
+            self._lift_obj_z = torch.zeros(n, device=env.device)
+            # Ticks the object has stayed within _SETTLE_DISTANCE_M of _still_pos (-1: no point yet).
+            self._still_ticks = torch.full((n,), -1, dtype=torch.long, device=env.device)
+            self._still_pos = torch.zeros(n, 3, device=env.device)
 
         dt = env.step_dt
         tcp = torch.cat(tcp_pose_in_root(env, arm.frame, arm.robot), dim=-1)
@@ -91,20 +123,37 @@ class CartesianLiftPolicy(PolicyBase[CartesianLiftPolicyCfg]):
         done |= rest & (self._tick * dt >= cfg.rest_s)
 
         locate = self._phase == LOCATE
+        watch = rest | locate
+        if watch.any():
+            obj_pos = to_torch(env.scene["object"].data.root_pos_w)
+            # Distance from the point the object last stayed near, and the time since it was there.
+            moved = (obj_pos - self._still_pos).norm(dim=-1)
+            span = (self._still_ticks + 1) * dt
+            restart = watch & ((self._still_ticks < 0) | (moved > _SETTLE_DISTANCE_M))
+            self._still_pos[restart] = obj_pos[restart]
+            self._still_ticks[restart] = 0
+            self._still_ticks[watch & ~restart] += 1
         if locate.any():
-            obj = env.scene["object"].data
-            settled = to_torch(obj.root_lin_vel_w).norm(dim=-1) < 0.01
+            speed = to_torch(env.scene["object"].data.root_lin_vel_w).norm(dim=-1)
+            still = self._still_ticks >= max(1, round(_SETTLE_STILL_S / dt))
+            settled = (speed < _SETTLE_SPEED_MS) | still
             timed_out = self._tick * dt >= cfg.settle_timeout_s
             located = locate & (settled | timed_out)
-            root = env.scene[arm.robot].data
-            pos, quat = subtract_frame_transforms(
-                to_torch(root.root_pos_w),
-                to_torch(root.root_quat_w),
-                to_torch(obj.root_pos_w),
-                to_torch(obj.root_quat_w),
-            )
+            pos, quat = self._object_in_root(env, arm.robot)
             self._object[located] = torch.cat([pos, quat], -1)[located]
             done |= located
+            warn = located & ~settled
+            if warn.any():
+                for i in warn.nonzero().flatten().tolist():
+                    logger.warning(
+                        "lift: object did not settle within %.1f s (speed %.3f m/s, moved %.4f m in the last %.2f s); "
+                        "snapshotting it anyway",
+                        cfg.settle_timeout_s,
+                        float(speed[i]),
+                        float(moved[i]),
+                        float(span[i]),
+                    )
+                self._warned[warn] = LOCATE
 
         moving = (self._phase == APPROACH) | (self._phase == DESCEND) | (self._phase == LIFT)
         entering = moving & (self._tick == 1)
@@ -121,6 +170,9 @@ class CartesianLiftPolicy(PolicyBase[CartesianLiftPolicyCfg]):
             goal[:, 3:] = torch.where((self._phase == LIFT).unsqueeze(-1), tcp[:, 3:], self._object[:, 3:])
             self._start[entering] = tcp[entering]
             self._goal[entering] = goal[entering]
+            entering_lift = entering & (self._phase == LIFT)
+            if entering_lift.any():
+                self._lift_obj_z[entering_lift] = self._object_in_root(env, arm.robot)[0][entering_lift, 2]
         if moving.any():
             duration = torch.full((n,), cfg.lift_s, device=env.device)
             duration[self._phase == APPROACH] = cfg.approach_s
@@ -129,9 +181,39 @@ class CartesianLiftPolicy(PolicyBase[CartesianLiftPolicyCfg]):
             alpha = self._tick.float() / steps
             pos, quat = ease_pose(self._start[:, :3], self._start[:, 3:], self._goal[:, :3], self._goal[:, 3:], alpha)
             self._command[moving] = torch.cat([pos, quat], -1)[moving]
-            arrived = (tcp[:, :3] - self._goal[:, :3]).norm(dim=-1) < cfg.position_tolerance
+            error = (tcp[:, :3] - self._goal[:, :3]).norm(dim=-1)
+            arrived = error < cfg.position_tolerance
             # Lift is the last phase: the success term, not arrival, ends it.
             done |= moving & (self._phase != LIFT) & (alpha >= 1.0) & arrived
+            late = self._tick * dt >= steps * dt + _STALL_WARNING_S
+            warn = moving & (self._phase != LIFT) & ~arrived & late & (self._warned < self._phase)
+            if warn.any():
+                for i in warn.nonzero().flatten().tolist():
+                    logger.warning(
+                        "lift: %s has not arrived %.1f s after its schedule: error %.3f m > tolerance %.3f m "
+                        "(tcp %s, goal %s)",
+                        _PHASES[int(self._phase[i])],
+                        _STALL_WARNING_S,
+                        float(error[i]),
+                        cfg.position_tolerance,
+                        _fmt(tcp[i, :3]),
+                        _fmt(self._goal[i, :3]),
+                    )
+                self._warned[warn] = self._phase[warn]
+            check = (self._phase == LIFT) & (self._tick == max(1, round(_LIFT_CHECK_S / dt))) & (self._warned < LIFT)
+            if check.any():
+                tool_rise = tcp[:, 2] - self._start[:, 2]
+                object_rise = self._object_in_root(env, arm.robot)[0][:, 2] - self._lift_obj_z
+                warn = check & (tool_rise > _LIFT_TOOL_RISE_M) & (object_rise < _LIFT_OBJECT_RISE_M)
+                if warn.any():
+                    for i in warn.nonzero().flatten().tolist():
+                        logger.warning(
+                            "lift: tool rose %.3f m in %.1f s but the object rose %.3f m; the grasp is not holding it",
+                            float(tool_rise[i]),
+                            _LIFT_CHECK_S,
+                            float(object_rise[i]),
+                        )
+                    self._warned[warn] = LIFT
 
         grasp = self._phase == GRASP
         done |= grasp & (self._tick >= max(1, round(cfg.grasp_s / dt)))
@@ -144,3 +226,19 @@ class CartesianLiftPolicy(PolicyBase[CartesianLiftPolicyCfg]):
         self._phase[done] += 1
         self._tick[done] = 0
         return action
+
+    @staticmethod
+    def _object_in_root(env, robot: str) -> tuple[torch.Tensor, torch.Tensor]:
+        """The scene object's pose in the arm's root frame."""
+        obj = env.scene["object"].data
+        root = env.scene[robot].data
+        return subtract_frame_transforms(
+            to_torch(root.root_pos_w),
+            to_torch(root.root_quat_w),
+            to_torch(obj.root_pos_w),
+            to_torch(obj.root_quat_w),
+        )
+
+
+def _fmt(vector: torch.Tensor) -> str:
+    return "(" + ", ".join(f"{float(v):.3f}" for v in vector) + ")"

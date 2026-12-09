@@ -389,6 +389,11 @@ SPREAD_TABLECLOTH_CUSTOM_JOINT_POS: dict[str, float] = {
 }
 
 
+#: Joint armature of the Inspire finger drives [kg m^2]. Any value above zero keeps the
+#: replayed XR demos finite (probed 1e-4 .. 1e-2); 0.01 stays well above that edge and
+#: is small against the 1000 N m/rad drive (time constant sqrt(0.01 / 1000) = 3 ms).
+G1_INSPIRE_HAND_ARMATURE = 0.01
+
 G129_CFG_WITH_INSPIRE_HAND = ArticulationCfg(
     spawn=sim_utils.UsdFileCfg(
         usd_path=G1_INSPIRE_USD_PATH,
@@ -571,7 +576,10 @@ G129_CFG_WITH_INSPIRE_HAND = ArticulationCfg(
                 ".*_thumb_intermediate_joint": 15.0,
                 ".*_thumb_distal_joint": 15.0,
             },
-            armature={".*": 0.0},
+            # A zero armature leaves the finger links with only their own tiny inertia under a
+            # 1000 N m/rad implicit drive: MJWarp's first non-zero finger target makes qacc
+            # non-finite and the whole robot goes NaN (NVBug 7220561). The H2 hands carry 0.03.
+            armature={".*": G1_INSPIRE_HAND_ARMATURE},
         ),
     },
 )

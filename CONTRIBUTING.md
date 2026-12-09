@@ -37,9 +37,6 @@
     Version 1.1
 
     Copyright (C) 2004, 2006 The Linux Foundation and its contributors.
-    1 Letterman Drive
-    Suite D4700
-    San Francisco, CA, 94129
 
     Everyone is permitted to copy and distribute verbatim copies of this license document, but changing it is not allowed.
   ```
@@ -105,7 +102,7 @@ The generated `coverage.xml` reports coverage for CPU-testable repository code. 
 
 Suites whose project depends on a component checkout are skipped, and named at the end of the run, when `./setup.sh` has not cloned it.
 
-On a configured GPU host, run the recorded headless workflow smokes used by Blossom, one episode each of six workflow modes through `./run.sh`:
+On a configured GPU host, run the recorded headless workflow smokes used by Blossom through `./run.sh`: one episode of each rule-based and demo mode, and six episodes of the `assemble_trocar` GR00T N1.5 policy in one session. The checkpoint completes about three quarters of its episodes, so that smoke passes when at least one of the six succeeds:
 
 ```bash
 python scripts/run_tests.py --suite gpu
@@ -120,6 +117,16 @@ the dependency-pin validation:
 ```bash
 python scripts/run_tests.py --suite dependency-pins
 ```
+
+## Releasing
+
+Release candidates (`vX.Y.Z-rcN`) are tagged from `main` as it is, and `CHANGELOG.md` keeps their notes under `## [Unreleased]`. The final release needs one more PR, merged last before its tag, so that the tag carries its own changelog entry. The 0.8.0 and 0.9.0 tags shipped without one.
+
+1. In `CHANGELOG.md`, rename `## [Unreleased] - <title>` to `## [X.Y.Z] - <title>` and add an empty `## [Unreleased]` heading above it.
+2. Close the entry the way `[0.9.0]` does: a `Pins:` line naming the physics simulation, sensor simulation and digital twin commits from `third_party/setup.sh` and the asset build from `arena/i4h_arena/assets/constants.py`, and a link to the `vX.Y.Z` release notes.
+3. Add `X.Y.Z` to the front of `RELEASED` in `tests/test_release_docs.py`. The test fails when the newest changelog heading and `RELEASED` disagree, or the newest entry lacks its `Pins:` line or release-notes link. It cannot tell that a release is being cut: a skipped release PR shows only once the tag exists, when a checkout of `vX.Y.Z` fails the test until `## [X.Y.Z]` is there.
+4. Run `python3 scripts/check_skill_signatures.py --all`. A skill edited since its last signing needs a new signature first ([TESTING.md](TESTING.md#verify-skill-signatures)), or the entry must say which skills ship unsigned.
+5. Run `python scripts/run_tests.py --suite light`, merge, and tag the merge commit: `gh release create vX.Y.Z --target <merge sha> --generate-notes`. A release candidate takes `--prerelease` and skips steps 1 to 4.
 
 ## Reporting issues
 

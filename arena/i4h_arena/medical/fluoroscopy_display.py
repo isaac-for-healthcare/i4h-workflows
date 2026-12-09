@@ -21,6 +21,8 @@ from xray_simulator.config import DisplaySettings
 _EPS = 1e-8
 # Pillow approximates a Gaussian with this many box passes along each axis.
 _BOX_PASSES = 3
+# Box kernels by (radius, device), built on first use; see ``_box_kernel``.
+_BOX_KERNELS: dict[tuple[float, str], torch.Tensor] = {}
 
 
 def display_frames(intensity: torch.Tensor, settings: DisplaySettings, i0: float = 1.0) -> torch.Tensor:
@@ -51,20 +53,58 @@ def display_frames(intensity: torch.Tensor, settings: DisplaySettings, i0: float
     return scaled.clamp(0.0, 1.0)
 
 
+def host_env_mask(env_mask, count: int) -> np.ndarray | None:
+    """``env_mask`` as a host bool array, or ``None`` when it selects all ``count`` environments.
+
+    A host mask is used as it is. A tensor is read to the host here, which on a GPU waits for
+    every kernel queued before it, so callers read it once per frame and pass the result on.
+    """
+    if env_mask is None:
+        return None
+    mask = env_mask.cpu().numpy() if isinstance(env_mask, torch.Tensor) else np.asarray(env_mask)
+    mask = mask.astype(bool, copy=False).reshape(-1)
+    if len(mask) != count:
+        raise ValueError(f"environment mask has {len(mask)} entries; expected {count}")
+    return None if mask.all() else mask
+
+
+def device_rows(rows, device) -> torch.Tensor:
+    """Row indices ``rows`` as an int64 tensor on ``device``, for indexing without a boolean mask.
+
+    On CUDA the indices are staged in pinned memory and copied asynchronously; a copy from
+    pageable memory may wait for the GPU, and a boolean mask always does, since the device has to
+    count its rows (NVBug 7202940).
+    """
+    host = torch.from_numpy(np.asarray(rows, dtype=np.int64).reshape(-1))
+    device = torch.device(device)
+    if device.type == "cuda":
+        return host.pin_memory().to(device, non_blocking=True)
+    return host.to(device)
+
+
 def percentile(frames: torch.Tensor, q: float) -> torch.Tensor:
     """Per-frame ``numpy.percentile`` with linear interpolation, shape ``(N,)``.
 
     ``torch.quantile`` refuses inputs past 16M elements, which a batch of megapixel frames passes.
+    The two order statistics come from one ``topk`` from the nearer end, not two ``kthvalue``
+    selections over the whole frame: the same values, in one pass (NVBug 7202940).
     """
     flat = frames.flatten(1)
     count = flat.shape[1]
     position = (float(q) / 100.0) * (count - 1)
     lower = int(math.floor(position))
     fraction = position - lower
-    low = flat.kthvalue(lower + 1, dim=1).values
-    if fraction == 0.0 or lower + 1 >= count:
+    interpolate = fraction != 0.0 and lower + 1 < count
+    # The (lower + 1)-th and (lower + 2)-th smallest values, as the last two of the smallest
+    # lower + 2 or of the largest count - lower, whichever selection is shorter.
+    if lower + 2 <= count - lower:
+        values = flat.topk(min(lower + 2, count), dim=1, largest=False, sorted=True).values
+        low, high = values[:, lower], values[:, min(lower + 1, count - 1)]
+    else:
+        values = flat.topk(count - lower, dim=1, largest=True, sorted=True).values
+        low, high = values[:, -1], values[:, max(-2, -(count - lower))]
+    if not interpolate:
         return low
-    high = flat.kthvalue(lower + 2, dim=1).values
     return low + fraction * (high - low)
 
 
@@ -79,11 +119,21 @@ def _box_radius(radius: float) -> float:
 
 
 def _box_kernel(radius: float, *, device: torch.device) -> torch.Tensor:
-    """A box of ``2 * radius + 1`` pixels whose fractional ends get partial weight."""
-    whole = int(radius)
-    kernel = torch.ones(2 * whole + 3, dtype=torch.float32, device=device)
-    kernel[0] = kernel[-1] = radius - whole
-    return kernel / (2.0 * radius + 1.0)
+    """A box of ``2 * radius + 1`` pixels whose fractional ends get partial weight.
+
+    Built once per radius and device and shared, so callers must not write to it. Setting its two
+    ends from Python floats copies each from host memory, which on CUDA waits for the GPU: the
+    cine did that eight times per frame before the kernels were kept (NVBug 7202940).
+    """
+    key = (radius, str(torch.device(device)))
+    kernel = _BOX_KERNELS.get(key)
+    if kernel is None:
+        whole = int(radius)
+        kernel = torch.ones(2 * whole + 3, dtype=torch.float32, device=device)
+        kernel[0] = kernel[-1] = radius - whole
+        kernel = kernel / (2.0 * radius + 1.0)
+        _BOX_KERNELS[key] = kernel
+    return kernel
 
 
 def gaussian_blur(grayscale: torch.Tensor, radius: float) -> torch.Tensor:
@@ -141,6 +191,16 @@ class CinematicStyle:
             **{f"valid_{key}": value for key, value in self._valid.items()},
         }
 
+    def forget(self, env_mask: torch.Tensor) -> None:
+        """Start the masked environments' next frame without persistence from the last one.
+
+        Called on episode reset, so a new episode does not open on the previous one's afterglow.
+        The history is cleared in place because continuation holds these same tensors.
+        """
+        for valid in self._valid.values():
+            if len(valid) == len(env_mask):
+                valid[env_mask.to(valid.device)] = False
+
     def __call__(self, grayscale: torch.Tensor, *, key: str, env_mask=None) -> torch.Tensor:
         """Style ``(N, H, W)`` grey levels and return grey levels on the same 0-255 scale."""
         base = gaussian_blur(grayscale, 0.9) / 255.0
@@ -149,12 +209,21 @@ class CinematicStyle:
         self.continuation_arrays(len(frame))
         previous = self._persistence[key]
         persisted = torch.where(self._valid[key][:, None, None], 0.76 * previous + 0.24 * frame, frame)
-        mask = torch.ones(len(frame), dtype=torch.bool, device=frame.device) if env_mask is None else env_mask
-        previous[mask] = persisted[mask]
-        self._valid[key][mask] = True
+        # The mask is read on the host and the selected rows indexed on the device, so neither
+        # the history update nor the noise loop synchronizes on a device mask (NVBug 7202940).
+        selected = host_env_mask(env_mask, len(frame))
+        if selected is None:
+            previous.copy_(persisted)
+            self._valid[key].fill_(True)
+        else:
+            rows = device_rows(np.flatnonzero(selected), frame.device)
+            previous[rows] = persisted[rows]
+            # index_fill_ takes the value as a kernel argument; ``valid[rows] = True`` would copy
+            # it from host memory and wait for the GPU.
+            self._valid[key].index_fill_(0, rows, True)
         noise = torch.zeros_like(frame)
         for world, generator in enumerate(self._generators):
-            if not bool(mask[world]):
+            if selected is not None and not selected[world]:
                 continue
             # RNG state belongs to an episode, so restoring one world cannot rewind a peer.
             generator.set_state(torch.from_numpy(self._rng_states[world].copy()))

@@ -46,7 +46,7 @@ tasks/gr00t_n17_tactile/
 # that the deployment client drives the robot through; all pinned by revision
 # (see Dependencies).
 ./third_party/setup.sh tasks/gr00t_n17_tactile
-uv sync --project tasks/gr00t_n17_tactile
+uv sync --frozen --project tasks/gr00t_n17_tactile
 ```
 
 `setup.sh` creates `third_party/Isaac-GR00T-1.7-tactile` (the N1.7 revision

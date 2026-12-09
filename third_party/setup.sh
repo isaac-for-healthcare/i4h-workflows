@@ -13,7 +13,7 @@ TARGET="${1:-all}"
 [ "$#" -le 1 ] || { echo "usage: third_party/setup.sh [all|arena|patient-twin|sensor-simulation|tasks/<policy>]" >&2; exit 2; }
 
 # Isaac Lab release/3.0.0: v3.0.0 GA plus its backported fixes. Like GA, it requires Isaac Sim
-# 6.2.0.0 (arena/pyproject.toml) and warp-lang 1.17.0.
+# 6.2.0.0 (arena/pyproject.toml). The qualified i4h override uses Warp 1.19.0.
 ISAACLAB_REV="39394453ceaac256349ad822e675a93485373667"
 ISAACLAB_DIR="IsaacLab-3939445"
 LEISAAC_REV="cd61a20c75f7b72c347538089602201349af6dc8"
@@ -27,19 +27,18 @@ POLICY_ARENA_REV="c7edf3a9d5d8276565208f72422f8f8a0806d6cf"
 POLICY_ARENA_DIR="IsaacLab-Arena-c7edf3a"
 ISAACSIM_SKILLS_REV="74a9356b20250dd60337d90b4b4d913c9454d32b"
 ISAACSIM_SKILLS_DIR="IsaacSim-74a9356"
-# Physics main includes PR #35: Newton b70ad54 with MuJoCo Core/Warp 4.0.1 and
-# the matching numerical_sim Lab contact and camera integration.
-# Sensor simulation and the patient twin are pinned to
-# commits on their main branches that read and write the native scan bundle format (sensor
-# simulation #72, in main since d7d3f29, now main at ccf0843; the twin pins the same xray_simulator). Override *_REF to
-# test another revision (I4H_DIGITAL_TWIN_REF=main tracks the twin's main branch) and *_URL to
-# build against a local checkout.
-I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-e649b72dde776398f1b100192182c308e5404193}"
+# Physics integrates patient-fixed routing, explicit coupling ownership and settled-reset
+# continuation on Newton 1.9.0rc1 / Warp 1.19 / MuJoCo Core-Warp 4.1.
+# The sensor simulation and patient twin pins keep the matching vessel territory sidecar
+# contract; the twin includes the --allow-disconnected-centerline build opt-out (twin #51,
+# NVBug 7198901). Override *_REF for qualification;
+# release defaults always name an immutable physics commit.
+I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-311ef937281efaad801a4f8f5b61030f65994d95}"
 I4H_PHYSICS_SIM_DIR="i4h-physics-simulation"
-I4H_SENSOR_SIM_REF="${I4H_SENSOR_SIM_REF:-ccf0843180ce430ee8a0b3550e230abe5c991969}"
+I4H_SENSOR_SIM_REF="${I4H_SENSOR_SIM_REF:-2f0a54b396ea395216a27a9ae02dd182dfe71ea2}"
 I4H_SENSOR_SIM_DIR="i4h-sensor-simulation"
 I4H_SENSOR_SIM_URL="${I4H_SENSOR_SIM_URL:-https://github.com/isaac-for-healthcare/i4h-sensor-simulation.git}"
-I4H_DIGITAL_TWIN_REF="${I4H_DIGITAL_TWIN_REF:-2136e743b20a625e465f394045bcccb1fd96fe0d}"
+I4H_DIGITAL_TWIN_REF="${I4H_DIGITAL_TWIN_REF:-a01431d9f3de77f8a0fbffbf70444f57bdfa88cc}"
 I4H_DIGITAL_TWIN_DIR="i4h-digital-twin"
 I4H_DIGITAL_TWIN_URL="${I4H_DIGITAL_TWIN_URL:-https://github.com/isaac-for-healthcare/i4h-digital-twin.git}"
 
@@ -343,11 +342,8 @@ if [[ -d "${THIRD_PARTY_DIR}/${I4H_PHYSICS_SIM_DIR}/.git" ]]; then
     exit 1
   fi
   echo "[${LOG_PREFIX}] i4h-physics-simulation carries the per-environment anatomy solver contract"
-  # Isaac Lab 3.0 no longer holds the finalized ModelBuilder on NewtonManager._builder, where
-  # the coupled arm manager reads drive-body names from; it lives in the backend registry.
-  apply_patch_once "i4h-physics-simulation Isaac Lab 3 ModelBuilder lookup" \
-    "${THIRD_PARTY_DIR}/${I4H_PHYSICS_SIM_DIR}" \
-    "${THIRD_PARTY_DIR}/i4h_physics_simulation_isaaclab3_builder.patch"
+  # The pinned physics revision reads Model.body_label and accepts E+1 masks;
+  # the previous host-side ModelBuilder lookup patch is no longer needed.
 fi
 
 if [[ -d "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}/.git" ]]; then
@@ -383,13 +379,33 @@ if [[ -d "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}/.git" ]]; then
   apply_patch_once "Isaac Lab Pink IK local mesh directory" \
     "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}" \
     "${THIRD_PARTY_DIR}/isaaclab_pink_ik_local_mesh_dir.patch"
-  # Recognizes fresh, previous and current isaaclab_teleop_no_record.patch installations.
+  # A hard sim.reset() (record_demos.py, first reset) dispatched the Newton rebind before the asset's
+  # view exists again; NVBug 7216433.
+  apply_patch_once "Isaac Lab Newton rigid object and articulation rebind after a hard reset" \
+    "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}" \
+    "${THIRD_PARTY_DIR}/isaaclab_newton_rebind_after_reset.patch"
+  # Recognizes fresh, previous and current isaaclab_teleop_no_record.patch installations, also
+  # under the accept patch below, which it lifts while it checks and then puts back.
   python3 "${SCRIPT_DIR}/../scripts/apply_teleop_patch.py" "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}"
+  # Scenes without a success term (tablecloth) save a demonstration only when the operator presses [A].
+  apply_patch_once "Isaac Lab teleop accept control" \
+    "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}" \
+    "${THIRD_PARTY_DIR}/isaaclab_teleop_accept.patch"
   # Isaac Lab 3.0's replay_demos.py builds a keyboard for pause/resume unconditionally, which
   # fails without a Kit window; headless replays need it skipped.
-  apply_patch_once "Isaac Lab headless replay_demos" \
+  # The keyboard window check then replaces that patch's try/except with a check made before the keyboard is
+  # built: the caught constructor still left a half-built keyboard, whose __del__ printed a Traceback (NVBug
+  # 7220934). It edits the first patch's lines, so once it is in, the first patch no longer reverse-applies;
+  # skip the first patch then instead of applying it a second time.
+  if ! git -C "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}" apply --check -R \
+    "${THIRD_PARTY_DIR}/isaaclab_replay_demos_keyboard_window.patch" >/dev/null 2>&1; then
+    apply_patch_once "Isaac Lab headless replay_demos" \
+      "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}" \
+      "${THIRD_PARTY_DIR}/isaaclab_replay_demos_headless.patch"
+  fi
+  apply_patch_once "Isaac Lab replay_demos keyboard window check" \
     "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}" \
-    "${THIRD_PARTY_DIR}/isaaclab_replay_demos_headless.patch"
+    "${THIRD_PARTY_DIR}/isaaclab_replay_demos_keyboard_window.patch"
 fi
 
 if [[ -d "${THIRD_PARTY_DIR}/${LEISAAC_DIR}/.git" ]]; then
@@ -406,6 +422,12 @@ if [[ -d "${THIRD_PARTY_DIR}/${ISAACLAB_ARENA_DIR}/.git" ]]; then
   apply_patch_once "IsaacLab-Arena G1 WBC default_base_height cfg" \
     "${THIRD_PARTY_DIR}/${ISAACLAB_ARENA_DIR}" \
     "${THIRD_PARTY_DIR}/isaaclab_arena_wbc_default_base_height.patch"
+
+  # The G1 whole-body controller's ONNX sessions take I4H_ORT_INTRA_OP_THREADS, which run.sh
+  # sets on aarch64: a thread per core slowed every step on a 72-core DGX Station (NVBug 7198525).
+  apply_patch_once "IsaacLab-Arena G1 WBC ONNX thread cap" \
+    "${THIRD_PARTY_DIR}/${ISAACLAB_ARENA_DIR}" \
+    "${THIRD_PARTY_DIR}/isaaclab_arena_wbc_onnx_threads.patch"
 
   # Numerical components own construction/reset and must use their custom host in every runner.
   apply_patch_once "IsaacLab-Arena custom numerical host entry point" \
@@ -434,9 +456,25 @@ if [[ -d "${THIRD_PARTY_DIR}/${LEROBOT_DIR}/.git" ]]; then
 fi
 
 if [[ -d "${THIRD_PARTY_DIR}/${GR00T_15_DIR}/.git" ]]; then
-  apply_patch_once "Isaac-GR00T N1.5 action-head future tokens" \
-    "${THIRD_PARTY_DIR}/${GR00T_15_DIR}" \
-    "${THIRD_PARTY_DIR}/gr00t_action_head_future_tokens.patch"
+  # The load patch edits the model loading the future-tokens patch added, so once both are
+  # applied only the load patch reverses cleanly; it stands for the pair.
+  if git -C "${THIRD_PARTY_DIR}/${GR00T_15_DIR}" apply --check -R \
+    "${THIRD_PARTY_DIR}/gr00t_n15_load_on_device.patch" >/dev/null 2>&1; then
+    echo "[${LOG_PREFIX}] Isaac-GR00T N1.5 action-head future tokens and load-on-device patches already applied"
+  else
+    apply_patch_once "Isaac-GR00T N1.5 action-head future tokens" \
+      "${THIRD_PARTY_DIR}/${GR00T_15_DIR}" \
+      "${THIRD_PARTY_DIR}/gr00t_action_head_future_tokens.patch"
+    apply_patch_once "Isaac-GR00T N1.5 load-on-device" \
+      "${THIRD_PARTY_DIR}/${GR00T_15_DIR}" \
+      "${THIRD_PARTY_DIR}/gr00t_n15_load_on_device.patch"
+  fi
+fi
+
+if [[ -d "${THIRD_PARTY_DIR}/${GR00T_16_DIR}/.git" ]]; then
+  apply_patch_once "Isaac-GR00T N1.6 load-on-device" \
+    "${THIRD_PARTY_DIR}/${GR00T_16_DIR}" \
+    "${THIRD_PARTY_DIR}/gr00t_n16_load_on_device.patch"
 fi
 
 if [[ -d "${THIRD_PARTY_DIR}/${GR00T_17_TACTILE_DIR}/.git" ]]; then
@@ -463,6 +501,15 @@ if [[ -d "${THIRD_PARTY_DIR}/${RLINF_DIR}/.git" ]]; then
   apply_patch_once "RLinf channel failure propagation" \
     "${THIRD_PARTY_DIR}/${RLINF_DIR}" \
     "${THIRD_PARTY_DIR}/rlinf_channel_failures.patch"
+fi
+
+if [[ -d "${THIRD_PARTY_DIR}/${GR00T_17_DIR}/.git" ]]; then
+  # NVBug 7203814: lets nvidia/GR00T-H-N1.7 load as a fine-tune base. Training, serving and
+  # RLinf all import this one checkout. The model and image-transform hunks are Apache 2.0 code
+  # ported from https://github.com/NVIDIA-Medtech/GR00T-H at d8369db7c85ae0ae9f2cbd08b5ec2ca52d69af55.
+  apply_patch_once "Isaac-GR00T N1.7 GR00T-H checkpoint support" \
+    "${THIRD_PARTY_DIR}/${GR00T_17_DIR}" \
+    "${THIRD_PARTY_DIR}/gr00t_n17_gr00t_h_base.patch"
 fi
 
 OPENPI_DIR="${THIRD_PARTY_DIR}/${OPENPI_DIR_NAME}"

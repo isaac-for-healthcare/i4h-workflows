@@ -58,7 +58,19 @@ class CatheterEpisodeDiagnostics:
 
     def diagnostics(self, env_index: int = 0) -> dict[str, float | np.ndarray]:
         """Measurements for the current frame, or ``{}`` before there are particles."""
-        points = self._points_world_m(env_index)
+        return self._measure(self._host_positions(), env_index)
+
+    def diagnostics_batch(self, num_envs: int) -> list[dict[str, float | np.ndarray]]:
+        """``diagnostics`` for every environment, from one host copy of the batch.
+
+        Calling ``diagnostics`` per environment would copy the whole batch once per
+        environment, which grows with the square of the environment count.
+        """
+        positions = self._host_positions()
+        return [self._measure(positions, env_index) for env_index in range(num_envs)]
+
+    def _measure(self, positions: np.ndarray | None, env_index: int) -> dict[str, float | np.ndarray]:
+        points = self._points_world_m(positions, env_index)
         if points is None:
             return {}
         values: dict[str, float | np.ndarray] = {
@@ -69,16 +81,21 @@ class CatheterEpisodeDiagnostics:
             target = self._target_world_m[env_index] if self._target_world_m.ndim == 2 else self._target_world_m
             values["tip_target_distance_m"] = float(np.linalg.norm(points[-1] - target))
         report = getattr(self._catheter, "report_containment", None)
-        values.update(report(points, env_index) if report is not None else self._containment(points))
+        values.update(report(points, env_index) if report is not None else self._containment(points, env_index))
         return values
 
-    def _points_world_m(self, env_index: int = 0) -> np.ndarray | None:
+    def _host_positions(self) -> np.ndarray | None:
         positions = getattr(getattr(self._catheter, "data", None), "positions_world_m", None)
         if positions is None:
             return None
-        array = np.asarray(_to_numpy(positions), dtype=np.float64)
-        # The asset stores ``(num_envs, num_points, 3)``. Env 0 only, matching
-        # the recorder, because the HDF5 schema is one trajectory per demo --
+        return np.asarray(_to_numpy(positions), dtype=np.float64)
+
+    @staticmethod
+    def _points_world_m(array: np.ndarray | None, env_index: int = 0) -> np.ndarray | None:
+        if array is None:
+            return None
+        # The asset stores ``(num_envs, num_points, 3)``. Select the episode
+        # world because the HDF5 schema is one trajectory per demo --
         # flattening the batch instead would splice every environment's rod into
         # one polyline and put the tip and the bend measurements somewhere
         # between them.
@@ -88,7 +105,7 @@ class CatheterEpisodeDiagnostics:
         return points if len(points) >= 2 else None
 
     @staticmethod
-    def _containment(points: np.ndarray) -> Mapping[str, float]:
+    def _containment(points: np.ndarray, env_index: int = 0) -> Mapping[str, float]:
         """Containment, chord and bend fields, or ``{}`` without a centerline.
 
         Routed through the installed rod handle rather than recomputed so the
@@ -101,7 +118,7 @@ class CatheterEpisodeDiagnostics:
         handle = active_handle()
         if handle is None:
             return {}
-        report = handle.report_containment(points)
+        report = handle.report_containment(points, env_index)
         if report is None:
             return {}
         return {name: float(report[name]) for name in RECORDED_CONTAINMENT_FIELDS if name in report}

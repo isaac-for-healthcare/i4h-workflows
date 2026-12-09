@@ -30,6 +30,15 @@ from isaaclab_arena_environments.example_environment_base import ExampleEnvironm
 
 from i4h_arena.scenes.base import load_scene, scene_class, scene_specs
 
+# Arena's policy runner imports this module only once Kit has started. run.sh's startup guard
+# names a file here so that it can tell a crash in Kit's startup, which it starts again
+# (NVBug 7049218), from one in the run.
+if os.environ.get("I4H_KIT_READY_FILE"):
+    try:
+        Path(os.environ["I4H_KIT_READY_FILE"]).touch()
+    except OSError:
+        pass
+
 #: Recorder terms that store observations, which a run records only into a requested dataset.
 OBSERVATION_RECORDER_TERMS = (
     "record_pre_step_flat_policy_observations",
@@ -40,6 +49,7 @@ OBSERVATION_RECORDER_TERMS = (
     "record_navigation_initial_state",
     "record_navigation_provenance",
     "record_aorta_diagnostics",
+    "record_catheter_diagnostics",
 )
 
 
@@ -60,6 +70,12 @@ class SceneEnvironment(ExampleEnvironmentBase):
 
     def get_env(self, args_cli: argparse.Namespace) -> Any:
         scene = load_scene(self.name, args_cli)
+        # Arena's runners parse the environment's options only after Kit starts, so run.sh refuses
+        # this first; this check covers the runners when they are called directly.
+        max_envs = getattr(scene.spec, "max_envs", None)
+        num_envs = getattr(args_cli, "num_envs", None) or 1
+        if max_envs is not None and num_envs > max_envs:
+            raise ValueError(f"{self.name} supports {max_envs} environment(s) per session, not {num_envs}")
         _LIVE_SCENES[self.name] = scene
         arena_env = scene.arena_environment()
         tune = arena_env.env_cfg_callback
@@ -69,16 +85,40 @@ class SceneEnvironment(ExampleEnvironmentBase):
         def env_cfg_callback(env_cfg: Any) -> Any:
             env_cfg = tune(env_cfg)
             scene.configure_env_cfg(env_cfg)
+            recorders = getattr(env_cfg, "recorders", None)
+            # The scene has now replaced the physics it needs (Newton for the catheter, numerical
+            # and tablecloth scenes); Arena only asserts the class from here on.
+            from i4h_arena.physics_provenance import (  # noqa: PLC0415
+                physics_backend_of,
+                requested_preset,
+                update_run_metadata,
+            )
+
+            backend = physics_backend_of(env_cfg)
+            preset = requested_preset(args_cli)
+            physics = getattr(env_cfg.sim, "physics", None)
+            print(f"[i4h] physics backend: {backend or f'unknown ({type(physics).__name__})'}", flush=True)
+            metadata = os.environ.get("I4H_RECORDING_METADATA")
+            if metadata:
+                try:
+                    update_run_metadata(Path(metadata), physics_preset=preset, physics_backend=backend)
+                except (OSError, ValueError) as error:
+                    print(f"[i4h] warning: could not record the physics backend in {metadata}: {error}", flush=True)
+            if recorders is not None:
+                from i4h_arena.embodiments.recorders import PhysicsBackendRecorderCfg  # noqa: PLC0415
+
+                # Kept without a requested dataset too: the run's metrics/ files then carry it.
+                recorders.record_physics_backend = PhysicsBackendRecorderCfg(preset=preset, backend=backend)
             # Time out after the scene manifest's step budget, the one its workflows were
             # validated against, counted in this env's own control steps. Isaac Lab rounds the
             # episode length up to whole steps, so half a step short lands exactly on the budget.
             steps = getattr(args_cli, "episode_steps", None) or scene.spec.max_steps
             env_cfg.episode_length_s = (steps - 0.5) * env_cfg.sim.dt * env_cfg.decimation
+            _ensure_time_out(env_cfg)
             if getattr(args_cli, "enable_cameras", False):
                 # Render the reset scene before the first observation, as Isaac Lab's camera
                 # tasks do; otherwise the first frames after a reset show the previous episode.
                 env_cfg.num_rerenders_on_reset = max(env_cfg.num_rerenders_on_reset, 3)
-            recorders = getattr(env_cfg, "recorders", None)
             run_directory = os.environ.get("I4H_RUN_DIR")
             if run_directory:
                 env_cfg.sim.log_dir = str(Path(run_directory) / "simulator_logs")
@@ -99,12 +139,29 @@ class SceneEnvironment(ExampleEnvironmentBase):
                 # cameras in the policy group lacks. Isaac Lab's record_demos.py then records
                 # what the policy runner records into a dataset: the embodiment's own terms.
                 env_cfg.demo_recorder_config = copy.deepcopy(recorders)
+            demo = getattr(env_cfg, "demo_recorder_config", None)
+            if (
+                demo is not None
+                and demo is not recorders
+                and hasattr(demo, "dataset_export_dir_path")
+                and getattr(demo, "record_physics_backend", None) is None
+            ):
+                # Arena's own camera demo recorder, which record_demos.py records with.
+                from i4h_arena.embodiments.recorders import PhysicsBackendRecorderCfg  # noqa: PLC0415
+
+                demo.record_physics_backend = PhysicsBackendRecorderCfg(preset=preset, backend=backend)
             if getattr(args_cli, "recorder_dataset_export_dir_path", None) is None and recorders is not None:
                 # Arena records episode results independently of observation datasets. The
                 # observations, camera frames included, are worth recording only into a dataset
                 # someone asked for: Isaac Lab writes them at full size, compressed, at each reset.
+                from i4h_arena.embodiments.recorders import CameraImageRecorderCfg  # noqa: PLC0415
+
                 for term in OBSERVATION_RECORDER_TERMS:
                     if hasattr(recorders, term):
+                        setattr(recorders, term, None)
+                # Camera terms are named after the embodiment's cameras (with_camera_images).
+                for term, cfg in list(vars(recorders).items()):
+                    if isinstance(cfg, CameraImageRecorderCfg):
                         setattr(recorders, term, None)
             return env_cfg
 
@@ -132,6 +189,27 @@ class SceneEnvironment(ExampleEnvironmentBase):
             help="Recorded dataset file name without .hdf5 (Arena default dataset_<time>_rank<r>).",
         )
         scene_class(cls.name).add_cli_args(parser)
+
+
+def _ensure_time_out(env_cfg: Any) -> None:
+    """Give ``env_cfg`` Isaac Lab's ``time_out`` termination if it has no termination terms.
+
+    An episode length only ends an episode through a ``time_out`` term. Arena adds one
+    for a task that names ``timeout_s``, but a scene with no task (a new blank scene)
+    gets Arena's ``NoTask`` and no terms at all, so its step budget would never end an
+    episode and a policy run would never finish. A task that declares its own terms
+    keeps them as they are, even without a time-out: liver_reach_retract passes
+    ``timeout_s=None`` on purpose and ends its episodes through its own deadline.
+    """
+    terminations = getattr(env_cfg, "terminations", None)
+    if terminations is None:
+        return
+    if any(term is not None for term in vars(terminations).values()):
+        return
+    from isaaclab.envs import mdp  # noqa: PLC0415
+    from isaaclab.managers import TerminationTermCfg  # noqa: PLC0415
+
+    terminations.time_out = TerminationTermCfg(func=mdp.time_out, time_out=True)
 
 
 def _class_name(scene: str) -> str:

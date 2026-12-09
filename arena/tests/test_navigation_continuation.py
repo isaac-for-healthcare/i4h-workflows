@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES.
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 """Host restoration validates before mutation and flushes host caches before numerical history."""
 
@@ -86,7 +86,9 @@ def test_host_caches_are_flushed_before_selected_numerical_restore(monkeypatch):
 
 def test_changed_sensor_configuration_is_checked_after_source_hash_is_cached(monkeypatch):
     settings = {"backend": "slang", "dsa_gamma": 1.0}
-    env = SimpleNamespace(scene={"fluoroscopy": SimpleNamespace(cfg=SimpleNamespace(to_dict=lambda: settings))})
+    env = SimpleNamespace(
+        cfg=SimpleNamespace(), scene={"fluoroscopy": SimpleNamespace(cfg=SimpleNamespace(to_dict=lambda: settings))}
+    )
     monkeypatch.setattr(continuation, "_source_identity", lambda env: np.array([1, 2, 3], np.uint8))
     initial = continuation.configuration_identity(env)
     settings["dsa_gamma"] = 1.5
@@ -97,7 +99,9 @@ def test_changed_sensor_configuration_is_checked_after_source_hash_is_cached(mon
 
 def test_renderer_execution_device_can_be_overridden_without_ignoring_image_settings(monkeypatch):
     settings = {"backend": "slang", "slang_device_type": "cuda", "dsa_gamma": 1.0}
-    env = SimpleNamespace(scene={"fluoroscopy": SimpleNamespace(cfg=SimpleNamespace(to_dict=lambda: settings))})
+    env = SimpleNamespace(
+        cfg=SimpleNamespace(), scene={"fluoroscopy": SimpleNamespace(cfg=SimpleNamespace(to_dict=lambda: settings))}
+    )
     monkeypatch.setattr(continuation, "_source_identity", lambda env: np.array([1, 2, 3], np.uint8))
     initial = continuation.configuration_identity(env)
     assert settings["slang_device_type"] == "cuda"
@@ -108,3 +112,100 @@ def test_renderer_execution_device_can_be_overridden_without_ignoring_image_sett
     settings["dsa_gamma"] = 1.0
     monkeypatch.setattr(continuation, "_source_identity", lambda env: np.array([1, 2, 4], np.uint8))
     assert not np.array_equal(initial, continuation.configuration_identity(env))
+
+
+def test_full_mount_transform_is_part_of_configuration_identity(monkeypatch):
+    offset = [[0.0, 0.0, 0.2134], [0.0, 0.0, 0.0, 1.0]]
+    solver = SimpleNamespace(mounts={"catheter": {"body": "panda_hand", "offset": offset}})
+    env = SimpleNamespace(
+        cfg=SimpleNamespace(sim=SimpleNamespace(physics=SimpleNamespace(solver_cfg=solver))),
+        scene={"fluoroscopy": SimpleNamespace(cfg=SimpleNamespace(to_dict=lambda: {}))},
+    )
+    monkeypatch.setattr(continuation, "_source_identity", lambda env: np.array([1, 2, 3], np.uint8))
+    original = continuation.configuration_identity(env)
+    offset[0][2] += 0.01
+    assert not np.array_equal(original, continuation.configuration_identity(env))
+    offset[0][2] -= 0.01
+    offset[1][:] = [0.1, 0.0, 0.0, np.sqrt(0.99)]
+    assert not np.array_equal(original, continuation.configuration_identity(env))
+
+
+@pytest.mark.parametrize(
+    "name,value",
+    [
+        ("coupling_solver", "proxy"),
+        ("coupling_iterations", 3),
+        ("coupling_relaxation", "aitken"),
+        ("proxy_mode", "staggered"),
+    ],
+)
+def test_coupling_configuration_is_part_of_continuation_identity(monkeypatch, name, value):
+    solver = SimpleNamespace(
+        coupling_solver="sequential", coupling_iterations=2, coupling_relaxation="fixed", proxy_mode="lagged"
+    )
+    env = SimpleNamespace(
+        cfg=SimpleNamespace(sim=SimpleNamespace(physics=SimpleNamespace(solver_cfg=solver))),
+        scene={"fluoroscopy": SimpleNamespace(cfg=SimpleNamespace(to_dict=lambda: {}))},
+    )
+    monkeypatch.setattr(continuation, "_source_identity", lambda env: np.array([1, 2, 3], np.uint8))
+    initial = continuation.configuration_identity(env)
+    setattr(solver, name, value)
+    assert not np.array_equal(initial, continuation.configuration_identity(env))
+
+
+def test_feedback_names_cannot_overwrite_host_action_state(monkeypatch):
+    import warp as wp
+
+    from i4h_arena.medical import fluoroscopy_sources
+
+    t = torch.zeros((2, 1))
+    w = wp.zeros(2, dtype=float, device="cpu")
+    drive = SimpleNamespace(_raw_actions=t, _processed_actions=t, _tip_bend_angle=t)
+    carm = SimpleNamespace(**vars(drive), _angle_rad=t, _root_position=t, _root_orientation=t)
+    data = SimpleNamespace(insertion_m=t, rotation_rad=t, command=t)
+    sensor = SimpleNamespace(
+        cfg=SimpleNamespace(backend="synthetic"),
+        _carm_provider=None,
+        _is_outdated=w,
+        _timestamp=w,
+        _timestamp_last_update=w,
+        _elapsed_since_update=w,
+        _data=SimpleNamespace(frame_id=t, output={}),
+    )
+    rigid = SimpleNamespace(
+        mjw_data=SimpleNamespace(
+            **{name: w for name in ("qacc_warmstart", "qfrc_applied", "xfrc_applied", "ctrl", "act", "time")}
+        )
+    )
+    coupled = SimpleNamespace(rigid=rigid, feedback_state=lambda: {"action": wp.ones(2, device="cpu")})
+    env = SimpleNamespace(
+        num_envs=2,
+        device="cpu",
+        episode_length_buf=t,
+        progress_tracker=None,
+        reward_manager=SimpleNamespace(_episode_sum_buf=t, _reward_buf=t, _step_reward=t),
+        termination_manager=SimpleNamespace(
+            terminated=t, time_outs=t, _term_dones=t, _last_episode_dones=t, _truncated_buf=t, _terminated_buf=t
+        ),
+        action_manager=SimpleNamespace(
+            action=t, prev_action=t, get_term=lambda name: drive if name == "catheter" else carm
+        ),
+        scene={
+            "catheter": SimpleNamespace(_data=data),
+            "fluoroscopy": sensor,
+            "robot": SimpleNamespace(
+                data=SimpleNamespace(joint_pos=SimpleNamespace(torch=t), joint_vel=SimpleNamespace(torch=t))
+            ),
+        },
+        i4h=SimpleNamespace(
+            physics=SimpleNamespace(
+                coupled=coupled,
+                state=SimpleNamespace(body_q=None, body_qd=None, body_f=None, joint_q=None, joint_qd=None),
+                control=SimpleNamespace(joint_target_q=None, joint_target_qd=None, joint_f=None),
+            )
+        ),
+    )
+    monkeypatch.setattr(fluoroscopy_sources, "bind_fluoroscopy_sources", lambda env: None)
+    arrays = continuation.host_arrays(env)
+    assert arrays["action"] is t
+    torch.testing.assert_close(arrays["feedback_action"], torch.ones((2, 1)))
