@@ -473,6 +473,21 @@ def test_camera_images_are_recorded_only_into_a_requested_dataset(monkeypatch) -
     assert dataset.recorders.record_front.term == "front_camera"
 
 
+def test_catheter_diagnostics_are_recorded_only_into_a_requested_dataset(monkeypatch) -> None:
+    def diagnostics():
+        return {"record_catheter_diagnostics": "catheter diagnostics"}
+
+    evaluation = _configured_env_cfg(monkeypatch, extra_recorders=diagnostics())
+    assert evaluation.recorders.record_catheter_diagnostics is None
+    assert evaluation.recorders.record_pre_step_actions == "actions"
+    assert evaluation.demo_recorder_config.record_catheter_diagnostics == "catheter diagnostics"
+
+    dataset = _configured_env_cfg(
+        monkeypatch, extra_recorders=diagnostics(), recorder_dataset_export_dir_path="runs/navigation"
+    )
+    assert dataset.recorders.record_catheter_diagnostics == "catheter diagnostics"
+
+
 def test_hold_keeps_pink_ik_wrists_and_fingers_where_they_are() -> None:
     from i4h_arena.policies import hold
 

@@ -537,8 +537,16 @@ def test_slang_adapter_renders_fluoro_polarity_on_a_frame_independent_window(tmp
     carm = _carm(patient)
     renderer = SlangFluoroscopyRenderer(patient, carm, width=64, height=64, step_mm=1.0, device_type="vulkan")
 
+    shift = np.asarray([[0.001, 0.0, 0.0]])
+    moved = CArmState(
+        source_world_m=carm.source_world_m + shift,
+        detector_center_world_m=carm.detector_center_world_m + shift,
+        detector_x_axis_world=carm.detector_x_axis_world,
+        detector_size_m=carm.detector_size_m,
+    )
+
     first_rgb = renderer.render(CatheterState.empty(1), carm)["rgb"][0]
-    second_rgb = renderer.render(CatheterState.empty(1), carm)["rgb"][0]
+    second_rgb = renderer.render(CatheterState.empty(1), moved)["rgb"][0]
 
     assert first_rgb[0, 12, 0] < first_rgb[0, 40, 0]
     assert second_rgb[32, 32, 0] == first_rgb[32, 32, 0]
@@ -1257,6 +1265,53 @@ def test_a_batching_renderer_poses_every_environment_in_one_call(tmp_path, monke
     assert batches == [(2, 3)]
     assert len(single_poses) == 2  # the fake's own loop, called from render_batch
     torch.testing.assert_close(output["attenuation"][0], output["attenuation"][1])
+
+
+def test_a_static_carm_marches_the_anatomy_once(tmp_path, monkeypatch) -> None:
+    """The volumes are fixed when the renderers are built: a frame posed like the last reuses its march."""
+    import torch
+    from xray_simulator.rendering import diffdrr_slang_renderer
+
+    batches: list = []
+
+    class BatchingRenderer:
+        def __init__(self, volume, spacing, origin_xyz_mm=(0.0, 0.0, 0.0), cfg=None, voxel_to_world_mm=None):
+            del volume, spacing, origin_xyz_mm, cfg
+
+        def render(self, rotation, translation):
+            offset = 0.05 * float(np.linalg.norm(rotation))
+            return np.linspace(0.1 + offset, 0.8 + offset, 64 * 64, dtype=np.float32).reshape(64, 64)
+
+        def render_batch(self, rotations, translations, *, as_torch=False):
+            batches.append(rotations.copy())
+            return torch.from_numpy(np.stack([self.render(r, t) for r, t in zip(rotations, translations, strict=True)]))
+
+    monkeypatch.setattr(diffdrr_slang_renderer, "SlangDiffDRRRenderer", BatchingRenderer)
+    patient = _patient_volume(tmp_path)
+    ap = _carm(patient)
+    center = patient.volume_mm_to_world(patient.center_xyz_mm)
+    angle = 0.35
+    rotation_x = np.array([[1.0, 0.0, 0.0], [0.0, np.cos(angle), -np.sin(angle)], [0.0, np.sin(angle), np.cos(angle)]])
+    oblique = CArmState(
+        source_world_m=np.asarray([center + rotation_x @ np.array([0.0, 0.0, -0.10])]),
+        detector_center_world_m=np.asarray([center + rotation_x @ np.array([0.0, 0.0, 0.10])]),
+        detector_x_axis_world=np.asarray([[1.0, 0.0, 0.0]]),
+        detector_size_m=(0.064, 0.064),
+    )
+    renderer = _renderer_with(patient, ap, dsa=False)
+    catheter = _shaft_catheter(patient)
+
+    first = renderer.render(catheter, ap)
+    marched = len(batches)
+    second = renderer.render(catheter, ap)
+    assert len(batches) == marched
+    torch.testing.assert_close(second["attenuation"], first["attenuation"])
+
+    moved = renderer.render(catheter, oblique)
+    assert len(batches) == marched + 1 and not np.allclose(batches[-1], batches[0])
+    assert not torch.allclose(moved["attenuation"], first["attenuation"])
+    renderer.render(catheter, ap)
+    assert len(batches) == marched + 2
 
 
 def test_frames_stay_on_the_device_the_catheter_is_composited_on(tmp_path, monkeypatch) -> None:
