@@ -36,7 +36,11 @@ def test_finetune_states_the_measured_step_time_and_memory_on_a_named_gpu() -> N
     flat = " ".join(section.split())
     measured = flat.index("QA measured the base configuration (`nvidia/GR00T-N1.7-3B`)")
     assert measured < flat.index("**Experimental: GR00T-H as the base model.**")
-    assert "no step time or memory has been measured for a GR00T-H fine-tune" in flat
+    # The GR00T-H fine-tune was then timed against the base on one host; the guide gives both, after the base numbers.
+    assert "no step time or memory has been measured for a GR00T-H fine-tune" not in flat
+    gr00t_h_timing = flat.index("A same-host comparison found no GR00T-H penalty")
+    assert measured < flat.index("**Experimental: GR00T-H as the base model.**") < gr00t_h_timing
+    assert re.search(r"peaked at about \d+ GB of GPU memory, against about \d+ GB for the base", flat[gr00t_h_timing:])
 
 
 def test_rollout_says_catheter_post_training_uses_the_n17_base_and_no_checkpoint_is_published() -> None:
