@@ -786,7 +786,9 @@ class RouteRailedIntroducer:
         # :meth:`catheter_vasculature_solver.xpbd_rod_solver.CathRodSolver.set_root_pose_gpu`.
         # The target frame's local Z is the route tangent. Right multiplication
         # keeps explicit axial twist separate from the route's minimal swing.
-        spin = quat_about_axis(direction.new_tensor([0.0, 0.0, 1.0]).expand_as(direction), self._twist_rad)
+        local_z = torch.zeros_like(direction)
+        local_z[..., 2] = 1.0
+        spin = quat_about_axis(local_z, self._twist_rad)
         return position, _quat_mul(_quat_mul(self._frames[row, index], self._seed), spin)
 
     def _log_feed(self, commanded: torch.Tensor, spent: torch.Tensor) -> None:
