@@ -239,6 +239,10 @@ class SettledNavigationMixin:
     restore the saved start without stepping.
     """
 
+    def invalidate_navigation_start(self):
+        """Prepare a fresh start on the next whole-batch reset after solver tuning."""
+        self._navigation_settled_start = None
+
     def _reset_idx(self, env_ids):
         # Arena's episode limit can start fewer episodes than were requested and
         # resets only those worlds; its reset_env_ids accumulates them per step.

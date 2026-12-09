@@ -183,3 +183,26 @@ def test_a_connected_centerline_reaches_the_lumen_unchanged():
     np.testing.assert_array_equal(kept_points, points)
     np.testing.assert_array_equal(kept_edges, edges)
     np.testing.assert_array_equal(kept_radii, radii)
+
+
+def test_free_numerical_default_reaches_the_solver_and_asset(write_patient_bundle):
+    import numpy as np
+
+    from i4h_arena.envcfg.endoluminal_navigation.numerical import (
+        NumericalCatheterEmbodiment,
+        NumericalFrankaCatheterEmbodiment,
+        component_configuration,
+    )
+    from i4h_arena.medical.newton_catheter_physics import CatheterRodSpec
+
+    points = np.float32([[0, 0, 0], [0, 0, 100], [0, 0, 200], [0, 0, 300]])
+    manifest = write_patient_bundle(
+        np.zeros((3, 3, 3)),
+        np.eye(4),
+        centerline_scan=(points, np.int32([[0, 1], [1, 2], [2, 3]]), np.full(4, 5.0)),
+    )
+    for embodiment_type, expected in ((NumericalCatheterEmbodiment, 4), (NumericalFrankaCatheterEmbodiment, 8)):
+        embodiment = embodiment_type(patient_twin_manifest=str(manifest))
+        assert component_configuration(embodiment.rod_spec).sim["iterations"] == expected
+        assert embodiment.scene_config.catheter.rod_spec.contact_coupling_iterations == expected
+    assert CatheterRodSpec().contact_coupling_iterations == 32  # Legacy default.

@@ -343,7 +343,13 @@ class NumericalNavigationEnv(SettledNavigationMixin, I4hHostMixin, IsaacLabArena
             }
 
     def step(self, action):
+        settings = getattr(self, "solver_settings", None)
+        if settings is not None:
+            settings.apply_pending()
         self.extras.pop("navigation_terminal", None)
+        if settings is not None:
+            with settings.timing.measure(self.sim, self.i4h.scene.device, self.cfg.decimation):
+                return super().step(action)
         return super().step(action)
 
     def capture_complete_state(self, env_ids=None):
@@ -402,6 +408,8 @@ class NumericalNavigationEnv(SettledNavigationMixin, I4hHostMixin, IsaacLabArena
 class NumericalCatheterEmbodiment(CatheterEmbodiment):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
+        # Preserve the mounted-arm budget while reducing free-catheter work.
+        self.rod_spec.contact_coupling_iterations = 8 if self.rod_spec.rigid_bodies_enabled else 4
         self.scene_config.catheter = NumericalCatheterAssetCfg(
             prim_path="{ENV_REGEX_NS}/Catheter",
             update_period=0.0,
@@ -474,5 +482,4 @@ class NumericalFrankaCatheterEmbodiment(NumericalCatheterEmbodiment, FrankaCathe
                 "Numerical mounted-arm navigation requires --patient-twin; use --catheter-backend legacy for the procedural scene"
             )
         super().__init__(**kwargs)
-        self.rod_spec.contact_coupling_iterations = 8
         self.action_config.catheter.class_type = NumericalArmDrivenCatheterAction

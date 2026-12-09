@@ -174,6 +174,30 @@ Drive the catheter with Isaac Lab's `record_demos.py`. Teleoperation captures no
 
 Click inside the Isaac window before using the keyboard. The fluoroscopy window provides image, C-arm view, velocity, and brightness controls; its velocity slider sets the insertion speed.
 
+With `--catheter-backend numerical`, the **Endoluminal Solver** panel also opens.
+The free catheter defaults to 4 constraint iterations with a patient vessel; the
+mounted numerical arm retains 8, and a scene without a vessel retains 1.
+It shows physics/control rates and the effective substep timestep. Edit physics
+substeps, constraint iterations, contact passes per iteration, or vessel sweeps
+per iteration, then click **Apply and reset**. Changes take effect together at the next
+control step; resume the simulation if paused. The physics graph is recaptured
+and all environments reset to prepare a fresh settled start. Values apply to all environments
+for this session, including subsequent model rebuilds. **Reload active values**
+discards unsubmitted edits. Contact and vessel controls appear only with a vessel.
+Tune in teleop without `--record`; recording sessions reject solver changes so a
+dataset does not silently mix solver configurations. These controls do not change
+the 120 Hz physics rate, control decimation, material parameters, or settling tolerance.
+
+The panel's **Performance** section averages the latest 30 measured control steps.
+Physics time uses completed CUDA events around render-free simulation calls
+(CPU wall time on CPU). It shows milliseconds per physics step and per control
+step, excluding rendering and the teleop rate limiter's sleep. CUDA timing includes
+host dispatch gaps; it is not the sum of isolated kernel durations. `env.step`
+wall time includes rendering and observations; actual control Hz also reflects
+time spent outside `env.step`, including the teleop limiter (30 Hz by default).
+The first five control steps after opening or changing settings, paused simulation
+calls, and reset/settling batches are excluded from the physics averages.
+
 | Keys  | Action                                              |
 | ----- | --------------------------------------------------- |
 | W / S | Insert / retract catheter                           |
@@ -804,7 +828,7 @@ Ray marching uses `FluoroscopySensorCfg.step_mm = 1.0` against the twin's 1.5 mm
 Numerical and legacy navigation (with or without the arm) settle once on the first
 whole-batch reset after construction. Controls remain at their reset values while
 the catheter and vessel relax; material rest curvature is unchanged. Preparation
-requires two consecutive one-second windows below 0.001 mm movement per physics
+requires two consecutive one-second windows below 1 mm movement per physics
 step, after at least five simulated seconds, and fails if this is not reached
 within 30 seconds or the state becomes non-finite. This preparation does not call
 the environment's policy step, reward calculation or demo recorder.
