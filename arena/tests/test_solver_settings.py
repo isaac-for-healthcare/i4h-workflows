@@ -90,3 +90,62 @@ def test_nonrecording_teleop_progress_hook_does_not_block_tuning():
     settings.queue(dict(settings.values(), substeps=2))
     settings.apply_pending()
     assert prepared[0][0] == 2
+
+
+def make_window(settings):
+    from i4h_arena.ui.solver_settings_window import SolverSettingsWindow
+
+    class Model:
+        def __init__(self, value):
+            self.as_int = value
+
+        def set_value(self, value):
+            self.as_int = value
+
+    window = object.__new__(SolverSettingsWindow)
+    window.settings = settings
+    window.models = {key: Model(value) for key, value in settings.values().items()}
+    window._revision = settings.revision
+    window._readout = SimpleNamespace(text="")
+    window._timing = SimpleNamespace(text="")
+    window._status = SimpleNamespace(text="")
+    return window
+
+
+def test_episode_reset_preserves_drafts_until_explicit_reload():
+    settings, _, _ = make_settings()
+    window = make_window(settings)
+    window.models["iterations"].set_value(16)
+    window.on_scene_reset()
+    window.update()
+    assert window.models["iterations"].as_int == 16
+    assert settings.values()["iterations"] == 32
+    window.reload()
+    assert window.models["iterations"].as_int == 32
+
+
+def test_successful_apply_reloads_the_applied_values_after_reset():
+    settings, _, _ = make_settings()
+    window = make_window(settings)
+    window.models["iterations"].set_value(16)
+    window.apply()
+    settings.env.reset = window.on_scene_reset
+    settings.apply_pending()
+    # The next UI refresh reflects the applied revision, including when a draft
+    # changed again after submission but before the physics step applied it.
+    window.models["iterations"].set_value(8)
+    window.update()
+    assert settings.values()["iterations"] == 16
+    assert window.models["iterations"].as_int == 16
+
+
+def test_failed_apply_keeps_the_draft_available_for_correction():
+    settings, _, _ = make_settings()
+    window = make_window(settings)
+    window.models["iterations"].set_value(99)
+    window.apply()
+    settings.apply_pending()
+    window.update()
+    assert settings.values()["iterations"] == 32
+    assert window.models["iterations"].as_int == 99
+    assert window._status.text == "Not applied: capture failed"

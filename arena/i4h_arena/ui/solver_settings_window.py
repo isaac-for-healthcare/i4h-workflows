@@ -61,7 +61,8 @@ class SolverSettingsWindow:
         self._status.text = self.settings.status
 
     def on_scene_reset(self):
-        self.reload()
+        # Episode resets keep drafts; successful applies reload through the revision in update().
+        pass
 
     def close(self):
         self._dock_task.cancel()
