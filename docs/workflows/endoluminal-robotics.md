@@ -703,7 +703,7 @@ Pi_A(x*)  track guidance                            # non-tip nodes only
   x*_i <- x*_i + kappa ( a + t d - x*_i ),  kappa = 0.65
 ```
 
-In this workflow the static-mesh form of `Pi_M` stays off (`collision_enabled=False`). With a patient twin, containment instead runs against a deformable vessel built from the twin's centerline and lumen radii, inside the rod solver's own kernels, alternating with the elastic solve for `contact_coupling_iterations = 32` rounds per substep. Running both would apply two independent wall constraints to the same catheter. `Pi_A` runs as track guidance on the shaft already traversed, leaving the free distal window described under [Physics advance](#physics-advance). Without a twin, neither runs.
+In this workflow the static-mesh form of `Pi_M` stays off (`collision_enabled=False`). With a patient twin, containment instead runs against a deformable vessel built from the twin's centerline and lumen radii, inside the rod solver's own kernels, alternating with the elastic solve for `contact_coupling_iterations = 16` rounds per substep. Running both would apply two independent wall constraints to the same catheter. `Pi_A` runs as track guidance on the shaft already traversed, leaving the free distal window described under [Physics advance](#physics-advance). Without a twin, neither runs.
 
 ### Geometry handoff
 
