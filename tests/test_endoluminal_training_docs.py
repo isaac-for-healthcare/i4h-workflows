@@ -31,6 +31,16 @@ def test_finetune_states_the_measured_step_time_and_memory_on_a_named_gpu() -> N
     assert "not a guarantee" in section
     # The QA run trained one dataset (NVBug 7035861), so the multi-dataset claim stays hedged.
     assert "measured with one dataset" in " ".join(section.split())
+    # NVBug 7203814: the numbers are the base model's. They come before the GR00T-H paragraph and
+    # name the base, so they cannot be read as a GR00T-H measurement.
+    flat = " ".join(section.split())
+    measured = flat.index("QA measured the base configuration (`nvidia/GR00T-N1.7-3B`)")
+    assert measured < flat.index("**Experimental: GR00T-H as the base model.**")
+    # The GR00T-H fine-tune was then timed against the base on one host; the guide gives both, after the base numbers.
+    assert "no step time or memory has been measured for a GR00T-H fine-tune" not in flat
+    gr00t_h_timing = flat.index("A same-host comparison found no GR00T-H penalty")
+    assert measured < flat.index("**Experimental: GR00T-H as the base model.**") < gr00t_h_timing
+    assert re.search(r"peaked at about \d+ GB of GPU memory, against about \d+ GB for the base", flat[gr00t_h_timing:])
 
 
 def test_rollout_says_catheter_post_training_uses_the_n17_base_and_no_checkpoint_is_published() -> None:
@@ -38,9 +48,19 @@ def test_rollout_says_catheter_post_training_uses_the_n17_base_and_no_checkpoint
     section = " ".join(_section("### Policy rollout").split())
     assert "`nvidia/GR00T-N1.7-3B`), not from GR00T-H" in section
     assert "No catheter-navigation SFT checkpoint is published" in section
-    # GR00T-H itself is published; the guide said it was not.
-    assert "`nvidia/GR00T-H-N1.7`" in section
+    # GR00T-H weights are published; an earlier version of this note said they were not.
+    assert "[`nvidia/GR00T-H-N1.7`](https://huggingface.co/nvidia/GR00T-H-N1.7)" in section
     assert "No GR00T-H weights" not in section
+
+
+def test_finetune_offers_gr00t_h_as_an_experimental_base_without_changing_the_default() -> None:
+    section = " ".join(_section(FINETUNE).split())
+    assert "**Experimental: GR00T-H as the base model.** Add `--base-model nvidia/GR00T-H-N1.7`" in section
+    assert "the Task default stays `nvidia/GR00T-N1.7-3B`" in section
+    assert "third_party/gr00t_n17_gr00t_h_base.patch" in section
+    manifest = ROOT / "tasks/gr00t_n17/i4h_tasks/gr00t_n17/manifest/catheter_navigation.yaml"
+    assert "  base_model: nvidia/GR00T-N1.7-3B\n" in manifest.read_text(encoding="utf-8")
+    assert (ROOT / "third_party/gr00t_n17_gr00t_h_base.patch").is_file()
 
 
 def test_links_to_the_finetune_section_resolve() -> None:
