@@ -413,6 +413,24 @@ def test_an_unknown_fluoroscopy_backend_is_refused_before_launch(value: str) -> 
     assert command[command.index("--fluoro_backend") + 1] == "slang"
 
 
+def test_the_fluoroscopy_resolution_reaches_the_navigation_scene() -> None:
+    command = _plan("endoluminal_navigation_arm", "--mode", "demo", "--fluoro-resolution", "512").command
+    index = command.index("--fluoro_resolution")
+    assert command[index + 1] == "512"
+    assert "--fluoro_resolution" not in _plan("endoluminal_navigation", "--mode", "demo").command
+
+
+@pytest.mark.parametrize("edge", ["0", "-512"])
+def test_a_non_positive_fluoroscopy_resolution_is_refused_before_launch(edge: str) -> None:
+    with pytest.raises(run_workflow.UsageError, match="positive pixel count"):
+        _plan("endoluminal_navigation", "--mode", "demo", f"--fluoro-resolution={edge}")
+
+
+def test_the_fluoroscopy_resolution_applies_only_to_navigation() -> None:
+    with pytest.raises(run_workflow.UsageError, match="only to navigation workflows"):
+        _plan("surgical_reach_psm", "--rule-based", "--fluoro-resolution", "512")
+
+
 def test_usage_lists_every_option_the_parser_accepts() -> None:
     for action in run_workflow._parser()._actions:
         if action.option_strings:
@@ -1344,6 +1362,30 @@ def test_navigation_replay_checks_the_tip_path_in_its_run_directory(tmp_path):
     assert "I4H_REPLAY_TIP_CHECK" not in _plan("surgical_reach_psm", "--replay", str(recording)).env
     with pytest.raises(run_workflow.UsageError, match="replay_tip_world_m.npz"):
         _plan("endoluminal_navigation", "--replay", str(path), "--record")
+
+
+@pytest.mark.parametrize("recorded", [None, 512])
+def test_fluoroscopy_replay_resolution(recorded, tmp_path):
+    import h5py
+
+    path = tmp_path / "demos.hdf5"
+    metadata = {"catheter_backend": "legacy"}
+    if recorded is not None:
+        metadata["fluoro_resolution"] = recorded
+    with h5py.File(path, "w") as handle:
+        handle.create_group("data").attrs["env_args"] = json.dumps(metadata)
+    command = _plan("endoluminal_navigation", "--replay", str(path)).command
+    if recorded is None:
+        assert "--fluoro_resolution" not in command
+    else:
+        assert command[command.index("--fluoro_resolution") + 1] == "512"
+    for override in (
+        ["--fluoro-resolution", "512"],
+        ["--", "--fluoro_resolution", "256"],
+        ["--", "--fluoro_resolution=256"],
+    ):
+        with pytest.raises(run_workflow.UsageError, match="recorded fluoroscopy resolution"):
+            _plan("endoluminal_navigation", "--replay", str(path), *override)
 
 
 def test_navigation_discovery_and_device_selection_stay_dependency_light():

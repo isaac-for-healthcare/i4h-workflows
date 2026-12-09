@@ -18,6 +18,7 @@ PROVENANCE_KEYS = (
     "patient_twins",
     "patient_twin_sha256s",
     "fluoro_device",
+    "fluoro_resolution",
 )
 
 

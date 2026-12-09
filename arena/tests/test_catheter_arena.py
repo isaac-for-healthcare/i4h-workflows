@@ -139,13 +139,14 @@ def test_navigation_provenance_skips_unneeded_numerical_lookup(monkeypatch, back
     recorder = object.__new__(catheter_recording.NavigationProvenanceRecorder)
     recorder._env = SimpleNamespace(
         cfg=SimpleNamespace(navigation_backend=backend),
-        scene={"fluoroscopy": SimpleNamespace(cfg=SimpleNamespace(slang_device_type="cuda"))},
+        scene={"fluoroscopy": SimpleNamespace(cfg=SimpleNamespace(slang_device_type="cuda", width=512))},
         recorder_manager=SimpleNamespace(_dataset_file_handler=handler if recording else None),
     )
     assert recorder.record_post_reset([0]) == (None, None)
     if recording:
         assert written[0]["catheter_backend"] == "legacy"
         assert written[0]["numerical_sim_revision"] is None
+        assert written[0]["fluoro_resolution"] == 512
     else:
         assert not written
 
@@ -180,7 +181,7 @@ def test_native_recording_provenance_tracks_every_patient(tmp_path):
     recorder = object.__new__(catheter_recording.NavigationProvenanceRecorder)
     recorder._env = SimpleNamespace(
         cfg=SimpleNamespace(navigation_backend="legacy", navigation_patient_twin=tuple(map(str, patients))),
-        scene={"fluoroscopy": SimpleNamespace(cfg=SimpleNamespace(slang_device_type="vulkan"))},
+        scene={"fluoroscopy": SimpleNamespace(cfg=SimpleNamespace(slang_device_type="vulkan", width=1024))},
         recorder_manager=SimpleNamespace(_dataset_file_handler=handler),
     )
     recorder.record_post_reset([0, 1])

@@ -265,6 +265,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--fluoro-backend")
     parser.add_argument("--fluoro-device", choices=("auto", "cuda", "vulkan"))
+    parser.add_argument("--fluoro-resolution", type=int, metavar="PIXELS")
     parser.add_argument("--hu-to-mu", choices=("interventional", "linear"))
     parser.add_argument("--cloudxr-env")
     parser.add_argument("--nsys-range", action="store_true")
@@ -421,6 +422,8 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
             raise UsageError(f"--policy-endpoint takes HOST:PORT, not {args.policy_endpoint!r}")
     if args.fluoro_backend not in (None, "synthetic", "slang"):
         raise UsageError(f"--fluoro-backend takes synthetic or slang, not {args.fluoro_backend!r}")
+    if args.fluoro_resolution is not None and args.fluoro_resolution <= 0:
+        raise UsageError(f"--fluoro-resolution takes a positive pixel count, not {args.fluoro_resolution}")
     if args.patient_twin is not None:
         if len(args.patient_twin) > 1 and len(args.patient_twin) != (args.num_envs or 1):
             raise UsageError("--patient-twin must be given once or once per environment")
@@ -599,6 +602,16 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
         environment += ["--fluoro_backend", args.fluoro_backend]
     if args.hu_to_mu:
         environment += ["--hu_to_mu", args.hu_to_mu]
+    fluoro_resolution = args.fluoro_resolution
+    if fluoro_resolution is not None and workflow.scene not in DEFAULT_BACKENDS:
+        raise UsageError("--fluoro-resolution applies only to navigation workflows")
+    if mode == "replay" and workflow.scene in DEFAULT_BACKENDS:
+        overridden = any(option.split("=", 1)[0] in ("--fluoro_resolution", "--fluoro-resolution") for option in extra)
+        if fluoro_resolution is not None or overridden:
+            raise UsageError("replay renders at the recorded fluoroscopy resolution; omit --fluoro-resolution")
+        fluoro_resolution = provenance.get("fluoro_resolution")
+    if fluoro_resolution is not None:
+        environment += ["--fluoro_resolution", str(fluoro_resolution)]
 
     fluoro_hardware_sampling = None
     if workflow.scene in DEFAULT_BACKENDS:
@@ -1735,6 +1748,7 @@ Options:
   --catheter-backend NAME   {backend_help()}
   --fluoro-backend NAME     synthetic or slang fluoroscopy
   --fluoro-device DEVICE    auto, cuda or vulkan (patient default: auto)
+  --fluoro-resolution N     square fluoroscopy detector edge in pixels (default 1024; keyboard teleop is tuned at 1024)
   --vessel-contrast         the contrast-filled vessel follows the deformable vessel (patient twins)
   --hu-to-mu PRESET         interventional or linear HU-to-attenuation preset for patient twins
   --fluoro-hardware-sampling  march the patient CT with hardware texture filtering (faster, slightly
