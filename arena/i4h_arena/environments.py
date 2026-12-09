@@ -49,6 +49,7 @@ OBSERVATION_RECORDER_TERMS = (
     "record_navigation_initial_state",
     "record_navigation_provenance",
     "record_aorta_diagnostics",
+    "record_catheter_diagnostics",
 )
 
 
