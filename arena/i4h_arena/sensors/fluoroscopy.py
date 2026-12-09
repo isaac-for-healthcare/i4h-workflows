@@ -435,9 +435,9 @@ class FluoroscopySensorCfg(SensorBaseCfg):
     world_bounds_m: tuple[float, float, float, float] = (-0.35, 0.35, -0.30, 0.30)
     demo_catheter: bool = False
     step_mm: float = 1.0
-    #: March the CT with hardware texture filtering (Slang backend). Off until it is measured on
-    #: each platform; it changes pixels slightly, so recordings and checkpoints made without it
-    #: do not match it exactly (NVBug 7202940).
+    #: March the CT with hardware texture filtering (Slang backend). Faster, but off by default:
+    #: it changes pixels slightly, so recordings and checkpoints made without it do not match it
+    #: exactly (NVBug 7202940).
     hardware_sampling: bool = False
     slang_device_type: str = "vulkan"
     dsa: bool = False

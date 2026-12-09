@@ -393,7 +393,7 @@ class SlangFluoroscopyRenderer:
             hardware_sampling: March both volumes (the DRR and, without ``vessel_contrast``, the
                 boosted DSA volume) with one hardware-filtered texture sample per step instead
                 of eight blended in software. Faster, and different only by the texture unit's
-                fixed-point filter weights; off by default until it is measured per platform
+                fixed-point filter weights; off by default because that changes pixels
                 (NVBug 7202940).
             share_device_with: Another patient's renderer whose Slang device and
                 compiled kernels this one reuses, so several patients render in
@@ -662,8 +662,8 @@ class SlangFluoroscopyRenderer:
         frames = self._render(catheter, carm, vessel, env_mask=env_mask)
         if self._device.type == "cuda":
             # The frame's torch work makes no synchronizing call, so most of its GPU time shows
-            # here on the host. Slang's own uploads (the per-render poses) may still wait inside
-            # fluoroscopy.drr/dsa; only a timeline shows that (NVBug 7202940).
+            # here on the host. Slang's dispatches in fluoroscopy.drr/dsa do not wait either: a CUDA
+            # timeline shows no synchronize or blocking copy there (NVBug 7202940).
             with nvtx_range("fluoroscopy.wait"):
                 torch.cuda.synchronize(self._device)
         self.frame_time.add(time.perf_counter() - start, catheter.num_envs)
@@ -705,8 +705,8 @@ class SlangFluoroscopyRenderer:
         with nvtx_range("fluoroscopy.drr"):
             mask_transmission = self._render_volume(self._renderer, projections)
         # The overlay strokes depend only on the projections, so they are rasterized on the host
-        # and uploaded once the march is queued, which lets them overlap it unless Slang's dispatch
-        # waited; they are composited at the end.
+        # and uploaded once the march is queued, while it executes (Slang's dispatch does not wait);
+        # they are composited at the end.
         with nvtx_range("fluoroscopy.overlays"):
             annotate = self._catheter_attenuation is None
             overlay_layers = self._overlay_layers(
@@ -803,7 +803,7 @@ class SlangFluoroscopyRenderer:
         upload, composited on the frames' own device. Every stroke is an opaque fill, so this is
         pixel for pixel what drawing on host copies of the frames gave, without reading any frame
         back (NVBug 7202940). ``rgb`` and ``dsa`` change only when the catheter is an annotation.
-        :meth:`_render` calls the two halves apart, so the rasterization can overlap the patient march.
+        :meth:`_render` calls the two halves apart, so the rasterization overlaps the patient march.
         """
         rgb = frames[0]
         layers = self._overlay_layers(

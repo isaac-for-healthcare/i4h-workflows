@@ -112,14 +112,15 @@ these ways:
 
 - **Render on Vulkan.** Vulkan does not use NVRTC; it reads each frame back through the
   host. How much that costs depends on the host. On an x86 host with a discrete GPU, Vulkan
-  takes roughly twice CUDA's time per rendered frame (RTX PRO 5000: 61.6 ms against 30.1 ms).
-  On Grace Blackwell systems, where host reads are cheap, the two are close: CUDA's time is
-  about 0.82 of Vulkan's on DGX Station (GB300: 44.1 ms against 53.5 ms) and about 0.95 on DGX
-  Spark (GB10) (NVBug 7202940). Compare devices on the time per rendered frame, the
-  `fluoroscopy.update` total over the `fluoroscopy.display` instances in an `--nsys-range`
-  capture, not on single ranges: NVTX ranges time the host, and most of the CUDA path's queued
-  render is charged to `fluoroscopy.wait`, the end-of-frame synchronize inside
-  `fluoroscopy.update`. Before that range existed, it was charged to `fluoroscopy.display`, so
+  takes several times CUDA's time per rendered frame (RTX PRO 6000: 42.7 ms against 10.5 ms).
+  Before NVBug 7202940's frame changes it was roughly twice (RTX PRO 5000: 61.6 ms against
+  30.1 ms). On Grace Blackwell systems, where host reads are cheap, the two were close before
+  those changes: CUDA's time was about 0.82 of Vulkan's on DGX Station (GB300: 44.1 ms against
+  53.5 ms) and about 0.95 on DGX Spark (GB10) (NVBug 7202940). Compare devices on the time
+  per rendered frame, the `fluoroscopy.update` total over the `fluoroscopy.display` instances
+  in an `--nsys-range` capture, not on single ranges: NVTX ranges time the host, and most of
+  the CUDA path's queued render is charged to `fluoroscopy.wait`, the end-of-frame synchronize
+  inside `fluoroscopy.update`. Before that range existed, it was charged to `fluoroscopy.display`, so
   single ranges are not comparable across versions either.
 - **Install a CUDA Toolkit.** CUDA 12.x or 13.x works if it is no newer than the CUDA version
   `nvidia-smi` reports: shaders that a newer NVRTC emits are rejected by an older driver. For
