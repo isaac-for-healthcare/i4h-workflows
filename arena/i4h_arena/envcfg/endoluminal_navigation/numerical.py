@@ -65,7 +65,8 @@ def route_piece(points_mm, edges, radii):
     edges = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
     if _piece_count(len(points_mm), edges) <= 1:
         return points_mm, edges, radii, 0, float("nan")
-    # route_component skips zero-length edges, as the route does; only a graph in pieces gets here.
+    # route_component grows through zero-length edges, as the route runs through them; only a
+    # graph in pieces gets here.
     in_piece = route_component(points_mm, edges)
     on_edge = np.zeros(len(points_mm), dtype=bool)
     on_edge[edges.reshape(-1)] = True

@@ -206,10 +206,13 @@ def route_component(points_mm: np.ndarray, edges: np.ndarray) -> np.ndarray:
     degree = np.zeros(points.shape[0], dtype=np.int32)
     for first, second in edge_array:
         distance = float(np.linalg.norm(points[first] - points[second]))
-        if not np.isfinite(distance) or distance <= 1e-6:
+        if not np.isfinite(distance):
             continue
         neighbors[int(first)].append(int(second))
         neighbors[int(second)].append(int(first))
+        if distance <= 1e-6:
+            # A duplicated node still joins the piece it sits in, but is not a branch.
+            continue
         degree[first] += 1
         degree[second] += 1
 
@@ -291,13 +294,18 @@ def ordered_centerline_lumen(
     degree = np.zeros(points.shape[0], dtype=np.int32)
     for first, second in edge_array:
         distance = float(np.linalg.norm(points[first] - points[second]))
-        if not np.isfinite(distance) or distance <= 1e-6:
+        if not np.isfinite(distance):
             continue
-        weight = distance
-        if radii is not None:
+        # A duplicated node joins the path at no cost but is not a branch, so the route can
+        # run through it instead of stopping at it.
+        zero_length = distance <= 1e-6
+        weight = 0.0 if zero_length else distance
+        if radii is not None and not zero_length:
             weight /= max(float(np.sqrt(0.5 * (radii[first] + radii[second]))), 1e-3)
         adjacency[int(first)].append((int(second), weight))
         adjacency[int(second)].append((int(first), weight))
+        if zero_length:
+            continue
         degree[first] += 1
         degree[second] += 1
 
@@ -332,6 +340,10 @@ def ordered_centerline_lumen(
     if len(indices) < 2:
         raise RuntimeError("recovered centerline path is too short")
     ordered = np.asarray(indices)
+    # Drop the repeat of a duplicated node the route ran through.
+    ordered = ordered[np.r_[True, np.linalg.norm(np.diff(points[ordered], axis=0), axis=1) > 1e-6]]
+    if ordered.size < 2:
+        raise RuntimeError("recovered centerline path is too short")
     path = points[ordered]
     path_radii = None if radii is None else radii[ordered]
 

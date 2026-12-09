@@ -140,6 +140,22 @@ def test_the_route_piece_root_is_the_route_start_despite_a_zero_length_edge():
     assert 0 in kept_edges[0]
 
 
+def test_a_duplicated_node_on_the_route_piece_does_not_cut_it():
+    # The chain A-B=B'-C-D has a duplicated node and a separate piece far above; the route's piece
+    # is the whole chain, not the part below the duplicate.
+    import numpy as np
+
+    from i4h_arena.envcfg.endoluminal_navigation.numerical import route_piece
+
+    z = [0, 10, 10, 20, 30, 130, 140]
+    points = np.float32([[0, 0, value] for value in z])
+    edges = np.int64([[0, 1], [1, 2], [2, 3], [3, 4], [5, 6]])
+    kept_points, _, _, dropped, gap_mm = route_piece(points, edges, np.ones(7, np.float32))
+    assert dropped == 2
+    assert len(kept_points) == 5
+    assert gap_mm == 100.0
+
+
 def test_a_zero_length_edge_does_not_split_a_connected_centerline():
     # A duplicated node (zero-length edge) is a connection, not a gap: the twin is not cut there.
     import numpy as np
