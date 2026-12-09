@@ -31,7 +31,7 @@ TICK = "tick"
 RECORD = "record"
 PUSHPOP = "stats_nvtx_pushpop_sum.csv"
 GPU_PROJ = "stats_nvtx_gpu_proj_sum.csv"
-#: The gpu_proj columns read, from the nsys 2024.x docs; not yet checked against a real report.
+#: The gpu_proj columns read, from the nsys 2024.x docs; checked against an nsys 2025.6.3 report.
 GPU_PROJ_COLUMNS = ("Range", "Total Proj Time (ns)", "Total Range Time (ns)")
 #: The nsys stats reports nsys-analysis.md exports.
 REPORTS = (
@@ -86,7 +86,13 @@ def step_table(run_dir: Path) -> dict:
     if not pushpop.is_file():
         raise StepTableError(f"nsys stats wrote no {pushpop}")
     ranges: dict[str, dict] = {}
-    for row in _rows(pushpop):
+    pushpop_rows = _rows(pushpop)
+    # nsys stats prints default-domain ranges as ":name" and other domains' (CUDA libraries') as "Domain:name";
+    # keep the default domain, where the i4h ranges are, whenever the report marks it.
+    default_domain = any(row.get("Range", "").strip().startswith(":") for row in pushpop_rows)
+    for row in pushpop_rows:
+        if default_domain and not row.get("Range", "").strip().startswith(":"):
+            continue
         name = _name(row.get("Range", ""))
         total, instances = _number(row.get("Total Time (ns)")), _number(row.get("Instances"))
         if not name or total is None or instances is None:
@@ -172,29 +178,35 @@ def _known(value: object) -> object:
     return "unknown" if value is None else value
 
 
+def _width(table: dict) -> int:
+    names = [phase["phase"] for phase in table["phases"] + table["other_ranges"]]
+    return max([24, *(len(name) for name in names)])
+
+
 def format_table(table: dict) -> str:
     known = _known
+    width = _width(table)
     lines = [
         f"run_dir: {table['run_dir']}",
         f"report: {known(table['report'])}",
         f"workflow: {known(table['workflow'])}  mode: {known(table['mode'])}  warmup: {known(table['warmup_steps'])}",
         f"captured steps (:{STEP} instances): {table['captured_steps']}",
         "",
-        f"{'phase':<24} {'ms/step':>9} {'share':>7} {'GPU-proj ms/step':>17} {'proj/range':>11}",
+        f"{'phase':<{width}} {'ms/step':>9} {'share':>7} {'GPU-proj ms/step':>17} {'proj/range':>11}",
     ]
-    lines += [_phase_line(phase) for phase in table["phases"]]
-    lines.append(f"{'step (tick + env.step)':<24} {_ms(table['step_ms']):>9}")
+    lines += [_phase_line(phase, width) for phase in table["phases"]]
+    lines.append(f"{'step (tick + env.step)':<{width}} {_ms(table['step_ms']):>9}")
     if table["other_ranges"]:
         lines += ["", "other ranges (may nest in the phases above; share is of the whole step):"]
-        lines += [_phase_line(phase) for phase in table["other_ranges"]]
+        lines += [_phase_line(phase, width) for phase in table["other_ranges"]]
     lines += [f"warning: {warning}" for warning in table.get("warnings", [])]
     return "\n".join(lines)
 
 
-def _phase_line(phase: dict) -> str:
+def _phase_line(phase: dict, width: int = 24) -> str:
     ratio = phase.get("gpu_proj_to_range")
     return (
-        f"{phase['phase']:<24} {_ms(phase['ms_per_step']):>9} {phase['share_of_step']:>7.1%} "
+        f"{phase['phase']:<{width}} {_ms(phase['ms_per_step']):>9} {phase['share_of_step']:>7.1%} "
         f"{_ms(phase.get('gpu_proj_ms_per_step')):>17} {'-' if ratio is None else f'{ratio:.2f}':>11}"
     )
 
@@ -226,7 +238,8 @@ def compare(before: dict, after: dict) -> list[dict]:
 
 
 def format_comparison(rows: list[dict]) -> str:
-    lines = [f"{'phase':<24} {'before':>9} {'after':>9} {'diff ms':>9} {'change':>8}  spread"]
+    width = max([24, *(len(row["phase"]) for row in rows)])
+    lines = [f"{'phase':<{width}} {'before':>9} {'after':>9} {'diff ms':>9} {'change':>8}  spread"]
     for row in rows:
         change = "-" if row["change"] is None else f"{row['change']:+.1%}"
         if "spread_ms" in row:
@@ -236,7 +249,7 @@ def format_comparison(rows: list[dict]) -> str:
         else:
             spread = "several instances per step: take one more capture of each"
         lines.append(
-            f"{row['phase']:<24} {_ms(row['before_ms']):>9} {_ms(row['after_ms']):>9} "
+            f"{row['phase']:<{width}} {_ms(row['before_ms']):>9} {_ms(row['after_ms']):>9} "
             f"{row['diff_ms']:>+9.3f} {change:>8}  {spread}"
         )
     return "\n".join(lines)

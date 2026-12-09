@@ -42,6 +42,7 @@ Range names carry a leading `:` in these reports, for example `:env.step`. The c
 ## Classify a phase
 
 - **GPU-bound:** projected GPU time is close to range time. Look at the heaviest kernels in that phase.
+- **Asynchronous GPU work:** a `proj/range` ratio well above 1 (for example `fluoroscopy.drr` at 17.8: 0.22 ms of CPU range, 3.9 ms of GPU work) means GPU work that finishes after the range closes. Read the GPU-proj column, not ms/step alone, for such ranges.
 - **CPU-bound:** range time is far above projected GPU time, and `cuda_api_sum` shows little blocking. The cost is Python or host work; add `osrt` to `--trace` if the cause is not visible in the code.
 - **Synchronization-bound:** range time is far above projected GPU time, and the time sits in `cudaDeviceSynchronize`, `cudaStreamSynchronize`, or synchronous `cudaMemcpy` calls. A tensor `.cpu()`, `.item()`, `.numpy()`, or `.tolist()` on a device tensor causes these.
 - **Transfer-bound:** device-to-host or host-to-device copies dominate `cuda_gpu_mem_time_sum` within the phase.

@@ -242,3 +242,22 @@ def test_the_profile_skill_runs_the_script() -> None:
     # The export block cds into the run directory, and the Local Agent's shell keeps that cd.
     for text in (skill, analysis):
         assert "python3 scripts/nsys_step_table.py" not in text
+
+
+def test_library_domain_ranges_are_left_out_and_long_names_keep_columns_aligned(tmp_path, capsys) -> None:
+    run = _capture(
+        tmp_path / "run", {"env.step": (2_000_000_000, 20, 0), "a_very_long_phase_name_over_24_chars": (1, 20, 0)}
+    )
+    csv_path = run / "nsys" / "stats_nvtx_pushpop_sum.csv"
+    csv_path.write_text(
+        csv_path.read_text() + '0.0,5,20,0,0,0,0,0,"PushPop","CCCL:cub::DeviceRadixSort"\n'
+        '0.0,5,20,0,0,0,0,0,"PushPop","cubricUpdate"\n'
+    )
+    table = _load().step_table(run)
+    names = [phase["phase"] for phase in table["other_ranges"]]
+    assert names == ["a_very_long_phase_name_over_24_chars"]
+    lines = _load().format_table(table).splitlines()
+    header = next(line for line in lines if line.startswith("phase"))
+    row = next(line for line in lines if line.startswith("a_very_long"))
+    assert row.index(" ", len("a_very_long_phase_name_over_24_chars")) == len("a_very_long_phase_name_over_24_chars")
+    assert header.index("ms/step") > len("a_very_long_phase_name_over_24_chars")
