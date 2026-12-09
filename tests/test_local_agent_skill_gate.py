@@ -9,6 +9,7 @@ loaded a repository skill; its node tests drive the plugin's hooks.
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import subprocess
@@ -31,6 +32,13 @@ def test_the_plugin_hooks() -> None:
         check=False,
     )
     assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_the_plugin_directory_is_an_es_module_package() -> None:
+    # skill-gate.js uses import/export. Without "type": "module" Node 18 and Node 20 before 20.19 load it
+    # as CommonJS, and the node tests fail on the named import before any test runs. OpenCode (Bun) loads it
+    # either way.
+    assert json.loads((PLUGIN / "package.json").read_text())["type"] == "module"
 
 
 def test_the_refusal_lists_every_skill_in_the_routing_table() -> None:
