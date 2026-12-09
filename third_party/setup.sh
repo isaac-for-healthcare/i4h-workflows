@@ -353,6 +353,11 @@ if [[ -d "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}/.git" ]]; then
   apply_patch_once "Isaac Lab replay_demos keyboard window check" \
     "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}" \
     "${THIRD_PARTY_DIR}/isaaclab_replay_demos_keyboard_window.patch"
+  # EpisodeData retains a singleton env dimension in recorded states. Compare the selected
+  # states with matching shapes, and report non-finite values as mismatches.
+  apply_patch_once "Isaac Lab replay state validation" \
+    "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}" \
+    "${THIRD_PARTY_DIR}/isaaclab_replay_state_validation.patch"
 fi
 
 if [[ -d "${THIRD_PARTY_DIR}/${LEISAAC_DIR}/.git" ]]; then
