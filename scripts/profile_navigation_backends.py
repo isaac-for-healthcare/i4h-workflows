@@ -33,6 +33,7 @@ def main():
     args = parser.parse_args()
     os.environ["I4H_WORKFLOWS"] = str(Path(__file__).resolve().parents[1])
     from qualify_navigation_native import source_revisions
+    from run_workflow import DL_DENOISER_OFF, _needs_dl_denoiser_off
 
     if args.fluoro_resolution is not None and args.fluoro_resolution <= 0:
         parser.error(f"--fluoro-resolution takes a positive pixel count, not {args.fluoro_resolution}")
@@ -62,6 +63,8 @@ def main():
         fluoro_resolution=args.fluoro_resolution,
         episode_steps=600,
     )
+    if _needs_dl_denoiser_off():
+        cli.kit_args = DL_DENOISER_OFF
     app = AppLauncher(cli).app
     faulthandler.dump_traceback_later(90, repeat=True)
     import gymnasium as gym
