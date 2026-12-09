@@ -68,6 +68,40 @@ LIVE_KIT_ARGS = (
 DL_DENOISER_OFF = "--/rtx-transient/dldenoiser/enabled=false"
 #: Compute capability majors whose GPUs cannot create the DL denoiser (NVBug 6938872).
 NO_DL_DENOISER_MAJORS = ("10",)
+#: Isaac Sim renders on every GPU it sees unless told otherwise, and Isaac Lab keeps Kit's
+#: renderer on the simulation GPU only for its distributed ranks. With ``--device cuda:1`` on a
+#: two-GPU host the windowed renderer then ran on GPU 0 while physics and the camera tensors
+#: were on GPU 1, and a camera policy run stalled after its first action chunk (NVBug 7044031).
+#: For an explicit non-zero CUDA device this run's renderer is kept on that GPU, as Isaac Lab
+#: does for a distributed rank; ``{index}`` is the CUDA index, the trailing comma keeps the
+#: value a string for Kit.
+SINGLE_GPU_RENDERER = ("--/renderer/multiGpu/enabled=false", "--/renderer/multiGpu/activeCudaGpus={index},")
+#: On aarch64 (DGX Station GB300, DGX Spark GB10) Kit's graphics startup sometimes segfaults
+#: inside the NVIDIA driver, about one start in 75, before any workflow code runs; Kit's crash
+#: reporter then ends the process with exit code 139 (NVBug 7049218). The startup guard starts
+#: such a run once more. ``I4H_KIT_STARTUP_GUARD=1`` or ``0`` turns it on or off on any host.
+STARTUP_GUARD = "I4H_KIT_STARTUP_GUARD"
+#: The file the simulator touches once Kit has started: Arena's policy runner imports
+#: ``i4h_arena.environments`` only after Kit is up, and the module touches the file named here.
+#: A crash before it exists happened in Kit's startup; one after it is the run's own.
+KIT_READY_FILE = "I4H_KIT_READY_FILE"
+#: How Kit's startup crash ends the simulator: the crash reporter's exit code, or the signal.
+STARTUP_CRASH_CODES = (139, -signal.SIGSEGV)
+#: How many times the startup guard starts a simulator again.
+STARTUP_RETRIES = 1
+#: On DGX Spark about one Kit start in ten deadlocks in carb's plugin pre-startup: the process
+#: then sits with two threads, both in futex waits, and never ends (NVBug 7042290). A simulator
+#: that stays at ``STALLED_THREADS`` or fewer for ``I4H_KIT_STARTUP_TIMEOUT_S`` seconds while Kit
+#: starts is stopped, and the startup guard starts it again. Only the startup is watched: once
+#: the Kit-ready marker exists, or the simulator has run more than ``STARTED_THREADS`` threads
+#: (a started Kit runs dozens; the deadlock happens before carb starts any), it is past the
+#: deadlock and is waited for to the end, however few threads it keeps while it shuts down.
+STARTUP_TIMEOUT = "I4H_KIT_STARTUP_TIMEOUT_S"
+STARTUP_TIMEOUT_S = 180.0
+STALLED_THREADS = 2
+STARTED_THREADS = 8
+#: How often the startup guard looks at the simulator, in seconds.
+STARTUP_POLL_S = 1.0
 #: Long enough that a live or idle session never resets under an edit.
 UNBOUNDED_STEPS = "1000000000"
 #: i4h_arena.profiling.DEFAULT_WARMUP_STEPS, which this launcher cannot import.
@@ -223,6 +257,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--patient-twin", action="append")
     parser.add_argument("--envs", "--num-envs", "--num_envs", dest="num_envs", type=int)
     parser.add_argument("--vessel-contrast", action="store_true")
+    parser.add_argument("--fluoro-hardware-sampling", action="store_true")
     parser.add_argument(
         "--catheter-backend",
         choices=BACKENDS,
@@ -259,6 +294,8 @@ class Plan:
     patient_twins: tuple[Path, ...] = ()
     patient_twin: Path | None = None
     catheter_backend: str | None = None
+    #: Whether a navigation run's Slang fluoroscopy uses hardware texture sampling; None outside navigation.
+    fluoro_hardware_sampling: bool | None = None
     automatic_port: bool = False
     #: Variables only the policy server is started with, on top of ``env``.
     server_env: dict[str, str] = field(default_factory=dict)
@@ -327,6 +364,15 @@ def _gpu_compute_capabilities() -> list[str]:
 def _needs_dl_denoiser_off() -> bool:
     """Whether a GPU here cannot create the DL denoiser. Kit renders on every GPU it sees, so any one counts."""
     return any(cap.split(".", 1)[0] in NO_DL_DENOISER_MAJORS for cap in _gpu_compute_capabilities())
+
+
+def _single_gpu_renderer(device: str | None) -> list[str]:
+    """Kit settings that keep the renderer on ``device`` when it names a CUDA GPU other than 0
+    (NVBug 7044031); none for the default device, ``cuda``, ``cuda:0`` or ``cpu``."""
+    match = re.fullmatch(r"cuda:([0-9]+)", device or "")
+    if match is None or int(match[1]) == 0:
+        return []
+    return [setting.format(index=int(match[1])) for setting in SINGLE_GPU_RENDERER]
 
 
 def _take_kit_args(args: list[str]) -> tuple[list[str], list[str]]:
@@ -536,6 +582,7 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
     extra, caller_kit_args = _take_kit_args(extra)
     if _needs_dl_denoiser_off():
         kit_args.insert(0, DL_DENOISER_OFF)
+    kit_args += _single_gpu_renderer(args.device)
     if mode == "live":
         kit_args.append(LIVE_KIT_ARGS)
     kit_args += caller_kit_args
@@ -566,6 +613,7 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
     if fluoro_resolution is not None:
         environment += ["--fluoro_resolution", str(fluoro_resolution)]
 
+    fluoro_hardware_sampling = None
     if workflow.scene in DEFAULT_BACKENDS:
         fluoro_device = args.fluoro_device
         if mode == "replay" and fluoro_device is None:
@@ -574,11 +622,32 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
         if fluoro_device not in ("auto", "cuda", "vulkan"):
             raise UsageError(f"unsupported recorded fluoroscopy device {fluoro_device!r}")
         env["I4H_FLUORO_DEVICE_REQUEST"] = fluoro_device
+        hardware_sampling = args.fluoro_hardware_sampling
+        passed_through = any(option.split("=", 1)[0] == "--fluoro_hardware_sampling" for option in extra)
+        if mode == "replay":
+            # Hardware sampling changes the pixels, so a replay renders as the recording did.
+            recorded = bool(provenance.get("fluoro_hardware_sampling", False))
+            if passed_through or (hardware_sampling and not recorded):
+                raise UsageError(
+                    "replay renders with the recorded fluoroscopy sampling; omit --fluoro-hardware-sampling"
+                )
+            hardware_sampling = recorded
+        elif passed_through:
+            raise UsageError(
+                "pass --fluoro-hardware-sampling before the -- separator so the recorded sampling matches execution"
+            )
+        fluoro_hardware_sampling = bool(hardware_sampling)
+        if hardware_sampling:
+            if (args.fluoro_backend or ("slang" if args.patient_twin else "synthetic")) != "slang":
+                raise UsageError("--fluoro-hardware-sampling needs Slang fluoroscopy (a --patient-twin)")
+            environment += ["--fluoro_hardware_sampling"]
         if mode == "replay":
             # The bootstrap prints how far each replayed tip path strays from the recorded one.
             env["I4H_REPLAY_TIP_CHECK"] = str(run_dir / "replay_tip_world_m.npz")
     elif args.fluoro_device is not None:
         raise UsageError("--fluoro-device applies only to navigation workflows")
+    elif args.fluoro_hardware_sampling:
+        raise UsageError("--fluoro-hardware-sampling applies only to navigation workflows")
 
     if mode in ("teleop", "replay"):
         command, record = _isaaclab_tool(
@@ -596,6 +665,7 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
             patient_twins=_patient_paths(args.patient_twin),
             patient_twin=_patient_paths(args.patient_twin)[0] if args.patient_twin else None,
             catheter_backend=catheter_backend,
+            fluoro_hardware_sampling=fluoro_hardware_sampling,
             presets=presets,
         )
 
@@ -694,6 +764,7 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
         patient_twins=_patient_paths(args.patient_twin),
         patient_twin=_patient_paths(args.patient_twin)[0] if args.patient_twin else None,
         catheter_backend=catheter_backend,
+        fluoro_hardware_sampling=fluoro_hardware_sampling,
         automatic_port=args.port is None,
         server_env=server_env,
         presets=presets,
@@ -762,10 +833,36 @@ def native_command(plan: Plan) -> list[str]:
     return command
 
 
+def annotate_lines(plan: Plan) -> list[str]:
+    """How the VLM annotator grades this scene's recordings, from its manifest's ``annotate`` block.
+
+    ``show`` prints it so the settings a direct ``i4h-annotator`` call needs are visible, not only
+    the ones ``scripts/e2e/run.sh`` passes for itself (NVBug 7066075). Empty for a scene without one.
+    """
+    annotate = (_scene_manifest(plan.workflow.scene) or {}).get("annotate")
+    if not isinstance(annotate, dict) or not annotate:
+        return []
+    fields = []
+    for key in ("judge", "cameras", "frames", "state", "min_fraction", "criterion"):
+        value = annotate.get(key)
+        if value in (None, "", [], 0):
+            continue
+        value = ",".join(map(str, value)) if isinstance(value, list) else " ".join(str(value).split())
+        fields.append(f'{key}="{value}"' if " " in value else f"{key}={value}")
+    recording = shlex.quote(str(plan.record)) if plan.record is not None else "<recording.hdf5>"
+    manifest = _display(SCENE_MANIFESTS / f"{plan.workflow.scene}.yaml")
+    return [
+        f"# VLM grading of {plan.workflow.scene} recordings ({manifest} annotate): {' '.join(fields)}",
+        f"#   uv run --project tools/annotator i4h-annotator --scene {plan.workflow.scene} offline {recording}",
+    ]
+
+
 def show(plan: Plan) -> None:
     env = " ".join(f"{key}={shlex.quote(value)}" for key, value in plan.env.items())
     for note in plan.notes:
         print(f"# {note}")
+    for line in annotate_lines(plan):
+        print(line)
     if plan.server:
         print(f"# policy server ({plan.workflow.name} {plan.mode}), started first and stopped after:")
         server_env = " ".join(f"{key}={shlex.quote(value)}" for key, value in plan.server_env.items())
@@ -774,10 +871,18 @@ def show(plan: Plan) -> None:
     print(f"{env + ' ' if env else ''}{_quote(native_command(plan))}")
 
 
+#: ONNX Runtime threads per G1 whole-body-controller session on aarch64. By default ONNX Runtime
+#: starts one per physical core, 72 per session on a DGX Station, for two small MLPs run on every
+#: environment step; there push_cart stepped about 3x slower than on x86 (NVBug 7198525). The
+#: patched Arena reads it (third_party/isaaclab_arena_wbc_onnx_threads.patch); an exported value wins.
+ARM_ORT_INTRA_OP_THREADS = "4"
+
+
 def _arena_env(extra: dict[str, str]) -> dict[str, str]:
     env = {key: value for key, value in os.environ.items() if key != "VIRTUAL_ENV"}
     env.update(extra)
     if platform.machine() == "aarch64":
+        env.setdefault("I4H_ORT_INTRA_OP_THREADS", ARM_ORT_INTRA_OP_THREADS)
         spec = importlib.util.spec_from_file_location("i4h_rl_runtime", ROOT / "rl" / "i4h_rl" / "runtime.py")
         runtime = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(runtime)
@@ -1030,6 +1135,18 @@ def _write_profile_metadata(plan: Plan) -> None:
         raise UsageError(f"profiling metadata already exists: {path}; choose a new --run-dir") from None
 
 
+def _check_recorded_sampling(source: Path, recorded: Any, sampling: dict[str, bool]) -> None:
+    """Refuse to append to a recording made with the other fluoroscopy sampling: the pixels differ."""
+    requested = sampling["fluoro_hardware_sampling"]
+    if bool(recorded) != requested:
+        raise UsageError(
+            f"{source}: conflicting fluoro_hardware_sampling provenance (recorded {bool(recorded)!r}, "
+            f"requested {requested!r}); "
+            + ("pass --fluoro-hardware-sampling" if recorded else "omit --fluoro-hardware-sampling")
+            + " to append, or choose a new --record file and --run-dir"
+        )
+
+
 def _write_recording_metadata(plan: Plan) -> None:
     """Publish provenance beside the actual recording, before any child can append.
 
@@ -1095,6 +1212,12 @@ def _write_recording_metadata(plan: Plan) -> None:
                         "with the matching checkout, "
                         "or choose a new --run-dir and --record file"
                     )
+        sampling = {}
+        if plan.catheter_backend is not None and plan.fluoro_hardware_sampling is not None:
+            sampling = {"fluoro_hardware_sampling": plan.fluoro_hardware_sampling}
+            # Navigation metadata written before the key existed is software-sampled.
+            if "fluoro_hardware_sampling" in existing or "catheter_backend" in existing:
+                _check_recorded_sampling(metadata, existing.get("fluoro_hardware_sampling", False), sampling)
         if plan.record.is_file() and plan.catheter_backend is not None:
             from i4h_common.catheter_backend import recording_provenance
 
@@ -1115,9 +1238,13 @@ def _write_recording_metadata(plan: Plan) -> None:
                         "with the matching checkout, "
                         "or choose a new --record file and --run-dir"
                     )
+            if sampling:
+                # Every recording without the key predates hardware sampling.
+                _check_recorded_sampling(plan.record, native.get("fluoro_hardware_sampling", False), sampling)
         payload = {
             **existing,
             **provenance,
+            **sampling,
             "workflow": plan.workflow.name,
             "mode": plan.mode,
             "patient_twin": patient,
@@ -1152,6 +1279,65 @@ def _child_env(plan: Plan) -> dict[str, str]:
     return env
 
 
+def _startup_guard() -> bool:
+    """Whether run.sh starts the simulator again when Kit fails in its startup: on aarch64,
+    where the driver crash of NVBug 7049218 happens, unless ``I4H_KIT_STARTUP_GUARD`` says."""
+    value = os.environ.get(STARTUP_GUARD, "").strip()
+    if value not in ("", "0", "1"):
+        raise UsageError(f"{STARTUP_GUARD} must be 1 or 0, not {value!r}")
+    return value == "1" if value else platform.machine() == "aarch64"
+
+
+def _file_state(path: Path | None) -> tuple[int, int] | None:
+    """A file's size and modification time, or None when it does not exist."""
+    try:
+        stat = path.stat() if path is not None else None
+    except OSError:
+        return None
+    return (stat.st_size, stat.st_mtime_ns) if stat else None
+
+
+def _startup_timeout() -> float:
+    value = os.environ.get(STARTUP_TIMEOUT, "").strip()
+    try:
+        timeout = float(value) if value else STARTUP_TIMEOUT_S
+    except ValueError:
+        timeout = 0.0
+    if not timeout > 0:
+        raise UsageError(f"{STARTUP_TIMEOUT} must be a positive number of seconds, not {value!r}")
+    return timeout
+
+
+def _thread_count(pid: int) -> int | None:
+    try:
+        return len(os.listdir(f"/proc/{pid}/task"))
+    except OSError:
+        return None
+
+
+def _wait_for_simulator(process: subprocess.Popen, stall_s: float | None, ready: Path | None = None) -> int | None:
+    """Wait for the simulator to end and return its exit code; or, with ``stall_s``, return None
+    once it has run ``STALLED_THREADS`` threads or fewer for that long while Kit starts (NVBug
+    7042290). Kit has started once ``ready`` exists or the simulator has run more than
+    ``STARTED_THREADS`` threads; from then on it is only waited for."""
+    if stall_s is None:
+        return process.wait()
+    since = time.monotonic()
+    while True:
+        returncode = process.poll()
+        if returncode is not None:
+            return returncode
+        threads = _thread_count(process.pid)
+        if (threads is not None and threads > STARTED_THREADS) or (ready is not None and ready.exists()):
+            return process.wait()
+        now = time.monotonic()
+        if threads is None or threads > STALLED_THREADS:
+            since = now
+        elif now - since >= stall_s:
+            return None
+        time.sleep(STARTUP_POLL_S)
+
+
 def run(plan: Plan) -> int:
     from i4h_common.port_lease import reserve_port
 
@@ -1176,6 +1362,9 @@ def run(plan: Plan) -> int:
             float(timeout)
         except ValueError:
             raise UsageError(f"I4H_SERVER_TIMEOUT_S must be a number of seconds, not {timeout!r}") from None
+    # A live session's listener is waited for on the first simulator; it is not restarted.
+    guard = _startup_guard() and plan.mode != "live"
+    stall_s = _startup_timeout() if guard else None
     _reserve_run_directory(plan)
     _write_profile_metadata(plan)
     _write_recording_metadata(plan)
@@ -1198,6 +1387,16 @@ def run(plan: Plan) -> int:
         pids.append((process.pid, _start_time(process.pid)))
         _write_pid_file(pid_file, me, pids)
 
+    def forget(process: subprocess.Popen) -> None:
+        pids[:] = [record for record in pids if record[0] != process.pid]
+        _write_pid_file(pid_file, me, pids)
+
+    # Only Arena's policy runner imports i4h's environments after Kit has started; Isaac Lab's
+    # record_demos.py and replay_demos.py import them before, so they never restart after a crash.
+    ready = plan.run_dir / ".kit_started"
+    retry_crash = guard and plan.output_dir is not None
+    tool_env = {**env, KIT_READY_FILE: str(ready)} if retry_crash else env
+    record_before = _file_state(plan.record)
     server = tool = None
     lease = None
     interrupted = False
@@ -1223,12 +1422,63 @@ def run(plan: Plan) -> int:
         if plan.mode == "live":
             lease = reserve_port(8226)
         print(f"==> {plan.workflow.name} [{plan.mode}]: {_quote(command)}", flush=True)
-        tool = subprocess.Popen(command, cwd=ROOT, env=env, start_new_session=True)
-        remember(tool)
-        if plan.mode == "live":
-            _wait_for_port(8226, tool, plan.run_dir / "launcher.log")
-            print("==> live listener ready on port 8226 (ownership verified)", flush=True)
-        returncode = tool.wait()
+        retries = 0
+        while True:
+            ready.unlink(missing_ok=True)
+            tool = subprocess.Popen(command, cwd=ROOT, env=tool_env, start_new_session=True)
+            remember(tool)
+            if plan.mode == "live":
+                _wait_for_port(8226, tool, plan.run_dir / "launcher.log")
+                print("==> live listener ready on port 8226 (ownership verified)", flush=True)
+            returncode = _wait_for_simulator(tool, stall_s, ready if retry_crash else None)
+            if returncode is None:
+                _stop_group(tool.pid, process=tool)
+                if retries >= STARTUP_RETRIES or _file_state(plan.record) != record_before:
+                    print(
+                        f"!! the simulator {'again ' if retries else ''}made no progress for {stall_s:g} s after it "
+                        "started; stopped it. "
+                        "See TROUBLESHOOTING.md, 'Isaac Sim hangs while it starts'",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    returncode = 124
+                    break
+                retries += 1
+                print(
+                    f"!! the simulator made no progress for {stall_s:g} s after it started, with "
+                    f"{STALLED_THREADS} threads or fewer: the intermittent Kit plugin startup deadlock on "
+                    "DGX Spark (NVBug 7042290); stopped it, starting it once more",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                forget(tool)
+                continue
+            crashed_in_startup = (
+                retry_crash
+                and returncode in STARTUP_CRASH_CODES
+                and not ready.exists()
+                and _file_state(plan.record) == record_before
+            )
+            if not crashed_in_startup:
+                break
+            if retries >= STARTUP_RETRIES:
+                print(
+                    f"!! the simulator crashed again while Kit started (exit {returncode}); "
+                    "see TROUBLESHOOTING.md, 'Isaac Sim exits 139 while it starts'",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                break
+            retries += 1
+            print(
+                f"!! the simulator crashed while Kit started (exit {returncode}), before the workflow ran: "
+                "the intermittent NVIDIA driver crash in Kit's graphics startup on DGX Station and DGX Spark "
+                "(NVBug 7049218); starting it once more",
+                file=sys.stderr,
+                flush=True,
+            )
+            _stop_group(tool.pid, process=tool)
+            forget(tool)
     except KeyboardInterrupt:
         interrupted = True
         returncode = 130
@@ -1248,6 +1498,7 @@ def run(plan: Plan) -> int:
         if lease is not None:
             lease.close()
         pid_file.unlink(missing_ok=True)
+        ready.unlink(missing_ok=True)
     summary = _summary(plan)
     if summary:
         print(f"==> {plan.workflow.name} [{plan.mode}]: {summary}", flush=True)
@@ -1500,6 +1751,8 @@ Options:
   --fluoro-resolution N     square fluoroscopy detector edge in pixels (default 1024; keyboard teleop is tuned at 1024)
   --vessel-contrast         the contrast-filled vessel follows the deformable vessel (patient twins)
   --hu-to-mu PRESET         interventional or linear HU-to-attenuation preset for patient twins
+  --fluoro-hardware-sampling  march the patient CT with hardware texture filtering (faster, slightly
+                            different pixels; recorded, and replays follow the recording)
   --cloudxr-env PATH        start CloudXR with this environment file for XR teleop
   --nsys-range              open an Nsight capture range over steady-state steps, for
                             nsys profile --capture-range=cudaProfilerApi --capture-range-end=stop

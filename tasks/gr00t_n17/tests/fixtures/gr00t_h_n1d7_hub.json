@@ -1,0 +1,1493 @@
+{
+  "_source": "Hub files of nvidia/GR00T-H-N1.7 @ 04938f866d67568a28a7ea429216b325768ba834 and nvidia/GR00T-N1.7-3B @ 373d34e2723d928870157d07dc216a19a624b5bb: config.json verbatim, the action_head keys of model.safetensors.index.json with layer indices folded to '#' and counted, the cmr_versius entry of GR00T-H's processor_config.json, and its other processor_kwargs (without modality_configs and statistics); for nvidia/GR00T-N1.7-3B, the processor_kwargs of its processor_config.json verbatim",
+  "nvidia/GR00T-H-N1.7": {
+    "config": {
+      "action_horizon": 50,
+      "add_pos_embed": true,
+      "apply_sincos_state_encoding": false,
+      "architectures": [
+        "Gr00tN1d7"
+      ],
+      "attn_dropout": 0.2,
+      "attn_implementation": null,
+      "backbone_embedding_dim": 2048,
+      "backbone_trainable_params_fp32": true,
+      "color_jitter_params": {
+        "brightness": 0.3,
+        "contrast": 0.4,
+        "hue": 0.08,
+        "saturation": 0.5
+      },
+      "crop_fraction": 0.95,
+      "diffusion_model_cfg": {
+        "attention_head_dim": 48,
+        "dropout": 0.2,
+        "final_dropout": true,
+        "interleave_self_attention": true,
+        "norm_type": "ada_norm",
+        "num_attention_heads": 32,
+        "num_layers": 32,
+        "output_dim": 1024,
+        "positional_embeddings": null
+      },
+      "dtype": "bfloat16",
+      "exclude_state": false,
+      "formalize_language": true,
+      "hidden_size": 1024,
+      "image_crop_size": [
+        230,
+        230
+      ],
+      "image_target_size": [
+        256,
+        256
+      ],
+      "letter_box_transform": false,
+      "load_bf16": true,
+      "max_action_dim": 132,
+      "max_num_embodiments": 32,
+      "max_seq_len": 1024,
+      "max_state_dim": 132,
+      "model_dtype": "bfloat16",
+      "model_name": "nvidia/Cosmos-Reason2-2B",
+      "model_type": "Gr00tN1d7",
+      "noise_beta_alpha": 1.5,
+      "noise_beta_beta": 1.0,
+      "noise_s": 0.999,
+      "num_inference_timesteps": 4,
+      "num_timestep_buckets": 1000,
+      "random_history_crop": true,
+      "random_rotation_angle": 0,
+      "reproject_vision": false,
+      "rtc_ramp_rate": 6.0,
+      "select_layer": 16,
+      "shortest_image_edge": 256,
+      "soft_prompt_lr_scale": 1.0,
+      "soft_prompt_num_tokens": 32,
+      "state_dropout_prob": 0.0,
+      "state_dropout_prob_per_embodiment": {
+        "cmr_versius": 1.0,
+        "jhu_imerse_dvrk": 1.0,
+        "obuda_dvrk": 1.0,
+        "stanford_dvrk_real": 1.0,
+        "ucb_dvrk": 1.0,
+        "ucsd_dvrk": 1.0,
+        "hamlyn_dvrk_30hz": 1.0,
+        "jhu_imerse_dvrk_mono": 1.0,
+        "jhu_imerse_star_il": 1.0,
+        "jhu_lscr_dvrk_smarts": 1.0,
+        "rob_surgical_bitrack": 1.0,
+        "tud_tundra_ur5e": 1.0,
+        "turin_mitic_ex_vivo": 1.0,
+        "ustc_torin_tuodao": 1.0
+      },
+      "state_gaussian_noise_std": 0.0,
+      "state_history_length": 1,
+      "transformers_version": "4.57.6",
+      "tune_diffusion_model": true,
+      "tune_linear": true,
+      "tune_llm": true,
+      "tune_projector": true,
+      "tune_top_llm_layers": 0,
+      "tune_visual": true,
+      "tune_vlln": true,
+      "use_albumentations": true,
+      "use_alternate_vl_dit": true,
+      "use_flash_attention": true,
+      "use_future_tokens": false,
+      "use_mean_std": false,
+      "use_percentiles": true,
+      "use_soft_prompts": false,
+      "use_vl_self_attention": false,
+      "use_vlln": true,
+      "vl_self_attention_cfg": null
+    },
+    "action_head_keys": {
+      "action_head.action_decoder.layer1.W": 1,
+      "action_head.action_decoder.layer1.b": 1,
+      "action_head.action_decoder.layer2.W": 1,
+      "action_head.action_decoder.layer2.b": 1,
+      "action_head.action_encoder.W1.W": 1,
+      "action_head.action_encoder.W1.b": 1,
+      "action_head.action_encoder.W2.W": 1,
+      "action_head.action_encoder.W2.b": 1,
+      "action_head.action_encoder.W3.W": 1,
+      "action_head.action_encoder.W3.b": 1,
+      "action_head.dropout_prob_by_embodiment": 1,
+      "action_head.model.proj_out_1.bias": 1,
+      "action_head.model.proj_out_1.weight": 1,
+      "action_head.model.proj_out_2.bias": 1,
+      "action_head.model.proj_out_2.weight": 1,
+      "action_head.model.timestep_encoder.timestep_embedder.linear_1.bias": 1,
+      "action_head.model.timestep_encoder.timestep_embedder.linear_1.weight": 1,
+      "action_head.model.timestep_encoder.timestep_embedder.linear_2.bias": 1,
+      "action_head.model.timestep_encoder.timestep_embedder.linear_2.weight": 1,
+      "action_head.model.transformer_blocks.#.attn1.to_k.bias": 32,
+      "action_head.model.transformer_blocks.#.attn1.to_k.weight": 32,
+      "action_head.model.transformer_blocks.#.attn1.to_out.#.bias": 32,
+      "action_head.model.transformer_blocks.#.attn1.to_out.#.weight": 32,
+      "action_head.model.transformer_blocks.#.attn1.to_q.bias": 32,
+      "action_head.model.transformer_blocks.#.attn1.to_q.weight": 32,
+      "action_head.model.transformer_blocks.#.attn1.to_v.bias": 32,
+      "action_head.model.transformer_blocks.#.attn1.to_v.weight": 32,
+      "action_head.model.transformer_blocks.#.ff.net.#.bias": 32,
+      "action_head.model.transformer_blocks.#.ff.net.#.proj.bias": 32,
+      "action_head.model.transformer_blocks.#.ff.net.#.proj.weight": 32,
+      "action_head.model.transformer_blocks.#.ff.net.#.weight": 32,
+      "action_head.model.transformer_blocks.#.norm1.linear.bias": 32,
+      "action_head.model.transformer_blocks.#.norm1.linear.weight": 32,
+      "action_head.position_embedding.weight": 1,
+      "action_head.state_encoder.layer1.W": 1,
+      "action_head.state_encoder.layer1.b": 1,
+      "action_head.state_encoder.layer2.W": 1,
+      "action_head.state_encoder.layer2.b": 1,
+      "action_head.vlln.bias": 1,
+      "action_head.vlln.weight": 1
+    },
+    "open_h_modality_config": {
+      "cmr_versius": {
+        "video": {
+          "delta_indices": [
+            0
+          ],
+          "modality_keys": [
+            "endoscope"
+          ],
+          "sin_cos_embedding_keys": null,
+          "mean_std_embedding_keys": null,
+          "min_max_embedding_keys": null,
+          "pass_through_keys": null,
+          "action_configs": null
+        },
+        "state": {
+          "delta_indices": [
+            0
+          ],
+          "modality_keys": [
+            "left_pose",
+            "left_gripper",
+            "right_pose",
+            "right_gripper",
+            "translation_scaling",
+            "rotation_scaling",
+            "hapticengaged_left",
+            "hapticengaged_right"
+          ],
+          "sin_cos_embedding_keys": null,
+          "mean_std_embedding_keys": [
+            "left_pose",
+            "left_gripper",
+            "right_pose",
+            "right_gripper"
+          ],
+          "min_max_embedding_keys": null,
+          "pass_through_keys": [
+            "translation_scaling",
+            "rotation_scaling",
+            "hapticengaged_left",
+            "hapticengaged_right"
+          ],
+          "action_configs": null
+        },
+        "action": {
+          "delta_indices": [
+            2,
+            4,
+            6,
+            8,
+            10,
+            12,
+            14,
+            16,
+            18,
+            20,
+            22,
+            24,
+            26,
+            28,
+            30,
+            32,
+            34,
+            36,
+            38,
+            40,
+            42,
+            44,
+            46,
+            48,
+            50,
+            52,
+            54,
+            56,
+            58,
+            60,
+            62,
+            64,
+            66,
+            68,
+            70,
+            72,
+            74,
+            76,
+            78,
+            80,
+            82,
+            84,
+            86,
+            88,
+            90,
+            92,
+            94,
+            96,
+            98,
+            100
+          ],
+          "modality_keys": [
+            "left_pose",
+            "left_gripper",
+            "right_pose",
+            "right_gripper",
+            "hapticengaged_left",
+            "hapticengaged_right"
+          ],
+          "sin_cos_embedding_keys": null,
+          "mean_std_embedding_keys": null,
+          "min_max_embedding_keys": null,
+          "pass_through_keys": [
+            "hapticengaged_left",
+            "hapticengaged_right"
+          ],
+          "action_configs": [
+            {
+              "rep": "REL_XYZ_ROT6D",
+              "type": "EEF",
+              "format": "XYZ_ROT6D",
+              "state_key": "left_pose",
+              "normalization_type": "percentile",
+              "input_rotation_format": "quat",
+              "input_quat_order": "xyzw",
+              "reference_rotation_format": "quat",
+              "reference_quat_order": "xyzw",
+              "translation_scaling_key": "translation_scaling",
+              "rotation_scaling_key": "rotation_scaling",
+              "hold_through_clutch": false
+            },
+            {
+              "rep": "ABSOLUTE",
+              "type": "NON_EEF",
+              "format": "DEFAULT",
+              "state_key": "left_gripper",
+              "normalization_type": "percentile",
+              "input_rotation_format": "quat",
+              "input_quat_order": "xyzw",
+              "reference_rotation_format": "rot6d",
+              "reference_quat_order": "xyzw",
+              "translation_scaling_key": null,
+              "rotation_scaling_key": null,
+              "hold_through_clutch": true
+            },
+            {
+              "rep": "REL_XYZ_ROT6D",
+              "type": "EEF",
+              "format": "XYZ_ROT6D",
+              "state_key": "right_pose",
+              "normalization_type": "percentile",
+              "input_rotation_format": "quat",
+              "input_quat_order": "xyzw",
+              "reference_rotation_format": "quat",
+              "reference_quat_order": "xyzw",
+              "translation_scaling_key": "translation_scaling",
+              "rotation_scaling_key": "rotation_scaling",
+              "hold_through_clutch": false
+            },
+            {
+              "rep": "ABSOLUTE",
+              "type": "NON_EEF",
+              "format": "DEFAULT",
+              "state_key": "right_gripper",
+              "normalization_type": "percentile",
+              "input_rotation_format": "quat",
+              "input_quat_order": "xyzw",
+              "reference_rotation_format": "rot6d",
+              "reference_quat_order": "xyzw",
+              "translation_scaling_key": null,
+              "rotation_scaling_key": null,
+              "hold_through_clutch": true
+            },
+            {
+              "rep": "ABSOLUTE",
+              "type": "NON_EEF",
+              "format": "DEFAULT",
+              "state_key": null,
+              "normalization_type": "skip",
+              "input_rotation_format": "quat",
+              "input_quat_order": "xyzw",
+              "reference_rotation_format": "rot6d",
+              "reference_quat_order": "xyzw",
+              "translation_scaling_key": null,
+              "rotation_scaling_key": null,
+              "hold_through_clutch": false
+            },
+            {
+              "rep": "ABSOLUTE",
+              "type": "NON_EEF",
+              "format": "DEFAULT",
+              "state_key": null,
+              "normalization_type": "skip",
+              "input_rotation_format": "quat",
+              "input_quat_order": "xyzw",
+              "reference_rotation_format": "rot6d",
+              "reference_quat_order": "xyzw",
+              "translation_scaling_key": null,
+              "rotation_scaling_key": null,
+              "hold_through_clutch": false
+            }
+          ]
+        },
+        "language": {
+          "delta_indices": [
+            0
+          ],
+          "modality_keys": [
+            "annotation.human.task_description"
+          ],
+          "sin_cos_embedding_keys": null,
+          "mean_std_embedding_keys": null,
+          "min_max_embedding_keys": null,
+          "pass_through_keys": null,
+          "action_configs": null
+        }
+      }
+    },
+    "processor_kwargs": {
+      "image_crop_size": [
+        224,
+        392
+      ],
+      "image_target_size": [
+        236,
+        414
+      ],
+      "use_albumentations": false,
+      "random_rotation_angle": 5,
+      "color_jitter_params": {
+        "brightness": 0.12,
+        "contrast": 0.15,
+        "saturation": 0.15,
+        "hue": 0.02
+      },
+      "letter_box_transform": false,
+      "shortest_image_edge": null,
+      "crop_fraction": null,
+      "model_name": "nvidia/Cosmos-Reason2-2B",
+      "model_type": "qwen",
+      "formalize_language": true,
+      "max_state_dim": 132,
+      "max_action_dim": 132,
+      "max_action_horizon": 50,
+      "use_percentiles": true,
+      "use_mean_std": false,
+      "clip_outliers": true,
+      "apply_sincos_state_encoding": false,
+      "use_relative_action": true,
+      "exclude_state": false
+    }
+  },
+  "nvidia/GR00T-N1.7-3B": {
+    "config": {
+      "action_horizon": 40,
+      "add_pos_embed": true,
+      "apply_sincos_state_encoding": false,
+      "architectures": [
+        "Gr00tN1d7"
+      ],
+      "attn_dropout": 0.2,
+      "backbone_embedding_dim": 2048,
+      "color_jitter_params": {
+        "brightness": 0.3,
+        "contrast": 0.4,
+        "hue": 0.08,
+        "saturation": 0.5
+      },
+      "crop_fraction": 0.95,
+      "diffusion_model_cfg": {
+        "attention_head_dim": 48,
+        "dropout": 0.2,
+        "final_dropout": true,
+        "interleave_self_attention": true,
+        "norm_type": "ada_norm",
+        "num_attention_heads": 32,
+        "num_layers": 32,
+        "output_dim": 1024,
+        "positional_embeddings": null
+      },
+      "dtype": "bfloat16",
+      "exclude_state": false,
+      "formalize_language": true,
+      "hidden_size": 1024,
+      "image_crop_size": [
+        230,
+        230
+      ],
+      "image_target_size": [
+        256,
+        256
+      ],
+      "letter_box_transform": false,
+      "load_bf16": true,
+      "max_action_dim": 132,
+      "max_num_embodiments": 32,
+      "max_seq_len": 1024,
+      "max_state_dim": 132,
+      "model_dtype": "bfloat16",
+      "model_type": "Gr00tN1d7",
+      "noise_beta_alpha": 1.5,
+      "noise_beta_beta": 1.0,
+      "noise_s": 0.999,
+      "num_inference_timesteps": 4,
+      "num_timestep_buckets": 1000,
+      "random_history_crop": true,
+      "random_rotation_angle": 0,
+      "reproject_vision": false,
+      "rtc_ramp_rate": 6.0,
+      "select_layer": 16,
+      "shortest_image_edge": 256,
+      "state_dropout_prob": 0.2,
+      "state_gaussian_noise_std": 0.0,
+      "transformers_version": "4.57.1",
+      "tune_diffusion_model": true,
+      "tune_linear": true,
+      "tune_llm": true,
+      "tune_projector": true,
+      "tune_top_llm_layers": 0,
+      "tune_visual": true,
+      "tune_vlln": true,
+      "use_albumentations": true,
+      "use_alternate_vl_dit": true,
+      "use_flash_attention": true,
+      "use_future_tokens": false,
+      "use_mean_std": false,
+      "use_percentiles": true,
+      "use_vl_self_attention": true,
+      "use_vlln": true,
+      "vl_self_attention_cfg": {
+        "attention_head_dim": 64,
+        "dropout": 0.2,
+        "final_dropout": true,
+        "num_attention_heads": 32,
+        "num_layers": 4,
+        "positional_embeddings": null
+      },
+      "model_name": "nvidia/Cosmos-Reason2-2B"
+    },
+    "action_head_keys": {
+      "action_head.action_decoder.layer1.W": 1,
+      "action_head.action_decoder.layer1.b": 1,
+      "action_head.action_decoder.layer2.W": 1,
+      "action_head.action_decoder.layer2.b": 1,
+      "action_head.action_encoder.W1.W": 1,
+      "action_head.action_encoder.W1.b": 1,
+      "action_head.action_encoder.W2.W": 1,
+      "action_head.action_encoder.W2.b": 1,
+      "action_head.action_encoder.W3.W": 1,
+      "action_head.action_encoder.W3.b": 1,
+      "action_head.model.proj_out_1.bias": 1,
+      "action_head.model.proj_out_1.weight": 1,
+      "action_head.model.proj_out_2.bias": 1,
+      "action_head.model.proj_out_2.weight": 1,
+      "action_head.model.timestep_encoder.timestep_embedder.linear_1.bias": 1,
+      "action_head.model.timestep_encoder.timestep_embedder.linear_1.weight": 1,
+      "action_head.model.timestep_encoder.timestep_embedder.linear_2.bias": 1,
+      "action_head.model.timestep_encoder.timestep_embedder.linear_2.weight": 1,
+      "action_head.model.transformer_blocks.#.attn1.to_k.bias": 32,
+      "action_head.model.transformer_blocks.#.attn1.to_k.weight": 32,
+      "action_head.model.transformer_blocks.#.attn1.to_out.#.bias": 32,
+      "action_head.model.transformer_blocks.#.attn1.to_out.#.weight": 32,
+      "action_head.model.transformer_blocks.#.attn1.to_q.bias": 32,
+      "action_head.model.transformer_blocks.#.attn1.to_q.weight": 32,
+      "action_head.model.transformer_blocks.#.attn1.to_v.bias": 32,
+      "action_head.model.transformer_blocks.#.attn1.to_v.weight": 32,
+      "action_head.model.transformer_blocks.#.ff.net.#.bias": 32,
+      "action_head.model.transformer_blocks.#.ff.net.#.proj.bias": 32,
+      "action_head.model.transformer_blocks.#.ff.net.#.proj.weight": 32,
+      "action_head.model.transformer_blocks.#.ff.net.#.weight": 32,
+      "action_head.model.transformer_blocks.#.norm1.linear.bias": 32,
+      "action_head.model.transformer_blocks.#.norm1.linear.weight": 32,
+      "action_head.position_embedding.weight": 1,
+      "action_head.state_encoder.layer1.W": 1,
+      "action_head.state_encoder.layer1.b": 1,
+      "action_head.state_encoder.layer2.W": 1,
+      "action_head.state_encoder.layer2.b": 1,
+      "action_head.vl_self_attention.transformer_blocks.#.attn1.to_k.bias": 4,
+      "action_head.vl_self_attention.transformer_blocks.#.attn1.to_k.weight": 4,
+      "action_head.vl_self_attention.transformer_blocks.#.attn1.to_out.#.bias": 4,
+      "action_head.vl_self_attention.transformer_blocks.#.attn1.to_out.#.weight": 4,
+      "action_head.vl_self_attention.transformer_blocks.#.attn1.to_q.bias": 4,
+      "action_head.vl_self_attention.transformer_blocks.#.attn1.to_q.weight": 4,
+      "action_head.vl_self_attention.transformer_blocks.#.attn1.to_v.bias": 4,
+      "action_head.vl_self_attention.transformer_blocks.#.attn1.to_v.weight": 4,
+      "action_head.vl_self_attention.transformer_blocks.#.ff.net.#.bias": 4,
+      "action_head.vl_self_attention.transformer_blocks.#.ff.net.#.proj.bias": 4,
+      "action_head.vl_self_attention.transformer_blocks.#.ff.net.#.proj.weight": 4,
+      "action_head.vl_self_attention.transformer_blocks.#.ff.net.#.weight": 4,
+      "action_head.vl_self_attention.transformer_blocks.#.norm1.bias": 4,
+      "action_head.vl_self_attention.transformer_blocks.#.norm1.weight": 4,
+      "action_head.vl_self_attention.transformer_blocks.#.norm3.bias": 4,
+      "action_head.vl_self_attention.transformer_blocks.#.norm3.weight": 4,
+      "action_head.vlln.bias": 1,
+      "action_head.vlln.weight": 1
+    },
+    "processor_kwargs": {
+      "modality_configs": {
+        "real_g1_relative_eef_relative_joints": {
+          "video": {
+            "delta_indices": [
+              -20,
+              0
+            ],
+            "modality_keys": [
+              "ego_view"
+            ]
+          },
+          "state": {
+            "delta_indices": [
+              0
+            ],
+            "modality_keys": [
+              "left_wrist_eef_9d",
+              "right_wrist_eef_9d",
+              "left_hand",
+              "right_hand",
+              "left_arm",
+              "right_arm",
+              "waist"
+            ]
+          },
+          "action": {
+            "delta_indices": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13,
+              14,
+              15,
+              16,
+              17,
+              18,
+              19,
+              20,
+              21,
+              22,
+              23,
+              24,
+              25,
+              26,
+              27,
+              28,
+              29,
+              30,
+              31,
+              32,
+              33,
+              34,
+              35,
+              36,
+              37,
+              38,
+              39
+            ],
+            "modality_keys": [
+              "left_wrist_eef_9d",
+              "right_wrist_eef_9d",
+              "left_hand",
+              "right_hand",
+              "left_arm",
+              "right_arm",
+              "waist",
+              "base_height_command",
+              "navigate_command"
+            ],
+            "action_configs": [
+              {
+                "rep": "RELATIVE",
+                "type": "EEF",
+                "format": "XYZ_ROT6D",
+                "state_key": "left_wrist_eef_9d"
+              },
+              {
+                "rep": "RELATIVE",
+                "type": "EEF",
+                "format": "XYZ_ROT6D",
+                "state_key": "right_wrist_eef_9d"
+              },
+              {
+                "rep": "ABSOLUTE",
+                "type": "NON_EEF",
+                "format": "DEFAULT",
+                "state_key": "left_hand"
+              },
+              {
+                "rep": "ABSOLUTE",
+                "type": "NON_EEF",
+                "format": "DEFAULT",
+                "state_key": "right_hand"
+              },
+              {
+                "rep": "RELATIVE",
+                "type": "NON_EEF",
+                "format": "DEFAULT",
+                "state_key": "left_arm"
+              },
+              {
+                "rep": "RELATIVE",
+                "type": "NON_EEF",
+                "format": "DEFAULT",
+                "state_key": "right_arm"
+              },
+              {
+                "rep": "ABSOLUTE",
+                "type": "NON_EEF",
+                "format": "DEFAULT",
+                "state_key": "waist"
+              },
+              {
+                "rep": "ABSOLUTE",
+                "type": "NON_EEF",
+                "format": "DEFAULT",
+                "state_key": "base_height_command"
+              },
+              {
+                "rep": "ABSOLUTE",
+                "type": "NON_EEF",
+                "format": "DEFAULT",
+                "state_key": "navigate_command"
+              }
+            ]
+          },
+          "language": {
+            "delta_indices": [
+              0
+            ],
+            "modality_keys": [
+              "annotation.human.task_description"
+            ]
+          }
+        },
+        "real_r1_pro_sharpa_relative_eef_mecka": {
+          "video": {
+            "delta_indices": [
+              -30,
+              0
+            ],
+            "modality_keys": [
+              "ego_view_cropratio_res320x240_freq30"
+            ]
+          },
+          "state": {
+            "delta_indices": [
+              0
+            ],
+            "modality_keys": [
+              "left_wrist_eef",
+              "right_wrist_eef",
+              "left_hand_joints",
+              "right_hand_joints"
+            ]
+          },
+          "action": {
+            "delta_indices": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13,
+              14,
+              15,
+              16,
+              17,
+              18,
+              19,
+              20,
+              21,
+              22,
+              23,
+              24,
+              25,
+              26,
+              27,
+              28,
+              29,
+              30,
+              31,
+              32,
+              33,
+              34,
+              35,
+              36,
+              37,
+              38,
+              39
+            ],
+            "modality_keys": [
+              "left_wrist_eef",
+              "right_wrist_eef",
+              "left_hand_joints",
+              "right_hand_joints"
+            ],
+            "action_configs": [
+              {
+                "rep": "RELATIVE",
+                "type": "EEF",
+                "format": "XYZ_ROT6D",
+                "state_key": "left_wrist_eef"
+              },
+              {
+                "rep": "RELATIVE",
+                "type": "EEF",
+                "format": "XYZ_ROT6D",
+                "state_key": "right_wrist_eef"
+              },
+              {
+                "rep": "ABSOLUTE",
+                "type": "NON_EEF",
+                "format": "DEFAULT",
+                "state_key": "left_hand_joints"
+              },
+              {
+                "rep": "ABSOLUTE",
+                "type": "NON_EEF",
+                "format": "DEFAULT",
+                "state_key": "right_hand_joints"
+              }
+            ]
+          },
+          "language": {
+            "delta_indices": [
+              0
+            ],
+            "modality_keys": [
+              "annotation.human.coarse_action"
+            ]
+          }
+        },
+        "real_r1_pro_sharpa_relative_eef_human": {
+          "video": {
+            "delta_indices": [
+              -20,
+              0
+            ],
+            "modality_keys": [
+              "ego_view_res320x240_freq20",
+              "left_wrist_view_res320x240_freq20",
+              "right_wrist_view_res320x240_freq20"
+            ]
+          },
+          "state": {
+            "delta_indices": [
+              0
+            ],
+            "modality_keys": [
+              "left_wrist_eef",
+              "right_wrist_eef",
+              "left_hand_joints",
+              "right_hand_joints"
+            ]
+          },
+          "action": {
+            "delta_indices": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13,
+              14,
+              15,
+              16,
+              17,
+              18,
+              19,
+              20,
+              21,
+              22,
+              23,
+              24,
+              25,
+              26,
+              27,
+              28,
+              29,
+              30,
+              31,
+              32,
+              33,
+              34,
+              35,
+              36,
+              37,
+              38,
+              39
+            ],
+            "modality_keys": [
+              "left_wrist_eef",
+              "right_wrist_eef",
+              "left_hand_joints",
+              "right_hand_joints"
+            ],
+            "action_configs": [
+              {
+                "rep": "RELATIVE",
+                "type": "EEF",
+                "format": "XYZ_ROT6D",
+                "state_key": "left_wrist_eef"
+              },
+              {
+                "rep": "RELATIVE",
+                "type": "EEF",
+                "format": "XYZ_ROT6D",
+                "state_key": "right_wrist_eef"
+              },
+              {
+                "rep": "ABSOLUTE",
+                "type": "NON_EEF",
+                "format": "DEFAULT",
+                "state_key": "left_hand_joints"
+              },
+              {
+                "rep": "ABSOLUTE",
+                "type": "NON_EEF",
+                "format": "DEFAULT",
+                "state_key": "right_hand_joints"
+              }
+            ]
+          },
+          "language": {
+            "delta_indices": [
+              0
+            ],
+            "modality_keys": [
+              "annotation.human.coarse_action"
+            ]
+          }
+        },
+        "real_r1_pro_sharpa_relative_eef": {
+          "video": {
+            "delta_indices": [
+              -20,
+              0
+            ],
+            "modality_keys": [
+              "ego_view_res320x240_freq20",
+              "left_wrist_view_res320x240_freq20",
+              "right_wrist_view_res320x240_freq20"
+            ]
+          },
+          "state": {
+            "delta_indices": [
+              0
+            ],
+            "modality_keys": [
+              "left_wrist_eef",
+              "right_wrist_eef",
+              "left_hand_joints",
+              "right_hand_joints"
+            ]
+          },
+          "action": {
+            "delta_indices": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13,
+              14,
+              15,
+              16,
+              17,
+              18,
+              19,
+              20,
+              21,
+              22,
+              23,
+              24,
+              25,
+              26,
+              27,
+              28,
+              29,
+              30,
+              31,
+              32,
+              33,
+              34,
+              35,
+              36,
+              37,
+              38,
+              39
+            ],
+            "modality_keys": [
+              "left_wrist_eef",
+              "right_wrist_eef",
+              "left_hand_joints",
+              "right_hand_joints"
+            ],
+            "action_configs": [
+              {
+                "rep": "RELATIVE",
+                "type": "EEF",
+                "format": "XYZ_ROT6D",
+                "state_key": "left_wrist_eef"
+              },
+              {
+                "rep": "RELATIVE",
+                "type": "EEF",
+                "format": "XYZ_ROT6D",
+                "state_key": "right_wrist_eef"
+              },
+              {
+                "rep": "ABSOLUTE",
+                "type": "NON_EEF",
+                "format": "DEFAULT",
+                "state_key": "left_hand_joints"
+              },
+              {
+                "rep": "ABSOLUTE",
+                "type": "NON_EEF",
+                "format": "DEFAULT",
+                "state_key": "right_hand_joints"
+              }
+            ]
+          },
+          "language": {
+            "delta_indices": [
+              0
+            ],
+            "modality_keys": [
+              "annotation.human.coarse_action"
+            ]
+          }
+        },
+        "xdof_relative_eef_relative_joint": {
+          "video": {
+            "delta_indices": [
+              -30,
+              0
+            ],
+            "modality_keys": [
+              "top_camera-images-rgb_320_240",
+              "left_camera-images-rgb_320_240",
+              "right_camera-images-rgb_320_240"
+            ]
+          },
+          "state": {
+            "delta_indices": [
+              0
+            ],
+            "modality_keys": [
+              "left_wrist_eef",
+              "right_wrist_eef",
+              "left_gripper_pos",
+              "right_gripper_pos",
+              "left_joint_pos",
+              "right_joint_pos"
+            ]
+          },
+          "action": {
+            "delta_indices": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13,
+              14,
+              15,
+              16,
+              17,
+              18,
+              19,
+              20,
+              21,
+              22,
+              23,
+              24,
+              25,
+              26,
+              27,
+              28,
+              29,
+              30,
+              31,
+              32,
+              33,
+              34,
+              35,
+              36,
+              37,
+              38,
+              39
+            ],
+            "modality_keys": [
+              "left_wrist_eef",
+              "right_wrist_eef",
+              "left_gripper_pos",
+              "right_gripper_pos",
+              "left_joint_pos",
+              "right_joint_pos"
+            ],
+            "action_configs": [
+              {
+                "rep": "RELATIVE",
+                "type": "EEF",
+                "format": "XYZ_ROT6D",
+                "state_key": "left_wrist_eef"
+              },
+              {
+                "rep": "RELATIVE",
+                "type": "EEF",
+                "format": "XYZ_ROT6D",
+                "state_key": "right_wrist_eef"
+              },
+              {
+                "rep": "ABSOLUTE",
+                "type": "NON_EEF",
+                "format": "DEFAULT",
+                "state_key": "left_gripper_pos"
+              },
+              {
+                "rep": "ABSOLUTE",
+                "type": "NON_EEF",
+                "format": "DEFAULT",
+                "state_key": "right_gripper_pos"
+              },
+              {
+                "rep": "RELATIVE",
+                "type": "NON_EEF",
+                "format": "DEFAULT",
+                "state_key": "left_joint_pos"
+              },
+              {
+                "rep": "RELATIVE",
+                "type": "NON_EEF",
+                "format": "DEFAULT",
+                "state_key": "right_joint_pos"
+              }
+            ]
+          },
+          "language": {
+            "delta_indices": [
+              0
+            ],
+            "modality_keys": [
+              "annotation.task"
+            ]
+          }
+        },
+        "real_r1_pro_sharpa_relative_eef_maxinsights": {
+          "video": {
+            "delta_indices": [
+              -30,
+              0
+            ],
+            "modality_keys": [
+              "ego_view_cropratio_res320x240_freq30"
+            ]
+          },
+          "state": {
+            "delta_indices": [
+              0
+            ],
+            "modality_keys": [
+              "left_wrist_eef",
+              "right_wrist_eef",
+              "left_hand_joints",
+              "right_hand_joints"
+            ]
+          },
+          "action": {
+            "delta_indices": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13,
+              14,
+              15,
+              16,
+              17,
+              18,
+              19,
+              20,
+              21,
+              22,
+              23,
+              24,
+              25,
+              26,
+              27,
+              28,
+              29,
+              30,
+              31,
+              32,
+              33,
+              34,
+              35,
+              36,
+              37,
+              38,
+              39
+            ],
+            "modality_keys": [
+              "left_wrist_eef",
+              "right_wrist_eef",
+              "left_hand_joints",
+              "right_hand_joints"
+            ],
+            "action_configs": [
+              {
+                "rep": "RELATIVE",
+                "type": "EEF",
+                "format": "XYZ_ROT6D",
+                "state_key": "left_wrist_eef"
+              },
+              {
+                "rep": "RELATIVE",
+                "type": "EEF",
+                "format": "XYZ_ROT6D",
+                "state_key": "right_wrist_eef"
+              },
+              {
+                "rep": "ABSOLUTE",
+                "type": "NON_EEF",
+                "format": "DEFAULT",
+                "state_key": "left_hand_joints"
+              },
+              {
+                "rep": "ABSOLUTE",
+                "type": "NON_EEF",
+                "format": "DEFAULT",
+                "state_key": "right_hand_joints"
+              }
+            ]
+          },
+          "language": {
+            "delta_indices": [
+              0
+            ],
+            "modality_keys": [
+              "annotation.human.coarse_action"
+            ]
+          }
+        },
+        "xdof_relative_eef_relative_joint_subtask": {
+          "video": {
+            "delta_indices": [
+              -30,
+              0
+            ],
+            "modality_keys": [
+              "top_camera-images-rgb_320_240",
+              "left_camera-images-rgb_320_240",
+              "right_camera-images-rgb_320_240"
+            ]
+          },
+          "state": {
+            "delta_indices": [
+              0
+            ],
+            "modality_keys": [
+              "left_wrist_eef",
+              "right_wrist_eef",
+              "left_gripper_pos",
+              "right_gripper_pos",
+              "left_joint_pos",
+              "right_joint_pos"
+            ]
+          },
+          "action": {
+            "delta_indices": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13,
+              14,
+              15,
+              16,
+              17,
+              18,
+              19,
+              20,
+              21,
+              22,
+              23,
+              24,
+              25,
+              26,
+              27,
+              28,
+              29,
+              30,
+              31,
+              32,
+              33,
+              34,
+              35,
+              36,
+              37,
+              38,
+              39
+            ],
+            "modality_keys": [
+              "left_wrist_eef",
+              "right_wrist_eef",
+              "left_gripper_pos",
+              "right_gripper_pos",
+              "left_joint_pos",
+              "right_joint_pos"
+            ],
+            "action_configs": [
+              {
+                "rep": "RELATIVE",
+                "type": "EEF",
+                "format": "XYZ_ROT6D",
+                "state_key": "left_wrist_eef"
+              },
+              {
+                "rep": "RELATIVE",
+                "type": "EEF",
+                "format": "XYZ_ROT6D",
+                "state_key": "right_wrist_eef"
+              },
+              {
+                "rep": "ABSOLUTE",
+                "type": "NON_EEF",
+                "format": "DEFAULT",
+                "state_key": "left_gripper_pos"
+              },
+              {
+                "rep": "ABSOLUTE",
+                "type": "NON_EEF",
+                "format": "DEFAULT",
+                "state_key": "right_gripper_pos"
+              },
+              {
+                "rep": "RELATIVE",
+                "type": "NON_EEF",
+                "format": "DEFAULT",
+                "state_key": "left_joint_pos"
+              },
+              {
+                "rep": "RELATIVE",
+                "type": "NON_EEF",
+                "format": "DEFAULT",
+                "state_key": "right_joint_pos"
+              }
+            ]
+          },
+          "language": {
+            "delta_indices": [
+              0
+            ],
+            "modality_keys": [
+              "annotation.sub_task"
+            ]
+          }
+        },
+        "oxe_droid_relative_eef_relative_joint": {
+          "video": {
+            "delta_indices": [
+              -15,
+              0
+            ],
+            "modality_keys": [
+              "exterior_image_1_left",
+              "wrist_image_left"
+            ]
+          },
+          "state": {
+            "delta_indices": [
+              0
+            ],
+            "modality_keys": [
+              "eef_9d",
+              "gripper_position",
+              "joint_position"
+            ]
+          },
+          "action": {
+            "delta_indices": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13,
+              14,
+              15,
+              16,
+              17,
+              18,
+              19,
+              20,
+              21,
+              22,
+              23,
+              24,
+              25,
+              26,
+              27,
+              28,
+              29,
+              30,
+              31,
+              32,
+              33,
+              34,
+              35,
+              36,
+              37,
+              38,
+              39
+            ],
+            "modality_keys": [
+              "eef_9d",
+              "gripper_position",
+              "joint_position"
+            ],
+            "action_configs": [
+              {
+                "rep": "RELATIVE",
+                "type": "EEF",
+                "format": "XYZ_ROT6D",
+                "state_key": "eef_9d"
+              },
+              {
+                "rep": "ABSOLUTE",
+                "type": "NON_EEF",
+                "format": "DEFAULT",
+                "state_key": "gripper_position"
+              },
+              {
+                "rep": "RELATIVE",
+                "type": "NON_EEF",
+                "format": "DEFAULT",
+                "state_key": "joint_position"
+              }
+            ]
+          },
+          "language": {
+            "delta_indices": [
+              0
+            ],
+            "modality_keys": [
+              "annotation.language.language_instruction"
+            ]
+          }
+        }
+      },
+      "use_percentiles": true,
+      "use_mean_std": false,
+      "image_crop_size": [
+        230,
+        230
+      ],
+      "image_target_size": [
+        256,
+        256
+      ],
+      "formalize_language": true,
+      "max_state_dim": 132,
+      "max_action_dim": 132,
+      "apply_sincos_state_encoding": false,
+      "color_jitter_params": {
+        "brightness": 0.3,
+        "contrast": 0.4,
+        "saturation": 0.5,
+        "hue": 0.08
+      },
+      "random_rotation_angle": 0,
+      "letter_box_transform": false,
+      "exclude_state": false,
+      "state_dropout_prob": 0.2,
+      "use_albumentations": true,
+      "shortest_image_edge": 256,
+      "crop_fraction": 0.95,
+      "max_action_horizon": 40,
+      "use_relative_action": true
+    }
+  }
+}

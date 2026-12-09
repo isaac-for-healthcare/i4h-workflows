@@ -838,3 +838,155 @@ def test_state_requires_enough_instants_from_every_camera(tmp_path, contact_vlm)
     assert verdict.state_fraction is None
     assert verdict.reason == "only 3 sampled instants available for the state; at least 4 required."
     assert contact_vlm.instants == contact_vlm.whole == []
+
+
+# -- --scene: the manifest's settings for direct calls (NVBug 7066075) --------------------------
+
+
+@pytest.fixture
+def annotate_kwargs(monkeypatch: pytest.MonkeyPatch) -> dict:
+    """What main() passes to annotate(), without calling a model."""
+    seen: dict = {}
+
+    def fake(dataset, **kwargs):
+        seen.update(kwargs)
+        return []
+
+    monkeypatch.setattr(cli, "annotate", fake)
+    return seen
+
+
+def _panda_phantom():
+    from i4h_common.manifest import load_scene_spec
+
+    return load_scene_spec(cli.SCENE_MANIFESTS / "panda_phantom.yaml").annotate
+
+
+@pytest.mark.parametrize(
+    "scene", ["panda_phantom", "ultrasound_liver_scan", str(cli.SCENE_MANIFESTS / "panda_phantom.yaml")]
+)
+def test_scene_grades_with_the_manifest_settings(tmp_path, annotate_kwargs, scene) -> None:
+    # The bug's direct annotator call graded without the touchdown count #362 added to the manifest.
+    path = _recording(tmp_path / "r.hdf5", {"demo_0": {"room": _video(8, 200)}})
+    expected = _panda_phantom()
+
+    assert cli.main(["--scene", scene, "offline", str(path)]) == 0
+
+    assert annotate_kwargs["task"] == expected.criterion
+    assert annotate_kwargs["camera"] == ["room", "wrist"] == list(expected.cameras)
+    assert annotate_kwargs["judge"] == expected.judge == "trajectory"
+    assert annotate_kwargs["state"] == expected.state and expected.state
+    assert annotate_kwargs["min_fraction"] == expected.min_fraction == 0.6
+    assert annotate_kwargs["frames"] is None
+
+
+def test_flags_given_with_scene_override_its_fields(tmp_path, annotate_kwargs) -> None:
+    path = _recording(tmp_path / "r.hdf5", {"demo_0": {"room": _video(8, 200)}})
+    argv = ["--scene", "panda_phantom", "--task", "Scan", "--camera", "wrist", "--judge", "terminal"]
+
+    assert cli.main([*argv, "--frames", "4", "--min-fraction", "0.75", "offline", str(path)]) == 0
+
+    assert (annotate_kwargs["task"], annotate_kwargs["camera"], annotate_kwargs["judge"]) == (
+        "Scan",
+        ["wrist"],
+        "terminal",
+    )
+    assert (annotate_kwargs["frames"], annotate_kwargs["min_fraction"]) == (4, 0.75)
+    assert annotate_kwargs["state"] == _panda_phantom().state
+
+
+def test_an_empty_state_with_scene_turns_the_count_off(tmp_path, annotate_kwargs) -> None:
+    # --state '' grades with the scene's criterion and cameras but without the touchdown count
+    # (and so without the block's min_fraction), instead of a usage error.
+    path = _recording(tmp_path / "r.hdf5", {"demo_0": {"room": _video(8, 200)}})
+
+    assert cli.main(["--scene", "panda_phantom", "--state", "", "offline", str(path)]) == 0
+
+    assert (annotate_kwargs["state"], annotate_kwargs["min_fraction"]) == ("", None)
+    assert annotate_kwargs["task"] == _panda_phantom().criterion
+    assert annotate_kwargs["camera"] == ["room", "wrist"]
+
+
+@pytest.mark.parametrize(
+    ("flags", "state", "min_fraction"),
+    [
+        ([], "scene", 0.6),
+        (["--state", "scene"], "scene", 0.6),
+        (["--state", "The probe is near the phantom."], "The probe is near the phantom.", 0.6),
+        (["--min-fraction", "0.9"], "scene", 0.9),
+        (["--state", "The probe is near the phantom.", "--min-fraction", "0.3"], "The probe is near the phantom.", 0.3),
+        (["--state", ""], "", None),
+    ],
+    ids=["scene-state", "same-state", "other-state", "min-fraction", "other-state-min-fraction", "no-state"],
+)
+def test_scene_min_fraction_applies_to_any_counted_state(tmp_path, annotate_kwargs, flags, state, min_fraction) -> None:
+    # Review of #367: an explicit --state with --scene used to drop the block's 0.6 for the default
+    # 0.5, so 4 of 8 instants passed. The block's min_fraction is the task's, whatever words name the
+    # state; only --min-fraction replaces it and only --state '' (no count) drops it.
+    path = _recording(tmp_path / "r.hdf5", {"demo_0": {"room": _video(8, 200)}})
+    scene_state = _panda_phantom().state
+    flags = [scene_state if flag == "scene" else flag for flag in flags]
+
+    assert cli.main(["--scene", "panda_phantom", *flags, "offline", str(path)]) == 0
+
+    assert annotate_kwargs["state"] == (scene_state if state == "scene" else state)
+    assert annotate_kwargs["min_fraction"] == min_fraction
+
+
+def test_scene_min_fraction_with_no_state_is_a_usage_error(tmp_path, annotate_kwargs, capsys) -> None:
+    path = _recording(tmp_path / "r.hdf5", {"demo_0": {"room": _video(8, 200)}})
+
+    with pytest.raises(SystemExit):
+        cli.main(["--scene", "panda_phantom", "--state", "", "--min-fraction", "0.6", "offline", str(path)])
+
+    assert "--min-fraction and --state-samples need --state" in capsys.readouterr().err
+    assert annotate_kwargs == {}
+
+
+def test_without_scene_the_defaults_are_unchanged(tmp_path, annotate_kwargs) -> None:
+    path = _recording(tmp_path / "r.hdf5", {"demo_0": {"room": _video(8, 200)}})
+
+    assert cli.main(["--task", "Scan", "offline", str(path)]) == 0
+
+    assert (annotate_kwargs["judge"], annotate_kwargs["state"], annotate_kwargs["min_fraction"]) == (
+        "terminal",
+        "",
+        None,
+    )
+
+
+def _scene_manifest(tmp_path: Path, name: str, annotate: str = "") -> Path:
+    path = tmp_path / f"{name}.yaml"
+    path.write_text(f"impl: x:Y\nembodiment: panda\naction_space: ee_pose\ndof: 6\ncameras: [room]\n{annotate}")
+    return path
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (["--scene", "no_such_scene"], "--scene: no scene manifest for 'no_such_scene'"),
+        ([], "--task is required without --scene"),
+    ],
+)
+def test_scene_and_task_errors_are_usage_errors(tmp_path, annotate_kwargs, capsys, argv, message) -> None:
+    path = _recording(tmp_path / "r.hdf5", {"demo_0": {"room": _video(8, 200)}})
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main([*argv, "offline", str(path)])
+
+    assert exc.value.code == 2
+    assert message in capsys.readouterr().err
+    assert annotate_kwargs == {}
+
+
+def test_a_scene_without_an_annotate_block_or_criterion_needs_task(tmp_path, annotate_kwargs, capsys) -> None:
+    path = _recording(tmp_path / "r.hdf5", {"demo_0": {"room": _video(8, 200)}})
+    for manifest, message in (
+        (_scene_manifest(tmp_path, "bare"), "declares no annotate block"),
+        (_scene_manifest(tmp_path, "judged", "annotate:\n  judge: trajectory\n"), "declares no criterion; pass --task"),
+    ):
+        with pytest.raises(SystemExit):
+            cli.main(["--scene", str(manifest), "offline", str(path)])
+        assert message in capsys.readouterr().err
+    assert cli.main(["--scene", str(manifest), "--task", "Scan", "offline", str(path)]) == 0
+    assert (annotate_kwargs["task"], annotate_kwargs["judge"]) == ("Scan", "trajectory")

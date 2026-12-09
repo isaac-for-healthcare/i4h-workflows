@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 import torch
 
@@ -230,9 +231,12 @@ def test_config_disables_all_dataset_terms_and_keeps_progress_hook(record, monke
 
 def test_partial_sensor_mask_preserves_unselected_buffers_and_frames():
     from i4h_arena.medical.catheter import CatheterState
+    from i4h_arena.medical.fluoroscopy_display import device_rows
 
     class Renderer:
         def render(self, *args, env_mask, vessel=None):
+            # The sensor reads its mask to the host once and hands that on (NVBug 7202940).
+            assert isinstance(env_mask, np.ndarray)
             assert env_mask.tolist() == [False, True, False]
             return {"rgb": torch.full((3, 2, 2, 3), 255, dtype=torch.uint8)}
 
@@ -243,6 +247,8 @@ def test_partial_sensor_mask_preserves_unselected_buffers_and_frames():
             SensorBase=object,
             wp=SimpleNamespace(to_torch=lambda x: x),
             torch=torch,
+            np=np,
+            device_rows=device_rows,
             CatheterState=CatheterState,
             SlangFluoroscopyRenderer=Renderer,
             nvtx_range=lambda name: contextlib.nullcontext(),
@@ -251,7 +257,7 @@ def test_partial_sensor_mask_preserves_unselected_buffers_and_frames():
     sensor = object.__new__(ns["FluoroscopySensor"])
     sensor._device = "cpu"
     sensor._num_envs = 3
-    sensor.display_revision = __import__("numpy").array([4, 5, 6])
+    sensor.display_revision = np.array([4, 5, 6])
     sensor._data = SimpleNamespace(
         frame_id=torch.tensor([4, 5, 6]), output={"rgb": torch.zeros((3, 2, 2, 3), dtype=torch.uint8)}
     )

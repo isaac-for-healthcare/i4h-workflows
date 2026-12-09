@@ -181,6 +181,30 @@ def test_the_pi0_server_is_held_to_one_gpu(monkeypatch, capsys) -> None:
     assert _plan("ultrasound_liver_scan", "--policy", "--policy-endpoint", "thor:8000").server_env == {}
 
 
+@pytest.mark.parametrize("mode", ["--policy", "--rule-based"])
+def test_show_prints_how_the_vlm_grades_the_scenes_recordings(capsys, tmp_path, mode) -> None:
+    # NVBug 7066075: the touchdown count #362 added reached only scripts/e2e/run.sh; show now prints the
+    # manifest's annotate settings and the i4h-annotator --scene command that applies them.
+    import yaml
+
+    annotate = yaml.safe_load((run_workflow.SCENE_MANIFESTS / "panda_phantom.yaml").read_text())["annotate"]
+    record = tmp_path / "scans.hdf5"
+    run_workflow.show(_plan("ultrasound_liver_scan", mode, "--record", str(record)))
+    out = capsys.readouterr().out.splitlines()
+    (grading,) = (line for line in out if line.startswith("# VLM grading of panda_phantom recordings"))
+    state = " ".join(annotate["state"].split())
+    for field in ("judge=trajectory", "cameras=room,wrist", f'state="{state}"', "min_fraction=0.6"):
+        assert field in grading, field
+    assert f"#   uv run --project tools/annotator i4h-annotator --scene panda_phantom offline {record}" in out
+
+
+def test_show_prints_no_grading_for_a_scene_without_an_annotate_block(capsys) -> None:
+    built = _plan("surgical_reach_psm", "--rule-based")
+    assert "annotate" not in (run_workflow._scene_manifest(built.workflow.scene) or {})
+    run_workflow.show(built)
+    assert "VLM grading" not in capsys.readouterr().out
+
+
 def test_recording_paths_follow_the_caller(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("I4H_CALLER_CWD", str(tmp_path))
     built = _plan("surgical_reach_psm", "--rule-based", "--record", "out/verify.hdf5", "--headless")
@@ -1240,6 +1264,89 @@ def test_fluoroscopy_replay_device(recorded, override, expected, tmp_path):
     assert built.env["I4H_FLUORO_DEVICE_REQUEST"] == expected
 
 
+def test_fluoroscopy_hardware_sampling_reaches_only_slang_navigation_scenes() -> None:
+    """Opt-in hardware texture sampling (NVBug 7202940) is a navigation scene flag, off by default."""
+    command = _plan("endoluminal_navigation", "--mode", "demo", "--fluoro-backend", "slang").command
+    assert "--fluoro_hardware_sampling" not in command
+    for scene in ("endoluminal_navigation", "endoluminal_navigation_arm"):
+        command = _plan(scene, "--mode", "demo", "--fluoro-backend", "slang", "--fluoro-hardware-sampling").command
+        assert "--fluoro_hardware_sampling" in command
+    for argv in (
+        ("endoluminal_navigation", "--mode", "demo"),
+        ("endoluminal_navigation", "--mode", "demo", "--fluoro-backend", "synthetic"),
+    ):
+        with pytest.raises(run_workflow.UsageError, match="needs Slang fluoroscopy"):
+            _plan(*argv, "--fluoro-hardware-sampling")
+    with pytest.raises(run_workflow.UsageError, match="only to navigation workflows"):
+        _plan("surgical_reach_psm", "--rule-based", "--fluoro-hardware-sampling")
+
+
+@pytest.mark.parametrize("recorded", [None, False, True])
+def test_fluoroscopy_replay_uses_the_recorded_sampling(recorded, tmp_path):
+    import h5py
+
+    path = tmp_path / "demos.hdf5"
+    metadata = {"catheter_backend": "legacy"}
+    if recorded is not None:
+        metadata["fluoro_hardware_sampling"] = recorded
+    with h5py.File(path, "w") as handle:
+        handle.create_group("data").attrs["env_args"] = json.dumps(metadata)
+    replay = ("endoluminal_navigation", "--replay", str(path), "--fluoro-backend", "slang")
+    assert ("--fluoro_hardware_sampling" in _plan(*replay).command) is bool(recorded)
+    if recorded:
+        assert "--fluoro_hardware_sampling" in _plan(*replay, "--fluoro-hardware-sampling").command
+    else:
+        with pytest.raises(run_workflow.UsageError, match="recorded fluoroscopy sampling"):
+            _plan(*replay, "--fluoro-hardware-sampling")
+    with pytest.raises(run_workflow.UsageError, match="recorded fluoroscopy sampling"):
+        _plan(*replay, "--", "--fluoro_hardware_sampling")
+
+
+def test_recordings_refuse_to_append_with_the_other_fluoroscopy_sampling(tmp_path):
+    """run.json records the sampling, and a recording from before the key is software-sampled (NVBug 7202940)."""
+    import h5py
+
+    def recording(name, *options):
+        return _plan(
+            "endoluminal_navigation",
+            "--mode",
+            "demo",
+            "--catheter-backend",
+            "legacy",
+            "--fluoro-backend",
+            "slang",
+            *options,
+            "--record",
+            str(tmp_path / name / "demos.hdf5"),
+        )
+
+    built = recording("new", "--fluoro-hardware-sampling")
+    run_workflow._write_recording_metadata(built)
+    assert json.loads((tmp_path / "new/run.json").read_text())["fluoro_hardware_sampling"] is True
+    with pytest.raises(run_workflow.UsageError, match="conflicting fluoro_hardware_sampling"):
+        run_workflow._write_recording_metadata(recording("new"))
+
+    # Metadata written before this change: run.json and env_args without the key.
+    old = tmp_path / "old"
+    old.mkdir()
+    (old / "run.json").write_text(json.dumps({"catheter_backend": "legacy", "patient_twin": None}))
+    with h5py.File(old / "demos.hdf5", "w") as handle:
+        handle.create_group("data").attrs["env_args"] = json.dumps({"catheter_backend": "legacy"})
+    with pytest.raises(run_workflow.UsageError, match="conflicting fluoro_hardware_sampling"):
+        run_workflow._write_recording_metadata(recording("old", "--fluoro-hardware-sampling"))
+    (old / "run.json").unlink()
+    with pytest.raises(run_workflow.UsageError, match="demos.hdf5: conflicting fluoro_hardware_sampling"):
+        run_workflow._write_recording_metadata(recording("old", "--fluoro-hardware-sampling"))
+    run_workflow._write_recording_metadata(recording("old"))
+    assert json.loads((old / "run.json").read_text())["fluoro_hardware_sampling"] is False
+
+    with pytest.raises(run_workflow.UsageError, match="before the -- separator"):
+        _plan(
+            "endoluminal_navigation", "--mode", "demo", "--fluoro-backend", "slang", "--", "--fluoro_hardware_sampling"
+        )
+    assert run_workflow.plan(["surgical_reach_psm", "--rule-based"]).fluoro_hardware_sampling is None
+
+
 def test_navigation_replay_checks_the_tip_path_in_its_run_directory(tmp_path):
     """A navigation replay reports its tip deviation; other replays and runs do not (NVBug 7048574)."""
     import h5py
@@ -1564,6 +1671,55 @@ def test_the_kit_settings_reach_an_argparse_launcher_intact(monkeypatch, argv) -
     assert _kit_args(command) == [parsed.kit_args]
 
 
+@pytest.fixture
+def any_cuda_device(monkeypatch):
+    from i4h_common import gpu
+
+    monkeypatch.setattr(gpu, "validate_cuda_device", lambda device, python: None)
+    monkeypatch.setattr(run_workflow, "_gpu_compute_capabilities", lambda: [])
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("scissor_pick_and_place", "--policy", "--episodes", "1"),
+        ("surgical_reach_psm", "--rule-based", "--headless"),
+        ("scissor_pick_and_place", "--teleop"),
+    ],
+)
+@pytest.mark.parametrize("index", [1, 3])
+def test_a_non_zero_cuda_device_keeps_the_renderer_on_that_gpu(any_cuda_device, argv, index) -> None:
+    # NVBug 7044031: on a two-GPU host, --device cuda:1 left Kit's renderer spanning both GPUs
+    # (busy on GPU 0) while physics and the cameras ran on GPU 1; a windowed policy run stalled.
+    command = _plan(*argv, "--device", f"cuda:{index}").command
+    assert _kit_args(command) == [f"--/renderer/multiGpu/enabled=false --/renderer/multiGpu/activeCudaGpus={index},"]
+    assert command[command.index("--device") + 1] == f"cuda:{index}"
+
+
+@pytest.mark.parametrize("device", [None, "cuda", "cuda:0", "cpu"])
+def test_the_default_gpu_renders_as_before(any_cuda_device, device) -> None:
+    # A single-GPU host, and cuda:0 on any host, launch Kit unchanged.
+    argv = ["scissor_pick_and_place", "--policy"] + (["--device", device] if device else [])
+    assert _kit_args(_plan(*argv).command) == []
+
+
+def test_the_single_gpu_renderer_sits_between_the_denoiser_and_the_callers_kit_args(any_cuda_device, monkeypatch):
+    monkeypatch.setattr(run_workflow, "_gpu_compute_capabilities", lambda: ["10.3"])
+    caller = "--/renderer/multiGpu/enabled=true"
+    command = _plan("psm_reach", "--live", "--device", "cuda:1", "--", "--kit_args", caller).command
+    assert _kit_args(command) == [
+        " ".join(
+            [
+                run_workflow.DL_DENOISER_OFF,
+                "--/renderer/multiGpu/enabled=false",
+                "--/renderer/multiGpu/activeCudaGpus=1,",
+                run_workflow.LIVE_KIT_ARGS,
+                caller,  # last, so a caller can still turn multi-GPU rendering back on
+            ]
+        )
+    ]
+
+
 def test_without_nvidia_smi_nothing_is_added(monkeypatch) -> None:
     def missing(*args, **kwargs):
         raise FileNotFoundError("nvidia-smi")
@@ -1614,3 +1770,232 @@ def test_every_recording_child_gets_the_metadata_path(tmp_path):
 
     navigation = _plan("endoluminal_navigation", "--mode", "demo", "--record", str(tmp_path / "nav.hdf5"))
     assert run_workflow._child_env(navigation)["I4H_RECORDING_METADATA"] == str(tmp_path / "run.json")
+
+
+# -- the startup guard (NVBugs 7049218 and 7042290) ------------------------------------------------
+
+FAKE_SIMULATOR = """
+import os, pathlib, sys, threading, time
+state = pathlib.Path(sys.argv[1])
+attempt = len(state.read_text().splitlines()) + 1 if state.exists() else 1
+script = sys.argv[2].split(",")
+action = script[min(attempt, len(script)) - 1]
+with state.open("a") as stream:
+    stream.write(f"{attempt} {os.environ.get('I4H_KIT_READY_FILE', '')}\\n")
+ready = os.environ.get("I4H_KIT_READY_FILE")
+if action.startswith("ready-"):
+    if ready:
+        pathlib.Path(ready).touch()
+    action = action[len("ready-"):]
+if action.startswith("busy-"):
+    # A started Kit: many threads, which it may end before it exits.
+    workers = [threading.Thread(target=time.sleep, args=(0.5,)) for _ in range(12)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join()
+    action = action[len("busy-"):]
+if action not in ("hang", "quiet"):
+    # Only a stuck start stays at one thread, so a slow interpreter start is not taken for one.
+    for _ in range(2):
+        threading.Thread(target=time.sleep, args=(60,), daemon=True).start()
+if action == "record":
+    pathlib.Path(sys.argv[3]).write_text("partial")
+    action = "crash"
+if action == "crash":
+    sys.exit(139)
+if action == "segv":
+    os.kill(os.getpid(), 11)
+if action == "hang":
+    time.sleep(60)
+if action == "quiet":
+    # One thread for longer than the watchdog waits, then a clean exit, as a Kit shutting down.
+    time.sleep(2.5 * float(os.environ["I4H_KIT_STARTUP_TIMEOUT_S"]))
+    action = "0"
+sys.exit(int(action))
+"""
+
+
+@pytest.fixture
+def fake_simulator(tmp_path, monkeypatch):
+    """Run a plan with a stand-in simulator that follows a script, one action per start."""
+    script = tmp_path / "fake_simulator.py"
+    script.write_text(FAKE_SIMULATOR)
+    monkeypatch.setattr(run_workflow, "PID_DIR", tmp_path / "pids.d")
+    monkeypatch.setattr(run_workflow, "_decline_telemetry", lambda: None)
+    handlers = signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)
+
+    def launch(actions: str, *argv: str) -> tuple[int, list[str]]:
+        built = _plan(*(argv or ("surgical_reach_psm", "--rule-based")), "--run-dir", str(tmp_path / "run"))
+        state = tmp_path / "starts.txt"
+        state.unlink(missing_ok=True)
+        built.command = [sys.executable, str(script), str(state), actions, str(tmp_path / "run" / "demos.hdf5")]
+        try:
+            returncode = run_workflow.run(built)
+        finally:
+            signal.signal(signal.SIGINT, handlers[0])
+            signal.signal(signal.SIGTERM, handlers[1])
+        assert not (built.run_dir / ".kit_started").exists()
+        assert not [path for path in (tmp_path / "pids.d").iterdir() if path.is_file()]
+        return returncode, state.read_text().splitlines()
+
+    return launch
+
+
+@pytest.mark.parametrize("crash", ["crash", "segv"])
+def test_a_crash_in_kit_startup_starts_the_simulator_once_more(fake_simulator, monkeypatch, capsys, crash) -> None:
+    # NVBug 7049218: on GB300 and GB10 about one start in 75 segfaults in the driver before any
+    # workflow code runs; the same command then runs. Arena imports i4h's environments after Kit.
+    monkeypatch.setenv("I4H_KIT_STARTUP_GUARD", "1")
+    returncode, starts = fake_simulator(f"{crash},ready-0")
+    assert returncode == 0
+    assert len(starts) == 2
+    assert all(start.endswith(".kit_started") for start in starts)
+    assert "NVBug 7049218" in capsys.readouterr().err
+
+
+def test_a_second_startup_crash_is_reported_not_retried_again(fake_simulator, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("I4H_KIT_STARTUP_GUARD", "1")
+    returncode, starts = fake_simulator("crash,crash,0")
+    assert (returncode, len(starts)) == (139, 2)
+    assert "crashed again while Kit started" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "actions,argv",
+    [
+        # The workflow had started: Arena had imported i4h's environments.
+        ("ready-crash,0", ()),
+        # A recording was written before the crash, so a second start could not repeat the run.
+        ("record,0", ("surgical_reach_psm", "--rule-based", "--record")),
+        # Isaac Lab's record_demos.py imports the environments before Kit starts: no marker to trust.
+        ("crash,0", ("scissor_pick_and_place", "--teleop")),
+        # Other failures are the run's own.
+        ("1,0", ()),
+    ],
+)
+def test_other_failures_are_not_restarted(fake_simulator, monkeypatch, actions, argv) -> None:
+    monkeypatch.setenv("I4H_KIT_STARTUP_GUARD", "1")
+    returncode, starts = fake_simulator(actions, *argv)
+    assert len(starts) == 1
+    assert returncode != 0
+
+
+def test_without_the_guard_a_startup_crash_ends_the_run_as_before(fake_simulator, monkeypatch) -> None:
+    monkeypatch.setenv("I4H_KIT_STARTUP_GUARD", "0")
+    returncode, starts = fake_simulator("crash,0")
+    assert (returncode, starts) == (139, ["1 "])  # one start, and the child is told of no marker
+
+
+@pytest.mark.parametrize(
+    "machine,setting,expected",
+    [
+        ("aarch64", None, True),
+        ("x86_64", None, False),
+        ("x86_64", "1", True),
+        ("aarch64", "0", False),
+        ("aarch64", "", True),
+    ],
+)
+def test_the_startup_guard_is_on_by_default_only_on_aarch64(monkeypatch, machine, setting, expected) -> None:
+    monkeypatch.setattr(run_workflow.platform, "machine", lambda: machine)
+    if setting is None:
+        monkeypatch.delenv("I4H_KIT_STARTUP_GUARD", raising=False)
+    else:
+        monkeypatch.setenv("I4H_KIT_STARTUP_GUARD", setting)
+    assert run_workflow._startup_guard() is expected
+
+
+def test_an_unreadable_startup_guard_setting_is_a_usage_error(monkeypatch) -> None:
+    monkeypatch.setenv("I4H_KIT_STARTUP_GUARD", "yes")
+    with pytest.raises(run_workflow.UsageError, match="I4H_KIT_STARTUP_GUARD must be 1 or 0"):
+        run_workflow._startup_guard()
+
+
+def test_the_environments_module_marks_that_kit_has_started() -> None:
+    source = (ROOT / "arena" / "i4h_arena" / "environments.py").read_text()
+    assert f'os.environ.get("{run_workflow.KIT_READY_FILE}")' in source
+
+
+@pytest.fixture
+def quick_watchdog(monkeypatch):
+    monkeypatch.setenv("I4H_KIT_STARTUP_GUARD", "1")
+    monkeypatch.setenv("I4H_KIT_STARTUP_TIMEOUT_S", "2")
+    monkeypatch.setattr(run_workflow, "STARTUP_POLL_S", 0.05)
+
+
+@pytest.mark.parametrize("argv", [(), ("scissor_pick_and_place", "--teleop")])
+def test_a_simulator_stuck_in_kit_plugin_startup_is_stopped_and_started_again(
+    fake_simulator, quick_watchdog, capsys, argv
+) -> None:
+    # NVBug 7042290: about one DGX Spark start in ten deadlocks in carbOnPluginPreStartup with two
+    # threads and never ends; the same command then runs. Teleop starts hung the same way.
+    returncode, starts = fake_simulator("hang,0", *argv)
+    assert (returncode, len(starts)) == (0, 2)
+    assert "NVBug 7042290" in capsys.readouterr().err
+
+
+def test_a_second_stuck_start_is_stopped_and_reported(fake_simulator, quick_watchdog, capsys) -> None:
+    returncode, starts = fake_simulator("hang,hang,0")
+    assert (returncode, len(starts)) == (124, 2)
+    assert "again made no progress" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "actions,argv",
+    [
+        # Arena has imported i4h's environments, so Kit has started.
+        ("ready-quiet", ()),
+        # Kit has run its threads; teleop has no marker to go by.
+        ("busy-quiet", ("scissor_pick_and_place", "--teleop")),
+        ("busy-quiet", ()),
+    ],
+)
+def test_a_started_simulator_with_few_threads_is_never_stopped(fake_simulator, quick_watchdog, actions, argv) -> None:
+    # Only Kit's startup is watched: a run that ends its threads while it shuts down, or waits
+    # with few of them, is not a stuck start and is not run a second time.
+    returncode, starts = fake_simulator(actions, *argv)
+    assert (returncode, len(starts)) == (0, 1)
+
+
+def test_a_simulator_that_runs_threads_is_waited_for_without_polling(monkeypatch) -> None:
+    process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(1)"])
+    counts = iter([run_workflow.STARTED_THREADS + 1])
+    monkeypatch.setattr(run_workflow, "_thread_count", lambda pid: next(counts))
+    assert run_workflow._wait_for_simulator(process, 0.01) == 0
+
+
+def test_without_the_guard_a_stuck_start_is_waited_for(monkeypatch) -> None:
+    process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(1)"])
+    monkeypatch.setattr(run_workflow, "_thread_count", lambda pid: pytest.fail("no watchdog without the guard"))
+    assert run_workflow._wait_for_simulator(process, None) == 0
+
+
+@pytest.mark.parametrize("value", ["0", "-5", "soon"])
+def test_an_unreadable_startup_timeout_is_a_usage_error(monkeypatch, value) -> None:
+    monkeypatch.setenv("I4H_KIT_STARTUP_TIMEOUT_S", value)
+    with pytest.raises(run_workflow.UsageError, match="I4H_KIT_STARTUP_TIMEOUT_S must be a positive number"):
+        run_workflow._startup_timeout()
+
+
+def test_the_startup_timeout_defaults_to_three_minutes(monkeypatch) -> None:
+    monkeypatch.delenv("I4H_KIT_STARTUP_TIMEOUT_S", raising=False)
+    assert run_workflow._startup_timeout() == 180.0
+
+
+@pytest.mark.parametrize(
+    "machine,exported,expected", [("aarch64", None, "4"), ("aarch64", "16", "16"), ("x86_64", None, None)]
+)
+def test_the_g1_controller_onnx_threads_are_capped_only_on_aarch64(monkeypatch, machine, exported, expected) -> None:
+    # NVBug 7198525: ONNX Runtime's thread per core (72 per session on GB300) slowed every push_cart step.
+    monkeypatch.setattr(run_workflow.platform, "machine", lambda: machine)
+    if exported is None:
+        monkeypatch.delenv("I4H_ORT_INTRA_OP_THREADS", raising=False)
+    else:
+        monkeypatch.setenv("I4H_ORT_INTRA_OP_THREADS", exported)
+    assert run_workflow._arena_env({}).get("I4H_ORT_INTRA_OP_THREADS") == expected
+
+
+def test_setup_applies_the_onnx_thread_patch() -> None:
+    setup = (ROOT / "third_party" / "setup.sh").read_text()
+    assert '"${THIRD_PARTY_DIR}/isaaclab_arena_wbc_onnx_threads.patch"' in setup

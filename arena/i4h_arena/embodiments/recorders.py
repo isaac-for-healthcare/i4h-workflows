@@ -103,3 +103,41 @@ class PhysicsBackendRecorderCfg(RecorderTermCfg):
     preset: str | None = None
     #: ``"newton"`` or ``"physx"``: the backend the environment was built with.
     backend: str | None = None
+
+
+class CameraImageRecorder(RecorderTerm):
+    """``obs/<name>``: one camera's RGB frame, read from the env's ``camera_images`` observation group.
+
+    Isaac Lab's flat policy-observation recorder keeps only the ``policy`` group, so an embodiment
+    whose cameras sit in their own group stores no frames unless it records them here. Each frame is
+    the uint8 ``(H, W, 3)`` image of that step, so a demo's dataset is ``(T, H, W, 3)``.
+    """
+
+    def record_pre_step(self) -> tuple[str, torch.Tensor]:
+        return f"obs/{self.cfg.name}", self._env.obs_buf["camera_images"][self.cfg.term].clone()
+
+
+@configclass
+class CameraImageRecorderCfg(RecorderTermCfg):
+    class_type: type[RecorderTerm] = CameraImageRecorder
+    name: str = ""
+    """The dataset name under ``obs/``."""
+    term: str = ""
+    """The observation term of the ``camera_images`` group that holds the camera's image."""
+
+
+def with_camera_images(recorders: Any, cameras: dict[str, str]) -> Any:
+    """``recorders`` plus ``obs/<name>`` for each ``{name: observation term}`` in ``cameras``."""
+    if not cameras:
+        return recorders
+    from isaaclab.managers.recorder_manager import RecorderManagerBaseCfg  # noqa: PLC0415
+    from isaaclab_arena.utils.configclass import combine_configclass_instances, make_configclass  # noqa: PLC0415
+
+    terms = make_configclass(
+        "_CameraImageTermsCfg",
+        [
+            (f"record_{name}", CameraImageRecorderCfg, CameraImageRecorderCfg(name=name, term=term))
+            for name, term in cameras.items()
+        ],
+    )()
+    return combine_configclass_instances("RecorderCfg", recorders, terms, bases=(RecorderManagerBaseCfg,))

@@ -56,7 +56,9 @@ Treat the resolver above as part of the skill contract: a hosted copy may run ou
 
 Use the explicit or current-chain HDF5. "All recorded episodes" means every episode in that selected file, not every historical run. Inspect it with `uv run --project tools/dataset i4h-dataset inspect <file>`, which lists each demo's cameras (`obs/<camera>` frames). Identify its scene from the conversation or the run directory; `record_demos.py` recordings also name it as `env_name` in the `data` group's `env_args` attribute.
 
-Use the user's explicit success criterion when supplied. Otherwise read the scene manifest `arena/i4h_arena/scenes/manifest/<scene>.yaml`: its `annotate:` block, when present, gives the `criterion`, `cameras`, `judge`, `frames`, `state`, and `min_fraction` for every recording of that scene, and `scripts/e2e/run.sh` passes exactly those. Without one, use the `prompt` (or `summary`) of the workflow's policy task manifest, `tasks/<stack>/i4h_tasks/<stack>/manifest/<task>.yaml` (usually named after the workflow), as `scripts/e2e/run.sh` does, or the visible success condition on the workflow's `docs/workflows/<specialty>.md` page. Phrase placement success as the object reaching and remaining at its target, not as the robot continuing to hold it.
+Use the user's explicit success criterion when supplied. Otherwise read the scene manifest `arena/i4h_arena/scenes/manifest/<scene>.yaml`: its `annotate:` block, when present, gives the `criterion`, `cameras`, `judge`, `frames`, `state`, and `min_fraction` for every recording of that scene, and `scripts/e2e/run.sh` passes exactly those.
+
+Pass `--scene <scene or workflow>` in place of `--task` to grade with that block; any grading flag given as well overrides its field. `./run.sh show <workflow>` prints the block and the command. Without an `annotate:` block, use the `prompt` (or `summary`) of the workflow's policy task manifest, `tasks/<stack>/i4h_tasks/<stack>/manifest/<task>.yaml` (usually named after the workflow), as `scripts/e2e/run.sh` does, or the visible success condition on the workflow's `docs/workflows/<specialty>.md` page. Phrase placement success as the object reaching and remaining at its target, not as the robot continuing to hold it.
 
 Choose `--judge terminal` (the default) when success is a state the final frames show, such as an object in a tray. Choose `--judge trajectory` when success is a motion, such as a probe sweep, whose end looks much like its start. Repeat `--camera`, or pass a comma-separated list, when no single camera shows the task; without it the annotator grades only the first camera by name.
 
@@ -113,6 +115,8 @@ uv run --project tools/annotator i4h-annotator \
   offline /absolute/path/to/recording.hdf5 \
   --write
 ```
+
+For a scene with an `annotate:` block, replace `--task "<success criterion>"` with `--scene <scene>`.
 
 Global options go before `offline`: add `--base-url`, `--model`, `--camera`, `--judge`, `--frames`, `--state`, `--min-fraction`, or `--state-samples` only when selected. `offline` takes `--write`, `--filter`, and `--node`. `--write` stores `vlm_success` and `vlm_success_reason` on each demo, and `vlm_success_state_fraction` with `--state`. Add `--filter "$RUN_DIR/filtered.hdf5"` only when filtering was requested; a summarize-only prompt must grade all episodes without requiring at least one success. `--node` grades one node's frames and works only for recordings that carry per-node `segments`, which only the removed `run.sh` launcher wrote; Isaac Lab recordings have none. Keep credentials in environment variables or key files; never print or cat them.
 

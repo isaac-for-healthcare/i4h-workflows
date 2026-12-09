@@ -82,7 +82,7 @@ GR00T runs in its own environment with GR00T's server, `run_gr00t_server.py`, wh
 ./run.sh locomanip_push_cart --policy --episodes 5
 ```
 
-The tray works the same way: `./run.sh locomanip_tray_pick_and_place --policy`. Each episode ends on the task's success term or after 1,800 (cart) or 1,500 (tray) steps.
+The tray works the same way: `./run.sh locomanip_tray_pick_and_place --policy`. Each episode ends on the task's success term or after 1,800 (cart) or 1,500 (tray) steps. On an x86 RTX PRO 6000 a push-cart episode takes about 3 minutes. The G1's whole-body controller runs two small ONNX policies on the CPU every step; on aarch64 `run.sh` caps each at 4 ONNX Runtime threads (`I4H_ORT_INTRA_OP_THREADS`, set it to override) instead of one per core, which on a 72-core DGX Station can compete with the simulator for every step (NVBug 7198525). On a DGX Station, if steps are still slow, compare with `--headless`.
 
 Plain `--teleop` runs without dataset capture; add `--record [PATH]` to save successful demonstrations. Teleoperate the G1 with the keyboard and record successful demonstrations with Isaac Lab's `record_demos.py`. The teleop mode uses the Pink IK embodiment, which takes the 23-value whole-body command the keyboard produces (`0` both hands, `1`/`2` one hand, `3` walking, `4` torso, `5` height; `W/S/A/D/Q/E` move, `K/J` close and open the hands, `R` resets):
 

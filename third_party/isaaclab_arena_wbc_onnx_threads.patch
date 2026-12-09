@@ -1,0 +1,43 @@
+diff --git a/isaaclab_arena_embodiments/isaaclab_arena_g1/g1_whole_body_controller/wbc_policy/utils/onnx_utils.py b/isaaclab_arena_embodiments/isaaclab_arena_g1/g1_whole_body_controller/wbc_policy/utils/onnx_utils.py
+index e041dad..0f6ab08 100644
+--- a/isaaclab_arena_embodiments/isaaclab_arena_g1/g1_whole_body_controller/wbc_policy/utils/onnx_utils.py
++++ b/isaaclab_arena_embodiments/isaaclab_arena_g1/g1_whole_body_controller/wbc_policy/utils/onnx_utils.py
+@@ -3,16 +3,37 @@
+ #
+ # SPDX-License-Identifier: Apache-2.0
+ 
++import os
++
+ import numpy as np
+ 
+ import onnxruntime as ort
+ 
++#: CPU threads for each whole-body-controller session, when set. ONNX Runtime otherwise starts
++#: one intra-op thread per physical core: 72 per session on a DGX Station, where they compete
++#: with Kit and PhysX for every environment step of these small MLPs.
++INTRA_OP_THREADS_ENV = "I4H_ORT_INTRA_OP_THREADS"
++
++
++def _session_options() -> ort.SessionOptions | None:
++    """ONNX Runtime's defaults, or a session capped at ``I4H_ORT_INTRA_OP_THREADS`` threads."""
++    value = os.environ.get(INTRA_OP_THREADS_ENV, "").strip()
++    if not value:
++        return None
++    threads = int(value)
++    if threads < 1:
++        raise ValueError(f"{INTRA_OP_THREADS_ENV} must be a positive number of threads, not {value!r}")
++    options = ort.SessionOptions()
++    options.intra_op_num_threads = threads
++    options.inter_op_num_threads = 1
++    return options
++
+ 
+ class OnnxInferenceSession:
+     """Thin wrapper around onnxruntime.InferenceSession with named-dict I/O."""
+ 
+     def __init__(self, model_path: str):
+-        self.session = ort.InferenceSession(model_path)
++        self.session = ort.InferenceSession(model_path, sess_options=_session_options())
+         self.input_names = [inp.name for inp in self.session.get_inputs()]
+         self.output_names = [out.name for out in self.session.get_outputs()]
+         print(f"Successfully loaded ONNX policy from {model_path}")

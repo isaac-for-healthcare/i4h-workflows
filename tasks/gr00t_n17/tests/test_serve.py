@@ -112,3 +112,19 @@ def test_an_extra_action_group_is_refused(tmp_path, served) -> None:
 
     assert serve.main(["scissor_pick_and_place", "--model-path", str(ckpt)]) == 1
     assert served == []
+
+
+def test_a_torchvision_processor_is_refused_without_the_gr00t_h_patch(tmp_path, monkeypatch) -> None:
+    pytest.importorskip("gr00t")
+    import json
+
+    from gr00t.model.gr00t_n1d7 import image_augmentations
+
+    from i4h_tasks.gr00t_n17.serve import _check_image_transforms
+
+    (tmp_path / "processor_config.json").write_text(json.dumps({"processor_kwargs": {"use_albumentations": False}}))
+    assert _check_image_transforms(str(tmp_path)) is None  # the patched checkout
+    monkeypatch.delattr(image_augmentations, "ResizeWithPadding")
+    assert "ResizeWithPadding" in _check_image_transforms(str(tmp_path))
+    (tmp_path / "processor_config.json").write_text(json.dumps({"processor_kwargs": {"use_albumentations": True}}))
+    assert _check_image_transforms(str(tmp_path)) is None

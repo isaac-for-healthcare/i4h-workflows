@@ -464,6 +464,7 @@ def make_assets(
     patient_twin_manifest: str | Sequence[str] | None = None,
     vessel_contrast: bool = False,
     hu_to_mu_preset: str | None = None,
+    fluoro_hardware_sampling: bool = False,
 ) -> list[ConfigAsset]:
     """Return the patient/C-arm world and custom image sensor.
 
@@ -496,6 +497,10 @@ def make_assets(
         shared = patient_twin_manifest[0]
     source.fluoroscopy.patient_twin_manifest = patient_twin_manifest
     source.fluoroscopy.hu_to_mu_preset = hu_to_mu_preset
+    # FluoroscopySensorCfg.hardware_sampling: the Slang marches only, so a synthetic run refuses it.
+    if fluoro_hardware_sampling and fluoro_backend != "slang":
+        raise ValueError("hardware sampling needs the Slang fluoroscopy backend and a patient twin")
+    source.fluoroscopy.hardware_sampling = bool(fluoro_hardware_sampling)
     source.patient = _patient_asset(source.patient, shared)
     names = (
         "ground",
