@@ -54,6 +54,8 @@ The shell adapter (`tmux-shell.sh`) refuses some commands before they run: git c
 Under the Local Agent, `authoring_info.py snapshot` refuses an export older than the last live edit, so a snapshot of an earlier bake's `live_scene.json` after a refused export fails too.
 `bridge.sh start` and `stop` clear the record, and `bake` keeps a copy in the run directory as `bake_request.txt`.
 
+The agent config also loads an OpenCode plugin, `opencode-plugin/skill-gate.js`, that makes each session load a repository skill before it works: until a skill from the routing table in `agent-guidance.md` has loaded (a wrong skill name, or a skill of the user's own OpenCode setup, does not count), the plugin refuses shell, read, search, edit, write and subagent calls, and the error lists the routing table in `agent-guidance.md`. One skill load covers the session (`--continue` and `--session` chains included) until OpenCode compacts it. Subagent sessions and the exact request `Stop all` are let through. Set `I4H_AGENT_SKILL_GATE=0` to run without it.
+
 These are checks on what the model runs, not proof of what the user asked. The model writes the quote and the shell cannot see the user's messages: `bridge.sh bake` only checks that the quote contains bake, save or persist with no negation such as "don't" just before it. Source files the model changes with OpenCode's edit tool do not go through the shell and are not checked.
 
 Under the Local Agent, `live_scene_edit.py export-scene` also needs a capture in the run directory that `capture-camera` or `capture-viewport` checked with `--check "<rubric>"`, which runs `vlcheck.py` and records its verdict or that the check was deferred.

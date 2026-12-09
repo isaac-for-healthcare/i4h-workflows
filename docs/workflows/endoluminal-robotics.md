@@ -112,6 +112,21 @@ Inference uses imports in the current environment; `--python` optionally selects
 without `--input` to generate paired CT/anatomy. See the [builder setup](../../tools/patient_twin/README.md)
 for the pinned library and local development override. Always choose a new output directory.
 
+The IL dataset and the RL stages below use subjects `s0058`, `s0223` and `s0250`. Build them the same way, adding `--allow-disconnected-centerline`:
+
+```bash
+for subject in s0058 s0223 s0250; do
+  ./tools/patient_twin/run.sh --source nvsegment \
+    --input "./data/TotalSegmentator/${subject}/ct.nii.gz" --classes aorta \
+    --bundle-root /path/to/NV-Segment-CTMR/NV-Segment-CTMR \
+    --allow-disconnected-centerline \
+    --output "./data/patient_twins/${subject}_aorta"
+done
+```
+
+NV-Segment leaves the `s0058` aorta centerline in two pieces, of 164 and 15 nodes, 66.4 mm apart at the nearest, farther than the legacy solver stitches across (30 mm). Without the flag the builder refuses that twin ("Navigation centerline for aorta is disconnected (2 components)"). With it, the build prints a warning and records the count as `quality.centerline_components` in `patient_twin.yaml`.
+For `s0058`, whose pieces are too far apart to stitch, both catheter solvers then build the vessel wall from the piece the catheter route runs through and log a WARNING giving how many nodes they leave out and how far away they are. The numerical solver never stitches, so on a twin whose pieces lie within 30 mm it also leaves out nodes the legacy solver keeps. `s0223` and `s0250` give one piece each, so the flag changes nothing for them. These counts come from an NV-Segment-CTMR output per subject saved in October 2026, and a fresh inference with the command above at twin `a01431d` gave the same counts; check `quality.centerline_components` in your own build.
+
 Pass the generated manifest to any command with `--patient-twin`:
 
 ```bash
@@ -217,7 +232,10 @@ A fresh recording of the armless demo also differed from the first by 0.037 mm. 
 
 Roll out a finetuned GR00T N1.7 checkpoint against the same goal the demonstrations were terminated on. [`gr00t_n17/catheter_navigation`](../../tasks/gr00t_n17/i4h_tasks/gr00t_n17/manifest/catheter_navigation.yaml) declares no published checkpoint, so pass one with `--checkpoint`.
 
-Catheter navigation in this release is post-trained from the generic GR00T N1.7 base model (`nvidia/GR00T-N1.7-3B`), not from GR00T-H. No GR00T-H weights and no catheter-navigation SFT checkpoint are published, so train your own checkpoint with [Fine-tune and evaluate GR00T N1.7](#2-fine-tune-and-evaluate-gr00t-n17) and pass it here:
+Catheter navigation in this release is post-trained from the generic GR00T N1.7 base model (`nvidia/GR00T-N1.7-3B`), not from GR00T-H. GR00T-H is published as [`nvidia/GR00T-H-N1.7`](https://huggingface.co/nvidia/GR00T-H-N1.7), the GR00T N1.7 architecture post-trained on real-world surgical-robot data, under the same NVIDIA Open Model License as the base, with its code at [NVIDIA-Medtech/GR00T-H](https://github.com/NVIDIA-Medtech/GR00T-H).
+Its [model card](https://huggingface.co/nvidia/GR00T-H-N1.7/blob/04938f866d67568a28a7ea429216b325768ba834/README.md) says the post-training used only real-world surgical datasets from 7 robot platforms, leaving out ultrasound, endoscopy and simulation data. It has no fluoroscopy or endovascular data, so it is not the default; the fine-tune section below shows how to try it as the base.
+
+No catheter-navigation SFT checkpoint is published, so train your own checkpoint with [Fine-tune and evaluate GR00T N1.7](#2-fine-tune-and-evaluate-gr00t-n17) and pass it here:
 
 ```bash
 ./run.sh endoluminal_navigation --mode policy_n17 --checkpoint /path/to/checkpoint --episodes 10 \
@@ -305,7 +323,18 @@ uv run --project tasks/gr00t_n17 i4h-tasks-gr00t-n17-train \
 
 Remove `--dry-run` to train. These example values match the Task defaults: base model `nvidia/GR00T-N1.7-3B`, 10,000 optimizer steps, and checkpoints every 1,000 steps. The training wrapper defaults to learning rate `1e-4`, training the projector and diffusion model while leaving the language backbone and vision tower frozen. The resolved dry-run output is the authority for an individual run.
 
-For reference, QA measured this configuration on one NVIDIA RTX PRO 6000 Blackwell Server Edition (96 GB) with the v0.9.0 code: 0.325 s per step of wall time, or 54 minutes for the 10,000 steps including start-up and checkpoint saves (the trainer itself reported 3.11 steps/s, 0.32 s per step), and a peak of about 39 GB of GPU memory. This is a measurement on that GPU, not a guarantee for others. It was measured with one dataset; a multi-dataset run should take about the same time per step at the same batch size. A run several times slower points to the bf16 Conv3d patch-embed path having returned (see `tasks/gr00t_n17/i4h_tasks/gr00t_n17/_patch_embed.py`); before it was fixed, a step took about 40 s. Leave about 40 GB of the GPU free before training next to other jobs.
+For reference, QA measured the base configuration (`nvidia/GR00T-N1.7-3B`) on one NVIDIA RTX PRO 6000 Blackwell Server Edition (96 GB) with the v0.9.0 code: 0.325 s per step of wall time, or 54 minutes for the 10,000 steps including start-up and checkpoint saves (the trainer itself reported 3.11 steps/s, 0.32 s per step), and a peak of about 39 GB of GPU memory.
+This is a measurement on that GPU, not a guarantee for others. It was measured with one dataset; a multi-dataset run should take about the same time per step at the same batch size. A run several times slower points to the bf16 Conv3d patch-embed path having returned (see `tasks/gr00t_n17/i4h_tasks/gr00t_n17/_patch_embed.py`); before it was fixed, a step took about 40 s. Leave about 40 GB of the GPU free before training next to other jobs.
+
+**Experimental: GR00T-H as the base model.** Add `--base-model nvidia/GR00T-H-N1.7` to start from GR00T-H instead; the Task default stays `nvidia/GR00T-N1.7-3B`. The pinned Isaac-GR00T cannot load this checkpoint on its own, so `./setup.sh` applies `third_party/gr00t_n17_gr00t_h_base.patch`, which the trainer, the inference server and RLinf all use. A checkpoint fine-tuned from GR00T-H keeps GR00T-H's settings where they differ from the base's:
+
+- It predicts 50-step action chunks instead of 40. The catheter still executes the first 16.
+- It preprocesses images as GR00T-H does, with torchvision transforms instead of albumentations: it resizes the frame to fit 236 × 414 keeping its aspect ratio, pads the rest black, and crops 224 × 392, so the square fluoroscopy frame is scaled to 236 × 236 between black side bars and at inference the centre crop trims 6 rows from its top and bottom; training crops at a random offset instead. The base keeps the aspect ratio too, but differently: it scales the shortest edge to 256, crops 95 % and scales the shortest edge back to 256, so a square frame stays square at 256 × 256. During training GR00T-H also rotates images by up to 5° and applies milder colour jitter.
+- Its processor keeps only the catheter's embodiment. All 22 pretrained embodiment configurations in GR00T-H's processor are dropped (its 14 Open-H surgical robots and 8 from GR00T N1.7 pretraining), because the pinned Isaac-GR00T cannot read them.
+
+GR00T-H brings no fluoroscopy or catheter prior, and nothing yet shows that it navigates better than the base. The step time and memory above were measured with the base.
+A same-host comparison found no GR00T-H penalty: on one NVIDIA RTX PRO 6000 Blackwell Workstation Edition, 200-step fine-tunes on one small catheter dataset at batch size 32 took a median 0.26 s per optimizer step from either base (three runs each), and the trainer reported 2.88 steps/s from GR00T-H against 3.10 from the base, the difference being GR00T-H's longer start-up. A GR00T-H fine-tune peaked at about 36 GB of GPU memory, against about 40 GB for the base on the same host, so the memory advice above covers it.
+Roll the checkpoint out with the [policy rollout command](#policy-rollout). RLinf post-training from a GR00T-H checkpoint has not been tested; RLinf loads GR00T-H's per-embodiment state-dropout values but does not apply them, which makes no difference for the catheter, whose state GR00T-H never drops.
 
 Select an actual saved checkpoint directory and establish a baseline with the [policy rollout command](#policy-rollout), using `--catheter-backend legacy` and the arm environment for arm deployment. Compare success, final route distance, and wall behavior across repeated episodes. A lower IL loss means closer agreement with demonstration commands; it does not establish navigation success.
 
