@@ -326,3 +326,16 @@ def test_base_processor_is_unchanged_by_the_patch(tmp_path: Path) -> None:
     rows, cols = torch.nonzero(image[0] > 127, as_tuple=True)
     height, width = int(rows.max() - rows.min()) + 1, int(cols.max() - cols.min()) + 1
     assert abs(height - width) <= 1, (height, width)
+
+
+@pytest.mark.usefixtures("no_backbone_processor")
+def test_processor_does_not_hide_an_unrelated_type_error(tmp_path: Path, monkeypatch) -> None:
+    # Only the GR00T-H fields may make an embodiment skippable; any other TypeError is a bug to surface.
+    checkpoint = _gr00t_h_processor_checkpoint(tmp_path / "ckpt", {})
+
+    def broken(_configs):
+        raise TypeError("unrelated bug")
+
+    monkeypatch.setattr(processing_gr00t_n1d7, "parse_modality_configs", broken)
+    with pytest.raises(TypeError, match="unrelated bug"):
+        processing_gr00t_n1d7.Gr00tN1d7Processor.from_pretrained(checkpoint)

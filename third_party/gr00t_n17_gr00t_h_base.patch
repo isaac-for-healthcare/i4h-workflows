@@ -150,7 +150,7 @@ diff --git a/gr00t/model/gr00t_n1d7/processing_gr00t_n1d7.py b/gr00t/model/gr00t
 index 30155dc..5a7ad95 100644
 --- a/gr00t/model/gr00t_n1d7/processing_gr00t_n1d7.py
 +++ b/gr00t/model/gr00t_n1d7/processing_gr00t_n1d7.py
-@@ -743,6 +743,28 @@ class Gr00tN1d7Processor(BaseProcessor):
+@@ -743,6 +743,32 @@ class Gr00tN1d7Processor(BaseProcessor):
          processor_kwargs.setdefault("model_type", "qwen")
          processor_kwargs.setdefault("clip_outliers", True)
  
@@ -165,7 +165,11 @@ index 30155dc..5a7ad95 100644
 +            try:
 +                parse_modality_configs({embodiment_tag: modality_config})
 +            except TypeError:
-+                if embodiment_tag in required:
++                # Skip only what GR00T-H's extra fields make unreadable; any other TypeError is a bug.
++                gr00t_h_fields = {"min_max_embedding_keys", "pass_through_keys"}
++                if embodiment_tag in required or not any(
++                    isinstance(config, dict) and gr00t_h_fields & config.keys() for config in modality_config.values()
++                ):
 +                    raise
 +                unreadable.append(embodiment_tag)
 +                del processor_kwargs["modality_configs"][embodiment_tag]

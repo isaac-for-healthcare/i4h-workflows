@@ -85,6 +85,32 @@ def _check(path: str, task: str, config: dict, tag: str) -> None:
     )
 
 
+def _check_image_transforms(path: str) -> str | None:
+    """A reason to refuse a checkpoint whose processor uses the torchvision image path on an unpatched checkout.
+
+    GR00T-H fine-tunes have ``use_albumentations`` false. Only the patched Isaac-GR00T
+    (third_party/gr00t_n17_gr00t_h_base.patch) fits those images keeping the aspect ratio, as they were trained;
+    an unpatched checkout stretches them to another shape without an error.
+    """
+    import json
+
+    from gr00t.model.gr00t_n1d7 import image_augmentations
+
+    for folder in (Path(path), Path(path) / "processor"):
+        config = folder / "processor_config.json"
+        if config.is_file():
+            kwargs = (json.loads(config.read_text(encoding="utf-8")).get("processor_kwargs")) or {}
+            if kwargs.get("use_albumentations", True) is False and not hasattr(
+                image_augmentations, "ResizeWithPadding"
+            ):
+                return (
+                    f"{path} has a processor with use_albumentations false, which needs the Isaac-GR00T checkout "
+                    "patched by third_party/gr00t_n17_gr00t_h_base.patch (ResizeWithPadding); run third_party/setup.sh"
+                )
+            return None
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="i4h_tasks.gr00t_n17.serve", description=__doc__.split("\n\n")[0])
     parser.add_argument("task", choices=TASKS)
@@ -110,6 +136,10 @@ def main(argv: list[str] | None = None) -> int:
     modalities = register_modalities(str(model.get("modality_config") or DEFAULT_MODALITY_CONFIG))
     resolved = resolve_model_path(str(path))
     tag = str(model.get("embodiment_tag", "new_embodiment"))
+    reason = _check_image_transforms(resolved)
+    if reason:
+        print(reason, file=sys.stderr)
+        return 1
     if args.model_path:
         try:
             _check(resolved, args.task, modalities.MODALITY_CONFIG, tag)
