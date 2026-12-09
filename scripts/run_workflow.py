@@ -820,10 +820,36 @@ def native_command(plan: Plan) -> list[str]:
     return command
 
 
+def annotate_lines(plan: Plan) -> list[str]:
+    """How the VLM annotator grades this scene's recordings, from its manifest's ``annotate`` block.
+
+    ``show`` prints it so the settings a direct ``i4h-annotator`` call needs are visible, not only
+    the ones ``scripts/e2e/run.sh`` passes for itself (NVBug 7066075). Empty for a scene without one.
+    """
+    annotate = (_scene_manifest(plan.workflow.scene) or {}).get("annotate")
+    if not isinstance(annotate, dict) or not annotate:
+        return []
+    fields = []
+    for key in ("judge", "cameras", "frames", "state", "min_fraction", "criterion"):
+        value = annotate.get(key)
+        if value in (None, "", [], 0):
+            continue
+        value = ",".join(map(str, value)) if isinstance(value, list) else " ".join(str(value).split())
+        fields.append(f'{key}="{value}"' if " " in value else f"{key}={value}")
+    recording = shlex.quote(str(plan.record)) if plan.record is not None else "<recording.hdf5>"
+    manifest = _display(SCENE_MANIFESTS / f"{plan.workflow.scene}.yaml")
+    return [
+        f"# VLM grading of {plan.workflow.scene} recordings ({manifest} annotate): {' '.join(fields)}",
+        f"#   uv run --project tools/annotator i4h-annotator --scene {plan.workflow.scene} offline {recording}",
+    ]
+
+
 def show(plan: Plan) -> None:
     env = " ".join(f"{key}={shlex.quote(value)}" for key, value in plan.env.items())
     for note in plan.notes:
         print(f"# {note}")
+    for line in annotate_lines(plan):
+        print(line)
     if plan.server:
         print(f"# policy server ({plan.workflow.name} {plan.mode}), started first and stopped after:")
         server_env = " ".join(f"{key}={shlex.quote(value)}" for key, value in plan.server_env.items())

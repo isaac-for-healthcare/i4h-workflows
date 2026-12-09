@@ -112,6 +112,21 @@ Inference uses imports in the current environment; `--python` optionally selects
 without `--input` to generate paired CT/anatomy. See the [builder setup](../../tools/patient_twin/README.md)
 for the pinned library and local development override. Always choose a new output directory.
 
+The IL dataset and the RL stages below use subjects `s0058`, `s0223` and `s0250`. Build them the same way, adding `--allow-disconnected-centerline`:
+
+```bash
+for subject in s0058 s0223 s0250; do
+  ./tools/patient_twin/run.sh --source nvsegment \
+    --input "./data/TotalSegmentator/${subject}/ct.nii.gz" --classes aorta \
+    --bundle-root /path/to/NV-Segment-CTMR/NV-Segment-CTMR \
+    --allow-disconnected-centerline \
+    --output "./data/patient_twins/${subject}_aorta"
+done
+```
+
+NV-Segment leaves the `s0058` aorta centerline in two pieces, of 164 and 15 nodes, 66.4 mm apart at the nearest, farther than the legacy solver stitches across (30 mm). Without the flag the builder refuses that twin ("Navigation centerline for aorta is disconnected (2 components)"). With it, the build prints a warning and records the count as `quality.centerline_components` in `patient_twin.yaml`.
+For `s0058`, whose pieces are too far apart to stitch, both catheter solvers then build the vessel wall from the piece the catheter route runs through and log a WARNING giving how many nodes they leave out and how far away they are. The numerical solver never stitches, so on a twin whose pieces lie within 30 mm it also leaves out nodes the legacy solver keeps. `s0223` and `s0250` give one piece each, so the flag changes nothing for them. These counts come from an NV-Segment-CTMR output per subject saved in October 2026, and a fresh inference with the command above at twin `a01431d` gave the same counts; check `quality.centerline_components` in your own build.
+
 Pass the generated manifest to any command with `--patient-twin`:
 
 ```bash
@@ -217,7 +232,9 @@ A fresh recording of the armless demo also differed from the first by 0.037 mm. 
 
 Roll out a finetuned GR00T N1.7 checkpoint against the same goal the demonstrations were terminated on. [`gr00t_n17/catheter_navigation`](../../tasks/gr00t_n17/i4h_tasks/gr00t_n17/manifest/catheter_navigation.yaml) declares no published checkpoint, so pass one with `--checkpoint`.
 
-Catheter navigation in this release is post-trained from the generic GR00T N1.7 base model (`nvidia/GR00T-N1.7-3B`), not from GR00T-H. No GR00T-H weights and no catheter-navigation SFT checkpoint are published, so train your own checkpoint with [Fine-tune and evaluate GR00T N1.7](#2-fine-tune-and-evaluate-gr00t-n17) and pass it here:
+Catheter navigation in this release is post-trained from the generic GR00T N1.7 base model (`nvidia/GR00T-N1.7-3B`), not from GR00T-H. GR00T-H is published as [`nvidia/GR00T-H-N1.7`](https://huggingface.co/nvidia/GR00T-H-N1.7) (fine-tuned from `nvidia/GR00T-N1.7-3B`, NVIDIA Open Model License), with its code at [NVIDIA-Medtech/GR00T-H](https://github.com/NVIDIA-Medtech/GR00T-H). Its model card says it was post-trained on real-world surgical datasets only, with no ultrasound, endoscopy or simulation data.
+
+The Isaac-GR00T revision this release pins cannot use it as a fine-tune base yet: GR00T-H adds a per-embodiment state-dropout buffer that the pinned model does not define, and its 50-step action horizon differs from the 40 steps the pinned processor pads actions to. Post-training from GR00T-H needs a port of its loader changes, which is separate work. No catheter-navigation SFT checkpoint is published, so train your own checkpoint with [Fine-tune and evaluate GR00T N1.7](#2-fine-tune-and-evaluate-gr00t-n17) and pass it here:
 
 ```bash
 ./run.sh endoluminal_navigation --mode policy_n17 --checkpoint /path/to/checkpoint --episodes 10 \

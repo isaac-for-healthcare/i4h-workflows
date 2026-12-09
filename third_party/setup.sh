@@ -29,15 +29,16 @@ ISAACSIM_SKILLS_REV="74a9356b20250dd60337d90b4b4d913c9454d32b"
 ISAACSIM_SKILLS_DIR="IsaacSim-74a9356"
 # Physics integrates patient-fixed routing, explicit coupling ownership and settled-reset
 # continuation on Newton 1.9.0rc1 / Warp 1.19 / MuJoCo Core-Warp 4.1.
-# Sensor simulation and the patient twin stay at ccf0843 and a1670716, including
-# the matching vessel territory sidecar contract. Override *_REF for qualification;
+# The sensor simulation and patient twin pins keep the matching vessel territory sidecar
+# contract; the twin includes the --allow-disconnected-centerline build opt-out (twin #51,
+# NVBug 7198901). Override *_REF for qualification;
 # release defaults always name an immutable physics commit.
 I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-44fd38c0786ad8440120e2ebdaafb1f50ed137a6}"
 I4H_PHYSICS_SIM_DIR="i4h-physics-simulation"
 I4H_SENSOR_SIM_REF="${I4H_SENSOR_SIM_REF:-2f0a54b396ea395216a27a9ae02dd182dfe71ea2}"
 I4H_SENSOR_SIM_DIR="i4h-sensor-simulation"
 I4H_SENSOR_SIM_URL="${I4H_SENSOR_SIM_URL:-https://github.com/isaac-for-healthcare/i4h-sensor-simulation.git}"
-I4H_DIGITAL_TWIN_REF="${I4H_DIGITAL_TWIN_REF:-04de7a7240362e278766294bf5c70b8e672e4f2f}"
+I4H_DIGITAL_TWIN_REF="${I4H_DIGITAL_TWIN_REF:-a01431d9f3de77f8a0fbffbf70444f57bdfa88cc}"
 I4H_DIGITAL_TWIN_DIR="i4h-digital-twin"
 I4H_DIGITAL_TWIN_URL="${I4H_DIGITAL_TWIN_URL:-https://github.com/isaac-for-healthcare/i4h-digital-twin.git}"
 

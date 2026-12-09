@@ -181,6 +181,30 @@ def test_the_pi0_server_is_held_to_one_gpu(monkeypatch, capsys) -> None:
     assert _plan("ultrasound_liver_scan", "--policy", "--policy-endpoint", "thor:8000").server_env == {}
 
 
+@pytest.mark.parametrize("mode", ["--policy", "--rule-based"])
+def test_show_prints_how_the_vlm_grades_the_scenes_recordings(capsys, tmp_path, mode) -> None:
+    # NVBug 7066075: the touchdown count #362 added reached only scripts/e2e/run.sh; show now prints the
+    # manifest's annotate settings and the i4h-annotator --scene command that applies them.
+    import yaml
+
+    annotate = yaml.safe_load((run_workflow.SCENE_MANIFESTS / "panda_phantom.yaml").read_text())["annotate"]
+    record = tmp_path / "scans.hdf5"
+    run_workflow.show(_plan("ultrasound_liver_scan", mode, "--record", str(record)))
+    out = capsys.readouterr().out.splitlines()
+    (grading,) = (line for line in out if line.startswith("# VLM grading of panda_phantom recordings"))
+    state = " ".join(annotate["state"].split())
+    for field in ("judge=trajectory", "cameras=room,wrist", f'state="{state}"', "min_fraction=0.6"):
+        assert field in grading, field
+    assert f"#   uv run --project tools/annotator i4h-annotator --scene panda_phantom offline {record}" in out
+
+
+def test_show_prints_no_grading_for_a_scene_without_an_annotate_block(capsys) -> None:
+    built = _plan("surgical_reach_psm", "--rule-based")
+    assert "annotate" not in (run_workflow._scene_manifest(built.workflow.scene) or {})
+    run_workflow.show(built)
+    assert "VLM grading" not in capsys.readouterr().out
+
+
 def test_recording_paths_follow_the_caller(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("I4H_CALLER_CWD", str(tmp_path))
     built = _plan("surgical_reach_psm", "--rule-based", "--record", "out/verify.hdf5", "--headless")
