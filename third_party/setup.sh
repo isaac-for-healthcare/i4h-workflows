@@ -340,9 +340,19 @@ if [[ -d "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}/.git" ]]; then
     "${THIRD_PARTY_DIR}/isaaclab_teleop_accept.patch"
   # Isaac Lab 3.0's replay_demos.py builds a keyboard for pause/resume unconditionally, which
   # fails without a Kit window; headless replays need it skipped.
-  apply_patch_once "Isaac Lab headless replay_demos" \
+  # The keyboard window check then replaces that patch's try/except with a check made before the keyboard is
+  # built: the caught constructor still left a half-built keyboard, whose __del__ printed a Traceback (NVBug
+  # 7220934). It edits the first patch's lines, so once it is in, the first patch no longer reverse-applies;
+  # skip the first patch then instead of applying it a second time.
+  if ! git -C "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}" apply --check -R \
+    "${THIRD_PARTY_DIR}/isaaclab_replay_demos_keyboard_window.patch" >/dev/null 2>&1; then
+    apply_patch_once "Isaac Lab headless replay_demos" \
+      "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}" \
+      "${THIRD_PARTY_DIR}/isaaclab_replay_demos_headless.patch"
+  fi
+  apply_patch_once "Isaac Lab replay_demos keyboard window check" \
     "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}" \
-    "${THIRD_PARTY_DIR}/isaaclab_replay_demos_headless.patch"
+    "${THIRD_PARTY_DIR}/isaaclab_replay_demos_keyboard_window.patch"
 fi
 
 if [[ -d "${THIRD_PARTY_DIR}/${LEISAAC_DIR}/.git" ]]; then
