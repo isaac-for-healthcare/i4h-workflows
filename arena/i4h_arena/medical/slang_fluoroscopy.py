@@ -662,8 +662,9 @@ class SlangFluoroscopyRenderer:
         frames = self._render(catheter, carm, vessel, env_mask=env_mask)
         if self._device.type == "cuda":
             # The frame's torch work makes no synchronizing call, so most of its GPU time shows
-            # here on the host. Slang's dispatches in fluoroscopy.drr/dsa do not wait either: a CUDA
-            # timeline shows no synchronize or blocking copy there (NVBug 7202940).
+            # here on the host. A CUDA timeline shows no CUDA synchronize or blocking-copy call in
+            # fluoroscopy.drr/dsa, but fluoroscopy.dsa still takes ~3 ms of unexplained host time,
+            # possibly a wait inside the second Slang dispatch (NVBug 7202940).
             with nvtx_range("fluoroscopy.wait"):
                 torch.cuda.synchronize(self._device)
         self.frame_time.add(time.perf_counter() - start, catheter.num_envs)
@@ -705,8 +706,8 @@ class SlangFluoroscopyRenderer:
         with nvtx_range("fluoroscopy.drr"):
             mask_transmission = self._render_volume(self._renderer, projections)
         # The overlay strokes depend only on the projections, so they are rasterized on the host
-        # and uploaded once the march is queued, while it executes (Slang's dispatch does not wait);
-        # they are composited at the end.
+        # and uploaded once the march is queued (a CUDA timeline shows this overlapping the DRR
+        # march). They are composited at the end.
         with nvtx_range("fluoroscopy.overlays"):
             annotate = self._catheter_attenuation is None
             overlay_layers = self._overlay_layers(
