@@ -63,6 +63,9 @@ simulation:
   # A batching renderer hands CUDA frames over as GPU tensors; Vulkan reads every
   # frame back through the host. Needs the CUDA Toolkit's NVRTC on the host.
   fluoro_device: cuda
+  # The policy resizes frames to 256x256; see the armless profile. Validate a
+  # checkpoint with `run.sh ... --fluoro-resolution 256`.
+  fluoro_resolution: 256
   # Only the legacy rod gives each environment its own patient (a repeated
   # --patient-twin). Validate a checkpoint on the same solver, with
   # `run.sh ... --catheter-backend legacy`.

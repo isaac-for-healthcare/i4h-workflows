@@ -46,7 +46,7 @@ state_dof: 15
 cameras:
 - fluoroscopy
 # Far below the Trocar's 64. The fluoroscopy DRR is rendered per environment
-# per frame at 512x512 and is what sets the step rate, so environment count
+# per frame and is what sets the step rate, so environment count
 # buys much less here than it does for a scene with ordinary cameras. Raise
 # it only against a measured step rate.
 default_num_envs: 8
@@ -62,6 +62,11 @@ simulation:
   # A batching renderer hands CUDA frames over as GPU tensors; Vulkan reads every
   # frame back through the host. Needs the CUDA Toolkit's NVRTC on the host.
   fluoro_device: cuda
+  # The GR00T policy resizes frames to 256x256, so the scene's 1024x1024 DRR
+  # is marched only to be thrown away; at 16 environments the smaller detector
+  # cuts fluoroscopy from 129 to 17 ms a step. Validate a checkpoint with
+  # `run.sh ... --fluoro-resolution 256` to show it the frames it trained on.
+  fluoro_resolution: 256
   # Only the legacy rod gives each environment its own patient (a repeated
   # --patient-twin). Validate a checkpoint on the same solver, with
   # `run.sh ... --catheter-backend legacy`.
