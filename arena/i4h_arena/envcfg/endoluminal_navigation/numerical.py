@@ -217,6 +217,7 @@ def component_configuration(spec):
         twist=8 * settings.twist_stiffness * inertia / length**2,
         angular_damping=settings.angular_damping,
         inertia="physical" if spec.physical_rotational_inertia else "unit",
+        solve="cr",
     )
     control = dict(
         type="catheter_control",

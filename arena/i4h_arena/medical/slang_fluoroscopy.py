@@ -515,6 +515,8 @@ class SlangFluoroscopyRenderer:
                 voxel_to_world_mm=patient.voxel_to_volume_mm,
             )
         self._dsa_renderer = None
+        # The last march of each renderer, keyed by its id: (rotations, translations, transmission).
+        self._marches: dict[int, tuple[np.ndarray, np.ndarray, torch.Tensor]] = {}
         if self._dsa and vessel_contrast:
             # Nothing to build: the mask is the carved volume this renderer already produces, so
             # subtraction needs no second pass over the anatomy.
@@ -768,15 +770,22 @@ class SlangFluoroscopyRenderer:
         }
 
     def _render_volume(self, renderer, projections: list[ProjectionGeometry]) -> torch.Tensor:
-        """Transmission ``(N, H, W)`` for every pose, in one dispatch when the renderer batches."""
+        """Transmission ``(N, H, W)`` for every pose, in one dispatch when the renderer batches.
+
+        A renderer's volume is fixed when it is built, so its march depends only on the poses: a
+        frame whose poses all equal that renderer's last ones returns the last march, and a static
+        C-arm marches each volume once. The returned tensor is shared with later frames, so callers
+        must not write into it.
+        """
+        rotations = np.asarray([projection.rotation_zxy_rad for projection in projections], dtype=np.float32)
+        translations = np.asarray([projection.translation_xyz_mm for projection in projections], dtype=np.float32)
+        last = self._marches.get(id(renderer))
+        if last is not None and np.array_equal(last[0], rotations) and np.array_equal(last[1], translations):
+            return last[2]
         render_batch = getattr(renderer, "render_batch", None)
         with self._slang_context():
             if render_batch is not None:
-                images = render_batch(
-                    np.asarray([projection.rotation_zxy_rad for projection in projections], dtype=np.float32),
-                    np.asarray([projection.translation_xyz_mm for projection in projections], dtype=np.float32),
-                    as_torch=True,
-                )
+                images = render_batch(rotations, translations, as_torch=True)
             else:
                 images = torch.from_numpy(
                     np.stack(
@@ -786,7 +795,9 @@ class SlangFluoroscopyRenderer:
                         ]
                     )
                 )
-        return images.to(device=self._device, dtype=torch.float32)
+        images = images.to(device=self._device, dtype=torch.float32)
+        self._marches[id(renderer)] = (rotations, translations, images)
+        return images
 
     def _draw_catheter_overlays(
         self,
