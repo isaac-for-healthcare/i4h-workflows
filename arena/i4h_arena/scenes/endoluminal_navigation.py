@@ -53,6 +53,12 @@ class EndoluminalNavigationScene(Scene):
         parser.add_argument("--fluoro_device", choices=("cuda", "vulkan"), default=None)
         parser.add_argument("--vessel_contrast", action="store_true", default=False)
         parser.add_argument(
+            "--fluoro_hardware_sampling",
+            action="store_true",
+            default=False,
+            help="March the patient CT with hardware texture filtering (Slang): faster, slightly different pixels.",
+        )
+        parser.add_argument(
             "--catheter_backend",
             choices=BACKENDS,
             default=None,
@@ -154,6 +160,7 @@ class EndoluminalNavigationScene(Scene):
             patient_twin_manifest=getattr(self.args, "patient_twin", None),
             hu_to_mu_preset=getattr(self.args, "hu_to_mu", None),
             vessel_contrast=getattr(self.args, "vessel_contrast", None),
+            fluoro_hardware_sampling=bool(getattr(self.args, "fluoro_hardware_sampling", False)),
         )
         if self._catheter_backend == "numerical":
             import copy
