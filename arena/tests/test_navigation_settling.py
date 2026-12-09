@@ -19,13 +19,13 @@ def test_settling_is_bounded_and_requires_two_quiet_windows():
     assert len(ticks) == 60 and history[-1][0] == pytest.approx(6)
 
     def slowly_moving():
-        point[1, 0] += 0.0005
+        point[1, 0] += 5e-6
 
     history = settle(slowly_moving, lambda: point, 0.1)
     assert history[-1][0] == pytest.approx(6)
 
     def moving():
-        point[1, 0] += 0.002
+        point[1, 0] += 2e-5
 
     with pytest.raises(RuntimeError, match="did not settle"):
         settle(moving, lambda: point, 0.1, max_seconds=6)

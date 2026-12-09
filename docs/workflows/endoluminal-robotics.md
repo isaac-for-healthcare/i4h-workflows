@@ -175,8 +175,10 @@ Drive the catheter with Isaac Lab's `record_demos.py`. Teleoperation captures no
 Click inside the Isaac window before using the keyboard. The fluoroscopy window provides image, C-arm view, velocity, and brightness controls; its velocity slider sets the insertion speed.
 
 With `--catheter-backend numerical`, the **Endoluminal Solver** panel also opens.
-The free catheter defaults to 4 constraint iterations with a patient vessel; the
-mounted numerical arm retains 8, and a scene without a vessel retains 1.
+With a patient vessel, the free catheter inherits the shared catheter iteration
+budget; the panel does not change that default. The mounted numerical arm retains
+8, and a scene without a vessel retains 1. Launch-time iteration overrides, when
+available, are reflected in the panel's active values.
 It shows physics/control rates and the effective substep timestep. Edit physics
 substeps, constraint iterations, contact passes per iteration, or vessel sweeps
 per iteration, then click **Apply and reset**. Changes take effect together at the next
@@ -184,8 +186,14 @@ control step; resume the simulation if paused. The physics graph is recaptured
 and all environments reset to prepare a fresh settled start. Values apply to all environments
 for this session, including subsequent model rebuilds. **Reload active values**
 discards unsubmitted edits. Contact and vessel controls appear only with a vessel.
-Tune in teleop without `--record`; recording sessions reject solver changes so a
-dataset does not silently mix solver configurations. These controls do not change
+Tune in teleop without `--record` or an episode limit, after initial settling;
+recording and episode-limited sessions reject solver changes. If settling fails,
+the previous live and persisted settings and saved settled start are restored.
+The reset completes once and returns fresh observations with a manual episode
+termination and zero reward; the action sampled before the reset is discarded.
+Teleop clears device and success history before sampling another action. A rejected
+preparation that never starts a reset preserves the running episode and its action.
+These controls do not change
 the 120 Hz physics rate, control decimation, material parameters, or settling tolerance.
 
 The panel's **Performance** section averages the latest 30 measured control steps.
@@ -828,8 +836,11 @@ Ray marching uses `FluoroscopySensorCfg.step_mm = 1.0` against the twin's 1.5 mm
 Numerical and legacy navigation (with or without the arm) settle once on the first
 whole-batch reset after construction. Controls remain at their reset values while
 the catheter and vessel relax; material rest curvature is unchanged. Preparation
-requires two consecutive one-second windows below 1 mm movement per physics
-step, after at least five simulated seconds, and fails if this is not reached
+requires two consecutive one-second windows below 10 micrometres (0.01 mm)
+movement per completed physics step, taking the maximum over every catheter/vessel
+point, environment and step in each window. This bounds step-to-step displacement,
+rather than total travel over the window. The gate applies after at least five
+simulated seconds and fails if this is not reached
 within 30 seconds or the state becomes non-finite. This preparation does not call
 the environment's policy step, reward calculation or demo recorder.
 

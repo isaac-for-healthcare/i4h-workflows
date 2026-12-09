@@ -280,6 +280,12 @@ class SettledNavigationMixin:
 
         _LOGGER.info("catheter settling: preparing the episode start (one-time, up to 30 s simulated)")
         # No env.step(): actions, rewards, episode counters and recorders do not advance.
-        self.navigation_settling_history = settle(step, candidate.positions, dt, report=report)
-        candidate.capture()
+        try:
+            self.navigation_settling_history = settle(step, candidate.positions, dt, report=report)
+            candidate.capture()
+        except Exception as error:
+            settings = getattr(self, "solver_settings", None)
+            if settings is None or not settings.recover_settling(error, ids):
+                raise
+            return
         self._navigation_settled_start = candidate

@@ -24,6 +24,7 @@ class NumericalSolverSettings:
         self.env = env
         self.pending = None
         self.revision = 0
+        self._settling_recovery = None
         self.timing = PhysicsTiming()
         self.status = "Apply resets all environments at the next control step."
 
@@ -51,6 +52,15 @@ class NumericalSolverSettings:
             f"Substep dt: {1000 * binding.dt / binding.substeps:.3f} ms"
         )
 
+    def _check_session(self):
+        recorder = getattr(self.env, "recorder_manager", None)
+        if recorder is not None and recorder.cfg.recording_enabled:
+            raise ValueError("Use a session without recording to tune solver settings.")
+        if getattr(self.env, "_episode_limit", None) is not None:
+            raise ValueError("Use a session without an episode limit to tune solver settings.")
+        if getattr(self.env, "_navigation_settled_start", None) is None:
+            raise ValueError("Wait for initial navigation settling before tuning solver settings.")
+
     def queue(self, values):
         active = self.values()
         if set(values) != set(active):
@@ -61,19 +71,30 @@ class NumericalSolverSettings:
             if isinstance(value, bool) or int(value) != value or not low <= value <= high:
                 raise ValueError(f"{label} must be an integer from {low} to {high}.")
             checked[key] = int(value)
-        recorder = getattr(self.env, "recorder_manager", None)
-        if recorder is not None and recorder.cfg.recording_enabled:
-            raise ValueError("Use a session without recording to tune solver settings.")
+        self._check_session()
         self.pending = checked
         self.status = "Queued. Resume simulation to apply at the next control step."
 
     def apply_pending(self):
+        """Return reset observations on a reset, or None when no reset took place."""
         if self.pending is None:
             return
         requested, self.pending = self.pending, None
+        try:
+            self._check_session()
+        except ValueError as error:
+            self.status = f"Not applied: {error}"
+            return
         before = self.values()
         binding = self.env.i4h.physics
         contact, wall = self._systems()
+        case = self.env.i4h.solver_cfg.case
+        before_sim = case["sim"].copy()
+        before_systems = [(spec, spec.copy()) for spec in case["systems"]]
+        previous_start = self.env._navigation_settled_start
+        previous_history = getattr(self.env, "navigation_settling_history", None)
+        reset_started = False
+        failure = None
 
         def assign(values):
             binding.substeps, binding.iterations = values["substeps"], values["iterations"]
@@ -82,27 +103,67 @@ class NumericalSolverSettings:
             if wall is not None:
                 wall.sweeps = values["vessel_sweeps"]
 
+        def rollback():
+            assign(before)
+            case["sim"].clear()
+            case["sim"].update(before_sim)
+            for spec, saved in before_systems:
+                spec.clear()
+                spec.update(saved)
+            binding.prepare()
+            self.env._navigation_settled_start = previous_start
+            self.env.navigation_settling_history = previous_history
+
+        def recover_settling(error, ids):
+            nonlocal failure
+            rollback()
+            # Finish the same native reset, including its observers and recorder
+            # hooks. A second env.reset() would count another Arena episode.
+            previous_start.restore(ids)
+            failure = error
+            logger.warning("solver panel settling failed; restored previous start: %s", error)
+
         self.env.i4h.sync_views()
         try:
             assign(requested)
             binding.prepare()  # Invalidates Lab's graph; the next physics step captures it.
+            # Persist only within the transaction, so future rebuilds agree with live settings.
+            case["sim"].update(substeps=requested["substeps"], iterations=requested["iterations"])
+            for spec in case["systems"]:
+                if spec["type"] == "graph_containment" and contact is not None:
+                    spec["iterations"] = requested["contact_iterations"]
+                if spec["type"] == "rod_pbd" and spec.get("body") == "lumen" and wall is not None:
+                    spec["sweeps"] = requested["vessel_sweeps"]
+            self.env.invalidate_navigation_start()
+            self.timing.reset()
+            self._settling_recovery = recover_settling
+            reset_started = True
+            result = self.env.reset()
         except Exception as error:
-            assign(before)
-            binding.prepare()
+            try:
+                rollback()
+                # Failures outside settling (e.g. observation refresh) still restore
+                # the configuration and run the native reset with the saved start.
+                result = self.env.reset() if reset_started else None
+            except Exception as recovery_error:
+                self.status = f"Not applied: {error}; recovery failed: {recovery_error}"
+                raise RuntimeError(self.status) from recovery_error
             self.status = f"Not applied: {error}"
             logger.exception("solver panel update rolled back")
-            return
-        # Preserve these settings if Lab rebuilds the model later in this session.
-        case = self.env.i4h.solver_cfg.case
-        case["sim"].update(substeps=requested["substeps"], iterations=requested["iterations"])
-        for spec in case["systems"]:
-            if spec["type"] == "graph_containment" and contact is not None:
-                spec["iterations"] = requested["contact_iterations"]
-            if spec["type"] == "rod_pbd" and spec.get("body") == "lumen" and wall is not None:
-                spec["sweeps"] = requested["vessel_sweeps"]
-        self.env.invalidate_navigation_start()
-        self.timing.reset()
+            return result
+        finally:
+            self._settling_recovery = None
+        if failure is not None:
+            self.status = f"Not applied: {failure}"
+            return result
         self.revision += 1
-        self.env.reset()
         self.status = "Applied. All environments reset with a fresh settled start."
         logger.info("solver panel applied %s", requested)
+        return result
+
+    def recover_settling(self, error, ids):
+        """Recover a tuning reset before the native reset lifecycle finishes."""
+        if self._settling_recovery is None:
+            return False
+        self._settling_recovery(error, ids)
+        return True

@@ -343,10 +343,22 @@ class NumericalNavigationEnv(SettledNavigationMixin, I4hHostMixin, IsaacLabArena
             }
 
     def step(self, action):
+        self.extras.pop("navigation_terminal", None)
+        self.extras.pop("solver_settings_reset", None)
         settings = getattr(self, "solver_settings", None)
         if settings is not None:
-            settings.apply_pending()
-        self.extras.pop("navigation_terminal", None)
+            reset = settings.apply_pending()
+            if reset is not None:
+                # The supplied action predates the reset. Return the native reset's
+                # observations and an explicit manual episode boundary instead.
+                self.obs_buf, extras = reset
+                self.reward_buf.zero_()
+                self.reset_terminated.fill_(True)
+                self.reset_time_outs.zero_()
+                self.reset_buf.fill_(True)
+                extras.pop("final_obs", None)
+                extras["solver_settings_reset"] = True
+                return self.obs_buf, self.reward_buf, self.reset_terminated, self.reset_time_outs, extras
         if settings is not None:
             with settings.timing.measure(self.sim, self.i4h.scene.device, self.cfg.decimation):
                 return super().step(action)
@@ -408,8 +420,9 @@ class NumericalNavigationEnv(SettledNavigationMixin, I4hHostMixin, IsaacLabArena
 class NumericalCatheterEmbodiment(CatheterEmbodiment):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        # Preserve the mounted-arm budget while reducing free-catheter work.
-        self.rod_spec.contact_coupling_iterations = 8 if self.rod_spec.rigid_bodies_enabled else 4
+        # Free catheters inherit the shared budget; the mounted arm keeps its own.
+        if self.rod_spec.rigid_bodies_enabled:
+            self.rod_spec.contact_coupling_iterations = 8
         self.scene_config.catheter = NumericalCatheterAssetCfg(
             prim_path="{ENV_REGEX_NS}/Catheter",
             update_period=0.0,

@@ -332,12 +332,15 @@ if [[ -d "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}/.git" ]]; then
     "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}" \
     "${THIRD_PARTY_DIR}/isaaclab_newton_rebind_after_reset.patch"
   # Recognizes fresh, previous and current isaaclab_teleop_no_record.patch installations, also
-  # under the accept patch below, which it lifts while it checks and then puts back.
+  # under the accept and solver-reset patches below, which it lifts while checking and puts back.
   python3 "${SCRIPT_DIR}/../scripts/apply_teleop_patch.py" "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}"
   # Scenes without a success term (tablecloth) save a demonstration only when the operator presses [A].
   apply_patch_once "Isaac Lab teleop accept control" \
     "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}" \
     "${THIRD_PARTY_DIR}/isaaclab_teleop_accept.patch"
+  apply_patch_once "Isaac Lab teleop solver reset boundary" \
+    "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}" \
+    "${THIRD_PARTY_DIR}/isaaclab_teleop_solver_reset.patch"
   # Isaac Lab 3.0's replay_demos.py builds a keyboard for pause/resume unconditionally, which
   # fails without a Kit window; headless replays need it skipped.
   # The keyboard window check then replaces that patch's try/except with a check made before the keyboard is
