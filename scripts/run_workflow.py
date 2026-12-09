@@ -257,6 +257,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--patient-twin", action="append")
     parser.add_argument("--envs", "--num-envs", "--num_envs", dest="num_envs", type=int)
     parser.add_argument("--vessel-contrast", action="store_true")
+    parser.add_argument("--fluoro-hardware-sampling", action="store_true")
     parser.add_argument(
         "--catheter-backend",
         choices=BACKENDS,
@@ -292,6 +293,8 @@ class Plan:
     patient_twins: tuple[Path, ...] = ()
     patient_twin: Path | None = None
     catheter_backend: str | None = None
+    #: Whether a navigation run's Slang fluoroscopy uses hardware texture sampling; None outside navigation.
+    fluoro_hardware_sampling: bool | None = None
     automatic_port: bool = False
     #: Variables only the policy server is started with, on top of ``env``.
     server_env: dict[str, str] = field(default_factory=dict)
@@ -597,6 +600,7 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
     if args.hu_to_mu:
         environment += ["--hu_to_mu", args.hu_to_mu]
 
+    fluoro_hardware_sampling = None
     if workflow.scene in DEFAULT_BACKENDS:
         fluoro_device = args.fluoro_device
         if mode == "replay" and fluoro_device is None:
@@ -605,11 +609,32 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
         if fluoro_device not in ("auto", "cuda", "vulkan"):
             raise UsageError(f"unsupported recorded fluoroscopy device {fluoro_device!r}")
         env["I4H_FLUORO_DEVICE_REQUEST"] = fluoro_device
+        hardware_sampling = args.fluoro_hardware_sampling
+        passed_through = any(option.split("=", 1)[0] == "--fluoro_hardware_sampling" for option in extra)
+        if mode == "replay":
+            # Hardware sampling changes the pixels, so a replay renders as the recording did.
+            recorded = bool(provenance.get("fluoro_hardware_sampling", False))
+            if passed_through or (hardware_sampling and not recorded):
+                raise UsageError(
+                    "replay renders with the recorded fluoroscopy sampling; omit --fluoro-hardware-sampling"
+                )
+            hardware_sampling = recorded
+        elif passed_through:
+            raise UsageError(
+                "pass --fluoro-hardware-sampling before the -- separator so the recorded sampling matches execution"
+            )
+        fluoro_hardware_sampling = bool(hardware_sampling)
+        if hardware_sampling:
+            if (args.fluoro_backend or ("slang" if args.patient_twin else "synthetic")) != "slang":
+                raise UsageError("--fluoro-hardware-sampling needs Slang fluoroscopy (a --patient-twin)")
+            environment += ["--fluoro_hardware_sampling"]
         if mode == "replay":
             # The bootstrap prints how far each replayed tip path strays from the recorded one.
             env["I4H_REPLAY_TIP_CHECK"] = str(run_dir / "replay_tip_world_m.npz")
     elif args.fluoro_device is not None:
         raise UsageError("--fluoro-device applies only to navigation workflows")
+    elif args.fluoro_hardware_sampling:
+        raise UsageError("--fluoro-hardware-sampling applies only to navigation workflows")
 
     if mode in ("teleop", "replay"):
         command, record = _isaaclab_tool(
@@ -627,6 +652,7 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
             patient_twins=_patient_paths(args.patient_twin),
             patient_twin=_patient_paths(args.patient_twin)[0] if args.patient_twin else None,
             catheter_backend=catheter_backend,
+            fluoro_hardware_sampling=fluoro_hardware_sampling,
             presets=presets,
         )
 
@@ -725,6 +751,7 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
         patient_twins=_patient_paths(args.patient_twin),
         patient_twin=_patient_paths(args.patient_twin)[0] if args.patient_twin else None,
         catheter_backend=catheter_backend,
+        fluoro_hardware_sampling=fluoro_hardware_sampling,
         automatic_port=args.port is None,
         server_env=server_env,
         presets=presets,
@@ -1095,6 +1122,18 @@ def _write_profile_metadata(plan: Plan) -> None:
         raise UsageError(f"profiling metadata already exists: {path}; choose a new --run-dir") from None
 
 
+def _check_recorded_sampling(source: Path, recorded: Any, sampling: dict[str, bool]) -> None:
+    """Refuse to append to a recording made with the other fluoroscopy sampling: the pixels differ."""
+    requested = sampling["fluoro_hardware_sampling"]
+    if bool(recorded) != requested:
+        raise UsageError(
+            f"{source}: conflicting fluoro_hardware_sampling provenance (recorded {bool(recorded)!r}, "
+            f"requested {requested!r}); "
+            + ("pass --fluoro-hardware-sampling" if recorded else "omit --fluoro-hardware-sampling")
+            + " to append, or choose a new --record file and --run-dir"
+        )
+
+
 def _write_recording_metadata(plan: Plan) -> None:
     """Publish provenance beside the actual recording, before any child can append.
 
@@ -1160,6 +1199,12 @@ def _write_recording_metadata(plan: Plan) -> None:
                         "with the matching checkout, "
                         "or choose a new --run-dir and --record file"
                     )
+        sampling = {}
+        if plan.catheter_backend is not None and plan.fluoro_hardware_sampling is not None:
+            sampling = {"fluoro_hardware_sampling": plan.fluoro_hardware_sampling}
+            # Navigation metadata written before the key existed is software-sampled.
+            if "fluoro_hardware_sampling" in existing or "catheter_backend" in existing:
+                _check_recorded_sampling(metadata, existing.get("fluoro_hardware_sampling", False), sampling)
         if plan.record.is_file() and plan.catheter_backend is not None:
             from i4h_common.catheter_backend import recording_provenance
 
@@ -1180,9 +1225,13 @@ def _write_recording_metadata(plan: Plan) -> None:
                         "with the matching checkout, "
                         "or choose a new --record file and --run-dir"
                     )
+            if sampling:
+                # Every recording without the key predates hardware sampling.
+                _check_recorded_sampling(plan.record, native.get("fluoro_hardware_sampling", False), sampling)
         payload = {
             **existing,
             **provenance,
+            **sampling,
             "workflow": plan.workflow.name,
             "mode": plan.mode,
             "patient_twin": patient,
@@ -1688,6 +1737,8 @@ Options:
   --fluoro-device DEVICE    auto, cuda or vulkan (patient default: auto)
   --vessel-contrast         the contrast-filled vessel follows the deformable vessel (patient twins)
   --hu-to-mu PRESET         interventional or linear HU-to-attenuation preset for patient twins
+  --fluoro-hardware-sampling  march the patient CT with hardware texture filtering (faster, slightly
+                            different pixels; recorded, and replays follow the recording)
   --cloudxr-env PATH        start CloudXR with this environment file for XR teleop
   --nsys-range              open an Nsight capture range over steady-state steps, for
                             nsys profile --capture-range=cudaProfilerApi --capture-range-end=stop

@@ -11,6 +11,7 @@ CONTINUATION_SCHEMA = 1
 PROVENANCE_KEYS = (
     "catheter_backend",
     "numerical_sim_revision",
+    "fluoro_hardware_sampling",
     "continuation_schema_version",
     "patient_twin",
     "patient_twin_sha256",
