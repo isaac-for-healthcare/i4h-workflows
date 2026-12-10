@@ -102,7 +102,7 @@ Send a short progress update while the scene visibly changes; design the source 
 ## Session lifecycle
 
 - On every later scene prompt, use `./local-agent/bridge.sh status <scene>` and `rundir <scene>` to find the managed session and its run directory; a listening port alone is insufficient. Reuse that session; do not reset or relaunch the scene unless the requested change requires it.
-- After adding a robot, verify every camera declared by its authoring preset. For G1, require the live `Robot/Asset/head_link/RobotHeadCam` preview and bake with the registered G1 embodiment, whose `robot_head_cam` sensor the scene manifest declares as the `head` camera.
+- After adding a robot, check each camera its preset attaches (G1: `Robot/Asset/head_link/RobotHeadCam`) with `capture-camera --check`; `export-scene` refuses a robot without that camera or, under the Local Agent, without that check. Bake the registered G1 embodiment with `head` in the scene manifest, or `verify-bake` reports the camera missing.
 - Return control to the user after each prompt while leaving the simulator and bridge running. Baking does not imply stop.
 - On stop/exit, close the session with `./local-agent/bridge.sh stop <scene>`; without a bake, leave source unchanged.
 - Use offline/source-first editing only when the user explicitly disables live mode or the bridge cannot operate; report the blocker first. An offline edit followed by a reopen is not live authoring.
@@ -151,7 +151,7 @@ arena/.venv/bin/python -m pytest arena/tests/test_scene.py <focused-arena-tests.
 uvx ruff==0.5.2 check --config pyproject.toml <changed-python-files...>
 ```
 
-The light suite checks the scene's contract test, manifests, and layering; the Arena scene test checks that the scene is still an Arena environment named after it. Use the Ruff version pinned in `.pre-commit-config.yaml`. Run focused tests through each affected component's uv project. Then stop the exported live session, reopen once with `./local-agent/bridge.sh start <scene>`, run `live_scene_edit.py verify-bake --workflow <scene> --snapshot <bake-run-dir>/live_scene.json` (it compares every exported prim and camera and writes `verify_bake.json`), recapture each declared camera with `--check`, and stop when requested; static tests cannot catch a wrong quaternion convention. Do not add extra restarts between export, source editing, and this check.
+The light suite checks the scene's contract test, manifests, and layering; the Arena scene test checks that the scene is still an Arena environment named after it. Use the Ruff version pinned in `.pre-commit-config.yaml`. Run focused tests through each affected component's uv project. Then stop the exported live session, reopen once with `./local-agent/bridge.sh start <scene>`, run `live_scene_edit.py verify-bake --workflow <scene> --snapshot <bake-run-dir>/live_scene.json --check "<rubric>"` (it compares every exported prim and camera, judges each declared camera's reopened capture beside its live one, and writes `verify_bake.json`), and stop when requested; static tests cannot catch a wrong quaternion convention. Do not add extra restarts between export, source editing, and this check.
 
 When physics, reset, actuation, policy observations, behavior, or success changed, run every mode of the workflow that consumes the change, as `./run.sh list` shows them; holding the robot still is insufficient:
 

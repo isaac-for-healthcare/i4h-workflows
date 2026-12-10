@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 import torch
 
@@ -64,6 +65,40 @@ def test_success_exports_only_when_recording(record):
 
 def test_no_capture_does_not_create_output_directories():
     assert tool_namespace(True)["setup_output_directories"]() == ("", "")
+
+
+def test_solver_reset_clears_teleop_history_without_resetting_episode_again(monkeypatch):
+    ns = tool_namespace(True)
+    clock = iter(range(100))
+    ns["time"] = SimpleNamespace(time=lambda: next(clock))
+    # First action accumulates one success sample, second returns a solver reset.
+    # Two subsequent fresh samples are required to complete the episode.
+    ns["args_cli"].num_success_steps = 2
+    term = SimpleNamespace(func=Mock(return_value=[True]), params={})
+    env = SimpleNamespace(
+        sim=SimpleNamespace(has_gui=False, is_running=lambda: True, is_stopped=lambda: False),
+        num_envs=1,
+        device="cpu",
+        cfg=SimpleNamespace(),
+        reset=Mock(),
+        step=Mock(side_effect=[({},), ({}, None, None, None, {"solver_settings_reset": True}), ({},), ({},)]),
+        recorder_manager=Mock(),
+    )
+    env.unwrapped = env
+    device = SimpleNamespace(advance=Mock(return_value=torch.zeros(4)), reset=Mock(), close=Mock())
+    display = SimpleNamespace(show_demo=Mock())
+    ns.update(setup_teleop_device=lambda *args: device, setup_ui=lambda *args: display, env_cfg=env.cfg)
+    monkeypatch.setitem(
+        sys.modules, "isaaclab_mimic.ui.instruction_display", SimpleNamespace(show_subtask_instructions=lambda *a: None)
+    )
+    camera = SimpleNamespace(bind=lambda env: contextlib.nullcontext(), refresh=Mock())
+    limiter = SimpleNamespace(begin=Mock(), sleep=Mock())
+    assert ns["run_simulation_loop"](env, None, term, limiter, camera) == 1
+    assert env.step.call_count == 4 and term.func.call_count == 3
+    assert env.reset.call_count == 1  # only initial reset; solver reset was already done
+    assert device.reset.call_count == 2  # initial plus the solver boundary
+    camera.refresh.assert_called_once()
+    assert not env.recorder_manager.export_episodes.called
 
 
 @pytest.mark.parametrize("capture_stack", [False, True])
@@ -230,9 +265,12 @@ def test_config_disables_all_dataset_terms_and_keeps_progress_hook(record, monke
 
 def test_partial_sensor_mask_preserves_unselected_buffers_and_frames():
     from i4h_arena.medical.catheter import CatheterState
+    from i4h_arena.medical.fluoroscopy_display import device_rows
 
     class Renderer:
         def render(self, *args, env_mask, vessel=None):
+            # The sensor reads its mask to the host once and hands that on (NVBug 7202940).
+            assert isinstance(env_mask, np.ndarray)
             assert env_mask.tolist() == [False, True, False]
             return {"rgb": torch.full((3, 2, 2, 3), 255, dtype=torch.uint8)}
 
@@ -243,6 +281,8 @@ def test_partial_sensor_mask_preserves_unselected_buffers_and_frames():
             SensorBase=object,
             wp=SimpleNamespace(to_torch=lambda x: x),
             torch=torch,
+            np=np,
+            device_rows=device_rows,
             CatheterState=CatheterState,
             SlangFluoroscopyRenderer=Renderer,
             nvtx_range=lambda name: contextlib.nullcontext(),
@@ -251,7 +291,7 @@ def test_partial_sensor_mask_preserves_unselected_buffers_and_frames():
     sensor = object.__new__(ns["FluoroscopySensor"])
     sensor._device = "cpu"
     sensor._num_envs = 3
-    sensor.display_revision = __import__("numpy").array([4, 5, 6])
+    sensor.display_revision = np.array([4, 5, 6])
     sensor._data = SimpleNamespace(
         frame_id=torch.tensor([4, 5, 6]), output={"rgb": torch.zeros((3, 2, 2, 3), dtype=torch.uint8)}
     )

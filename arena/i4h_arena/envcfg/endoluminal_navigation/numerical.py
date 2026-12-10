@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import copy
+import logging
 import math
 
 import numpy as np
@@ -15,8 +16,14 @@ from isaaclab_arena.environments.isaaclab_arena_manager_based_env import IsaacLa
 from i4h_arena.embodiments.catheter import CatheterEmbodiment
 from i4h_arena.embodiments.franka_catheter import ArmDrivenCatheterAction, FrankaCatheterEmbodiment
 from i4h_arena.medical.navigation_settling import SettledNavigationMixin
-from i4h_arena.medical.newton_catheter_physics import numerical_coupling_settings, rod_solver_cfg
+from i4h_arena.medical.newton_catheter_physics import (
+    numerical_coupling_settings,
+    numerical_iteration_settings,
+    rod_solver_cfg,
+)
 from i4h_arena.medical.numerical_catheter import NumericalCatheterAssetCfg
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def introducer_mount_offset(rod):
@@ -32,6 +39,91 @@ def introducer_mount_offset(rod):
     root = wp.transform(wp.vec3(*points[0].tolist()), wp.quat(*rod["startup_frames"][0]))
     offset = wp.transform_inverse(hand) * root
     return tuple(offset.p), tuple(offset.q)
+
+
+def route_piece(points_mm, edges, radii):
+    """Keep only the centerline piece the catheter route runs through, rooted at the route's start.
+
+    A twin built with ``--allow-disconnected-centerline`` (NVBug 7198901) keeps every centerline
+    piece. The lumen loader would seed each piece separately, so the pieces the route cannot reach
+    would get no bend coupling to the root and an infinite arc length from it. The legacy solver
+    builds its wall from the route's piece in that case (``vessel_deformation._vessel_tree``), and
+    so does this. A centerline that is connected, counting zero-length edges as connections, is
+    returned unchanged.
+
+    Args:
+        points_mm: Centerline nodes in patient millimetres, shape ``(N, 3)``.
+        edges: Node index pairs, shape ``(M, 2)``.
+        radii: Per-node lumen radii, shape ``(N,)``.
+
+    Returns:
+        ``(points_mm, edges, radii, dropped, gap_mm)``: the piece's nodes with the route's start
+        first, its edges renumbered to match in breadth-first order from the start (the loader pins
+        segment 0 at the root), its radii, how many nodes on other pieces were left out, and how far
+        the nearest left-out node is from the piece, in millimetres (``nan`` when none is left out).
+        The piece is not stitched to nearby pieces, unlike the legacy solver's 30 mm stitch.
+    """
+    from i4h_common.centerline import route_component, route_start
+
+    points_mm, radii = np.asarray(points_mm), np.asarray(radii)
+    edges = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
+    if _piece_count(len(points_mm), edges) <= 1:
+        return points_mm, edges, radii, 0, float("nan")
+    # route_component grows through zero-length edges, as the route runs through them; only a
+    # graph in pieces gets here.
+    in_piece = route_component(points_mm, edges)
+    on_edge = np.zeros(len(points_mm), dtype=bool)
+    on_edge[edges.reshape(-1)] = True
+    left_out = on_edge & ~in_piece
+    dropped = int(np.count_nonzero(left_out))
+    if not dropped:
+        return points_mm, edges, radii, 0, float("nan")
+    kept_points = np.asarray(points_mm[in_piece], dtype=np.float64)
+    gap_mm = min(float(np.min(np.linalg.norm(kept_points - point, axis=1))) for point in points_mm[left_out])
+    # The root is the route's own start, the node route_component grows the piece from, so the
+    # pinned lumen root and the catheter route begin at the same node.
+    start = route_start(points_mm, edges)
+    edges = edges[in_piece[edges[:, 0]] & in_piece[edges[:, 1]]]
+    kept = np.flatnonzero(in_piece)
+    order = np.concatenate(([start], kept[kept != start]))
+    index = np.full(len(points_mm), -1, dtype=np.int64)
+    index[order] = np.arange(len(order))
+    return points_mm[order], _breadth_first_edges(index[edges]), radii[order], dropped, gap_mm
+
+
+def _piece_count(count, edges):
+    """How many connected pieces the nodes on ``edges`` form, zero-length edges included."""
+    parent = np.arange(count)
+
+    def find(node):
+        while parent[node] != node:
+            parent[node] = parent[parent[node]]
+            node = parent[node]
+        return node
+
+    for first, second in edges:
+        parent[find(int(first))] = find(int(second))
+    return len({find(int(node)) for node in np.unique(edges)})
+
+
+def _breadth_first_edges(edges):
+    """``edges`` in breadth-first order from node 0, each directed away from it."""
+    neighbors = [[] for _ in range(int(edges.max()) + 1)]
+    for number, (first, second) in enumerate(edges):
+        neighbors[first].append((number, second))
+        neighbors[second].append((number, first))
+    used = np.zeros(len(edges), dtype=bool)
+    seen, queue, ordered = {0}, [0], []
+    while queue:
+        node = queue.pop(0)
+        for number, other in neighbors[node]:
+            if not used[number]:
+                used[number] = True
+                ordered.append((node, other))
+                if other not in seen:
+                    seen.add(other)
+                    queue.append(other)
+    return np.asarray(ordered, dtype=np.int64).reshape(-1, 2)
 
 
 def add_lumen(scene, name, points, edges, radii, endpoints_locked=True):
@@ -69,6 +161,7 @@ def component_configuration(spec):
             "Numerical navigation requires one shared patient twin; use the legacy backend for per-environment anatomy"
         )
     settings = rod_solver_cfg(spec)
+    iterations = numerical_iteration_settings(spec)
     length = spec.segment_length_m
     area = math.pi * spec.radius_m**2
     inertia = math.pi * spec.radius_m**4 / 4
@@ -129,6 +222,7 @@ def component_configuration(spec):
         twist=8 * settings.twist_stiffness * inertia / length**2,
         angular_damping=settings.angular_damping,
         inertia="physical" if spec.physical_rotational_inertia else "unit",
+        solve="cr",
     )
     control = dict(
         type="catheter_control",
@@ -164,11 +258,22 @@ def component_configuration(spec):
         line = twin.centerline()
         if line is None or line.radii_mm is None:
             raise ValueError("numerical deformable vessel requires the patient centerline and radii")
-        radii = np.asarray(line.radii_mm) * 0.001 * length_scale_from_affine(twin.world_from_patient_m)
+        points_mm, edges, radii_mm, dropped, gap_mm = route_piece(line.points_mm, line.edges, line.radii_mm)
+        if dropped:
+            _LOGGER.warning(
+                "patient twin %s: the navigation centerline is in pieces; the vessel wall is built from the "
+                "centerline piece the catheter route runs through (%d nodes) and leaves out %d nodes the "
+                "route cannot reach, %.1f mm away at the nearest (the numerical solver does not stitch pieces)",
+                twin.source,
+                len(points_mm),
+                dropped,
+                gap_mm,
+            )
+        radii = np.asarray(radii_mm) * 0.001 * length_scale_from_affine(twin.world_from_patient_m)
         assets["lumen"] = dict(
             type="navigation_lumen",
-            points=twin.patient_mm_to_world(line.points_mm).tolist(),
-            edges=np.asarray(line.edges).tolist(),
+            points=twin.patient_mm_to_world(points_mm).tolist(),
+            edges=np.asarray(edges).tolist(),
             radii=radii.tolist(),
             endpoints_locked=spec.vessel_endpoints_locked,
         )
@@ -186,8 +291,8 @@ def component_configuration(spec):
                 type="rod_pbd",
                 body="lumen",
                 scheme="colored",
-                pre_sweeps=4,
-                sweeps=4,
+                pre_sweeps=iterations["vessel_pre_sweeps"],
+                sweeps=iterations["vessel_sweeps"],
                 stretch=1.0,
                 bend=1.0,
                 twist=1.0,
@@ -205,7 +310,7 @@ def component_configuration(spec):
                 candidates=False,
                 open_root=True,
                 max_distance=0.05,
-                iterations=2,
+                iterations=iterations["containment_passes"],
                 source_max_delta=0.005,
                 target_max_delta=0.005,
                 interior_deadband=spec.containment_interior_deadband,
@@ -221,7 +326,7 @@ def component_configuration(spec):
         sim=dict(
             dt=1 / 120,
             substeps=1,
-            iterations=spec.contact_coupling_iterations if spec.wants_vessel else 1,
+            iterations=iterations["contact_coupling_iterations"] if spec.wants_vessel else 1,
             gravity=list(spec.gravity_world),
         ),
         loaders={**LOADERS, "navigation_lumen": add_lumen},
@@ -244,6 +349,24 @@ class NumericalNavigationEnv(SettledNavigationMixin, I4hHostMixin, IsaacLabArena
 
     def step(self, action):
         self.extras.pop("navigation_terminal", None)
+        self.extras.pop("solver_settings_reset", None)
+        settings = getattr(self, "solver_settings", None)
+        if settings is not None:
+            reset = settings.apply_pending()
+            if reset is not None:
+                # The supplied action predates the reset. Return the native reset's
+                # observations and an explicit manual episode boundary instead.
+                self.obs_buf, extras = reset
+                self.reward_buf.zero_()
+                self.reset_terminated.fill_(True)
+                self.reset_time_outs.zero_()
+                self.reset_buf.fill_(True)
+                extras.pop("final_obs", None)
+                extras["solver_settings_reset"] = True
+                return self.obs_buf, self.reward_buf, self.reset_terminated, self.reset_time_outs, extras
+        if settings is not None:
+            with settings.timing.measure(self.sim, self.i4h.scene.device, self.cfg.decimation):
+                return super().step(action)
         return super().step(action)
 
     def capture_complete_state(self, env_ids=None):
@@ -302,6 +425,14 @@ class NumericalNavigationEnv(SettledNavigationMixin, I4hHostMixin, IsaacLabArena
 class NumericalCatheterEmbodiment(CatheterEmbodiment):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
+        # Both budgets leave the shared default that legacy navigation uses.
+        if self.rod_spec.rigid_bodies_enabled:
+            self.rod_spec.contact_coupling_iterations = 8
+        else:
+            self.rod_spec.contact_coupling_iterations = 16
+            self.rod_spec.vessel_sweeps = 1
+            self.rod_spec.vessel_pre_sweeps = 1
+            self.rod_spec.containment_passes = 1
         self.scene_config.catheter = NumericalCatheterAssetCfg(
             prim_path="{ENV_REGEX_NS}/Catheter",
             update_period=0.0,
@@ -374,5 +505,4 @@ class NumericalFrankaCatheterEmbodiment(NumericalCatheterEmbodiment, FrankaCathe
                 "Numerical mounted-arm navigation requires --patient-twin; use --catheter-backend legacy for the procedural scene"
             )
         super().__init__(**kwargs)
-        self.rod_spec.contact_coupling_iterations = 8
         self.action_config.catheter.class_type = NumericalArmDrivenCatheterAction

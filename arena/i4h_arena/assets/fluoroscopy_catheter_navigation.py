@@ -460,23 +460,33 @@ def make_assets(
     *,
     fluoro_backend: str = "synthetic",
     fluoro_device: str = "vulkan",
+    fluoro_resolution: int | None = None,
     patient_twin_manifest: str | Sequence[str] | None = None,
     vessel_contrast: bool = False,
     hu_to_mu_preset: str | None = None,
+    fluoro_hardware_sampling: bool = False,
 ) -> list[ConfigAsset]:
     """Return the patient/C-arm world and custom image sensor.
 
     A sequence of manifests gives each environment its own patient. The scene
     spawns environment 0's anatomy everywhere; :func:`place_patient_anatomies`
-    swaps in the others on startup.
+    swaps in the others on startup. ``fluoro_resolution`` is the detector's
+    edge in pixels; ``None`` keeps the scene's. It is one number because the
+    C-arm's physical detector is square and the Slang renderer needs square
+    pixels.
 
     Raises:
         ValueError: If ``vessel_contrast`` is requested without the Slang backend,
-            which is the only one with a patient centerline to carve.
+            which is the only one with a patient centerline to carve, or if
+            ``fluoro_resolution`` is not a positive integer.
     """
     if vessel_contrast and fluoro_backend != "slang":
         raise ValueError("vessel contrast needs the Slang fluoroscopy backend and a patient twin")
     source = FluoroscopyCatheterNavigationSceneCfg(env_spacing=4.0)
+    if fluoro_resolution is not None:
+        if isinstance(fluoro_resolution, bool) or not isinstance(fluoro_resolution, int) or fluoro_resolution <= 0:
+            raise ValueError(f"fluoro_resolution needs a positive integer pixel count, got {fluoro_resolution!r}")
+        source.fluoroscopy.width = source.fluoroscopy.height = fluoro_resolution
     source.fluoroscopy.backend = fluoro_backend
     source.fluoroscopy.dsa = fluoro_backend == "slang"
     source.fluoroscopy.vessel_contrast = vessel_contrast
@@ -487,6 +497,10 @@ def make_assets(
         shared = patient_twin_manifest[0]
     source.fluoroscopy.patient_twin_manifest = patient_twin_manifest
     source.fluoroscopy.hu_to_mu_preset = hu_to_mu_preset
+    # FluoroscopySensorCfg.hardware_sampling: the Slang marches only, so a synthetic run refuses it.
+    if fluoro_hardware_sampling and fluoro_backend != "slang":
+        raise ValueError("hardware sampling needs the Slang fluoroscopy backend and a patient twin")
+    source.fluoroscopy.hardware_sampling = bool(fluoro_hardware_sampling)
     source.patient = _patient_asset(source.patient, shared)
     names = (
         "ground",

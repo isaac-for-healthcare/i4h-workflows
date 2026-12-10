@@ -537,8 +537,16 @@ def test_slang_adapter_renders_fluoro_polarity_on_a_frame_independent_window(tmp
     carm = _carm(patient)
     renderer = SlangFluoroscopyRenderer(patient, carm, width=64, height=64, step_mm=1.0, device_type="vulkan")
 
+    shift = np.asarray([[0.001, 0.0, 0.0]])
+    moved = CArmState(
+        source_world_m=carm.source_world_m + shift,
+        detector_center_world_m=carm.detector_center_world_m + shift,
+        detector_x_axis_world=carm.detector_x_axis_world,
+        detector_size_m=carm.detector_size_m,
+    )
+
     first_rgb = renderer.render(CatheterState.empty(1), carm)["rgb"][0]
-    second_rgb = renderer.render(CatheterState.empty(1), carm)["rgb"][0]
+    second_rgb = renderer.render(CatheterState.empty(1), moved)["rgb"][0]
 
     assert first_rgb[0, 12, 0] < first_rgb[0, 40, 0]
     assert second_rgb[32, 32, 0] == first_rgb[32, 32, 0]
@@ -913,6 +921,7 @@ def _slang_like_renderer_class(monkeypatch, fail_on: int | None = None) -> list[
             if len(constructed) == fail_on:
                 raise RuntimeError("Failed to create device!")
             self.volume = volume
+            self.cfg = cfg
             self._init_slang()
 
         def _init_slang(self):
@@ -950,6 +959,59 @@ def test_the_contrast_renderer_reuses_the_main_renderers_slang_device(tmp_path, 
     assert dsa._batch_cache is None
     assert dsa.volume_texture is not main.volume_texture
     assert not np.array_equal(dsa.volume, main.volume)
+
+
+@pytest.mark.parametrize("hardware_sampling", [None, False, True])
+def test_hardware_sampling_reaches_both_volume_marches(tmp_path, monkeypatch, hardware_sampling) -> None:
+    """The option is off unless asked for, and then the DRR and the DSA march both take it (NVBug 7202940)."""
+    _slang_like_renderer_class(monkeypatch)
+    patient = _patient_volume(tmp_path, with_vessel_mask=True)
+    kwargs = {} if hardware_sampling is None else {"hardware_sampling": hardware_sampling}
+
+    renderer = _renderer_with(patient, _carm(patient), dsa=True, **kwargs)
+
+    expected = bool(hardware_sampling)
+    assert renderer._renderer.cfg.hardware_sampling is expected
+    assert renderer._dsa_renderer.cfg.hardware_sampling is expected
+
+
+@pytest.mark.parametrize("hardware_sampling", [False, True])
+def test_the_sensor_passes_hardware_sampling_to_its_renderer(monkeypatch, hardware_sampling) -> None:
+    from i4h_arena.sensors import fluoroscopy
+
+    built = []
+    monkeypatch.setattr(fluoroscopy.PatientVolume, "load", staticmethod(lambda twin, hu_to_mu_preset=None: twin))
+    monkeypatch.setattr(fluoroscopy, "SlangFluoroscopyRenderer", lambda patient, carm, **kwargs: built.append(kwargs))
+    sensor = object.__new__(fluoroscopy.FluoroscopySensor)
+    sensor._clear_callbacks = lambda: None
+    sensor.cfg = fluoroscopy.FluoroscopySensorCfg(backend="slang", hardware_sampling=hardware_sampling)
+    sensor._device = "cpu"
+
+    sensor._slang_renderer(object(), None)
+
+    assert built[0]["hardware_sampling"] is hardware_sampling
+    assert fluoroscopy.FluoroscopySensorCfg().hardware_sampling is False
+
+
+@pytest.mark.parametrize("name", ["endoluminal_navigation", "endoluminal_navigation_arm"])
+def test_the_navigation_scenes_take_hardware_sampling_from_the_command_line(name) -> None:
+    import argparse
+
+    from i4h_arena.assets.fluoroscopy_catheter_navigation import make_assets
+    from i4h_arena.scenes.base import load_scene
+
+    parser = argparse.ArgumentParser()
+    load_scene(name, types.SimpleNamespace(), register_assets=False).add_cli_args(parser)
+    assert parser.parse_args(["--fluoro_hardware_sampling"]).fluoro_hardware_sampling is True
+    assert parser.parse_args([]).fluoro_hardware_sampling is False
+
+    def sensor(assets):
+        return next(asset for asset in assets if asset.name == "fluoroscopy").get_object_cfg()[1]
+
+    assert sensor(make_assets(fluoro_backend="slang")).hardware_sampling is False
+    assert sensor(make_assets(fluoro_backend="slang", fluoro_hardware_sampling=True)).hardware_sampling is True
+    with pytest.raises(ValueError, match="hardware sampling needs the Slang"):
+        make_assets(fluoro_backend="synthetic", fluoro_hardware_sampling=True)
 
 
 def test_the_shared_state_is_what_upstream_init_slang_creates() -> None:
@@ -1205,6 +1267,53 @@ def test_a_batching_renderer_poses_every_environment_in_one_call(tmp_path, monke
     torch.testing.assert_close(output["attenuation"][0], output["attenuation"][1])
 
 
+def test_a_static_carm_marches_the_anatomy_once(tmp_path, monkeypatch) -> None:
+    """The volumes are fixed when the renderers are built: a frame posed like the last reuses its march."""
+    import torch
+    from xray_simulator.rendering import diffdrr_slang_renderer
+
+    batches: list = []
+
+    class BatchingRenderer:
+        def __init__(self, volume, spacing, origin_xyz_mm=(0.0, 0.0, 0.0), cfg=None, voxel_to_world_mm=None):
+            del volume, spacing, origin_xyz_mm, cfg
+
+        def render(self, rotation, translation):
+            offset = 0.05 * float(np.linalg.norm(rotation))
+            return np.linspace(0.1 + offset, 0.8 + offset, 64 * 64, dtype=np.float32).reshape(64, 64)
+
+        def render_batch(self, rotations, translations, *, as_torch=False):
+            batches.append(rotations.copy())
+            return torch.from_numpy(np.stack([self.render(r, t) for r, t in zip(rotations, translations, strict=True)]))
+
+    monkeypatch.setattr(diffdrr_slang_renderer, "SlangDiffDRRRenderer", BatchingRenderer)
+    patient = _patient_volume(tmp_path)
+    ap = _carm(patient)
+    center = patient.volume_mm_to_world(patient.center_xyz_mm)
+    angle = 0.35
+    rotation_x = np.array([[1.0, 0.0, 0.0], [0.0, np.cos(angle), -np.sin(angle)], [0.0, np.sin(angle), np.cos(angle)]])
+    oblique = CArmState(
+        source_world_m=np.asarray([center + rotation_x @ np.array([0.0, 0.0, -0.10])]),
+        detector_center_world_m=np.asarray([center + rotation_x @ np.array([0.0, 0.0, 0.10])]),
+        detector_x_axis_world=np.asarray([[1.0, 0.0, 0.0]]),
+        detector_size_m=(0.064, 0.064),
+    )
+    renderer = _renderer_with(patient, ap, dsa=False)
+    catheter = _shaft_catheter(patient)
+
+    first = renderer.render(catheter, ap)
+    marched = len(batches)
+    second = renderer.render(catheter, ap)
+    assert len(batches) == marched
+    torch.testing.assert_close(second["attenuation"], first["attenuation"])
+
+    moved = renderer.render(catheter, oblique)
+    assert len(batches) == marched + 1 and not np.allclose(batches[-1], batches[0])
+    assert not torch.allclose(moved["attenuation"], first["attenuation"])
+    renderer.render(catheter, ap)
+    assert len(batches) == marched + 2
+
+
 def test_frames_stay_on_the_device_the_catheter_is_composited_on(tmp_path, monkeypatch) -> None:
     import torch
 
@@ -1425,6 +1534,294 @@ def test_display_group_all_worlds_fast_path_keeps_distinct_frames(tmp_path, monk
         torch.testing.assert_close(plain[i : i + 1], display_frames(transmission[i : i + 1], state["display"]))
         torch.testing.assert_close(boosted[i : i + 1], display_frames(0.9 * transmission[i : i + 1], state["display"]))
     assert not torch.equal(plain[0], plain[1])
+
+
+def test_a_host_env_mask_renders_what_a_device_one_does(tmp_path, monkeypatch):
+    """The sensor passes its mask as numpy so a frame never waits on reading it (NVBug 7202940)."""
+    import torch
+
+    _ramp_renderer_class(monkeypatch)
+    patient = _patient_volume(tmp_path, with_vessel_mask=True)
+    renderers = [
+        _renderer_with(patient, _carm(patient), dsa=True, visual_style="cinematic", catheter_device="cpu")
+        for _ in range(2)
+    ]
+    catheter = CatheterState(np.repeat(_shaft_catheter(patient).positions_world_m, 3, axis=0), np.asarray([2, 2, 2]))
+    for selection in ([True, True, True], [False, True, False], [True, False, True]):
+        device_frames = _host(renderers[0].render(catheter, env_mask=torch.tensor(selection)))
+        host_frames = _host(renderers[1].render(catheter, env_mask=np.asarray(selection)))
+        for key, value in device_frames.items():
+            np.testing.assert_array_equal(host_frames[key], value)
+    for key, value in renderers[0].continuation_arrays(3).items():
+        other = renderers[1].continuation_arrays(3)[key]
+        np.testing.assert_array_equal(np.asarray(other), np.asarray(value))
+
+
+def test_the_overlays_are_rasterized_after_the_drr_dispatch_and_the_cuda_wait_has_its_own_range(tmp_path, monkeypatch):
+    """The strokes are drawn right after the DRR dispatch and composited last; on CUDA the frame's
+    GPU time shows in ``fluoroscopy.wait``, not in whichever range first reads a frame (NVBug 7202940)."""
+    import contextlib
+
+    import torch
+
+    _ramp_renderer_class(monkeypatch)
+    patient = _patient_volume(tmp_path, with_vessel_mask=True)
+    carm = _carm(patient)
+    renderer = _renderer_with(patient, carm, dsa=True, catheter_attenuation=False, visual_style="cinematic")
+    opened = []
+
+    @contextlib.contextmanager
+    def record(name):
+        opened.append(name)
+        yield
+        opened.remove(name)
+
+    started = []
+    monkeypatch.setattr(slang_fluoroscopy, "nvtx_range", lambda name: (started.append(name), record(name))[1])
+    renderer.render(_shaft_catheter(patient), carm)
+    assert started[:2] == ["fluoroscopy.drr", "fluoroscopy.overlays"]
+    assert started.index("fluoroscopy.overlays") < started.index("fluoroscopy.dsa")
+    assert started[-1] == "fluoroscopy.composite"
+    assert "fluoroscopy.wait" not in started
+
+    synchronized = []
+    monkeypatch.setattr(renderer, "_render", lambda *args, **kwargs: {})
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda device=None: synchronized.append(list(opened)))
+    renderer._device = torch.device("cuda")
+    renderer.render(CatheterState.empty(1), carm)
+    assert synchronized == [["fluoroscopy.wait"]]
+
+
+def test_the_dsa_gamma_is_uploaded_only_when_it_changes(tmp_path, monkeypatch):
+    import torch
+
+    _ramp_renderer_class(monkeypatch)
+    patient = _patient_volume(tmp_path)
+    renderer = _renderer_with(patient, _carm(patient))
+    transmission = torch.linspace(0.2, 0.8, 2 * 4096).reshape(2, 64, 64)
+    first = renderer._map_display(transmission, transmission, None)[2]
+    assert renderer._map_display(transmission, transmission, None)[2] is first
+    renderer.set_dsa_gamma(0.5)
+    changed = renderer._map_display(transmission, transmission, None)[2]
+    assert changed.shape == (2, 1, 1)
+    assert changed.flatten().tolist() == pytest.approx([0.5, 0.5])
+
+
+class _GroupRenderer:
+    """Stands in for one patient's renderer: frames that name the environment and the call."""
+
+    def __init__(self, env_ids):
+        self.env_ids = np.asarray(env_ids)
+        self.masks = []
+
+    def render(self, catheter, carm, vessel=None, *, env_mask=None):
+        import torch
+
+        self.masks.append(env_mask)
+        values = torch.as_tensor(100 + self.env_ids + 10 * len(self.masks), dtype=torch.float32)
+        frame = values[:, None, None, None].expand(-1, 3, 4, 3)
+        return {
+            "rgb": frame.to(torch.uint8),
+            "guidance": frame.to(torch.uint8),
+            "dsa": frame.to(torch.uint8),
+            "dsa_guidance": frame.to(torch.uint8),
+            "attenuation": frame[..., :1] / 1000.0,
+        }
+
+
+def _sensor_with_patient_groups(groups, device="cpu"):
+    import torch
+
+    from i4h_arena.sensors.fluoroscopy import FluoroscopySensor, FluoroscopySensorData
+
+    num_envs = sum(len(group) for group in groups)
+    sensor = object.__new__(FluoroscopySensor)
+    sensor._clear_callbacks = lambda: None
+    sensor.cfg = types.SimpleNamespace(backend="slang", vessel_contrast=False)
+    sensor._num_envs = num_envs
+    sensor._device = device
+    sensor.display_revision = np.zeros(num_envs, dtype=np.int64)
+    sensor._group_twins = tuple(object() for _ in groups)
+    sensor._group_env_ids = tuple(np.asarray(group) for group in groups)
+    sensor._patient_renderers = [_GroupRenderer(group) for group in groups]
+    sensor._renderer = sensor._patient_renderers[0]
+    sensor._catheter_provider = None
+    sensor._vessel_provider = None
+    carm = types.SimpleNamespace(take=lambda env_ids: None)
+    sensor._carm_provider = types.SimpleNamespace(snapshot=lambda count: carm)
+    sensor._data = FluoroscopySensorData(
+        output={
+            name: torch.zeros((num_envs, 3, 4, channels), dtype=dtype, device=device)
+            for name, channels, dtype in (
+                ("rgb", 3, torch.uint8),
+                ("guidance", 3, torch.uint8),
+                ("dsa", 3, torch.uint8),
+                ("dsa_guidance", 3, torch.uint8),
+                ("attenuation", 1, torch.float32),
+            )
+        },
+        frame_id=torch.zeros(num_envs, dtype=torch.int64, device=device),
+    )
+    return sensor
+
+
+def _sensor_device(device: str) -> str:
+    import torch
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+    return device
+
+
+def _assert_on(sensor, device: str) -> None:
+    for tensor in (*sensor._data.output.values(), sensor._data.frame_id):
+        assert tensor.device.type == device
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_the_sensor_writes_and_counts_only_the_environments_its_mask_selects(device):
+    """One host read of the mask drives the renderers, the writes and the counters (NVBug 7202940)."""
+    import warp as wp
+
+    sensor = _sensor_with_patient_groups([[0, 2], [1, 3]], _sensor_device(device))
+    sensor._update_frames(wp.array([True] * 4, dtype=wp.bool, device=device))
+    assert sensor._data.output["rgb"][:, 0, 0, 0].tolist() == [110, 111, 112, 113]
+    sensor._update_frames(wp.array([False, True, True, False], dtype=wp.bool, device=device))
+    sensor._update_frames(wp.array([False] * 4, dtype=wp.bool, device=device))
+
+    first, second = sensor._patient_renderers
+    assert all(isinstance(mask, np.ndarray) for mask in first.masks + second.masks)
+    assert [mask.tolist() for mask in first.masks] == [[True, True], [False, True]]
+    assert [mask.tolist() for mask in second.masks] == [[True, True], [True, False]]
+    # Environment 2 is the second row of the first group, 1 the first of the second.
+    assert sensor._data.output["rgb"][:, 0, 0, 0].tolist() == [110, 121, 122, 113]
+    assert sensor._data.output["attenuation"][:, 0, 0, 0].tolist() == pytest.approx([0.11, 0.121, 0.122, 0.113])
+    assert sensor._data.frame_id.tolist() == [1, 2, 2, 1]
+    assert sensor.display_revision.tolist() == [1, 2, 2, 1]
+    _assert_on(sensor, device)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_a_patient_group_the_mask_leaves_out_keeps_its_frames(device):
+    """One group wholly selected and the other not at all: only the first group's rows change."""
+    import warp as wp
+
+    sensor = _sensor_with_patient_groups([[0, 2], [1, 3]], _sensor_device(device))
+    sensor._update_frames(wp.array([True, False, True, False], dtype=wp.bool, device=device))
+
+    first, second = sensor._patient_renderers
+    assert [mask.tolist() for mask in first.masks] == [[True, True]]
+    assert [mask.tolist() for mask in second.masks] == [[False, False]]
+    assert sensor._data.output["rgb"][:, 0, 0, 0].tolist() == [110, 0, 112, 0]
+    assert sensor._data.output["attenuation"][:, 0, 0, 0].tolist() == pytest.approx([0.11, 0.0, 0.112, 0.0])
+    assert sensor._data.frame_id.tolist() == [1, 0, 1, 0]
+    assert sensor.display_revision.tolist() == [1, 0, 1, 0]
+    _assert_on(sensor, device)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_a_single_renderer_sensor_writes_only_the_masked_rows(device):
+    import warp as wp
+
+    sensor = _sensor_with_patient_groups([[0, 1, 2]], _sensor_device(device))
+    sensor._group_twins = ()
+    sensor._update_frames(wp.array([True, True, True], dtype=wp.bool, device=device))
+    sensor._update_frames(wp.array([True, False, True], dtype=wp.bool, device=device))
+    assert sensor._data.output["dsa_guidance"][:, 0, 0, 0].tolist() == [120, 111, 122]
+    assert sensor._data.frame_id.tolist() == [2, 1, 2]
+    _assert_on(sensor, device)
+
+
+class _DeviceGroupRenderer(_GroupRenderer):
+    """A :class:`_GroupRenderer` whose frames are made on the device beforehand, as a renderer on
+    the simulation GPU returns them, so returning one queues no host copy."""
+
+    def __init__(self, env_ids, device, calls):
+        super().__init__(env_ids)
+        self.frames = [super(_DeviceGroupRenderer, self).render(None, None) for _ in range(calls)]
+        self.frames = [{name: value.to(device) for name, value in frame.items()} for frame in self.frames]
+        self.masks = []
+
+    def render(self, catheter, carm, vessel=None, *, env_mask=None):
+        self.masks.append(env_mask)
+        return self.frames[len(self.masks) - 1]
+
+
+def test_the_sensor_update_does_not_wait_for_the_gpu_after_reading_its_mask():
+    """Past the one mask read, the renderer calls, output writes and counters queue no sync (NVBug 7202940).
+
+    The mask is a host warp array here, so its own read is free and any other sync is an error.
+    """
+    import torch
+    import warp as wp
+
+    _sensor_device("cuda")
+    sensor = _sensor_with_patient_groups([[0, 2], [1, 3]], "cuda")
+    sensor._patient_renderers = [_DeviceGroupRenderer(group, "cuda", 3) for group in ([0, 2], [1, 3])]
+    sensor._renderer = sensor._patient_renderers[0]
+    single = _sensor_with_patient_groups([[0, 1, 2]], "cuda")
+    single._group_twins = ()
+    single._patient_renderers = [_DeviceGroupRenderer([0, 1, 2], "cuda", 2)]
+    single._renderer = single._patient_renderers[0]
+    masks = [[True] * 4, [False, True, True, False], [True, False, True, False]]
+    single_masks = [[True, True, True], [True, False, True]]
+    torch.cuda.synchronize()
+    previous = torch.cuda.get_sync_debug_mode()
+    torch.cuda.set_sync_debug_mode("error")
+    try:
+        for mask in masks:
+            sensor._update_frames(wp.array(mask, dtype=wp.bool, device="cpu"))
+        for mask in single_masks:
+            single._update_frames(wp.array(mask, dtype=wp.bool, device="cpu"))
+    finally:
+        torch.cuda.set_sync_debug_mode(previous)
+    assert sensor._data.output["rgb"][:, 0, 0, 0].tolist() == [130, 121, 132, 113]
+    assert sensor._data.frame_id.tolist() == [2, 2, 3, 1]
+    assert single._data.output["rgb"][:, 0, 0, 0].tolist() == [120, 111, 122]
+    _assert_on(sensor, "cuda")
+
+
+@pytest.mark.parametrize("catheter_attenuation", [False, True])
+def test_the_cuda_frame_does_not_wait_for_the_gpu_after_its_first_frame(tmp_path, monkeypatch, catheter_attenuation):
+    """Display, DSA tint, cine, overlays and composite queue no sync on CUDA (NVBug 7202940).
+
+    The patient march is replaced by transmissions already on the device, as Slang's CUDA device
+    returns them; Slang's own calls and the warp catheter upload are outside torch's check.
+    """
+    import torch
+
+    _sensor_device("cuda")
+    _ramp_renderer_class(monkeypatch)
+    patient = _patient_volume(tmp_path, with_vessel_mask=True)
+    renderer = _renderer_with(
+        patient,
+        _carm(patient),
+        dsa=True,
+        visual_style="cinematic",
+        catheter_device="cuda",
+        catheter_attenuation=catheter_attenuation,
+    )
+    shaft = _shaft_catheter(patient)
+    catheter = CatheterState(positions_world_m=np.repeat(shaft.positions_world_m, 3, axis=0), valid_nodes=np.full(3, 2))
+    ramp = torch.linspace(0.3, 0.7, 64 * 64, device="cuda").reshape(64, 64)
+    marched = {
+        id(renderer._renderer): ramp.expand(3, -1, -1).contiguous(),
+        id(renderer._dsa_renderer): (ramp * 0.9).expand(3, -1, -1).contiguous(),
+    }
+    renderer._render_volume = lambda volume, projections: marched[id(volume)]
+    first = renderer._render(catheter, None, None, env_mask=None)
+    torch.cuda.synchronize()
+    previous = torch.cuda.get_sync_debug_mode()
+    torch.cuda.set_sync_debug_mode("error")
+    try:
+        for mask in (None, np.array([True, False, True]), None):
+            frames = renderer._render(catheter, None, None, env_mask=mask)
+    finally:
+        torch.cuda.set_sync_debug_mode(previous)
+    for name, value in frames.items():
+        assert value.device.type == "cuda" and value.shape == first[name].shape
+    # The overlays reached the guidance frames.
+    assert not torch.equal(frames["guidance"], frames["rgb"])
 
 
 # Per-frame render time in the run's log (NVBug 7048557).

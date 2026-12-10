@@ -11,6 +11,7 @@ from i4h_common.centerline import (
     ordered_centerline_lumen,
     ordered_centerline_path,
     route_component,
+    route_start,
     sample_polyline,
     sample_polyline_scalar,
 )
@@ -283,6 +284,39 @@ def test_route_component_of_one_piece_is_every_node() -> None:
     edges = np.concatenate([edges, [(5, 6)]])
 
     assert route_component(points, edges).all()
+
+
+def test_route_start_skips_zero_length_edges() -> None:
+    # Node 0 has a zero-length edge to its duplicate, node 3. Counting it would make node 0 a
+    # branch point; on the route it is an endpoint, and the lowest one, so the route starts there.
+    points = np.asarray([[0.0, 0.0, 0.0], [0.0, 0.0, 10.0], [0.0, 0.0, 20.0], [0.0, 0.0, 0.0]])
+    edges = np.asarray([(0, 1), (1, 2), (0, 3), (3, 1)])
+
+    assert route_start(points, edges) == 0
+    assert route_component(points, edges)[0]
+
+
+def _chain_with_a_duplicate_in_pieces() -> tuple[np.ndarray, np.ndarray]:
+    # A(z 0) - B(z 10) = B'(z 10) - C(z 20) - D(z 30), and a separate E-F piece far above.
+    z = [0.0, 10.0, 10.0, 20.0, 30.0, 130.0, 140.0]
+    points = np.stack([np.zeros(7), np.zeros(7), np.asarray(z)], axis=1)
+    edges = np.asarray([(0, 1), (1, 2), (2, 3), (3, 4), (5, 6)])
+    return points, edges
+
+
+def test_route_component_grows_through_a_duplicated_node() -> None:
+    points, edges = _chain_with_a_duplicate_in_pieces()
+
+    np.testing.assert_array_equal(route_component(points, edges), [True] * 5 + [False] * 2)
+
+
+def test_the_route_runs_through_a_duplicated_node() -> None:
+    points, edges = _chain_with_a_duplicate_in_pieces()
+
+    path, _ = ordered_centerline_lumen(points, edges, target_spacing_mm=5.0, smoothing_mm=0.0)
+
+    assert path[:, 2].min() == 0.0
+    assert abs(path[:, 2].max() - 30.0) < 1e-6
 
 
 def test_route_component_rejects_an_out_of_range_edge() -> None:

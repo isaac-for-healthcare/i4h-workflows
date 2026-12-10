@@ -139,13 +139,14 @@ def test_navigation_provenance_skips_unneeded_numerical_lookup(monkeypatch, back
     recorder = object.__new__(catheter_recording.NavigationProvenanceRecorder)
     recorder._env = SimpleNamespace(
         cfg=SimpleNamespace(navigation_backend=backend),
-        scene={"fluoroscopy": SimpleNamespace(cfg=SimpleNamespace(slang_device_type="cuda"))},
+        scene={"fluoroscopy": SimpleNamespace(cfg=SimpleNamespace(slang_device_type="cuda", width=512))},
         recorder_manager=SimpleNamespace(_dataset_file_handler=handler if recording else None),
     )
     assert recorder.record_post_reset([0]) == (None, None)
     if recording:
         assert written[0]["catheter_backend"] == "legacy"
         assert written[0]["numerical_sim_revision"] is None
+        assert written[0]["fluoro_resolution"] == 512
     else:
         assert not written
 
@@ -180,7 +181,7 @@ def test_native_recording_provenance_tracks_every_patient(tmp_path):
     recorder = object.__new__(catheter_recording.NavigationProvenanceRecorder)
     recorder._env = SimpleNamespace(
         cfg=SimpleNamespace(navigation_backend="legacy", navigation_patient_twin=tuple(map(str, patients))),
-        scene={"fluoroscopy": SimpleNamespace(cfg=SimpleNamespace(slang_device_type="vulkan"))},
+        scene={"fluoroscopy": SimpleNamespace(cfg=SimpleNamespace(slang_device_type="vulkan", width=1024))},
         recorder_manager=SimpleNamespace(_dataset_file_handler=handler),
     )
     recorder.record_post_reset([0, 1])
@@ -190,3 +191,71 @@ def test_native_recording_provenance_tracks_every_patient(tmp_path):
     patients[1].write_text("different anatomy")
     with pytest.raises(ValueError, match="patient_twin_sha256s"):
         recorder.record_post_reset([1])
+
+
+@pytest.mark.parametrize("hardware_sampling", [None, False, True])
+def test_native_recording_provenance_records_the_fluoroscopy_sampling(hardware_sampling):
+    """Hardware sampling changes the pixels, so a recording says which sampling made it (NVBug 7202940)."""
+    import json
+
+    written = []
+    handler = SimpleNamespace(_hdf5_data_group=SimpleNamespace(attrs={}), add_env_args=written.append)
+    fluoroscopy = SimpleNamespace(slang_device_type="cuda")
+    if hardware_sampling is not None:
+        fluoroscopy.hardware_sampling = hardware_sampling
+    recorder = object.__new__(catheter_recording.NavigationProvenanceRecorder)
+    recorder._env = SimpleNamespace(
+        cfg=SimpleNamespace(navigation_backend="legacy"),
+        scene={"fluoroscopy": SimpleNamespace(cfg=fluoroscopy)},
+        recorder_manager=SimpleNamespace(_dataset_file_handler=handler),
+    )
+    recorder.record_post_reset([0])
+    assert written[0]["fluoro_hardware_sampling"] is bool(hardware_sampling)
+    handler._hdf5_data_group.attrs["env_args"] = json.dumps(written[0])
+    fluoroscopy.hardware_sampling = not hardware_sampling
+    with pytest.raises(ValueError, match="fluoro_hardware_sampling"):
+        recorder.record_post_reset([0])
+
+
+@pytest.mark.parametrize("hardware_sampling", [False, True])
+def test_appending_to_a_recording_from_before_the_sampling_key_treats_it_as_software(hardware_sampling):
+    """A navigation recording without fluoro_hardware_sampling was software-sampled (NVBug 7202940)."""
+    import json
+
+    written = []
+    old = {
+        key: value for key, value in _provenance_of_a_software_recording().items() if key != "fluoro_hardware_sampling"
+    }
+    handler = SimpleNamespace(
+        _hdf5_data_group=SimpleNamespace(attrs={"env_args": json.dumps(old)}), add_env_args=written.append
+    )
+    recorder = object.__new__(catheter_recording.NavigationProvenanceRecorder)
+    recorder._env = SimpleNamespace(
+        cfg=SimpleNamespace(navigation_backend="legacy"),
+        scene={
+            "fluoroscopy": SimpleNamespace(
+                cfg=SimpleNamespace(slang_device_type="cuda", hardware_sampling=hardware_sampling)
+            )
+        },
+        recorder_manager=SimpleNamespace(_dataset_file_handler=handler),
+    )
+    if hardware_sampling:
+        with pytest.raises(ValueError, match="fluoro_hardware_sampling"):
+            recorder.record_post_reset([0])
+        assert not written
+    else:
+        recorder.record_post_reset([0])
+        assert written[0]["fluoro_hardware_sampling"] is False
+
+
+def _provenance_of_a_software_recording():
+    written = []
+    handler = SimpleNamespace(_hdf5_data_group=SimpleNamespace(attrs={}), add_env_args=written.append)
+    recorder = object.__new__(catheter_recording.NavigationProvenanceRecorder)
+    recorder._env = SimpleNamespace(
+        cfg=SimpleNamespace(navigation_backend="legacy"),
+        scene={"fluoroscopy": SimpleNamespace(cfg=SimpleNamespace(slang_device_type="cuda"))},
+        recorder_manager=SimpleNamespace(_dataset_file_handler=handler),
+    )
+    recorder.record_post_reset([0])
+    return written[0]

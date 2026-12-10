@@ -141,6 +141,31 @@ def _env(action_dim: int) -> SimpleNamespace:
     )
 
 
+def _catheter_policy(monkeypatch) -> gr00t_n17.Gr00tN17RemotePolicy:
+    monkeypatch.setattr(
+        gr00t_n17, "PolicyClient", _replying({"catheter": np.zeros((1, 16, 3)), "carm": np.zeros((1, 16, 1))})
+    )
+    policy = gr00t_n17.Gr00tN17RemotePolicy(gr00t_n17.Gr00tN17RemotePolicyCfg(embodiment="catheter"))
+    policy.set_task_description("Steer the catheter")
+    return policy
+
+
+@pytest.mark.parametrize("edge", [256, 512, 768])
+def test_a_detector_at_a_multiple_of_256_reaches_the_checkpoint_at_256(monkeypatch, edge: int) -> None:
+    observation = _catheter_observation()
+    observation["policy"]["fluoroscopy_rgb"] = torch.zeros(1, edge, edge, 3, dtype=torch.uint8)
+    action = _catheter_policy(monkeypatch).get_action(_env(4), observation)
+    assert action.shape == (1, 4)
+
+
+@pytest.mark.parametrize("shape", [(300, 300), (128, 128), (512, 384), (512, 1024)])
+def test_a_detector_that_does_not_reduce_to_256_is_refused(monkeypatch, shape: tuple[int, int]) -> None:
+    observation = _catheter_observation()
+    observation["policy"]["fluoroscopy_rgb"] = torch.zeros(1, *shape, 3, dtype=torch.uint8)
+    with pytest.raises(ValueError, match="does not box-average to the 256x256"):
+        _catheter_policy(monkeypatch).get_action(_env(4), observation)
+
+
 def test_a_narrower_catheter_chunk_is_refused_instead_of_zero_padded(monkeypatch) -> None:
     monkeypatch.setattr(
         gr00t_n17, "PolicyClient", _replying({"catheter": np.zeros((1, 16, 2)), "carm": np.zeros((1, 16, 1))})

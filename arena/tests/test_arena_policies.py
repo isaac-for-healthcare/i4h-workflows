@@ -5,19 +5,25 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import math
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import torch
+import yaml
+from isaaclab_arena.cli.dataclass_cli import add_dataclass_cli_args, dataclass_from_cli
 
 from i4h_arena import environments
 from i4h_arena.envcfg._surgical import object_above_root, tcps_reached_commands
 from i4h_arena.policies import _cartesian, lift
 from i4h_arena.policies._cartesian import Arm, ease_pose, nlerp, smoothstep
+from i4h_arena.scenes.base import load_scene
 
 IDENTITY = torch.tensor([[0.0, 0.0, 0.0, 1.0]])
+WORKFLOWS = Path(__file__).parents[2] / "workflows"
 
 
 def _flags(environment: type) -> argparse.Namespace:
@@ -168,10 +174,86 @@ def test_lift_waits_for_an_object_that_is_still_moving_and_says_so(monkeypatch, 
     caplog.set_level("WARNING", logger="i4h_arena.policies.lift")
     actions = _run_lift(policy, env, 240, script=drift)
 
-    # rest 0-24, locate times out at its 100th tick (25-124), approach 125-174, descend 175-204
-    assert int(torch.nonzero(actions[:, 7] < 0)[0]) == 205
+    # rest 0-24, locate times out at its 50th tick (25-74), approach 75-124, descend 125-154
+    assert int(torch.nonzero(actions[:, 7] < 0)[0]) == 155
     [warning] = _lift_warnings(caplog, "did not settle")
-    assert "2.0 s" in warning and "0.100 m/s" in warning
+    assert "within 1.0 s (speed 0.100 m/s, moved 0.0020 m in the last 0.02 s)" in warning
+
+
+def _lift_workflows() -> list[tuple[str, str, list[str]]]:
+    """(workflow, scene, policy args) for every workflow mode that runs the lift policy."""
+    found = []
+    for path in sorted(WORKFLOWS.glob("*/*.yaml")):
+        spec = yaml.safe_load(path.read_text()) or {}
+        for mode in (spec.get("modes") or {}).values():
+            if (mode or {}).get("policy") == "i4h_arena.policies.lift.CartesianLiftPolicy":
+                found.append((path.stem, spec["scene"], [str(arg) for arg in mode.get("args", [])]))
+    return found
+
+
+def test_the_lift_workflows_are_found() -> None:
+    assert [name for name, _scene, _args in _lift_workflows()] == [
+        "surgical_lift_block",
+        "surgical_lift_needle",
+        "surgical_lift_needle_organs",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("workflow", "scene", "args"), [pytest.param(*found, id=found[0]) for found in _lift_workflows()]
+)
+def test_lift_finishes_inside_the_time_out_when_the_object_never_settles(
+    monkeypatch, workflow: str, scene: str, args: list[str]
+) -> None:
+    # NVBug 7192053: rest 0.5 + settle 2.0 + approach 1.0 + descend 0.6 + grasp 0.4 + lift 1.0 s
+    # was 5.5 s, so a needle that never settled timed out at step 250 before it was lifted.
+    parser = argparse.ArgumentParser()
+    add_dataclass_cli_args(parser, lift.CartesianLiftPolicyCfg)
+    cfg = dataclass_from_cli(lift.CartesianLiftPolicyCfg, parser.parse_known_args(args)[0])
+    lift_scene = load_scene(scene, argparse.Namespace(), register_assets=False)
+    max_steps = lift_scene.spec.max_steps
+    env = _TrackingEnv()
+    env.step_dt = lift_scene.sim_dt * lift_scene.sim_decimation
+    obj = env.scene["object"].data
+    obj.root_lin_vel_w = torch.tensor([[0.1, 0.0, 0.0]])
+    policy = _lift_policy(monkeypatch, env, **dataclasses.asdict(cfg))
+
+    def drift(_step, _action):
+        obj.root_pos_w = obj.root_pos_w + torch.tensor([[0.002, 0.0, 0.0]])
+
+    actions = _run_lift(policy, env, max_steps, script=drift)
+    z = actions[:, 2]
+    grasp = int(torch.nonzero(actions[:, 7] < 0)[0])
+    lifted = torch.nonzero(z >= z[grasp] + cfg.lift_m - 1e-6)
+    # rest 0-24, locate 25-74, approach 75-124, descend 125-154, grasp 155-174, lift 175-224.
+    # Margin policy, not a derived limit: the lift must reach its goal at least 25 steps (0.5 s)
+    # before the time-out, so that an approach or descent that arrives a little late still leaves
+    # the lift time to raise the object above its success height. 1.0 s puts the goal at step 224;
+    # a 1.5 s settle wait puts it at 249 and fails here, although it can still succeed on time.
+    assert len(lifted) > 0 and int(lifted[0]) <= max_steps - 25, workflow
+    assert max_steps * env.step_dt == pytest.approx(lift_scene.envcfg().get_episode_length_s())
+
+
+def test_lift_counts_an_object_that_jitters_in_place_as_settled(monkeypatch, caplog) -> None:
+    # Contact jitter keeps the measured speed at 2 cm/s, but the object stays within 0.4 mm.
+    env = _TrackingEnv()
+    obj = env.scene["object"].data
+    base = obj.root_pos_w.clone()
+    policy = _lift_policy(monkeypatch, env)
+
+    def jitter(step, _action):
+        sign = 1.0 if step % 2 else -1.0
+        obj.root_pos_w = base + torch.tensor([[0.0004 * sign, 0.0, 0.0]])
+        obj.root_lin_vel_w = torch.tensor([[0.02 * sign, 0.0, 0.0]])
+
+    caplog.set_level("WARNING", logger="i4h_arena.policies.lift")
+    actions = _run_lift(policy, env, 210, script=jitter)
+
+    # As for an object at rest: rest 0-24, locate 25, approach 26-75, descend 76-105, grasp from 106.
+    # With only the speed test, the settle wait times out and the jaw closes at step 155 (205 on main).
+    assert (actions[:, 7] < 0).any()
+    assert int(torch.nonzero(actions[:, 7] < 0)[0]) == 106
+    assert _lift_warnings(caplog, "did not settle") == []
 
 
 def test_lift_warns_once_per_episode_when_a_phase_cannot_arrive(monkeypatch, caplog) -> None:
@@ -318,7 +400,13 @@ def test_a_task_that_ends_episodes_itself_gets_no_time_out(monkeypatch) -> None:
 
 
 def _configured_env_cfg(
-    monkeypatch, *, physics=None, demo_recorder_config="arena demo recorder", camera_obs=None, **flags
+    monkeypatch,
+    *,
+    physics=None,
+    demo_recorder_config="arena demo recorder",
+    camera_obs=None,
+    extra_recorders=None,
+    **flags,
 ) -> SimpleNamespace:
     scene = SimpleNamespace(
         spec=SimpleNamespace(max_steps=150),
@@ -333,7 +421,9 @@ def _configured_env_cfg(
         episode_length_s=5.0,
         num_rerenders_on_reset=0,
         recorders=SimpleNamespace(
-            record_pre_step_actions="actions", record_pre_step_flat_policy_observations="observations"
+            record_pre_step_actions="actions",
+            record_pre_step_flat_policy_observations="observations",
+            **(extra_recorders or {}),
         ),
         observations=SimpleNamespace(policy="policy", camera_obs=camera_obs),
         demo_recorder_config=demo_recorder_config,
@@ -359,6 +449,43 @@ def test_demonstrations_record_what_a_requested_dataset_records(monkeypatch) -> 
     demo = _configured_env_cfg(monkeypatch).demo_recorder_config
     assert demo.record_pre_step_flat_policy_observations == "observations"
     assert demo.record_pre_step_actions == "actions"
+
+
+def test_camera_images_are_recorded_only_into_a_requested_dataset(monkeypatch) -> None:
+    from i4h_arena.embodiments.recorders import CameraImageRecorderCfg
+
+    def cameras():
+        return {
+            "record_front": CameraImageRecorderCfg(name="front", term="front_camera"),
+            "record_left_wrist": CameraImageRecorderCfg(name="left_wrist", term="left_wrist_camera"),
+        }
+
+    evaluation = _configured_env_cfg(monkeypatch, extra_recorders=cameras())
+    assert evaluation.recorders.record_front is None and evaluation.recorders.record_left_wrist is None
+    assert evaluation.recorders.record_pre_step_actions == "actions"
+    # The teleop demonstration recorder is copied before the filter and keeps every camera.
+    assert evaluation.demo_recorder_config.record_front.term == "front_camera"
+    assert evaluation.demo_recorder_config.record_left_wrist.term == "left_wrist_camera"
+
+    dataset = _configured_env_cfg(
+        monkeypatch, extra_recorders=cameras(), recorder_dataset_export_dir_path="runs/tablecloth"
+    )
+    assert dataset.recorders.record_front.term == "front_camera"
+
+
+def test_catheter_diagnostics_are_recorded_only_into_a_requested_dataset(monkeypatch) -> None:
+    def diagnostics():
+        return {"record_catheter_diagnostics": "catheter diagnostics"}
+
+    evaluation = _configured_env_cfg(monkeypatch, extra_recorders=diagnostics())
+    assert evaluation.recorders.record_catheter_diagnostics is None
+    assert evaluation.recorders.record_pre_step_actions == "actions"
+    assert evaluation.demo_recorder_config.record_catheter_diagnostics == "catheter diagnostics"
+
+    dataset = _configured_env_cfg(
+        monkeypatch, extra_recorders=diagnostics(), recorder_dataset_export_dir_path="runs/navigation"
+    )
+    assert dataset.recorders.record_catheter_diagnostics == "catheter diagnostics"
 
 
 def test_hold_keeps_pink_ik_wrists_and_fingers_where_they_are() -> None:
@@ -507,3 +634,29 @@ def test_unwritable_run_metadata_warns_and_still_builds(monkeypatch, tmp_path, c
     env_cfg = _configured_env_cfg(monkeypatch, physics=NewtonCfg())
     assert env_cfg.recorders.record_physics_backend.backend == "newton"
     assert "[i4h] warning: could not record the physics backend in" in capsys.readouterr().out
+
+
+def test_tablecloth_cameras_are_recorded_as_obs_datasets() -> None:
+    from i4h_arena.embodiments.recorders import CameraImageRecorder
+    from i4h_arena.envcfg.tablecloth.environment import TableclothEmbodiment
+
+    embodiment = object.__new__(TableclothEmbodiment)
+    embodiment.joint_names = ()
+    embodiment.camera_names = ("front_camera", "left_wrist_camera", "right_wrist_camera")
+    recorders = embodiment.get_recorder_term_cfg()
+
+    cameras = {name: getattr(recorders, f"record_{name}") for name in ("front", "left_wrist", "right_wrist")}
+    assert {name: cfg.term for name, cfg in cameras.items()} == {
+        "front": "front_camera",
+        "left_wrist": "left_wrist_camera",
+        "right_wrist": "right_wrist_camera",
+    }
+    image = torch.zeros((1, 4, 6, 3), dtype=torch.uint8)
+    env = SimpleNamespace(obs_buf={"camera_images": {"front_camera": image}})
+    key, value = CameraImageRecorder(cameras["front"], env).record_pre_step()
+    assert key == "obs/front"
+    assert value.dtype == torch.uint8 and value.shape == (1, 4, 6, 3)
+
+    # --no-cameras: the scene has no camera, so no camera is recorded
+    embodiment.camera_names = ()
+    assert not hasattr(embodiment.get_recorder_term_cfg(), "record_front")

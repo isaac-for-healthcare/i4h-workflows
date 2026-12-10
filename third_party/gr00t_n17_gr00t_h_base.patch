@@ -1,0 +1,185 @@
+diff --git a/gr00t/configs/model/gr00t_n1d7.py b/gr00t/configs/model/gr00t_n1d7.py
+index f781578..81af419 100644
+--- a/gr00t/configs/model/gr00t_n1d7.py
++++ b/gr00t/configs/model/gr00t_n1d7.py
+@@ -115,6 +115,7 @@ class Gr00tN1d7Config(PretrainedConfig):
+ 
+     # State augmentation parameters
+     state_dropout_prob: float = 0.8  # State dropout probability
++    state_dropout_prob_per_embodiment: dict[str, float] | None = None  # Per-embodiment overrides
+     exclude_state: bool = False  # Zero out all state inputs (ablation)
+     use_mean_std: bool = False  # Use mean/std normalization instead of min/max
+ 
+diff --git a/gr00t/model/gr00t_n1d7/gr00t_n1d7.py b/gr00t/model/gr00t_n1d7/gr00t_n1d7.py
+index 16c8916..01ccf21 100644
+--- a/gr00t/model/gr00t_n1d7/gr00t_n1d7.py
++++ b/gr00t/model/gr00t_n1d7/gr00t_n1d7.py
+@@ -97,6 +97,18 @@ class Gr00tN1d7ActionHead(nn.Module):
+ 
+         # State dropout parameters
+         self.state_dropout_prob = config.state_dropout_prob
++        self.state_dropout_prob_per_embodiment = getattr(
++            config, "state_dropout_prob_per_embodiment", None
++        )
++
++        if self.state_dropout_prob_per_embodiment:
++            from .processing_gr00t_n1d7 import EMBODIMENT_TAG_TO_PROJECTOR_INDEX
++
++            dropout_buf = torch.zeros(config.max_num_embodiments)
++            for tag, prob in self.state_dropout_prob_per_embodiment.items():
++                if tag in EMBODIMENT_TAG_TO_PROJECTOR_INDEX:
++                    dropout_buf[EMBODIMENT_TAG_TO_PROJECTOR_INDEX[tag]] = prob
++            self.register_buffer("dropout_prob_by_embodiment", dropout_buf)
+ 
+         self.beta_dist = Beta(config.noise_beta_alpha, config.noise_beta_beta)
+         self.num_timestep_buckets = config.num_timestep_buckets
+@@ -199,6 +211,19 @@ class Gr00tN1d7ActionHead(nn.Module):
+         assert action_input.state.shape[1] == self.config.state_history_length
+         action_input.state = action_input.state.view(action_input.state.shape[0], 1, -1)
+ 
++        # Per-embodiment state dropout: zero state before encoding.
++        if self.state_dropout_prob_per_embodiment and hasattr(self, "dropout_prob_by_embodiment"):
++            dropout_probs = self.dropout_prob_by_embodiment[embodiment_id]
++            if self.training:
++                do_dropout = (
++                    torch.rand(action_input.state.shape[0], device=action_input.state.device)
++                    < dropout_probs
++                )
++            else:
++                do_dropout = dropout_probs > 0.999
++            do_dropout = do_dropout[:, None, None].to(dtype=action_input.state.dtype)
++            action_input.state = action_input.state * (1 - do_dropout)
++
+         # Embed state.
+         state_features = self.state_encoder(action_input.state, embodiment_id)
+ 
+@@ -303,6 +328,12 @@ class Gr00tN1d7ActionHead(nn.Module):
+         # Reshape state from [B, state_history_length, max_state_dim] to [B, 1, state_history_length * max_state_dim]
+         state = state.view(state.shape[0], 1, -1)
+ 
++        # Per-embodiment state dropout: zero state before encoding (deterministic at inference).
++        if self.state_dropout_prob_per_embodiment and hasattr(self, "dropout_prob_by_embodiment"):
++            dropout_probs = self.dropout_prob_by_embodiment[embodiment_id]
++            do_dropout = (dropout_probs > 0.999)[:, None, None].to(dtype=state.dtype)
++            state = state * (1 - do_dropout)
++
+         # Embed state.
+         state_features = self.state_encoder(state, embodiment_id)
+ 
+diff --git a/gr00t/model/gr00t_n1d7/image_augmentations.py b/gr00t/model/gr00t_n1d7/image_augmentations.py
+index be73215..470a683 100755
+--- a/gr00t/model/gr00t_n1d7/image_augmentations.py
++++ b/gr00t/model/gr00t_n1d7/image_augmentations.py
+@@ -548,6 +548,47 @@ class LetterBoxTransform:
+         return padded_img
+ 
+ 
++class ResizeWithPadding:
++    """Resize image to target size while preserving aspect ratio, padding with black bars."""
++
++    def __init__(self, target_size: tuple[int, int]):
++        self.target_h, self.target_w = target_size
++
++    def __call__(self, img: torch.Tensor) -> torch.Tensor:
++        *leading_dims, c, h, w = img.shape
++
++        scale = min(self.target_h / h, self.target_w / w)
++        new_h = int(h * scale)
++        new_w = int(w * scale)
++
++        if leading_dims:
++            batch_size = torch.tensor(leading_dims).prod().item()
++            img_reshaped = img.reshape(batch_size, c, h, w)
++        else:
++            img_reshaped = img.unsqueeze(0)
++
++        resized = transforms.functional.resize(img_reshaped, [new_h, new_w], antialias=True)
++
++        pad_h = self.target_h - new_h
++        pad_w = self.target_w - new_w
++        pad_top = pad_h // 2
++        pad_bottom = pad_h - pad_top
++        pad_left = pad_w // 2
++        pad_right = pad_w - pad_left
++
++        padded = transforms.functional.pad(
++            resized, padding=[pad_left, pad_top, pad_right, pad_bottom], fill=0
++        )
++
++        if leading_dims:
++            output_shape = leading_dims + [c, self.target_h, self.target_w]
++            padded = padded.reshape(output_shape)
++        else:
++            padded = padded.squeeze(0)
++
++        return padded
++
++
+ def build_image_transformations(
+     image_target_size, image_crop_size, random_rotation_angle, color_jitter_params
+ ):
+@@ -565,11 +606,8 @@ def build_image_transformations(
+     """
+     transform_list = [
+         transforms.ToImage(),
+-        LetterBoxTransform(),
+-        # transforms.ToDtype(torch.get_default_dtype(), scale=True),
+-        transforms.Resize(size=image_target_size),
++        ResizeWithPadding(target_size=image_target_size),
+         transforms.RandomCrop(size=image_crop_size),
+-        transforms.Resize(size=image_target_size),
+     ]
+     if random_rotation_angle is not None and random_rotation_angle != 0:
+         transform_list.append(
+@@ -580,12 +618,9 @@ def build_image_transformations(
+     train_image_transform = transforms.Compose(transform_list)
+     eval_image_transform = transforms.Compose(
+         [
+-            transforms.ToImage(),
+-            # transforms.ToDtype(torch.get_default_dtype(), scale=True),
+-            LetterBoxTransform(),
+-            transforms.Resize(size=image_target_size),
++            transforms.ToImage(),  # Convert numpy/PIL to tensor
++            ResizeWithPadding(target_size=image_target_size),
+             transforms.CenterCrop(size=image_crop_size),
+-            transforms.Resize(size=image_target_size),
+         ]
+     )
+     return train_image_transform, eval_image_transform
+diff --git a/gr00t/model/gr00t_n1d7/processing_gr00t_n1d7.py b/gr00t/model/gr00t_n1d7/processing_gr00t_n1d7.py
+index 30155dc..5a7ad95 100644
+--- a/gr00t/model/gr00t_n1d7/processing_gr00t_n1d7.py
++++ b/gr00t/model/gr00t_n1d7/processing_gr00t_n1d7.py
+@@ -743,6 +743,32 @@ class Gr00tN1d7Processor(BaseProcessor):
+         processor_kwargs.setdefault("model_type", "qwen")
+         processor_kwargs.setdefault("clip_outliers", True)
+ 
++        # i4h: GR00T-H N1.7 (NVIDIA-Medtech/GR00T-H) describes its pretrained embodiments with
++        # modality-config fields this version does not have (min_max_embedding_keys,
++        # pass_through_keys). Leave out the embodiments this version cannot read, with their
++        # statistics, so the checkpoint can still be fine-tuned and served as another embodiment.
++        # new_embodiment and the embodiments the caller configures are never left out.
++        required = {"new_embodiment", *kwargs.get("modality_configs", {})}
++        unreadable = []
++        for embodiment_tag, modality_config in list(processor_kwargs["modality_configs"].items()):
++            try:
++                parse_modality_configs({embodiment_tag: modality_config})
++            except TypeError:
++                # Skip only what GR00T-H's extra fields make unreadable; any other TypeError is a bug.
++                gr00t_h_fields = {"min_max_embedding_keys", "pass_through_keys"}
++                if embodiment_tag in required or not any(
++                    isinstance(config, dict) and gr00t_h_fields & config.keys() for config in modality_config.values()
++                ):
++                    raise
++                unreadable.append(embodiment_tag)
++                del processor_kwargs["modality_configs"][embodiment_tag]
++                processor_kwargs["statistics"].pop(embodiment_tag, None)
++        if unreadable:
++            warnings.warn(
++                f"{pretrained_model_name_or_path}: skipped {len(unreadable)} pretrained embodiments "
++                f"whose modality configs this GR00T version cannot read: {sorted(unreadable)}"
++            )
++
+         # Directly override other processor kwargs
+         if kwargs:
+             # Override modality configs while keeping pretrained embodiment configs
