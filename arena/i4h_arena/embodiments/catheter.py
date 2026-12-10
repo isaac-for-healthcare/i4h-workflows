@@ -168,9 +168,8 @@ class CatheterVelocityAction(ActionTerm):
         proximal = getattr(self._asset, "proximal_frame", None)
         if proximal is not None and self._rail.needs_seed():
             self._rail.seed_orientation(proximal()[1])
-        spent, spin = self._rail.advance(insertion_velocity, rotation_rate, dt)
-        position, quat = self._rail.root_target()
-        self._asset.place_proximal(position, quat, torch.stack((spent, spin), dim=-1), dt)
+        position, quat, spent = self._rail.feed(insertion_velocity, rotation_rate, dt)
+        self._asset.place_proximal(position, quat, spent, dt)
 
     def reset(self, env_ids: Sequence[int] | None = None) -> None:
         if env_ids is None:
@@ -223,6 +222,11 @@ class CArmOrbitAction(ActionTerm):
     """Rotate the complete source-detector assembly about the patient long axis."""
 
     cfg: CArmOrbitActionCfg
+    #: Whether this step's orbit rate is nonzero in any environment, read on the host.
+    _orbiting: bool = True
+    #: Whether the angle may differ from the last pose written. Each write ends in a
+    #: Fabric update that synchronizes the device, so a still C-arm writes none.
+    _pose_stale: bool = True
 
     def __init__(self, cfg: CArmOrbitActionCfg, env: Any):
         from isaaclab.sim.views import FrameView  # noqa: PLC0415
@@ -263,7 +267,7 @@ class CArmOrbitAction(ActionTerm):
         return self._angle_rad
 
     def process_actions(self, actions: torch.Tensor) -> None:
-        refuse_non_finite_action(self._env, "C-arm orbit", actions)
+        self._orbiting = refuse_non_finite_action(self._env, "C-arm orbit", actions, report_nonzero=True)
         self._raw_actions.copy_(actions)
         self._processed_actions.copy_(
             torch.clamp(actions, -float(self.cfg.max_orbit_rate_radps), float(self.cfg.max_orbit_rate_radps))
@@ -272,8 +276,11 @@ class CArmOrbitAction(ActionTerm):
     def apply_actions(self) -> None:
         self._angle_rad.add_(self._processed_actions[:, 0] * float(self._env.physics_dt))
         self._angle_rad.clamp_(float(self.cfg.min_orbit_angle_rad), float(self.cfg.max_orbit_angle_rad))
-        if self._pose_is_read_after_this_substep():
+        # A zero rate leaves the angle as it is, so the last write still holds.
+        self._pose_stale = self._pose_stale or self._orbiting
+        if self._pose_stale and self._pose_is_read_after_this_substep():
             self._write_pose()
+            self._pose_stale = False
 
     def _pose_is_read_after_this_substep(self) -> bool:
         # Physics never reads the orbit root, and each Fabric write synchronizes
@@ -290,6 +297,12 @@ class CArmOrbitAction(ActionTerm):
         self._processed_actions[selected] = 0.0
         self._angle_rad[selected] = float(self.cfg.initial_orbit_angle_rad)
         self._write_pose()
+        # The initial angle may lie outside the orbit limits until the next substep clamps it.
+        self._pose_stale = True
+
+    def joint_positions(self) -> torch.Tensor:
+        """:meth:`joint_state`'s positions as ``(N, 1)`` float32 on the device."""
+        return self._angle_rad[:, None].detach()
 
     def joint_state(self) -> JointState:
         return JointState(
@@ -336,6 +349,10 @@ class CatheterCArmJointStateProvider:
     def __init__(self, catheter: XpbdCatheterAsset, carm_orbit: CArmOrbitAction) -> None:
         self._catheter = catheter
         self._carm_orbit = carm_orbit
+
+    def joint_positions(self) -> torch.Tensor:
+        """:meth:`joint_state`'s positions on the device, for a recorder that need not read them back."""
+        return torch.cat((self._catheter.joint_positions(), self._carm_orbit.joint_positions()), dim=-1)
 
     def joint_state(self) -> JointState:
         catheter = self._catheter.joint_state()

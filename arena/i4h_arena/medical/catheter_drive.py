@@ -503,6 +503,17 @@ def _pad_rows(values: torch.Tensor, count: int, fill: torch.Tensor) -> torch.Ten
     return torch.cat((values, fill.expand(missing, *values.shape[1:])))
 
 
+@dataclass(frozen=True)
+class _FeedGraph:
+    """One captured :meth:`RouteRailedIntroducer.feed` and the buffers it reads and writes."""
+
+    graph: torch.cuda.CUDAGraph
+    commands: torch.Tensor
+    position: torch.Tensor
+    quat: torch.Tensor
+    spent: torch.Tensor
+
+
 class RouteRailedIntroducer:
     """Feeds the wire by prescribing where its proximal end sits on the route.
 
@@ -627,6 +638,8 @@ class RouteRailedIntroducer:
         self._seed_pending = True
         self._orientation = self._frames[self._row, 0].clone()
         self._feed_logged_at = 0.0
+        # Keyed on everything :meth:`advance` reads from the host, since a graph bakes those in.
+        self._feed_graphs: dict[tuple[float, float, float], _FeedGraph | None] = {}
 
     def _route(self, path_world_m: Any) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, float]:
         """``(segment starts, unit directions, start arcs, total length)`` of one route."""
@@ -746,6 +759,59 @@ class RouteRailedIntroducer:
         """
         return self._sample()[0], self._orientation
 
+    def feed(
+        self,
+        insertion_velocity: torch.Tensor,
+        rotation_rate: torch.Tensor,
+        dt: float,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """:meth:`advance` and then :meth:`root_target`, which is what a drive does every physics substep.
+
+        Run eagerly these are about a hundred kernels of a few elements each,
+        launched once per substep, and launching them costs far more host time
+        than they take on the device. On CUDA the second call with a given
+        ``dt`` captures them as one CUDA graph and later calls replay it. The
+        first call stays eager so lazily loaded kernels are resident before
+        capture.
+
+        Returns:
+            ``(position, quaternion, spent)``: the root target and the ``(N, 2)``
+            insertion and rotation rates :meth:`advance` reports. A replayed
+            call returns the graph's own buffers, which the next call overwrites.
+        """
+        graph = self._feed_graph(float(dt))
+        if graph is None:
+            spent, spin = self.advance(insertion_velocity, rotation_rate, dt)
+            position, quat = self.root_target()
+            return position, quat, torch.stack((spent, spin), dim=-1)
+        torch.stack((insertion_velocity, rotation_rate), dim=-1, out=graph.commands)
+        graph.graph.replay()
+        return graph.position, graph.quat, graph.spent
+
+    def _feed_graph(self, dt: float) -> _FeedGraph | None:
+        # The feed log reads the device on the host, which a graph cannot hold.
+        if self._device.type != "cuda" or feed_log_seconds() > 0.0 or torch.cuda.is_current_stream_capturing():
+            return None
+        if dt <= 0.0:
+            raise ValueError(f"dt must be positive, got {dt}")
+        key = (dt, self.max_angular_speed, self._travel_limit_m)
+        if key not in self._feed_graphs:
+            self._feed_graphs[key] = None
+            return None
+        if self._feed_graphs[key] is None:
+            self._feed_graphs[key] = self._capture_feed(dt)
+        return self._feed_graphs[key]
+
+    def _capture_feed(self, dt: float) -> _FeedGraph:
+        commands = torch.zeros((self._arc_m.shape[0], 2), dtype=torch.float32, device=self._device)
+        graph = torch.cuda.CUDAGraph()
+        # Capture records the kernels without running them, so the rail's state is untouched.
+        with torch.cuda.graph(graph, capture_error_mode="thread_local"):
+            spent, spin = self.advance(commands[:, 0], commands[:, 1], dt)
+            position, quat = self.root_target()
+            spent = torch.stack((spent, spin), dim=-1)
+        return _FeedGraph(graph, commands, position, quat, spent)
+
     def needs_seed(self) -> bool:
         """Whether a world may still be waiting for :meth:`seed_orientation`.
 
@@ -786,6 +852,7 @@ class RouteRailedIntroducer:
         # :meth:`catheter_vasculature_solver.xpbd_rod_solver.CathRodSolver.set_root_pose_gpu`.
         # The target frame's local Z is the route tangent. Right multiplication
         # keeps explicit axial twist separate from the route's minimal swing.
+        # Filled on the device: a host-built axis is a copy, which a captured feed cannot hold.
         local_z = torch.zeros_like(direction)
         local_z[..., 2] = 1.0
         spin = quat_about_axis(local_z, self._twist_rad)

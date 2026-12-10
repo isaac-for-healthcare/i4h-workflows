@@ -12,6 +12,7 @@ blur, persistence, noise and vignette.
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 
 import numpy as np
 import torch
@@ -154,6 +155,19 @@ def gaussian_blur(grayscale: torch.Tensor, radius: float) -> torch.Tensor:
     return images[:, 0]
 
 
+def _cine_filters(grayscale: torch.Tensor) -> torch.Tensor:
+    base = gaussian_blur(grayscale, 0.9) / 255.0
+    bloom = gaussian_blur(grayscale, 2.2) / 255.0
+    return (0.85 * base + 0.15 * bloom).clamp(0.0, 1.0)
+
+
+@dataclass(frozen=True)
+class _FiltersGraph:
+    graph: torch.cuda.CUDAGraph
+    grayscale: torch.Tensor
+    frame: torch.Tensor
+
+
 class CinematicStyle:
     """The reference viewport's cine blur, persistence, noise and vignette, per environment.
 
@@ -171,6 +185,32 @@ class CinematicStyle:
         self._generators = []
         self._rng_states = None
         self._seed, self._device = seed, device
+        # None marks a shape seen once: its eager call has let cuDNN pick algorithms to capture.
+        self._filter_graphs: dict[tuple, _FiltersGraph | None] = {}
+
+    def _filters(self, grayscale: torch.Tensor) -> torch.Tensor:
+        """The blur pair, replayed as one CUDA graph per input shape on CUDA.
+
+        At one environment its twelve convolutions and pads take twice as long to launch as to
+        run, so replaying them halves the filter time and frees the host.
+        """
+        if grayscale.device.type != "cuda" or torch.cuda.is_current_stream_capturing():
+            return _cine_filters(grayscale)
+        key = (tuple(grayscale.shape), grayscale.dtype, grayscale.device)
+        if key not in self._filter_graphs:
+            self._filter_graphs[key] = None
+            return _cine_filters(grayscale)
+        entry = self._filter_graphs[key]
+        if entry is None:
+            static = grayscale.clone()
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graph, capture_error_mode="thread_local"):
+                frame = _cine_filters(static)
+            entry = self._filter_graphs[key] = _FiltersGraph(graph, static, frame)
+        entry.grayscale.copy_(grayscale)
+        entry.graph.replay()
+        # The next replay overwrites the graph's output, so the caller gets its own copy.
+        return entry.frame.clone()
 
     def continuation_arrays(self, num_envs: int) -> dict:
         """Mutable per-world history and RNG bytes, including the pre-first-frame state."""
@@ -203,9 +243,7 @@ class CinematicStyle:
 
     def __call__(self, grayscale: torch.Tensor, *, key: str, env_mask=None) -> torch.Tensor:
         """Style ``(N, H, W)`` grey levels and return grey levels on the same 0-255 scale."""
-        base = gaussian_blur(grayscale, 0.9) / 255.0
-        bloom = gaussian_blur(grayscale, 2.2) / 255.0
-        frame = (0.85 * base + 0.15 * bloom).clamp(0.0, 1.0)
+        frame = self._filters(grayscale)
         self.continuation_arrays(len(frame))
         previous = self._persistence[key]
         persisted = torch.where(self._valid[key][:, None, None], 0.76 * previous + 0.24 * frame, frame)
