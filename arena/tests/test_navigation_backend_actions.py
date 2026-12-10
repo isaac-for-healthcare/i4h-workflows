@@ -53,6 +53,25 @@ def test_decimated_actions_integrate_once_per_physics_tick_and_hold_limits():
     torch.testing.assert_close(drive._tip_bend_angle, torch.tensor([1.5, -1.5]))
 
 
+@pytest.mark.parametrize(("render_interval", "written_at"), [(4, [4, 8]), (2, [2, 4, 6, 8])])
+def test_the_carm_integrates_every_substep_but_writes_its_pose_only_when_read(render_interval, written_at):
+    carm = _term_methods("catheter.py", "CArmOrbitAction", ("apply_actions", "_pose_is_read_after_this_substep"))()
+    carm._env = SimpleNamespace(
+        physics_dt=0.25,
+        _sim_step_counter=0,
+        cfg=SimpleNamespace(decimation=4, sim=SimpleNamespace(render_interval=render_interval)),
+    )
+    carm.cfg = SimpleNamespace(min_orbit_angle_rad=-10.0, max_orbit_angle_rad=10.0)
+    carm._angle_rad = torch.zeros(1)
+    carm._processed_actions = torch.ones(1, 1)
+    written = []
+    carm._write_pose = lambda: written.append((carm._env._sim_step_counter, float(carm._angle_rad)))
+    for _ in range(8):
+        carm._env._sim_step_counter += 1
+        carm.apply_actions()
+    assert written == [(step, step * 0.25) for step in written_at]
+
+
 _LIMITS = SimpleNamespace(
     max_insertion_velocity_mps=0.06,
     max_rotation_rate_radps=1.5,
