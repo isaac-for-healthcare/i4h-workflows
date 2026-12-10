@@ -16,7 +16,11 @@ from isaaclab_arena.environments.isaaclab_arena_manager_based_env import IsaacLa
 from i4h_arena.embodiments.catheter import CatheterEmbodiment
 from i4h_arena.embodiments.franka_catheter import ArmDrivenCatheterAction, FrankaCatheterEmbodiment
 from i4h_arena.medical.navigation_settling import SettledNavigationMixin
-from i4h_arena.medical.newton_catheter_physics import numerical_coupling_settings, rod_solver_cfg
+from i4h_arena.medical.newton_catheter_physics import (
+    numerical_coupling_settings,
+    numerical_iteration_settings,
+    rod_solver_cfg,
+)
 from i4h_arena.medical.numerical_catheter import NumericalCatheterAssetCfg
 
 _LOGGER = logging.getLogger(__name__)
@@ -157,6 +161,7 @@ def component_configuration(spec):
             "Numerical navigation requires one shared patient twin; use the legacy backend for per-environment anatomy"
         )
     settings = rod_solver_cfg(spec)
+    iterations = numerical_iteration_settings(spec)
     length = spec.segment_length_m
     area = math.pi * spec.radius_m**2
     inertia = math.pi * spec.radius_m**4 / 4
@@ -286,8 +291,8 @@ def component_configuration(spec):
                 type="rod_pbd",
                 body="lumen",
                 scheme="colored",
-                pre_sweeps=4,
-                sweeps=4,
+                pre_sweeps=iterations["vessel_pre_sweeps"],
+                sweeps=iterations["vessel_sweeps"],
                 stretch=1.0,
                 bend=1.0,
                 twist=1.0,
@@ -305,7 +310,7 @@ def component_configuration(spec):
                 candidates=False,
                 open_root=True,
                 max_distance=0.05,
-                iterations=2,
+                iterations=iterations["containment_passes"],
                 source_max_delta=0.005,
                 target_max_delta=0.005,
                 interior_deadband=spec.containment_interior_deadband,
@@ -321,7 +326,7 @@ def component_configuration(spec):
         sim=dict(
             dt=1 / 120,
             substeps=1,
-            iterations=spec.contact_coupling_iterations if spec.wants_vessel else 1,
+            iterations=iterations["contact_coupling_iterations"] if spec.wants_vessel else 1,
             gravity=list(spec.gravity_world),
         ),
         loaders={**LOADERS, "navigation_lumen": add_lumen},
@@ -344,6 +349,24 @@ class NumericalNavigationEnv(SettledNavigationMixin, I4hHostMixin, IsaacLabArena
 
     def step(self, action):
         self.extras.pop("navigation_terminal", None)
+        self.extras.pop("solver_settings_reset", None)
+        settings = getattr(self, "solver_settings", None)
+        if settings is not None:
+            reset = settings.apply_pending()
+            if reset is not None:
+                # The supplied action predates the reset. Return the native reset's
+                # observations and an explicit manual episode boundary instead.
+                self.obs_buf, extras = reset
+                self.reward_buf.zero_()
+                self.reset_terminated.fill_(True)
+                self.reset_time_outs.zero_()
+                self.reset_buf.fill_(True)
+                extras.pop("final_obs", None)
+                extras["solver_settings_reset"] = True
+                return self.obs_buf, self.reward_buf, self.reset_terminated, self.reset_time_outs, extras
+        if settings is not None:
+            with settings.timing.measure(self.sim, self.i4h.scene.device, self.cfg.decimation):
+                return super().step(action)
         return super().step(action)
 
     def capture_complete_state(self, env_ids=None):
@@ -402,6 +425,9 @@ class NumericalNavigationEnv(SettledNavigationMixin, I4hHostMixin, IsaacLabArena
 class NumericalCatheterEmbodiment(CatheterEmbodiment):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
+        # Free catheters inherit the shared budget; the mounted arm keeps its own.
+        if self.rod_spec.rigid_bodies_enabled:
+            self.rod_spec.contact_coupling_iterations = 8
         self.scene_config.catheter = NumericalCatheterAssetCfg(
             prim_path="{ENV_REGEX_NS}/Catheter",
             update_period=0.0,
@@ -474,5 +500,4 @@ class NumericalFrankaCatheterEmbodiment(NumericalCatheterEmbodiment, FrankaCathe
                 "Numerical mounted-arm navigation requires --patient-twin; use --catheter-backend legacy for the procedural scene"
             )
         super().__init__(**kwargs)
-        self.rod_spec.contact_coupling_iterations = 8
         self.action_config.catheter.class_type = NumericalArmDrivenCatheterAction

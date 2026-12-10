@@ -53,6 +53,19 @@ Run both navigation workflows with `./run.sh` from the repository root. It runs 
 
 The [physics reference](#unified-simulation-loop) below describes the legacy rod. The numerical solver is configured from the same rod and patient description in `arena/i4h_arena/envcfg/endoluminal_navigation/numerical.py`. To see where a step's time goes on either solver, see [Profiling with Nsight Systems](endoluminal-profiling.md).
 
+For numerical iteration experiments, these environment variables override the embodiment's `CatheterRodSpec` values:
+
+| Environment variable | Spec field | Accepted values |
+| --- | --- | --- |
+| `I4H_CATHETER_CONTACT_ITERATIONS` | `contact_coupling_iterations` | Integer ≥ 1 |
+| `I4H_CATHETER_VESSEL_SWEEPS` | `vessel_sweeps` | Integer ≥ 1 |
+| `I4H_CATHETER_VESSEL_PRE_SWEEPS` | `vessel_pre_sweeps` | Integer ≥ 0 |
+| `I4H_CATHETER_CONTAINMENT_PASSES` | `containment_passes` | Integer ≥ 1 |
+
+`I4H_CATHETER_CONTACT_ITERATIONS` affects **both legacy and numerical** runs. A value exported for legacy tuning also replaces the numerical embodiment's contact count, including the arm's value of 8. Unset it to restore the selected embodiment's default. Overrides are applied when building the solver; the asset's `rod_spec` retains its authored values. Invalid numerical overrides raise an error naming the variable.
+
+`scripts/profile_navigation_backends.py` saves the effective counts from the built solver configuration in each result's `numerical_iterations` object. Numerical runs without a vessel use one contact iteration and report `null` for the absent vessel and containment systems; legacy runs report `numerical_iterations: null`.
+
 ### Procedural demonstration
 
 Exercise every channel once without patient data: settle, advance, hold, rotate, bend and unbend the tip, retract, then orbit the C-arm out and back.
@@ -173,6 +186,38 @@ Drive the catheter with Isaac Lab's `record_demos.py`. Teleoperation captures no
 ```
 
 Click inside the Isaac window before using the keyboard. The fluoroscopy window provides image, C-arm view, velocity, and brightness controls; its velocity slider sets the insertion speed.
+
+With `--catheter-backend numerical`, the **Endoluminal Solver** panel also opens.
+With a patient vessel, the free catheter inherits the shared catheter iteration
+budget; the panel does not change that default. The mounted numerical arm retains
+8, and a scene without a vessel retains 1. Launch-time iteration overrides, when
+available, are reflected in the panel's active values.
+It shows physics/control rates and the effective substep timestep. Edit physics
+substeps, constraint iterations, contact passes per iteration, or vessel sweeps
+per iteration, then click **Apply and reset**. Changes take effect together at the next
+control step; resume the simulation if paused. The physics graph is recaptured
+and all environments reset to prepare a fresh settled start. Values apply to all environments
+for this session, including subsequent model rebuilds. **Reload active values**
+discards unsubmitted edits. Contact and vessel controls appear only with a vessel.
+Tune in teleop without `--record` or an episode limit, after initial settling;
+recording and episode-limited sessions reject solver changes. If settling fails,
+the previous live and persisted settings and saved settled start are restored.
+The reset completes once and returns fresh observations with a manual episode
+termination and zero reward; the action sampled before the reset is discarded.
+Teleop clears device and success history before sampling another action. A rejected
+preparation that never starts a reset preserves the running episode and its action.
+These controls do not change
+the 120 Hz physics rate, control decimation, material parameters, or settling tolerance.
+
+The panel's **Performance** section averages the latest 30 measured control steps.
+Physics time uses completed CUDA events around render-free simulation calls
+(CPU wall time on CPU). It shows milliseconds per physics step and per control
+step, excluding rendering and the teleop rate limiter's sleep. CUDA timing includes
+host dispatch gaps; it is not the sum of isolated kernel durations. `env.step`
+wall time includes rendering and observations; actual control Hz also reflects
+time spent outside `env.step`, including the teleop limiter (30 Hz by default).
+The first five control steps after opening or changing settings, paused simulation
+calls, and reset/settling batches are excluded from the physics averages.
 
 | Keys  | Action                                              |
 | ----- | --------------------------------------------------- |
@@ -814,8 +859,11 @@ Ray marching uses `FluoroscopySensorCfg.step_mm = 1.0` against the twin's 1.5 mm
 Numerical and legacy navigation (with or without the arm) settle once on the first
 whole-batch reset after construction. Controls remain at their reset values while
 the catheter and vessel relax; material rest curvature is unchanged. Preparation
-requires two consecutive one-second windows below 0.001 mm movement per physics
-step, after at least five simulated seconds, and fails if this is not reached
+requires two consecutive one-second windows below 10 micrometres (0.01 mm)
+movement per completed physics step, taking the maximum over every catheter/vessel
+point, environment and step in each window. This bounds step-to-step displacement,
+rather than total travel over the window. The gate applies after at least five
+simulated seconds and fails if this is not reached
 within 30 seconds or the state becomes non-finite. This preparation does not call
 the environment's policy step, reward calculation or demo recorder.
 

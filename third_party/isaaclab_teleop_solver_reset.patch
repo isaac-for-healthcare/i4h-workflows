@@ -1,0 +1,22 @@
+diff --git a/scripts/tools/record_demos.py b/scripts/tools/record_demos.py
+--- a/scripts/tools/record_demos.py
++++ b/scripts/tools/record_demos.py
+@@ -816,6 +816,18 @@
+                 if running_recording_instance:
+                     # Compute actions based on environment
+                     obv = env.step(actions)
++                    if len(obv) == 5 and obv[4].get("solver_settings_reset", False):
++                        # The environment already reset; discard device/success history
++                        # without resetting or counting the episode a second time.
++                        teleop_interface.reset()
++                        success_step_count = 0
++                        accept_requested = False
++                        haptic_stop()
++                        camera_feed_session.refresh()
++                        instruction_display.show_demo(label_text)
++                        if rate_limiter:
++                            rate_limiter.sleep(env)
++                        continue
+                     # render controller haptics from post-step contact forces
+                     haptic_update()
+                     if subtasks is not None:

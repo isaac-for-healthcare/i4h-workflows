@@ -12,18 +12,53 @@ from contextlib import suppress
 from pathlib import Path
 
 
+def numerical_iteration_counts(case):
+    """Read effective counts from the built solver case, not the unmodified rod spec."""
+    counts = dict(
+        contact_coupling_iterations=case["sim"]["iterations"],
+        vessel_sweeps=None,
+        vessel_pre_sweeps=None,
+        containment_passes=None,
+    )
+    for system in case["systems"]:
+        if system["type"] == "rod_pbd" and system["body"] == "lumen":
+            counts["vessel_sweeps"] = system["sweeps"]
+            counts["vessel_pre_sweeps"] = system["pre_sweeps"]
+        elif system["type"] == "graph_containment" and system["body"] == "catheter":
+            counts["containment_passes"] = system["iterations"]
+    return counts
+
+
 def main():
     parser = argparse.ArgumentParser(__doc__)
     parser.add_argument("--backend", choices=("numerical", "legacy"), required=True)
     parser.add_argument("--workflow", default="endoluminal_navigation")
     parser.add_argument("--worlds", type=int, choices=(1, 16, 64), default=1)
     parser.add_argument("--patient-twin")
+    parser.add_argument(
+        "--fluoro-device",
+        choices=("auto", "cuda", "vulkan"),
+        default="auto",
+        help="Slang device for patient-twin runs, resolved as run.sh does (default: auto)",
+    )
+    parser.add_argument(
+        "--fluoro-resolution", type=int, metavar="PIXELS", help="Square detector edge (default: the scene's)"
+    )
     parser.add_argument("--visible", action="store_true")
     parser.add_argument("--steps", type=int, default=30)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     os.environ["I4H_WORKFLOWS"] = str(Path(__file__).resolve().parents[1])
     from qualify_navigation_native import source_revisions
+    from run_workflow import DL_DENOISER_OFF, _needs_dl_denoiser_off
+
+    if args.fluoro_resolution is not None and args.fluoro_resolution <= 0:
+        parser.error(f"--fluoro-resolution takes a positive pixel count, not {args.fluoro_resolution}")
+    fluoro_device = None
+    if args.patient_twin:
+        from native_fluoro_bootstrap import resolve_device
+
+        fluoro_device = resolve_device(args.fluoro_device)
 
     os.environ.setdefault("OMNI_KIT_ACCEPT_EULA", "YES")
     from isaaclab.app import AppLauncher
@@ -41,8 +76,12 @@ def main():
         catheter_backend=args.backend,
         patient_twin=args.patient_twin,
         fluoro_backend=None,
+        fluoro_device=fluoro_device,
+        fluoro_resolution=args.fluoro_resolution,
         episode_steps=600,
     )
+    if _needs_dl_denoiser_off():
+        cli.kit_args = DL_DENOISER_OFF
     app = AppLauncher(cli).app
     faulthandler.dump_traceback_later(90, repeat=True)
     import gymnasium as gym
@@ -123,6 +162,13 @@ def main():
                 worlds=args.worlds,
                 workflow=args.workflow,
                 patient=args.patient_twin,
+                fluoro_device=fluoro_device,
+                fluoro_resolution=args.fluoro_resolution,
+                numerical_iterations=(
+                    numerical_iteration_counts(env.cfg.sim.physics.solver_cfg.case)
+                    if args.backend == "numerical"
+                    else None
+                ),
                 control_hz=30,
                 physics_hz=120,
                 decimation=4,
