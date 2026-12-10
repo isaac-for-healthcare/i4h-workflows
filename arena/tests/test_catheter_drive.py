@@ -885,7 +885,9 @@ def test_a_captured_feed_matches_the_eager_one_bit_for_bit(monkeypatch):
 def test_a_captured_feed_follows_a_changed_step_and_slew_limit(monkeypatch):
     monkeypatch.delenv(FEED_LOG_ENV_VAR, raising=False)
     unit, reference = cuda_rail(), cuda_rail()
-    for dt, max_angular_speed in ((0.1, 2.0), (0.1, 2.0), (0.1, 2.0), (0.05, 2.0), (0.05, 2.0), (0.05, 0.5)):
+    # Each pair runs eagerly once, then is captured, then replays.
+    steps = ((0.1, 2.0),) * 3 + ((0.05, 2.0),) * 3 + ((0.05, 0.5),) * 3
+    for dt, max_angular_speed in steps:
         unit.max_angular_speed = reference.max_angular_speed = max_angular_speed
         commanded = torch.tensor([0.1, 0.2], device="cuda"), torch.tensor([5.0, -5.0], device="cuda")
         actual = unit.feed(*commanded, dt)
@@ -893,6 +895,9 @@ def test_a_captured_feed_follows_a_changed_step_and_slew_limit(monkeypatch):
         expected = (*reference.root_target(), torch.stack((spent, spin), dim=-1))
         for got, want in zip(actual, expected, strict=True):
             torch.testing.assert_close(got, want, rtol=0, atol=0)
+
+    for dt, max_angular_speed in set(steps):
+        assert unit._feed_graphs[(dt, max_angular_speed, unit._travel_limit_m)] is not None
 
 
 @needs_cuda
