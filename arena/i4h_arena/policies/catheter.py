@@ -10,6 +10,7 @@ and back and reports whether the fluoroscopy image followed it.
 
 from __future__ import annotations
 
+import functools
 from dataclasses import dataclass
 
 import gymnasium as gym
@@ -38,15 +39,35 @@ class _Timeline:
             self._ticks[slice(None) if env_ids is None else env_ids] = 0
 
 
-def _command_at(elapsed: torch.Tensor, schedule: list[tuple[float, tuple[float, float, float, float]]]) -> torch.Tensor:
-    """The command of the schedule segment each env's elapsed time falls in; zero after the last."""
-    command = torch.zeros(elapsed.shape[0], 4, device=elapsed.device, dtype=torch.float32)
-    start = 0.0
-    for duration, values in schedule:
-        within = (elapsed >= start) & (elapsed < start + duration)
-        command[within] = torch.tensor(values, device=elapsed.device)
+Schedule = tuple[tuple[float, tuple[float, float, float, float]], ...]
+
+
+@functools.lru_cache(maxsize=16)
+def _schedule_table(schedule: Schedule, device: torch.device) -> tuple[torch.Tensor, ...]:
+    """``(starts, ends, rows, commands)`` on ``device``; ``commands`` row 0 is the zero command for no segment."""
+    starts, ends, start = [], [], 0.0
+    for duration, _ in schedule:
+        starts.append(start)
+        ends.append(start + duration)
         start += duration
-    return command
+    commands = [(0.0, 0.0, 0.0, 0.0)] + [values for _, values in schedule]
+    return (
+        torch.tensor(starts, dtype=torch.float64, device=device),
+        torch.tensor(ends, dtype=torch.float64, device=device),
+        torch.arange(1, len(schedule) + 1, device=device),
+        torch.tensor(commands, dtype=torch.float32, device=device),
+    )
+
+
+def _command_at(elapsed: torch.Tensor, schedule: list[tuple[float, tuple[float, float, float, float]]]) -> torch.Tensor:
+    """The command of the schedule segment each env's elapsed time falls in; zero after the last.
+
+    Looked up on the device, because selecting rows with a mask reads its count back to the host.
+    Where segments overlap, the later one wins.
+    """
+    starts, ends, rows, commands = _schedule_table(tuple(schedule), elapsed.device)
+    within = (elapsed.unsqueeze(-1) >= starts) & (elapsed.unsqueeze(-1) < ends)
+    return commands[(within * rows).amax(dim=-1)]
 
 
 @dataclass
