@@ -358,21 +358,23 @@ class XpbdCatheterAsset(SensorBase):
         """Return the catheter polyline in Isaac world coordinates."""
         return self._catheter_provider().snapshot(num_envs)
 
+    def joint_positions(self) -> torch.Tensor:
+        """:meth:`joint_state`'s positions as ``(N, 3)`` float32 on the device, read without a host copy."""
+        if self._data.insertion_m is None or self._data.rotation_rad is None or self._data.command is None:
+            return torch.zeros((self._num_envs, 3), dtype=torch.float32, device=self._device)
+        bend = self._tip_bend_rad
+        if bend is None:
+            bend = torch.zeros_like(self._data.insertion_m)
+        positions = torch.stack((self._data.insertion_m, self._data.rotation_rad, bend.reshape(-1)), dim=-1)
+        return positions.detach().to(torch.float32)
+
     def joint_state(self) -> JointState:
         """Represent proximal insertion/rotation as recordable virtual joints."""
         names = ("insertion_m", "rotation_rad", "tip_bend_rad")
         if self._data.insertion_m is None or self._data.rotation_rad is None or self._data.command is None:
             zeros = np.zeros((self._num_envs, 3), dtype=np.float32)
             return JointState(pos=zeros, vel=zeros.copy(), names=names)
-        bend = self._tip_bend_rad
-        if bend is None:
-            bend = torch.zeros_like(self._data.insertion_m)
-        pos = (
-            torch.stack((self._data.insertion_m, self._data.rotation_rad, bend.reshape(-1)), dim=-1)
-            .detach()
-            .cpu()
-            .numpy()
-        )
+        pos = self.joint_positions().cpu().numpy()
         # The bend is commanded as a shape rather than a rate, so it has no
         # velocity of its own on this channel; differencing ``pos`` recovers one.
         rates = self._data.command.detach().cpu().numpy()
