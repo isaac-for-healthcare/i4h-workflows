@@ -117,3 +117,8 @@ Q/E** move the selected tip; **U/O, I/K, J/L** rotate it. **F/V** close/open
 a selected grasper, and holding **Shift** energizes the selected hook. **R**
 resets the scene. The teleop session runs without recording by default.
 This workflow currently supports keyboard input; MiniMou is not integrated.
+
+To record, run `./run.sh surgical_three_psm_chole --teleop --record` and press
+**Enter** to accept and save the current demonstration, then begin a new one.
+**R** discards the current attempt and resets. Acceptance is the operator's
+label; it does not establish surgical task success or qualify the data for training.

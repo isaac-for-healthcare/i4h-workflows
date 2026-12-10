@@ -61,3 +61,32 @@ def test_keyboard_selection_grip_and_reset_callbacks(monkeypatch):
     assert device.grip == [0, 1, 0]
     press("R")
     assert device.selected == 0 and device.grip == [0, 0, 0] and called == ["reset"]
+
+
+def test_keyboard_accepts_once_per_press_without_using_a_motion_key(monkeypatch):
+    import sys
+
+    types = SimpleNamespace(KEY_PRESS=1, KEY_REPEAT=2, KEY_RELEASE=3)
+    monkeypatch.setitem(sys.modules, "carb", SimpleNamespace(input=SimpleNamespace(KeyboardEventType=types)))
+    device = object.__new__(ThreePSMKeyboard)
+    device.cfg = SimpleNamespace(sim_device="cpu", key_hold_ttl_s=0.5)
+    device._buttons = {}
+    device._callbacks = {}
+    device.reset()
+    accepted = []
+    device.add_callback("ENTER", lambda: accepted.append(True))
+
+    def event(key, event_type):
+        device._on_event(SimpleNamespace(input=SimpleNamespace(name=key), type=event_type))
+
+    event("A", types.KEY_PRESS)
+    assert device.advance().reshape(3, 8)[0, 1] == -1
+    assert accepted == []
+    event("A", types.KEY_RELEASE)
+    event("ENTER", types.KEY_PRESS)
+    event("ENTER", types.KEY_REPEAT)
+    event("ENTER", types.KEY_RELEASE)
+    assert accepted == [True]
+    assert torch.count_nonzero(device.advance()) == 0
+    event("ENTER", types.KEY_PRESS)
+    assert accepted == [True, True]

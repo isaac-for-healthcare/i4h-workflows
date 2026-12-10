@@ -44,7 +44,7 @@ class ThreePSMKeyboard(DeviceBase):
             self._subscription = None
 
     def __str__(self):
-        return "Three PSM keyboard: 1/2/3 arm; WASDQE move; UO IK JL rotate; F/V grip; Shift hook; R reset"
+        return "Three PSM keyboard: 1/2/3 arm; WASDQE move; UO IK JL rotate; F/V grip; Shift hook; R reset; Enter accept demo"
 
     def reset(self):
         self.selected = 0
@@ -91,6 +91,6 @@ class ThreePSMKeyboard(DeviceBase):
                 self.grip[self.selected] = float(key == "F")
             elif key == "R":
                 self.reset()
-                if "R" in self._callbacks:
-                    self._callbacks["R"]()
+            if key in self._callbacks:
+                self._callbacks[key]()
         return True

@@ -17,6 +17,7 @@ SPEC.loader.exec_module(patcher)
 PATCH = ROOT / "third_party/isaaclab_teleop_no_record.patch"
 ACCEPT = ROOT / "third_party/isaaclab_teleop_accept.patch"
 SOLVER_RESET = ROOT / "third_party/isaaclab_teleop_solver_reset.patch"
+NATIVE_ACCEPT = ROOT / "third_party/isaaclab_teleop_native_accept.patch"
 
 
 @pytest.mark.parametrize("state", ["fresh", "previous", "current", "conflict"])
@@ -80,7 +81,10 @@ def _preimage(tmp_path: Path, text: str) -> None:
 
 @pytest.mark.parametrize("conflict", [False, True])
 @pytest.mark.parametrize("with_solver_reset", [False, True])
-def test_a_rerun_recognises_the_patch_under_the_accept_patch(tmp_path, monkeypatch, conflict, with_solver_reset):
+@pytest.mark.parametrize("native", [False, True])
+def test_a_rerun_recognises_the_patch_under_the_accept_patch(
+    tmp_path, monkeypatch, conflict, with_solver_reset, native
+):
     """setup.sh applies the accept patch on top, so a second run must still see the no-record patch."""
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
@@ -89,6 +93,8 @@ def test_a_rerun_recognises_the_patch_under_the_accept_patch(tmp_path, monkeypat
     _preimage(tmp_path, text)
     patcher.apply(tmp_path, PATCH)
     follow_ons = (ACCEPT, SOLVER_RESET) if with_solver_reset else (ACCEPT,)
+    if native:
+        follow_ons += (NATIVE_ACCEPT,)
     for follow_on in follow_ons:
         # Fill padding where each follow-on's context lands, then apply it in setup order.
         lines = source.read_text().splitlines(keepends=True)
