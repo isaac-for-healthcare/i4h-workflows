@@ -46,8 +46,3 @@ class CoupledPokeScene(Scene):
             cfg = config_transform(cfg)
         gym_id, cfg, _ = builder.build_registered(env_cfg=cfg, env_kwargs=kwargs)
         return gym_id, cfg
-
-
-class CoupledPokeCholeScene(CoupledPokeScene):
-    name = "coupled_poke_chole"
-    profile = "chole-1x"
