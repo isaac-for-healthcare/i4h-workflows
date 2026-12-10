@@ -48,5 +48,7 @@ def test_vl_server_matches_run_sh() -> None:
     run_sh = (ROOT / "local-agent" / "run.sh").read_text()
     env = _env(_vl_server_argv())
     for name in ("USER", "LOGNAME"):
-        assert f'-e "{name}=${{USER:-i4h}}"' in run_sh
-        assert f"{name}" in env
+        # Read run.sh's value, then compare: a change on either side must fail here.
+        values = set(re.findall(rf'-e "{name}=([^"]+)"', run_sh))
+        assert len(values) == 1, f"run.sh sets {name} to {sorted(values)}; expected one value"
+        assert env[name] == values.pop()
