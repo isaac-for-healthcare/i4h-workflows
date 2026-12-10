@@ -116,6 +116,45 @@ def test_fluoroscopy_is_recorded_as_the_image_and_its_signal() -> None:
     assert float(values["fluoroscopy_attenuation"].max()) == pytest.approx(0.25)
 
 
+def test_joint_positions_are_recorded_from_the_device_when_the_provider_offers_them() -> None:
+    positions = torch.arange(8, dtype=torch.float32).reshape(2, 4)
+
+    class Provider:
+        def joint_positions(self):
+            return positions
+
+        def joint_state(self):
+            raise AssertionError("the host copy is not needed")
+
+    term = object.__new__(catheter_recording.CatheterStateRecorder)
+    term._env = SimpleNamespace(num_envs=2)
+    term._provider = Provider()
+
+    key, recorded = term.record_pre_step()
+    assert key == "obs/joint_pos" and recorded.data_ptr() == positions.data_ptr()
+
+    term._provider = SimpleNamespace(joint_state=lambda: SimpleNamespace(pos=positions.numpy()))
+    key, recorded = term.record_pre_step()
+    assert key == "obs/joint_pos"
+    torch.testing.assert_close(recorded, positions)
+
+
+@pytest.mark.parametrize("bend", [None, torch.tensor([0.3, -0.2])])
+def test_the_rods_device_joint_positions_match_its_joint_state(bend) -> None:
+    from i4h_arena.medical.xpbd_catheter import XpbdCatheterAsset
+
+    rod = object.__new__(XpbdCatheterAsset)
+    rod._num_envs, rod._device, rod._tip_bend_rad = 2, "cpu", bend
+    rod._data = SimpleNamespace(insertion_m=None, rotation_rad=None, command=None)
+    np.testing.assert_array_equal(rod.joint_positions().numpy(), rod.joint_state().pos)
+
+    rod._data = SimpleNamespace(
+        insertion_m=torch.tensor([0.1, 0.2]), rotation_rad=torch.tensor([1.0, -1.0]), command=torch.zeros(2, 2)
+    )
+    np.testing.assert_array_equal(rod.joint_positions().numpy(), rod.joint_state().pos)
+    assert rod.joint_positions().dtype == torch.float32
+
+
 def test_diagnostics_are_recorded_every_step_with_nan_until_measured(monkeypatch) -> None:
     measurements = [{}, {"tip_world_m": np.array([1.0, 2.0, 3.0]), "kinked_nodes": 2.0}]
 
