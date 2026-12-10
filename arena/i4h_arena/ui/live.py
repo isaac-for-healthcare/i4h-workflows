@@ -67,6 +67,12 @@ def attach(env: Any, env_ids: Any, scene_name: str) -> None:
                 controls=CONTROLS,
             )
         )
+    if getattr(env.cfg, "navigation_backend", None) == "numerical":
+        from i4h_arena.medical.solver_settings import NumericalSolverSettings
+        from i4h_arena.ui.solver_settings_window import SolverSettingsWindow
+
+        env.solver_settings = NumericalSolverSettings(env)
+        _windows.append(SolverSettingsWindow(env.solver_settings))
     _last_episode_step = None
     _subscription = omni.kit.app.get_app().get_update_event_stream().create_subscription_to_pop(_refresh)
 
