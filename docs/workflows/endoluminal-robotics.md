@@ -326,6 +326,16 @@ The four outputs are insertion velocity (m/s), axial rotation rate (rad/s), tip 
 
 Older checkpoints trained with only `catheter` and `carm` state do not have the current target/route contract. Reconvert compatible demonstrations and fine-tune with the current modality configuration and normalization statistics before using those checkpoints with this profile. Changing the input configuration alone does not teach an existing checkpoint to use the new values.
 
+#### Detector resolution and checkpoint compatibility
+
+Both navigation RL profiles render native 256 × 256 fluoroscopy through `simulation.fluoro_resolution`. This changes the image distribution from a 1024 × 1024 detector followed by the policy's resize: a native pixel samples one ray, whereas downsampling combines samples, and overlay rasterization differs. Matching the model's 256 × 256 input shape does not establish checkpoint compatibility or policy quality.
+
+Catheter annotations, guidance strokes, nodes, tip outline and tip centre scale from their original sizes at a 1024-pixel detector edge. The 1024 overlay stays unchanged. Thin strokes still have a one-pixel minimum, so native-256 overlays are not pixel-identical to resized-1024 overlays.
+
+For the native-256 profiles, collect demonstrations with `--fluoro-resolution 256`, convert them and retrain the catheter SFT checkpoint before RL post-training. Use `--fluoro-resolution 256` for the IL baseline and exported-checkpoint evaluation as well. Re-resizing old 1024 recordings cannot reproduce native ray sampling. Existing checkpoints trained on 1024-rendered demonstrations should retain `simulation.fluoro_resolution: 1024` in the RL profile and use `--fluoro-resolution 1024` for evaluation until a separate migration is qualified. Keep the solver, patient, action contract and preprocessing consistent across these stages.
+
+Performance measurements alone do not qualify this migration. Checkpoint success, containment and training quality at native 256 still need evaluation against the existing 1024 pipeline; no equivalence is claimed here.
+
 ### 1. Collect and convert demonstrations
 
 Use a patient twin so recording, goal labels, and reward all refer to the same route. For current RL post-training, collect demonstrations with `--catheter-backend legacy` and evaluate the IL baseline with that same backend. For the intended Franka deployment, collect and validate in `endoluminal_navigation_arm`, which uses the coupled MJWarp + XPBD solver. Its four command channels match the armless scene, but the carrier arm changes the simulated dynamics.

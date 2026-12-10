@@ -29,6 +29,9 @@ class SimulationProfile:
     enable_cameras: bool
     #: Slang device for patient-CT fluoroscopy, or ``None`` for the simulator's default.
     fluoro_device: str | None = None
+    #: Square fluoroscopy detector edge in pixels, or ``None`` for the scene's.
+    #: Checkpoint validation through ``run.sh`` should pass the same ``--fluoro-resolution``.
+    fluoro_resolution: int | None = None
     #: Navigation catheter solver, or ``None`` for a scene without a catheter.
     #: Checkpoint validation through ``run.sh`` has to select the same solver.
     catheter_backend: str | None = None
@@ -166,7 +169,8 @@ class RLProfile:
 
         simulation_raw = need("simulation", dict)
         simulation_unknown = sorted(
-            set(simulation_raw) - {"env_spacing", "presets", "enable_cameras", "fluoro_device", "catheter_backend"}
+            set(simulation_raw)
+            - {"env_spacing", "presets", "enable_cameras", "fluoro_device", "fluoro_resolution", "catheter_backend"}
         )
         if simulation_unknown:
             raise ProfileError(f"{path}: unknown simulation fields: {', '.join(simulation_unknown)}")
@@ -184,6 +188,14 @@ class RLProfile:
         fluoro_device = simulation_raw.get("fluoro_device")
         if fluoro_device is not None and fluoro_device not in FLUORO_DEVICES:
             raise ProfileError(f"{path}: simulation.fluoro_device must be one of {', '.join(FLUORO_DEVICES)}")
+        fluoro_resolution = simulation_raw.get("fluoro_resolution")
+        if fluoro_resolution is not None:
+            if isinstance(fluoro_resolution, bool) or not isinstance(fluoro_resolution, int) or fluoro_resolution <= 0:
+                raise ProfileError(f"{path}: simulation.fluoro_resolution must be a positive pixel count")
+            if trainer != "rlinf":
+                raise ProfileError(f"{path}: simulation.fluoro_resolution is only supported for RLinf profiles")
+            if "fluoroscopy" not in cameras:
+                raise ProfileError(f"{path}: simulation.fluoro_resolution needs the fluoroscopy camera")
         catheter_backend = simulation_raw.get("catheter_backend")
         if catheter_backend is not None and catheter_backend not in CATHETER_BACKENDS:
             raise ProfileError(f"{path}: simulation.catheter_backend must be one of {', '.join(CATHETER_BACKENDS)}")
@@ -246,6 +258,7 @@ class RLProfile:
                 presets=presets,
                 enable_cameras=enable_cameras,
                 fluoro_device=fluoro_device,
+                fluoro_resolution=fluoro_resolution,
                 catheter_backend=catheter_backend,
             ),
             resources=resources,
