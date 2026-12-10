@@ -33,7 +33,7 @@ ISAACSIM_SKILLS_DIR="IsaacSim-74a9356"
 # contract; the twin includes the --allow-disconnected-centerline build opt-out (twin #51,
 # NVBug 7198901). Override *_REF for qualification;
 # release defaults always name an immutable physics commit.
-I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-311ef937281efaad801a4f8f5b61030f65994d95}"
+I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-9e185370d3697eca990ce8d1ddf39ea1ae331a3c}"
 I4H_PHYSICS_SIM_DIR="i4h-physics-simulation"
 I4H_SENSOR_SIM_REF="${I4H_SENSOR_SIM_REF:-2f0a54b396ea395216a27a9ae02dd182dfe71ea2}"
 I4H_SENSOR_SIM_DIR="i4h-sensor-simulation"
@@ -332,12 +332,15 @@ if [[ -d "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}/.git" ]]; then
     "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}" \
     "${THIRD_PARTY_DIR}/isaaclab_newton_rebind_after_reset.patch"
   # Recognizes fresh, previous and current isaaclab_teleop_no_record.patch installations, also
-  # under the accept patch below, which it lifts while it checks and then puts back.
+  # under the accept and solver-reset patches below, which it lifts while checking and puts back.
   python3 "${SCRIPT_DIR}/../scripts/apply_teleop_patch.py" "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}"
   # Scenes without a success term (tablecloth) save a demonstration only when the operator presses [A].
   apply_patch_once "Isaac Lab teleop accept control" \
     "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}" \
     "${THIRD_PARTY_DIR}/isaaclab_teleop_accept.patch"
+  apply_patch_once "Isaac Lab teleop solver reset boundary" \
+    "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}" \
+    "${THIRD_PARTY_DIR}/isaaclab_teleop_solver_reset.patch"
   # Isaac Lab 3.0's replay_demos.py builds a keyboard for pause/resume unconditionally, which
   # fails without a Kit window; headless replays need it skipped.
   # The keyboard window check then replaces that patch's try/except with a check made before the keyboard is
