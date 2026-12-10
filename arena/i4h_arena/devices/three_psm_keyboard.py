@@ -2,12 +2,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """Keyboard device for the three PSM action contract."""
 
+import logging
 import time
 import weakref
 
 import torch
 from isaaclab.devices.device_base import DeviceBase, DeviceCfg
 from isaaclab.utils import configclass
+
+logger = logging.getLogger(__name__)
 
 
 @configclass
@@ -59,8 +62,13 @@ class ThreePSMKeyboard(DeviceBase):
         if button is not None:
             try:
                 return bool(self._input.get_keyboard_value(self._keyboard, button))
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
                 self._buttons.clear()
+                logger.warning(
+                    "Keyboard polling failed; using keyboard events with a %.2f s hold timeout: %s",
+                    self.cfg.key_hold_ttl_s,
+                    exc,
+                )
         return key in self._held and time.monotonic() - self._held[key] <= self.cfg.key_hold_ttl_s
 
     def advance(self):

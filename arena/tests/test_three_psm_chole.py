@@ -3,6 +3,7 @@
 """Three-arm action and cavity contract checks, without a simulator."""
 
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import torch
 
@@ -90,3 +91,25 @@ def test_keyboard_accepts_once_per_press_without_using_a_motion_key(monkeypatch)
     assert torch.count_nonzero(device.advance()) == 0
     event("ENTER", types.KEY_PRESS)
     assert accepted == [True, True]
+
+
+def test_keyboard_polling_failure_warns_once_and_preserves_event_timeout(monkeypatch, caplog):
+    device = object.__new__(ThreePSMKeyboard)
+    device.cfg = SimpleNamespace(key_hold_ttl_s=0.5)
+    device._buttons = {"W": object(), "S": object()}
+    device._keyboard = object()
+    device._input = SimpleNamespace(get_keyboard_value=Mock(side_effect=RuntimeError("poll unavailable")))
+    device._held = {"W": 10.0}
+    monkeypatch.setattr("i4h_arena.devices.three_psm_keyboard.time.monotonic", lambda: 10.1)
+
+    assert device._active("W")
+    assert not device._active("S")
+    assert device._active("W")
+    device._input.get_keyboard_value.assert_called_once()
+    assert len(caplog.records) == 1
+    assert "Keyboard polling failed" in caplog.text and "0.50 s" in caplog.text
+    assert "poll unavailable" in caplog.text
+
+    monkeypatch.setattr("i4h_arena.devices.three_psm_keyboard.time.monotonic", lambda: 10.6)
+    assert not device._active("W")
+    assert len(caplog.records) == 1
