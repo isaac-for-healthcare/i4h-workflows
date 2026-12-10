@@ -112,6 +112,12 @@ this interactive scene has no surgical success criterion. It uses one-way
 coupling: tools deform tissue, without reaction feedback to the arms. The
 medium case retains its blood and bile systems.
 
+Cavity removal changes physics as well as display: tissue and blood/bile no
+longer collide with the abdominal wall, and fluids retain only their remaining
+contacts and bounds. This is an intentional exploration setting; cavity-free
+tissue/fluid stability has not been qualified. Rendered-scene inspection and
+operator checks of grasping, cutting, reset and recording/replay remain required.
+
 Use **1/2/3** to select the left grasper, right grasper or hook. **W/S, A/D,
 Q/E** move the selected tip; **U/O, I/K, J/L** rotate it. **F/V** close/open
 a selected grasper, and holding **Shift** energizes the selected hook. **R**
