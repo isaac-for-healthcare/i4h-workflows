@@ -1,7 +1,7 @@
 ---
 name: i4h-workflow-e2e
 description: Run the maintained workflow data-to-policy pipeline from recording through checkpoint validation. Use for full end-to-end requests; do not use for one individual stage.
-compatibility: Uses an existing i4h-workflows checkout, or clones github.com/isaac-for-healthcare/i4h-workflows over the network when none is found; any other source needs the user's confirmation. Runs scripts/e2e/run.sh, which records, converts, fine-tunes, and validates through the repository's launchers; needs an NVIDIA GPU and the setup environments.
+compatibility: Needs an existing i4h-workflows checkout and does not clone one; i4h-workflow-setup does. Runs scripts/e2e/run.sh, which records, converts, fine-tunes, and validates through the repository's launchers; needs an NVIDIA GPU and the setup environments.
 license: Apache-2.0
 metadata:
   author: "Isaac for Healthcare Team <isaac-for-healthcare-support@nvidia.com>"
@@ -20,6 +20,12 @@ metadata:
 
 Use the maintained driver so stage resolution, artifacts, logs, and checkpoint handoff stay consistent with the current scene and task manifests.
 
+The core command, run only after the steps below resolve its inputs:
+
+```bash
+./scripts/e2e/run.sh --env <workflow>
+```
+
 ## Instructions
 
 1. Resolve the base checkout and a workflow the driver supports.
@@ -27,31 +33,17 @@ Use the maintained driver so stage resolution, artifacts, logs, and checkpoint h
 3. Execute the maintained driver in the foreground.
 4. Inspect every stage artifact before reporting completion.
 
-## Resolve the checkout
+## Locate the checkout
 
 ```bash
-export I4H_WORKFLOWS_REPO_URL="${I4H_WORKFLOWS_REPO_URL:-https://github.com/isaac-for-healthcare/i4h-workflows}"
-I4H_REPO_DIR_NAME="${I4H_WORKFLOWS_REPO_URL%/}"
-I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*/}"
-I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*:}"
-I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME%.git}"
-[ -n "$I4H_REPO_DIR_NAME" ] || { echo "Cannot derive a checkout name from I4H_WORKFLOWS_REPO_URL" >&2; exit 2; }
 ROOT="${I4H_WORKFLOWS:-$(git rev-parse --show-toplevel 2>/dev/null)}"
-if [ ! -d "$ROOT/arena/i4h_arena/scenes/manifest" ]; then
-  ROOT="${I4H_WORKFLOWS:-$HOME/$I4H_REPO_DIR_NAME}"
-  [ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || {
-    case "${I4H_WORKFLOWS_REPO_URL%/}" in
-      https://github.com/isaac-for-healthcare/i4h-workflows|https://github.com/isaac-for-healthcare/i4h-workflows.git) ;;
-      *) [ "${I4H_WORKFLOWS_REPO_URL_TRUSTED:-}" = "${I4H_WORKFLOWS_REPO_URL%/}" ] || { echo "Untrusted workflows source $I4H_WORKFLOWS_REPO_URL: ask the user to confirm it, then set I4H_WORKFLOWS_REPO_URL_TRUSTED to the same URL" >&2; exit 2; } ;;
-    esac
-    git clone "$I4H_WORKFLOWS_REPO_URL" "$ROOT" || exit 2
-  }
-fi
+[ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || ROOT="$HOME/i4h-workflows"
+[ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || { echo "No i4h-workflows checkout found: run i4h-workflow-setup first" >&2; exit 2; }
 export I4H_WORKFLOWS="$ROOT"
-cd "$ROOT"
+cd "$ROOT" || exit 2
 ```
 
-Treat this resolver as part of the skill contract: a hosted copy may run outside the base repository, so never assume the current checkout contains `arena/i4h_arena/scenes/manifest`. `I4H_WORKFLOWS_REPO_URL` selects the clone source. When `I4H_WORKFLOWS` is unset, derive the fallback directory from that URL; set `I4H_WORKFLOWS` only to reuse or choose a specific destination. Never replace an existing checkout. The resolver clones only the maintained URL: any other `I4H_WORKFLOWS_REPO_URL` stops it until the user has confirmed that source and `I4H_WORKFLOWS_REPO_URL_TRUSTED` is set to the same URL.
+A hosted copy may run outside the base repository, so never assume the current directory is a checkout. This skill does not clone or install anything: when no checkout is found, stop and use `i4h-workflow-setup`, which clones the maintained repository.
 
 The driver supports `scissor_pick_and_place` (GR00T N1.5 in `SoarmScissors`, `soarm_scissors`) and `ultrasound_liver_scan` (PI0 in `PandaPhantom`, `panda_phantom`); any other workflow exits with status 2. It reads the embodiment, task text, and trainability from the task manifest and the annotate settings (criterion, cameras, judge, frames, state, min_fraction) from the scene manifest's `annotate` block, falling back to the task text. The dry-run prints the resolved `[e2e] env=... scene=... stack=... task=... robot=... trainable=...` and `[e2e] annotate:` lines.
 

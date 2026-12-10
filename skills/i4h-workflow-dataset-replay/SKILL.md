@@ -1,7 +1,7 @@
 ---
 name: i4h-workflow-dataset-replay
 description: Replay recorded HDF5 episodes in the workflow's Arena environment with replay_demos.py. Use for visual trajectory and recording verification; do not use for policy evaluation or LeRobot data.
-compatibility: Uses an existing i4h-workflows checkout, or clones github.com/isaac-for-healthcare/i4h-workflows over the network when none is found; any other source needs the user's confirmation. Runs ./run.sh --replay, which launches Isaac Sim on an NVIDIA GPU with Isaac Lab's replay_demos.py, and the tools/dataset CLI.
+compatibility: Needs an existing i4h-workflows checkout and does not clone one; i4h-workflow-setup does. Runs ./run.sh --replay, which launches Isaac Sim on an NVIDIA GPU with Isaac Lab's replay_demos.py, and the tools/dataset CLI.
 license: Apache-2.0
 metadata:
   author: "Isaac for Healthcare Team <isaac-for-healthcare-support@nvidia.com>"
@@ -21,9 +21,16 @@ metadata:
 
 Restore each selected episode's recorded initial state, apply its stored actions in the matching IsaacLab-Arena environment with `./run.sh <workflow> --replay`, which runs Isaac Lab's `replay_demos.py`, and inspect the result visibly.
 
+The core command, run only after the steps below resolve its inputs:
+
+```bash
+# Replays the recording with Isaac Lab's replay_demos.py
+./run.sh <workflow> --replay "$HDF5_PATH" --episode <index> -- --validate_success_rate
+```
+
 ## Instructions
 
-1. Run the checkout resolver and select the exact HDF5.
+1. Locate the checkout (or use `i4h-workflow-setup` first) and select the exact HDF5.
 2. Identify the workflow or scene and the options the recording was made with.
 3. Map the requested episode to a replay index.
 4. Run the replay visibly in the foreground through completion.
@@ -31,29 +38,15 @@ Restore each selected episode's recorded initial state, apply its stored actions
 ## Resolve the recording
 
 ```bash
-export I4H_WORKFLOWS_REPO_URL="${I4H_WORKFLOWS_REPO_URL:-https://github.com/isaac-for-healthcare/i4h-workflows}"
-I4H_REPO_DIR_NAME="${I4H_WORKFLOWS_REPO_URL%/}"
-I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*/}"
-I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*:}"
-I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME%.git}"
-[ -n "$I4H_REPO_DIR_NAME" ] || { echo "Cannot derive a checkout name from I4H_WORKFLOWS_REPO_URL" >&2; exit 2; }
 ROOT="${I4H_WORKFLOWS:-$(git rev-parse --show-toplevel 2>/dev/null)}"
-if [ ! -d "$ROOT/arena/i4h_arena/scenes/manifest" ]; then
-  ROOT="${I4H_WORKFLOWS:-$HOME/$I4H_REPO_DIR_NAME}"
-  [ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || {
-    case "${I4H_WORKFLOWS_REPO_URL%/}" in
-      https://github.com/isaac-for-healthcare/i4h-workflows|https://github.com/isaac-for-healthcare/i4h-workflows.git) ;;
-      *) [ "${I4H_WORKFLOWS_REPO_URL_TRUSTED:-}" = "${I4H_WORKFLOWS_REPO_URL%/}" ] || { echo "Untrusted workflows source $I4H_WORKFLOWS_REPO_URL: ask the user to confirm it, then set I4H_WORKFLOWS_REPO_URL_TRUSTED to the same URL" >&2; exit 2; } ;;
-    esac
-    git clone "$I4H_WORKFLOWS_REPO_URL" "$ROOT" || exit 2
-  }
-fi
+[ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || ROOT="$HOME/i4h-workflows"
+[ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || { echo "No i4h-workflows checkout found: run i4h-workflow-setup first" >&2; exit 2; }
 export I4H_WORKFLOWS="$ROOT"
-cd "$ROOT"
+cd "$ROOT" || exit 2
 find runs -name '*.hdf5' -type f -printf '%T@ %p\n' | sort -nr | head
 ```
 
-Treat the resolver above as part of the skill contract: a hosted copy may run outside the base repository, so never assume the current checkout contains `arena/i4h_arena/scenes/manifest`. `I4H_WORKFLOWS_REPO_URL` selects the clone source. When `I4H_WORKFLOWS` is unset, derive the fallback directory from that URL; set `I4H_WORKFLOWS` only to reuse or choose a specific destination. Never replace an existing checkout. The resolver clones only the maintained URL: any other `I4H_WORKFLOWS_REPO_URL` stops it until the user has confirmed that source and `I4H_WORKFLOWS_REPO_URL_TRUSTED` is set to the same URL.
+A hosted copy may run outside the base repository, so never assume the current directory is a checkout. This skill does not clone or install anything: when no checkout is found, stop and use `i4h-workflow-setup`, which clones the maintained repository.
 
 Use an explicit or current-chain recording first. Otherwise select the newest plausible HDF5 and state that choice. Never substitute an older file after a failed recording.
 

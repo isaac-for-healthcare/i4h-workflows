@@ -1,7 +1,7 @@
 ---
 name: i4h-workflow-dataset-teleop
 description: Record teleoperated demonstrations in a workflow's Arena environment with record_demos.py. Use for keyboard, leader-arm, or XR input; do not use for policy evaluation or rule-based recording.
-compatibility: Uses an existing i4h-workflows checkout, or clones github.com/isaac-for-healthcare/i4h-workflows over the network when none is found; any other source needs the user's confirmation. Runs ./run.sh --teleop --record, which launches Isaac Sim on an NVIDIA GPU with Isaac Lab's record_demos.py, and the tools/dataset CLI.
+compatibility: Needs an existing i4h-workflows checkout and does not clone one; i4h-workflow-setup does. Runs ./run.sh --teleop --record, which launches Isaac Sim on an NVIDIA GPU with Isaac Lab's record_demos.py, and the tools/dataset CLI.
 license: Apache-2.0
 metadata:
   author: "Isaac for Healthcare Team <isaac-for-healthcare-support@nvidia.com>"
@@ -21,6 +21,13 @@ metadata:
 
 Drive a workflow's IsaacLab-Arena environment with a human-input device through `./run.sh <workflow> --teleop --record`, which runs Isaac Lab's `record_demos.py`. It writes each demonstration that reaches the environment's success termination to an Isaac Lab HDF5 dataset.
 
+The core command, run only after the steps below resolve its inputs:
+
+```bash
+# Records demonstrations with Isaac Lab's record_demos.py
+./run.sh <workflow> --teleop <device> --episodes <N> --record --run-dir "$RUN_DIR"
+```
+
 ## Instructions
 
 1. Resolve the checkout, the workflow, and its teleop device.
@@ -31,30 +38,16 @@ Drive a workflow's IsaacLab-Arena environment with a human-input device through 
 ## Resolve support
 
 ```bash
-export I4H_WORKFLOWS_REPO_URL="${I4H_WORKFLOWS_REPO_URL:-https://github.com/isaac-for-healthcare/i4h-workflows}"
-I4H_REPO_DIR_NAME="${I4H_WORKFLOWS_REPO_URL%/}"
-I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*/}"
-I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*:}"
-I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME%.git}"
-[ -n "$I4H_REPO_DIR_NAME" ] || { echo "Cannot derive a checkout name from I4H_WORKFLOWS_REPO_URL" >&2; exit 2; }
 ROOT="${I4H_WORKFLOWS:-$(git rev-parse --show-toplevel 2>/dev/null)}"
-if [ ! -d "$ROOT/arena/i4h_arena/scenes/manifest" ]; then
-  ROOT="${I4H_WORKFLOWS:-$HOME/$I4H_REPO_DIR_NAME}"
-  [ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || {
-    case "${I4H_WORKFLOWS_REPO_URL%/}" in
-      https://github.com/isaac-for-healthcare/i4h-workflows|https://github.com/isaac-for-healthcare/i4h-workflows.git) ;;
-      *) [ "${I4H_WORKFLOWS_REPO_URL_TRUSTED:-}" = "${I4H_WORKFLOWS_REPO_URL%/}" ] || { echo "Untrusted workflows source $I4H_WORKFLOWS_REPO_URL: ask the user to confirm it, then set I4H_WORKFLOWS_REPO_URL_TRUSTED to the same URL" >&2; exit 2; } ;;
-    esac
-    git clone "$I4H_WORKFLOWS_REPO_URL" "$ROOT" || exit 2
-  }
-fi
+[ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || ROOT="$HOME/i4h-workflows"
+[ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || { echo "No i4h-workflows checkout found: run i4h-workflow-setup first" >&2; exit 2; }
 export I4H_WORKFLOWS="$ROOT"
-cd "$ROOT"
+cd "$ROOT" || exit 2
 ./run.sh list
 ./run.sh show <workflow> --teleop
 ```
 
-Treat the resolver above as part of the skill contract: a hosted copy may run outside the base repository, so never assume the current checkout contains `arena/i4h_arena/scenes/manifest`. `I4H_WORKFLOWS_REPO_URL` selects the clone source. When `I4H_WORKFLOWS` is unset, derive the fallback directory from that URL; set `I4H_WORKFLOWS` only to reuse or choose a specific destination. Never replace an existing checkout. The resolver clones only the maintained URL: any other `I4H_WORKFLOWS_REPO_URL` stops it until the user has confirmed that source and `I4H_WORKFLOWS_REPO_URL_TRUSTED` is set to the same URL.
+A hosted copy may run outside the base repository, so never assume the current directory is a checkout. This skill does not clone or install anything: when no checkout is found, stop and use `i4h-workflow-setup`, which clones the maintained repository.
 
 Map the workflow id to a workflow `./run.sh list` shows, and read the teleop controls on its page in `docs/workflows/<specialty>.md`. Its declaration, `workflows/<specialty>/<workflow>.yaml`, lists the devices of its `teleop` mode, the first being the default, with any options a device needs; each is a key of `teleop_devices` in the scene's `configure_env_cfg`. `./run.sh show <workflow> --teleop [DEVICE]` prints the `record_demos.py` command.
 

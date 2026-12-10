@@ -1,7 +1,7 @@
 ---
 name: i4h-workflow-dataset-annotate
 description: Grade or filter Isaac Lab HDF5 episodes of i4h workflows with an OpenAI-compatible vision model. Use for visual success labels; do not use for replay, policy evaluation, or recordings without frames.
-compatibility: Uses an existing i4h-workflows checkout, or clones github.com/isaac-for-healthcare/i4h-workflows over the network when none is found; any other source needs the user's confirmation. Runs the tools/annotator CLI with uv against a caller-provided OpenAI-compatible vision endpoint, or starts the local vLLM server with tools/annotator/scripts/vllm.sh; writes labels only with --write.
+compatibility: Needs an existing i4h-workflows checkout and does not clone one; i4h-workflow-setup does. Runs the tools/annotator CLI with uv against a caller-provided OpenAI-compatible vision endpoint, or starts the local vLLM server with tools/annotator/scripts/vllm.sh; writes labels only with --write.
 license: Apache-2.0
 metadata:
   author: "Isaac for Healthcare Team <isaac-for-healthcare-support@nvidia.com>"
@@ -21,9 +21,17 @@ metadata:
 
 Grade sampled camera frames of recorded episodes against a natural-language success criterion with `tools/annotator`, keeping VLM labels separate from simulator success.
 
+The core command, run only after the steps below resolve its inputs:
+
+```bash
+# Grade each episode's camera frames with the OpenAI-compatible vision model
+uv run --project tools/annotator i4h-annotator --task "<success criterion>" "${VLM_ARGS[@]}" \
+  offline /absolute/path/to/recording.hdf5 --write
+```
+
 ## Instructions
 
-1. Run the checkout resolver and select one HDF5 and one criterion.
+1. Locate the checkout (or use `i4h-workflow-setup` first) and select one HDF5 and one criterion.
 2. Test camera sampling and the vision endpoint.
 3. Run grading and optional filtering on every selected episode.
 4. Compare verdict and output counts.
@@ -31,29 +39,15 @@ Grade sampled camera frames of recorded episodes against a natural-language succ
 ## Resolve input and criterion
 
 ```bash
-export I4H_WORKFLOWS_REPO_URL="${I4H_WORKFLOWS_REPO_URL:-https://github.com/isaac-for-healthcare/i4h-workflows}"
-I4H_REPO_DIR_NAME="${I4H_WORKFLOWS_REPO_URL%/}"
-I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*/}"
-I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*:}"
-I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME%.git}"
-[ -n "$I4H_REPO_DIR_NAME" ] || { echo "Cannot derive a checkout name from I4H_WORKFLOWS_REPO_URL" >&2; exit 2; }
 ROOT="${I4H_WORKFLOWS:-$(git rev-parse --show-toplevel 2>/dev/null)}"
-if [ ! -d "$ROOT/arena/i4h_arena/scenes/manifest" ]; then
-  ROOT="${I4H_WORKFLOWS:-$HOME/$I4H_REPO_DIR_NAME}"
-  [ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || {
-    case "${I4H_WORKFLOWS_REPO_URL%/}" in
-      https://github.com/isaac-for-healthcare/i4h-workflows|https://github.com/isaac-for-healthcare/i4h-workflows.git) ;;
-      *) [ "${I4H_WORKFLOWS_REPO_URL_TRUSTED:-}" = "${I4H_WORKFLOWS_REPO_URL%/}" ] || { echo "Untrusted workflows source $I4H_WORKFLOWS_REPO_URL: ask the user to confirm it, then set I4H_WORKFLOWS_REPO_URL_TRUSTED to the same URL" >&2; exit 2; } ;;
-    esac
-    git clone "$I4H_WORKFLOWS_REPO_URL" "$ROOT" || exit 2
-  }
-fi
+[ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || ROOT="$HOME/i4h-workflows"
+[ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || { echo "No i4h-workflows checkout found: run i4h-workflow-setup first" >&2; exit 2; }
 export I4H_WORKFLOWS="$ROOT"
-cd "$ROOT"
+cd "$ROOT" || exit 2
 find runs -name '*.hdf5' -type f -printf '%T@ %p\n' | sort -nr | head
 ```
 
-Treat the resolver above as part of the skill contract: a hosted copy may run outside the base repository, so never assume the current checkout contains `arena/i4h_arena/scenes/manifest`. `I4H_WORKFLOWS_REPO_URL` selects the clone source. When `I4H_WORKFLOWS` is unset, derive the fallback directory from that URL; set `I4H_WORKFLOWS` only to reuse or choose a specific destination. Never replace an existing checkout. The resolver clones only the maintained URL: any other `I4H_WORKFLOWS_REPO_URL` stops it until the user has confirmed that source and `I4H_WORKFLOWS_REPO_URL_TRUSTED` is set to the same URL.
+A hosted copy may run outside the base repository, so never assume the current directory is a checkout. This skill does not clone or install anything: when no checkout is found, stop and use `i4h-workflow-setup`, which clones the maintained repository.
 
 Use the explicit or current-chain HDF5. "All recorded episodes" means every episode in that selected file, not every historical run. Inspect it with `uv run --project tools/dataset i4h-dataset inspect <file>`, which lists each demo's cameras (`obs/<camera>` frames). Identify its scene from the conversation or the run directory; `record_demos.py` recordings also name it as `env_name` in the `data` group's `env_args` attribute.
 

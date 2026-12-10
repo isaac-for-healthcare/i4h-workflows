@@ -1,7 +1,7 @@
 ---
 name: i4h-workflow-scene-edit
 description: Edit an existing i4h workflow scene or its policy and task contracts. Use for assets, layout, cameras, randomization, policies, task text, or success rules; do not use to create a new workflow.
-compatibility: Uses or clones the i4h-workflows checkout. Edits scene, policy, and task sources; runs ./run.sh, the live Isaac Sim bridge, live_scene_edit.py, authoring_info.py, and repository tests.
+compatibility: Needs an existing i4h-workflows checkout and does not clone one. Edits scene, policy, and task sources; runs ./run.sh, the live Isaac Sim bridge, live_scene_edit.py, authoring_info.py, and repository tests.
 license: Apache-2.0
 metadata:
   author: "Isaac for Healthcare Team <isaac-for-healthcare-support@nvidia.com>"
@@ -20,9 +20,16 @@ metadata:
 
 Iterate on an existing scene in one live simulator session, and persist the confirmed state only when explicitly asked to bake, save, or persist.
 
+The core command, run only after the steps below resolve its inputs:
+
+```bash
+./local-agent/bridge.sh start <scene>
+arena/.venv/bin/python scripts/live_scene_edit.py set-transform --prim-path <prim> --position <x,y,z>
+```
+
 ## Instructions
 
-1. Run the checkout resolver and inspect target ownership.
+1. Locate the checkout (or use `i4h-workflow-setup` first) and inspect target ownership.
 2. Start or reuse one bridge-backed live-authoring session by default and capture a visible baseline.
 3. Read the minimal upstream guidance and apply each requested edit as its own observable live-stage transaction without changing source.
 4. On an explicit bake/save/persist instruction, export the accumulated live state, inspect its resolved authoring facts, and have the coding agent edit the smallest owning sources.
@@ -31,26 +38,12 @@ Iterate on an existing scene in one live simulator session, and persist the conf
 
 ## Resolve and inspect
 
-Before resolving the checkout, use the maintained repository below or an alternative already selected by the user or trusted project configuration. Check an existing checkout's origin and working-tree changes before executing its scripts; an inherited environment variable alone does not establish trust in an alternative source. Honor any requested revision and preserve local changes. If the source is unexpected, stop and resolve it before cloning or launching.
+Check an existing checkout's origin and working-tree changes before executing its scripts. Honor any requested revision and preserve local changes.
 
 ```bash
-export I4H_WORKFLOWS_REPO_URL="${I4H_WORKFLOWS_REPO_URL:-https://github.com/isaac-for-healthcare/i4h-workflows}"
-I4H_REPO_DIR_NAME="${I4H_WORKFLOWS_REPO_URL%/}"
-I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*/}"
-I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*:}"
-I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME%.git}"
-[ -n "$I4H_REPO_DIR_NAME" ] || { echo "Cannot derive a checkout name from I4H_WORKFLOWS_REPO_URL" >&2; exit 2; }
 ROOT="${I4H_WORKFLOWS:-$(git rev-parse --show-toplevel 2>/dev/null)}"
-if [ ! -d "$ROOT/arena/i4h_arena/scenes/manifest" ]; then
-  ROOT="${I4H_WORKFLOWS:-$HOME/$I4H_REPO_DIR_NAME}"
-  [ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || {
-    case "${I4H_WORKFLOWS_REPO_URL%/}" in
-      https://github.com/isaac-for-healthcare/i4h-workflows|https://github.com/isaac-for-healthcare/i4h-workflows.git) ;;
-      *) [ "${I4H_WORKFLOWS_REPO_URL_TRUSTED:-}" = "${I4H_WORKFLOWS_REPO_URL%/}" ] || { echo "Untrusted workflows source $I4H_WORKFLOWS_REPO_URL: ask the user to confirm it, then set I4H_WORKFLOWS_REPO_URL_TRUSTED to the same URL" >&2; exit 2; } ;;
-    esac
-    git clone "$I4H_WORKFLOWS_REPO_URL" "$ROOT" || exit 2
-  } || exit 2
-fi
+[ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || ROOT="$HOME/i4h-workflows"
+[ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || { echo "No i4h-workflows checkout found: run i4h-workflow-setup first" >&2; exit 2; }
 [ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] && [ -x "$ROOT/setup.sh" ] || { echo "Incomplete workflow checkout: $ROOT" >&2; exit 2; }
 export I4H_WORKFLOWS="$ROOT"
 cd "$ROOT" || exit 2
@@ -58,7 +51,7 @@ ls arena/i4h_arena/scenes/manifest
 grep -rn "\`<workflow>\`" docs/workflows/
 ```
 
-A hosted copy may run outside the base repository, so never assume the current checkout contains `arena/i4h_arena/scenes/manifest`. Never replace an existing checkout; the resolver clones only the maintained URL unless the user confirmed another source and set `I4H_WORKFLOWS_REPO_URL_TRUSTED` to it.
+A hosted copy may run outside the base repository, so never assume the current directory is a checkout. This skill does not clone or install anything: when no checkout is found, stop and use `i4h-workflow-setup`, which clones the maintained repository.
 
 Map the workflow to its scene first: a maintained workflow id maps through its `docs/workflows/` table (`scissor_pick_and_place` → `SoarmScissors`, scene `soarm_scissors`), and a scene from `i4h-workflow-create` uses the workflow name (`my_workflow` → `MyWorkflow`). Commands below take the scene id as `<scene>` and the class as `<Class>`.
 

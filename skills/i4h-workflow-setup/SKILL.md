@@ -1,6 +1,6 @@
 ---
 name: i4h-workflow-setup
-description: Preflight and set up the i4h component environments and third-party checkouts. Use for installation, missing component environments, or third-party failures; do not use for rollout validation.
+description: Clone i4h-workflows if missing and set up its component environments and third-party checkouts. Use for installation, missing environments, or third-party failures; not for rollouts.
 compatibility: Uses an existing i4h-workflows checkout, or clones github.com/isaac-for-healthcare/i4h-workflows over the network when none is found; any other source needs the user's confirmation. Runs ./setup.sh, which installs the component environments with uv and clones the pinned third-party repositories, then the repository's CPU tests; checks git, uv, nvidia-smi, and disk space.
 license: Apache-2.0
 metadata:
@@ -19,6 +19,12 @@ metadata:
 ## Purpose
 
 Prepare every component environment, then prove that the scenes and their IsaacLab-Arena environments are discoverable without launching Isaac Sim.
+
+The core command, run only after the steps below resolve its inputs:
+
+```bash
+./setup.sh  # in the checkout the resolver below finds or clones
+```
 
 ## Instructions
 

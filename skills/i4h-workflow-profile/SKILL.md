@@ -1,7 +1,7 @@
 ---
 name: i4h-workflow-profile
 description: Profile a workflow with Nsight Systems and apply a measured step-time optimization. Use for slow steps or nsys reports; do not use for rollout success or policy accuracy.
-compatibility: Uses an existing i4h-workflows checkout, or clones github.com/isaac-for-healthcare/i4h-workflows over the network when none is found; any other source needs the user's confirmation. Runs ./run.sh under Nsight Systems (nsys) on an NVIDIA GPU and scripts/nsys_step_table.py, then edits scene or policy code only for a measured optimization.
+compatibility: Needs an existing i4h-workflows checkout and does not clone one; i4h-workflow-setup does. Runs ./run.sh under Nsight Systems (nsys) on an NVIDIA GPU and scripts/nsys_step_table.py, then edits scene or policy code only for a measured optimization.
 license: Apache-2.0
 metadata:
   author: "Isaac for Healthcare Team <isaac-for-healthcare-support@nvidia.com>"
@@ -20,6 +20,14 @@ metadata:
 
 Capture a Nsight Systems report of a workflow's steady-state steps, attribute per-step time to the phase that owns it, and, when asked to optimize, change the owning code and prove the change with a second capture and an unchanged rollout outcome.
 
+The core command, run only after the steps below resolve its inputs:
+
+```bash
+nsys profile --output "$RUN_DIR/profile" --trace=cuda,nvtx \
+  --capture-range=cudaProfilerApi --capture-range-end=stop \
+  ./run.sh <workflow> --<mode> --episodes 1 --run-dir "$RUN_DIR" --nsys-range
+```
+
 ## Instructions
 
 1. Resolve the base checkout. When the user supplies an existing `.nsys-rep`, skip to step 3 and do not launch the simulator.
@@ -37,20 +45,12 @@ Read `profile.json` beside the report for the workflow, mode and requested `warm
 
 ## Resolve live support
 
-Use the maintained repository below or a source selected by the user or trusted project configuration. An inherited environment variable alone does not authorize another source. Honor requested revisions and preserve local changes.
+Use an existing checkout; when none is found, stop and use `i4h-workflow-setup`. Honor requested revisions and preserve local changes.
 
 ```bash
-export I4H_WORKFLOWS_REPO_URL="${I4H_WORKFLOWS_REPO_URL:-https://github.com/isaac-for-healthcare/i4h-workflows}"
-I4H_REPO_DIR_NAME="${I4H_WORKFLOWS_REPO_URL%/}"
-I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*/}"
-I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*:}"
-I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME%.git}"
-[ -n "$I4H_REPO_DIR_NAME" ] || { echo "Cannot derive a checkout name from I4H_WORKFLOWS_REPO_URL" >&2; exit 2; }
 ROOT="${I4H_WORKFLOWS:-$(git rev-parse --show-toplevel 2>/dev/null)}"
-if [ ! -d "$ROOT/arena/i4h_arena/scenes/manifest" ]; then
-  ROOT="${I4H_WORKFLOWS:-$HOME/$I4H_REPO_DIR_NAME}"
-  [ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || git clone "$I4H_WORKFLOWS_REPO_URL" "$ROOT" || exit 2
-fi
+[ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || ROOT="$HOME/i4h-workflows"
+[ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || { echo "No i4h-workflows checkout found: run i4h-workflow-setup first" >&2; exit 2; }
 [ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] && [ -x "$ROOT/run.sh" ] || { echo "Incomplete workflow checkout: $ROOT" >&2; exit 2; }
 export I4H_WORKFLOWS="$ROOT"
 cd "$ROOT" || exit 2
