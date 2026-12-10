@@ -55,7 +55,7 @@ The [physics reference](#unified-simulation-loop) below describes the legacy rod
 
 For numerical iteration experiments, these environment variables override the embodiment's `CatheterRodSpec` values:
 
-Free numerical navigation uses one vessel sweep, one pre-sweep and one containment pass. Mounted numerical navigation retains four vessel sweeps, four pre-sweeps and two containment passes with its eight contact coupling iterations. The free-catheter reduction was measured on s0011 only; it does not qualify other anatomies or reduced mounted-arm budgets. Physics-owner sign-off and additional anatomy qualification remain required before broad reliance on the reduced budget.
+Free numerical navigation uses 16 contact coupling iterations with one vessel sweep, one pre-sweep and one containment pass. Mounted numerical navigation retains four vessel sweeps, four pre-sweeps and two containment passes with its eight contact coupling iterations. Legacy navigation, including the mounted arm and current RL profiles, retains the shared default of 32 contact coupling iterations. The free-catheter reduction was measured on s0011 only; it does not qualify other anatomies or reduced mounted-arm budgets. Physics-owner sign-off and additional anatomy qualification remain required before broad reliance on the reduced budget.
 
 | Environment variable | Spec field | Accepted values |
 | --- | --- | --- |
@@ -190,8 +190,8 @@ Drive the catheter with Isaac Lab's `record_demos.py`. Teleoperation captures no
 Click inside the Isaac window before using the keyboard. The fluoroscopy window provides image, C-arm view, velocity, and brightness controls; its velocity slider sets the insertion speed.
 
 With `--catheter-backend numerical`, the **Endoluminal Solver** panel also opens.
-With a patient vessel, the free catheter inherits the shared catheter iteration
-budget; the panel does not change that default. The mounted numerical arm retains
+With a patient vessel, the free numerical catheter starts with 16 contact
+iterations; the panel does not change that default. The mounted numerical arm retains
 8, and a scene without a vessel retains 1. Launch-time iteration overrides, when
 available, are reflected in the panel's active values.
 It shows physics/control rates and the effective substep timestep. Edit physics
@@ -325,6 +325,16 @@ The RL Scene additionally publishes the tip's 3-D position and direction, produc
 The four outputs are insertion velocity (m/s), axial rotation rate (rad/s), tip bend rate (rad/s), and C-arm orbit rate (rad/s). They are commands to move the instrument and imaging gantry, rather than desired XYZ tip coordinates. IL predicts 16-step action sequences; the RL configuration uses one action chunk for its PPO policy.
 
 Older checkpoints trained with only `catheter` and `carm` state do not have the current target/route contract. Reconvert compatible demonstrations and fine-tune with the current modality configuration and normalization statistics before using those checkpoints with this profile. Changing the input configuration alone does not teach an existing checkpoint to use the new values.
+
+#### Detector resolution and checkpoint compatibility
+
+Both navigation RL profiles render native 256 × 256 fluoroscopy through `simulation.fluoro_resolution`. This changes the image distribution from a 1024 × 1024 detector followed by the policy's resize: a native pixel samples one ray, whereas downsampling combines samples, and overlay rasterization differs. Matching the model's 256 × 256 input shape does not establish checkpoint compatibility or policy quality.
+
+Catheter annotations, guidance strokes, nodes, tip outline and tip centre scale from their original sizes at a 1024-pixel detector edge. The 1024 overlay stays unchanged. Thin strokes still have a one-pixel minimum, so native-256 overlays are not pixel-identical to resized-1024 overlays.
+
+For the native-256 profiles, collect demonstrations with `--fluoro-resolution 256`, convert them and retrain the catheter SFT checkpoint before RL post-training. Use `--fluoro-resolution 256` for the IL baseline and exported-checkpoint evaluation as well. Re-resizing old 1024 recordings cannot reproduce native ray sampling. Existing checkpoints trained on 1024-rendered demonstrations should retain `simulation.fluoro_resolution: 1024` in the RL profile and use `--fluoro-resolution 1024` for evaluation until a separate migration is qualified. Keep the solver, patient, action contract and preprocessing consistent across these stages.
+
+Performance measurements alone do not qualify this migration. Checkpoint success, containment and training quality at native 256 still need evaluation against the existing 1024 pipeline; no equivalence is claimed here.
 
 ### 1. Collect and convert demonstrations
 
