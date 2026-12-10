@@ -55,6 +55,8 @@ The [physics reference](#unified-simulation-loop) below describes the legacy rod
 
 For numerical iteration experiments, these environment variables override the embodiment's `CatheterRodSpec` values:
 
+Free numerical navigation uses one vessel sweep, one pre-sweep and one containment pass. Mounted numerical navigation retains four vessel sweeps, four pre-sweeps and two containment passes with its eight contact coupling iterations. The free-catheter reduction was measured on s0011 only; it does not qualify other anatomies or reduced mounted-arm budgets. Physics-owner sign-off and additional anatomy qualification remain required before broad reliance on the reduced budget.
+
 | Environment variable | Spec field | Accepted values |
 | --- | --- | --- |
 | `I4H_CATHETER_CONTACT_ITERATIONS` | `contact_coupling_iterations` | Integer ≥ 1 |
