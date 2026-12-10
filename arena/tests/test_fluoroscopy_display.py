@@ -240,6 +240,8 @@ def test_the_cine_does_not_wait_for_the_gpu_after_its_first_frame() -> None:
     style = CinematicStyle(height=48, width=48, device=torch.device("cuda"))
     frames = torch.full((3, 48, 48), 128.0, device="cuda")
     partial = np.array([True, False, True])
+    # The second frame captures the filter graph, which synchronizes once.
+    style(frames, key="drr")
     style(frames, key="drr")
     previous = torch.cuda.get_sync_debug_mode()
     torch.cuda.set_sync_debug_mode("error")
@@ -250,6 +252,23 @@ def test_the_cine_does_not_wait_for_the_gpu_after_its_first_frame() -> None:
     finally:
         torch.cuda.set_sync_debug_mode(previous)
     torch.cuda.synchronize()
+
+
+def test_the_graphed_cine_filters_match_the_eager_ones_bit_for_bit() -> None:
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+    from i4h_arena.medical.fluoroscopy_display import _cine_filters
+
+    style = CinematicStyle(height=96, width=64, device=torch.device("cuda"))
+    generator = torch.Generator(device="cuda").manual_seed(3)
+    held = []
+    for count in (2, 2, 2, 2, 5, 5, 5):
+        frames = torch.randint(0, 256, (count, 96, 64), generator=generator, device="cuda").float()
+        held.append((style._filters(frames), _cine_filters(frames)))
+    for graphed, eager in held:
+        assert torch.equal(graphed, eager)
+    assert all(entry is not None for entry in style._filter_graphs.values())
+    assert len(style._filter_graphs) == 2
 
 
 def _kthvalue_percentile(frames: torch.Tensor, q: float) -> torch.Tensor:
