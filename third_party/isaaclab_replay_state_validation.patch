@@ -1,0 +1,28 @@
+diff --git a/scripts/tools/replay_demos.py b/scripts/tools/replay_demos.py
+--- a/scripts/tools/replay_demos.py
++++ b/scripts/tools/replay_demos.py
+@@ -114,14 +114,17 @@
+             for state_name in runtime_state[asset_type][asset_name].keys():
+                 runtime_asset_state = runtime_state[asset_type][asset_name][state_name][runtime_env_index]
+                 dataset_asset_state = state_from_dataset[asset_type][asset_name][state_name]
+-                if len(dataset_asset_state) != len(runtime_asset_state):
++                # EpisodeData.get_next_state() retains a singleton environment dimension.
++                if dataset_asset_state.shape != (1, *runtime_asset_state.shape):
+                     raise ValueError(f"State shape of {state_name} for asset {asset_name} don't match")
+-                for i in range(len(dataset_asset_state)):
+-                    if abs(dataset_asset_state[i] - runtime_asset_state[i]) > 0.01:
+-                        states_matched = False
+-                        output_log += f'\tState ["{asset_type}"]["{asset_name}"]["{state_name}"][{i}] don\'t match\r\n'
+-                        output_log += f"\t  Dataset:\t{dataset_asset_state[i]}\r\n"
+-                        output_log += f"\t  Runtime: \t{runtime_asset_state[i]}\r\n"
++                dataset_asset_state = dataset_asset_state[0]
++                matches = torch.isfinite(dataset_asset_state) & torch.isfinite(runtime_asset_state)
++                matches &= torch.abs(dataset_asset_state - runtime_asset_state) <= 0.01
++                for i in (~matches).nonzero(as_tuple=True)[0].tolist():
++                    states_matched = False
++                    output_log += f'\tState ["{asset_type}"]["{asset_name}"]["{state_name}"][{i}] don\'t match\r\n'
++                    output_log += f"\t  Dataset:\t{dataset_asset_state[i]}\r\n"
++                    output_log += f"\t  Runtime: \t{runtime_asset_state[i]}\r\n"
+     return states_matched, output_log
+ 
+ 
