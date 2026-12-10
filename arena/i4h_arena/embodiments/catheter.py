@@ -272,7 +272,17 @@ class CArmOrbitAction(ActionTerm):
     def apply_actions(self) -> None:
         self._angle_rad.add_(self._processed_actions[:, 0] * float(self._env.physics_dt))
         self._angle_rad.clamp_(float(self.cfg.min_orbit_angle_rad), float(self.cfg.max_orbit_angle_rad))
-        self._write_pose()
+        if self._pose_is_read_after_this_substep():
+            self._write_pose()
+
+    def _pose_is_read_after_this_substep(self) -> bool:
+        # Physics never reads the orbit root, and each Fabric write synchronizes
+        # the device, so only substeps that end a control step or render write it.
+        env = self._env
+        counter = getattr(env, "_sim_step_counter", None)
+        if counter is None:
+            return True
+        return counter % env.cfg.decimation == 0 or counter % env.cfg.sim.render_interval == 0
 
     def reset(self, env_ids: Sequence[int] | slice | None = None) -> None:
         selected = slice(None) if env_ids is None else env_ids

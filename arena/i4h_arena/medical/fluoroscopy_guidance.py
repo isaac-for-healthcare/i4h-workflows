@@ -37,12 +37,14 @@ def _valid_points(pixels: np.ndarray, visible: np.ndarray | None) -> tuple[np.nd
 
 
 def _draw_guidance(draw: ImageDraw.ImageDraw, height: int, width: int, points, valid, ink) -> None:
-    """The guidance strokes with ``ink`` as (path, tip outline, tip centre); every fill is opaque."""
+    """Scale the 1024-pixel detector's strokes; ``ink`` is (path, tip outline, tip centre)."""
     green, outline, center = ink
     extent = float(max(height, width))
-    line_width = max(3, round(extent / 160.0))
-    node_radius = max(3, round(extent / 128.0))
-    tip_radius = max(6, round(extent / 85.0))
+    scale = extent / 1024.0
+    line_width = max(1, round(6 * scale))
+    node_radius = 8 * scale
+    tip_radius = 12 * scale
+    outline_radius = 14 * scale
 
     for index in range(1, points.shape[0]):
         if not valid[index - 1] or not valid[index]:
@@ -65,11 +67,11 @@ def _draw_guidance(draw: ImageDraw.ImageDraw, height: int, width: int, points, v
         if 0.0 <= tip[0] < width and 0.0 <= tip[1] < height:
             x, y = float(tip[0]), float(tip[1])
             draw.ellipse(
-                (x - tip_radius - 2, y - tip_radius - 2, x + tip_radius + 2, y + tip_radius + 2),
+                (x - outline_radius, y - outline_radius, x + outline_radius, y + outline_radius),
                 fill=outline,
             )
             draw.ellipse((x - tip_radius, y - tip_radius, x + tip_radius, y + tip_radius), fill=green)
-            center_radius = max(1, tip_radius // 3)
+            center_radius = 4 * scale
             draw.ellipse(
                 (x - center_radius, y - center_radius, x + center_radius, y + center_radius),
                 fill=center,
@@ -110,9 +112,11 @@ def draw_catheter_guidance_layer(layer: np.ndarray, pixels: np.ndarray, visible:
 
 
 def draw_catheter_annotation_layer(layer: np.ndarray, pixels: np.ndarray, visible: np.ndarray) -> None:
-    """Draw the catheter as a dark 3 px polyline over its visible nodes into an index layer, in place.
+    """Draw a dark polyline scaled from 3 px at a 1024-pixel detector edge, in place.
 
     This is the catheter's only image when it is not composited into the beam.
+    Integer strokes have a one-pixel minimum; native low-resolution drawing is
+    not identical to resampling the reference detector.
     """
     if layer.ndim != 2 or layer.dtype != np.uint8:
         raise ValueError("layer must be an HxW uint8 array")
@@ -120,5 +124,6 @@ def draw_catheter_annotation_layer(layer: np.ndarray, pixels: np.ndarray, visibl
     if len(valid_pixels) < 2:
         return
     canvas = Image.fromarray(layer)
-    ImageDraw.Draw(canvas).line(valid_pixels, fill=_ANNOTATION, width=3, joint="curve")
+    line_width = max(1, round(3 * max(layer.shape) / 1024.0))
+    ImageDraw.Draw(canvas).line(valid_pixels, fill=_ANNOTATION, width=line_width, joint="curve")
     layer[...] = np.asarray(canvas)
