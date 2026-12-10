@@ -55,6 +55,9 @@ def _run_setup(
     shutil.copy2(ROOT / "third_party/isaaclab_teleop_no_record.patch", third_party / "isaaclab_teleop_no_record.patch")
     shutil.copy2(ROOT / "third_party/isaaclab_teleop_accept.patch", third_party / "isaaclab_teleop_accept.patch")
     shutil.copy2(
+        ROOT / "third_party/isaaclab_teleop_native_accept.patch", third_party / "isaaclab_teleop_native_accept.patch"
+    )
+    shutil.copy2(
         ROOT / "third_party/isaaclab_teleop_solver_reset.patch", third_party / "isaaclab_teleop_solver_reset.patch"
     )
     for name in retired:
