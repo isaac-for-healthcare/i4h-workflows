@@ -109,7 +109,7 @@ def test_dsa_transfer_exactness_and_lifetime(monkeypatch, annotate, worlds, vali
     renderer = object.__new__(SlangFluoroscopyRenderer)
     renderer._project_catheter = lambda points, projection: (points[:, :2], np.ones(len(points), dtype=bool))
     state = CatheterState(np.repeat([[[10, 10, 0], [30, 20, 0]]], worlds, axis=0), np.full(worlds, valid))
-    frames = tuple(torch.randint(0, 256, (worlds, 48, 64, 3), dtype=torch.uint8, device=device) for _ in range(2))
+    frames = tuple(torch.randint(0, 256, (worlds, 48, 1024, 3), dtype=torch.uint8, device=device) for _ in range(2))
     # Production initializes guidance channels as independent clones of their source channels.
     frames = frames[0], frames[0].clone(), frames[1], frames[1].clone()
     old_frames = tuple(t.clone() for t in frames)
@@ -169,7 +169,7 @@ def _fake_projection(points: np.ndarray, projection) -> tuple[np.ndarray, np.nda
 
 
 @pytest.mark.parametrize("annotate", [False, True])
-@pytest.mark.parametrize("height,width,worlds", [(48, 64, 6), (97, 131, 4), (1024, 1024, 2)])
+@pytest.mark.parametrize("height,width,worlds", [(48, 1024, 6), (1024, 131, 4), (1024, 1024, 2)])
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
 def test_overlay_layers_composite_to_the_frozen_host_drawing(annotate, height, width, worlds, device):
     """The palette-layer composite equals drawing on host copies of the frames (NVBug 7202940)."""
@@ -220,11 +220,11 @@ def test_the_overlays_read_no_frame_back_to_the_host(monkeypatch):
 
 
 def test_guidance_drawing_matches_the_frozen_reference():
-    """``draw_catheter_guidance`` still draws what it did before it shared its strokes."""
+    """The 1024-pixel reference detector retains its original overlay pixels."""
     from i4h_arena.medical.fluoroscopy_guidance import draw_catheter_guidance
 
     rng = np.random.default_rng(5)
-    for height, width in ((48, 64), (300, 200), (1024, 1024)):
+    for height, width in ((48, 1024), (1024, 200), (1024, 1024)):
         catheter = _random_catheter(rng, 3, height, width)
         for world in range(3):
             image = rng.integers(0, 256, (height, width, 3), dtype=np.uint8)
@@ -233,6 +233,53 @@ def test_guidance_drawing_matches_the_frozen_reference():
                 draw_catheter_guidance(image, pixels, visible),
                 reference.draw_catheter_guidance(image, pixels, visible),
             )
+
+
+@pytest.mark.parametrize(
+    "resolution,annotation_width,path_width,node_diameter,tip_diameter,center_diameter",
+    [(256, 1, 2, 5, 8, 3), (512, 2, 3, 9, 15, 5), (1024, 3, 6, 17, 29, 9)],
+)
+@pytest.mark.parametrize("aspect", ["square", "landscape", "portrait"])
+def test_overlay_strokes_scale_with_detector_resolution(
+    resolution, annotation_width, path_width, node_diameter, tip_diameter, center_diameter, aspect
+):
+    from i4h_arena.medical.fluoroscopy_guidance import draw_catheter_annotation_layer, draw_catheter_guidance_layer
+
+    height = resolution // 2 if aspect == "landscape" else resolution
+    width = resolution // 2 if aspect == "portrait" else resolution
+    pixels = np.array([[width // 4, height // 2], [3 * width // 4, height // 2]])
+    visible = np.ones(2, dtype=bool)
+    layer = np.zeros((height, width), dtype=np.uint8)
+    draw_catheter_annotation_layer(layer, pixels, visible)
+    assert np.count_nonzero(layer[:, width // 2]) == annotation_width
+
+    layer.fill(0)
+    draw_catheter_guidance_layer(layer, pixels, visible)
+    assert np.count_nonzero(layer[:, width // 2]) == path_width
+    assert np.count_nonzero(layer[:, width // 4]) == node_diameter
+    assert np.count_nonzero(layer[:, 3 * width // 4]) == tip_diameter
+    assert np.count_nonzero(layer[:, 3 * width // 4] == 3) == center_diameter
+
+
+@pytest.mark.parametrize("height,width", [(48, 64), (256, 256), (256, 512), (512, 256)])
+def test_scaled_guidance_layer_matches_rgb_drawing(height, width):
+    from i4h_arena.medical.fluoroscopy_guidance import (
+        OVERLAY_PALETTE,
+        draw_catheter_guidance,
+        draw_catheter_guidance_layer,
+    )
+
+    rng = np.random.default_rng(19)
+    catheter = _random_catheter(rng, 6, height, width)
+    for world in range(6):
+        image = rng.integers(0, 256, (height, width, 3), dtype=np.uint8)
+        unchanged = image.copy()
+        pixels, visible = _fake_projection(catheter.positions_world_m[world], None)
+        layer = np.zeros((height, width), dtype=np.uint8)
+        draw_catheter_guidance_layer(layer, pixels, visible)
+        actual = np.where((layer > 0)[..., None], OVERLAY_PALETTE[layer], image)
+        np.testing.assert_array_equal(actual, draw_catheter_guidance(image, pixels, visible))
+        np.testing.assert_array_equal(image, unchanged)
 
 
 @pytest.mark.parametrize("layer", [np.zeros((4, 5, 3), dtype=np.uint8), np.zeros((4, 5), dtype=np.int32)])
