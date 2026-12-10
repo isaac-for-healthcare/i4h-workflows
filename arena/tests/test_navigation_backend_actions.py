@@ -117,7 +117,11 @@ def test_a_non_finite_action_is_refused_at_its_step(module, class_name, width, t
 
 
 def _carm(writes: list) -> object:
-    carm = _term_methods("catheter.py", "CArmOrbitAction", ("process_actions", "apply_actions", "reset"))()
+    carm = _term_methods(
+        "catheter.py",
+        "CArmOrbitAction",
+        ("process_actions", "apply_actions", "_pose_is_read_after_this_substep", "reset"),
+    )()
     carm.cfg = SimpleNamespace(
         max_orbit_rate_radps=0.6, min_orbit_angle_rad=-0.5, max_orbit_angle_rad=1.5, initial_orbit_angle_rad=0.7
     )
@@ -151,6 +155,32 @@ def test_a_still_carm_writes_its_pose_once_and_an_orbiting_one_every_substep():
     for _ in range(4):
         carm.apply_actions()
     assert len(writes) == 5
+
+
+def test_a_carm_writes_only_a_stale_pose_and_only_on_a_substep_that_reads_it():
+    writes = []
+    carm = _carm(writes)
+    carm._env = SimpleNamespace(
+        physics_dt=0.25, _sim_step_counter=0, cfg=SimpleNamespace(decimation=4, sim=SimpleNamespace(render_interval=4))
+    )
+
+    def control_step(rate: float) -> list[int]:
+        carm.process_actions(torch.full((2, 1), rate))
+        written_at = []
+        for _ in range(4):
+            carm._env._sim_step_counter += 1
+            before = len(writes)
+            carm.apply_actions()
+            if len(writes) > before:
+                written_at.append(carm._env._sim_step_counter)
+        return written_at
+
+    # The first still step writes the initial pose once, on the substep that reads it.
+    assert control_step(0.0) == [4]
+    assert control_step(0.0) == []
+    assert control_step(0.4) == [12]
+    torch.testing.assert_close(writes[-1], torch.full((2,), 1.1))
+    assert control_step(0.0) == []
 
 
 def test_a_reset_carm_writes_again_on_its_next_substep():
