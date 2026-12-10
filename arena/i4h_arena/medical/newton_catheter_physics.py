@@ -1099,7 +1099,7 @@ class CatheterRodSpec:
     vessel_angular_damping: float = VESSEL_ANGULAR_DAMPING
     tip_bend_fraction: float = 1.0
     tip_length_m: float = 0.025
-    contact_coupling_iterations: int = 16
+    contact_coupling_iterations: int = 32
     vessel_sweeps: int = 4
     vessel_pre_sweeps: int = 4
     containment_passes: int = 2

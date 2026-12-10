@@ -1357,6 +1357,20 @@ def test_registration_passes_the_particle_range_and_the_rod(stub_model_init):
     assert registered["rod"] is handle.rod
 
 
+@pytest.mark.parametrize("mounted", [False, True])
+@pytest.mark.parametrize("override,expected", [(None, 32), ("16", 16)])
+def test_legacy_contact_budget_reaches_solver_unchanged(stub_model_init, monkeypatch, mounted, override, expected):
+    if override is None:
+        monkeypatch.delenv("I4H_CATHETER_CONTACT_ITERATIONS", raising=False)
+    else:
+        monkeypatch.setenv("I4H_CATHETER_CONTACT_ITERATIONS", override)
+    spec = CatheterRodSpec(rigid_bodies_enabled=mounted, num_segments=8)
+    assert spec.contact_coupling_iterations == 32
+    handle = CatheterRodHandle(spec)
+    handle._on_model_init()
+    assert stub_model_init.registered["rod"].kwargs["contact_coupling_iterations"] == expected
+
+
 def test_the_rod_config_is_built_on_the_physics_device(stub_model_init):
     stub_model_init.physics_device["value"] = "cuda:1"
     handle = CatheterRodHandle(CatheterRodSpec(device="cuda:1"))

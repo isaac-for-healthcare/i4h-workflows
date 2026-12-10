@@ -429,6 +429,7 @@ class NumericalCatheterEmbodiment(CatheterEmbodiment):
         if self.rod_spec.rigid_bodies_enabled:
             self.rod_spec.contact_coupling_iterations = 8
         else:
+            self.rod_spec.contact_coupling_iterations = 16
             self.rod_spec.vessel_sweeps = 1
             self.rod_spec.vessel_pre_sweeps = 1
             self.rod_spec.containment_passes = 1
