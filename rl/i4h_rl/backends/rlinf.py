@@ -290,6 +290,8 @@ def _simulation_args(simulation: SimulationProfile) -> list[str]:
         args += ["--fluoro-device", simulation.fluoro_device]
     if simulation.fluoro_resolution is not None:
         args += ["--fluoro-resolution", str(simulation.fluoro_resolution)]
+    if simulation.fluoro_hardware_sampling:
+        args.append("--fluoro-hardware-sampling")
     if simulation.catheter_backend is not None:
         args += ["--catheter-backend", simulation.catheter_backend]
     return args

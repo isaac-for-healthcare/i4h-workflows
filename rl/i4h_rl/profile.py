@@ -32,6 +32,9 @@ class SimulationProfile:
     #: Square fluoroscopy detector edge in pixels, or ``None`` for the scene's.
     #: Checkpoint validation through ``run.sh`` should pass the same ``--fluoro-resolution``.
     fluoro_resolution: int | None = None
+    #: March the patient CT with hardware texture filtering: faster, slightly different pixels.
+    #: Checkpoint validation through ``run.sh`` should pass ``--fluoro-hardware-sampling`` to match.
+    fluoro_hardware_sampling: bool = False
     #: Navigation catheter solver, or ``None`` for a scene without a catheter.
     #: Checkpoint validation through ``run.sh`` has to select the same solver.
     catheter_backend: str | None = None
@@ -170,7 +173,15 @@ class RLProfile:
         simulation_raw = need("simulation", dict)
         simulation_unknown = sorted(
             set(simulation_raw)
-            - {"env_spacing", "presets", "enable_cameras", "fluoro_device", "fluoro_resolution", "catheter_backend"}
+            - {
+                "env_spacing",
+                "presets",
+                "enable_cameras",
+                "fluoro_device",
+                "fluoro_resolution",
+                "fluoro_hardware_sampling",
+                "catheter_backend",
+            }
         )
         if simulation_unknown:
             raise ProfileError(f"{path}: unknown simulation fields: {', '.join(simulation_unknown)}")
@@ -196,6 +207,14 @@ class RLProfile:
                 raise ProfileError(f"{path}: simulation.fluoro_resolution is only supported for RLinf profiles")
             if "fluoroscopy" not in cameras:
                 raise ProfileError(f"{path}: simulation.fluoro_resolution needs the fluoroscopy camera")
+        fluoro_hardware_sampling = simulation_raw.get("fluoro_hardware_sampling", False)
+        if not isinstance(fluoro_hardware_sampling, bool):
+            raise ProfileError(f"{path}: simulation.fluoro_hardware_sampling must be bool")
+        if fluoro_hardware_sampling:
+            if trainer != "rlinf":
+                raise ProfileError(f"{path}: simulation.fluoro_hardware_sampling is only supported for RLinf profiles")
+            if "fluoroscopy" not in cameras:
+                raise ProfileError(f"{path}: simulation.fluoro_hardware_sampling needs the fluoroscopy camera")
         catheter_backend = simulation_raw.get("catheter_backend")
         if catheter_backend is not None and catheter_backend not in CATHETER_BACKENDS:
             raise ProfileError(f"{path}: simulation.catheter_backend must be one of {', '.join(CATHETER_BACKENDS)}")
@@ -259,6 +278,7 @@ class RLProfile:
                 enable_cameras=enable_cameras,
                 fluoro_device=fluoro_device,
                 fluoro_resolution=fluoro_resolution,
+                fluoro_hardware_sampling=fluoro_hardware_sampling,
                 catheter_backend=catheter_backend,
             ),
             resources=resources,
