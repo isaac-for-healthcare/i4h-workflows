@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - "pull-request/[0-9]+"
+
+jobs:
+  gpu:
+    runs-on: linux-amd64-gpu-a100-latest-1
+    steps:
+      - name: Get PR info
+        id: get-pr-info
+        uses: nv-gha-runners/get-pr-info@main
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup proxy cache
+        uses: nv-gha-runners/setup-proxy-cache@main
+
+      - name: Run sanity test
+        run: |
+          echo "Hello from an NVIDIA self-hosted GPU runner!"
+          nvidia-smi
