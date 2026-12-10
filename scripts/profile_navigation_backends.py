@@ -12,6 +12,23 @@ from contextlib import suppress
 from pathlib import Path
 
 
+def numerical_iteration_counts(case):
+    """Read effective counts from the built solver case, not the unmodified rod spec."""
+    counts = dict(
+        contact_coupling_iterations=case["sim"]["iterations"],
+        vessel_sweeps=None,
+        vessel_pre_sweeps=None,
+        containment_passes=None,
+    )
+    for system in case["systems"]:
+        if system["type"] == "rod_pbd" and system["body"] == "lumen":
+            counts["vessel_sweeps"] = system["sweeps"]
+            counts["vessel_pre_sweeps"] = system["pre_sweeps"]
+        elif system["type"] == "graph_containment" and system["body"] == "catheter":
+            counts["containment_passes"] = system["iterations"]
+    return counts
+
+
 def main():
     parser = argparse.ArgumentParser(__doc__)
     parser.add_argument("--backend", choices=("numerical", "legacy"), required=True)
@@ -147,6 +164,11 @@ def main():
                 patient=args.patient_twin,
                 fluoro_device=fluoro_device,
                 fluoro_resolution=args.fluoro_resolution,
+                numerical_iterations=(
+                    numerical_iteration_counts(env.cfg.sim.physics.solver_cfg.case)
+                    if args.backend == "numerical"
+                    else None
+                ),
                 control_hz=30,
                 physics_hz=120,
                 decimation=4,

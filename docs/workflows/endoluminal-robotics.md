@@ -53,6 +53,19 @@ Run both navigation workflows with `./run.sh` from the repository root. It runs 
 
 The [physics reference](#unified-simulation-loop) below describes the legacy rod. The numerical solver is configured from the same rod and patient description in `arena/i4h_arena/envcfg/endoluminal_navigation/numerical.py`. To see where a step's time goes on either solver, see [Profiling with Nsight Systems](endoluminal-profiling.md).
 
+For numerical iteration experiments, these environment variables override the embodiment's `CatheterRodSpec` values:
+
+| Environment variable | Spec field | Accepted values |
+| --- | --- | --- |
+| `I4H_CATHETER_CONTACT_ITERATIONS` | `contact_coupling_iterations` | Integer ≥ 1 |
+| `I4H_CATHETER_VESSEL_SWEEPS` | `vessel_sweeps` | Integer ≥ 1 |
+| `I4H_CATHETER_VESSEL_PRE_SWEEPS` | `vessel_pre_sweeps` | Integer ≥ 0 |
+| `I4H_CATHETER_CONTAINMENT_PASSES` | `containment_passes` | Integer ≥ 1 |
+
+`I4H_CATHETER_CONTACT_ITERATIONS` affects **both legacy and numerical** runs. A value exported for legacy tuning also replaces the numerical embodiment's contact count, including the arm's value of 8. Unset it to restore the selected embodiment's default. Overrides are applied when building the solver; the asset's `rod_spec` retains its authored values. Invalid numerical overrides raise an error naming the variable.
+
+`scripts/profile_navigation_backends.py` saves the effective counts from the built solver configuration in each result's `numerical_iterations` object. Numerical runs without a vessel use one contact iteration and report `null` for the absent vessel and containment systems; legacy runs report `numerical_iterations: null`.
+
 ### Procedural demonstration
 
 Exercise every channel once without patient data: settle, advance, hold, rotate, bend and unbend the tip, retract, then orbit the C-arm out and back.
