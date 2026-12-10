@@ -522,8 +522,10 @@ class ArmDrivenCatheterAction(ActionTerm):
         if self._rail is not None:
             if self._rail.needs_seed():
                 self._rail.seed_orientation(root_quat)
-            insertion, rotation = self._rail.advance(self._processed_actions[:, 0], self._processed_actions[:, 1], dt)
-            root_target, quat_target = self._rail.root_target()
+            root_target, quat_target, spent = self._rail.feed(
+                self._processed_actions[:, 0], self._processed_actions[:, 1], dt
+            )
+            insertion, rotation = spent.unbind(-1)
         else:
             insertion, rotation = self._introducer.advance(
                 self._processed_actions[:, 0], self._processed_actions[:, 1], dt

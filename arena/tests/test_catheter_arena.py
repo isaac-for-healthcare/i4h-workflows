@@ -38,6 +38,31 @@ def test_the_demo_sweep_follows_the_task_graph_schedule_to_the_step() -> None:
     assert torch.equal(policy.get_action(env, None), torch.zeros(1, 4))
 
 
+def test_a_scheduled_command_is_the_last_segment_that_holds_the_time() -> None:
+    schedule = [(0.5, (1.0, 0.0, 0.0, 0.0)), (0.0, (9.0, 9.0, 9.0, 9.0)), (0.25, (0.0, 2.0, 0.0, 0.0))]
+    schedule += [(0.1, (0.0, 0.0, 3.0, 0.0))]
+    elapsed = torch.tensor([-0.1, 0.0, 0.25, 0.5, 0.6, 0.75, 0.8, 0.85, 2.0], dtype=torch.float64)
+
+    expected = torch.zeros(elapsed.shape[0], 4)
+    start = 0.0
+    for duration, values in schedule:
+        expected[(elapsed >= start) & (elapsed < start + duration)] = torch.tensor(values)
+        start += duration
+    assert torch.equal(catheter._command_at(elapsed, schedule), expected)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA to observe a host synchronization")
+def test_a_scheduled_command_does_not_synchronize_the_device() -> None:
+    elapsed = torch.linspace(0.0, 4.0, 64, dtype=torch.float64, device="cuda")
+    schedule = [(1.0, (0.0, 0.0, 0.0, 0.0)), (0.6, (0.012, 0.0, 0.0, 0.0)), (1.2, (0.0, 0.0, 0.0, 0.45))]
+    catheter._command_at(elapsed, schedule)
+    torch.cuda.set_sync_debug_mode("error")
+    try:
+        catheter._command_at(elapsed, schedule)
+    finally:
+        torch.cuda.set_sync_debug_mode(0)
+
+
 def test_the_carm_sweep_reports_whether_the_image_followed(capsys) -> None:
     env = _env()
     frames = iter([np.zeros((1, 8, 8, 3), np.uint8), np.full((1, 8, 8, 3), 9, np.uint8)] * 2)

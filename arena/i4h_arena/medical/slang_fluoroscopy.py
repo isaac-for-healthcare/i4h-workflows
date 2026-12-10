@@ -1019,17 +1019,15 @@ class SlangFluoroscopyRenderer:
         valid_nodes = [int(valid) for valid in catheter.valid_nodes]
         if max(valid_nodes, default=0) < 2:
             return None
-        line_integral = torch.zeros((catheter.num_envs, self.height, self.width), device=self._device)
-        for env_index, valid in enumerate(valid_nodes):
-            if valid < 2:
-                continue
-            points_volume_mm = self._patient.world_to_volume_mm(catheter.positions_world_m[env_index, :valid])
-            line_integral[env_index] = self._catheter_attenuation.line_integral(
-                points_volume_mm,
-                1000.0 * float(catheter.radius_m),
-                projections[env_index].rays(width=self.width, height=self.height),
-                as_torch=True,
-            ).to(self._device)
+        positions_world_m = np.asarray(catheter.positions_world_m)
+        points_volume_mm = self._patient.world_to_volume_mm(positions_world_m.reshape(-1, 3))
+        line_integral = self._catheter_attenuation.line_integral_batch(
+            points_volume_mm.reshape(positions_world_m.shape),
+            valid_nodes,
+            1000.0 * float(catheter.radius_m),
+            [projection.rays(width=self.width, height=self.height) for projection in projections],
+            as_torch=True,
+        ).to(self._device)
         return torch.exp(-line_integral)
 
     def adjust_dsa_gamma(self, delta: float) -> float:
