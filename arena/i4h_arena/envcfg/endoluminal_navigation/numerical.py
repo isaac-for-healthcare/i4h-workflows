@@ -425,9 +425,14 @@ class NumericalNavigationEnv(SettledNavigationMixin, I4hHostMixin, IsaacLabArena
 class NumericalCatheterEmbodiment(CatheterEmbodiment):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        # Free catheters inherit the shared budget; the mounted arm keeps its own.
+        # Both budgets leave the shared default that legacy navigation uses.
         if self.rod_spec.rigid_bodies_enabled:
             self.rod_spec.contact_coupling_iterations = 8
+        else:
+            self.rod_spec.contact_coupling_iterations = 16
+            self.rod_spec.vessel_sweeps = 1
+            self.rod_spec.vessel_pre_sweeps = 1
+            self.rod_spec.containment_passes = 1
         self.scene_config.catheter = NumericalCatheterAssetCfg(
             prim_path="{ENV_REGEX_NS}/Catheter",
             update_period=0.0,

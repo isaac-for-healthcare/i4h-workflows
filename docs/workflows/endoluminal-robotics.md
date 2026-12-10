@@ -55,6 +55,8 @@ The [physics reference](#unified-simulation-loop) below describes the legacy rod
 
 For numerical iteration experiments, these environment variables override the embodiment's `CatheterRodSpec` values:
 
+Free numerical navigation uses 16 contact coupling iterations with one vessel sweep, one pre-sweep and one containment pass. Mounted numerical navigation retains four vessel sweeps, four pre-sweeps and two containment passes with its eight contact coupling iterations. Legacy navigation, including the mounted arm and current RL profiles, retains the shared default of 32 contact coupling iterations. The free-catheter reduction was measured on s0011 only; it does not qualify other anatomies or reduced mounted-arm budgets. Physics-owner sign-off and additional anatomy qualification remain required before broad reliance on the reduced budget.
+
 | Environment variable | Spec field | Accepted values |
 | --- | --- | --- |
 | `I4H_CATHETER_CONTACT_ITERATIONS` | `contact_coupling_iterations` | Integer ≥ 1 |
@@ -188,8 +190,8 @@ Drive the catheter with Isaac Lab's `record_demos.py`. Teleoperation captures no
 Click inside the Isaac window before using the keyboard. The fluoroscopy window provides image, C-arm view, velocity, and brightness controls; its velocity slider sets the insertion speed.
 
 With `--catheter-backend numerical`, the **Endoluminal Solver** panel also opens.
-With a patient vessel, the free catheter inherits the shared catheter iteration
-budget; the panel does not change that default. The mounted numerical arm retains
+With a patient vessel, the free numerical catheter starts with 16 contact
+iterations; the panel does not change that default. The mounted numerical arm retains
 8, and a scene without a vessel retains 1. Launch-time iteration overrides, when
 available, are reflected in the panel's active values.
 It shows physics/control rates and the effective substep timestep. Edit physics
