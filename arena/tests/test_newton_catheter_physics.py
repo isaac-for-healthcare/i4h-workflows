@@ -1773,3 +1773,38 @@ def test_numerical_coupling_settings_come_from_the_spec_with_checked_overrides()
     for field_name, value in (("coupling_solver", "Proxy"), ("coupling_iterations", 0), ("coupling_relaxation", "")):
         with pytest.raises(ValueError, match="CatheterRodSpec"):
             CatheterRodSpec(**{field_name: value})
+
+
+def test_numerical_iteration_settings_come_from_the_spec_with_checked_overrides():
+    from i4h_arena.medical.newton_catheter_physics import numerical_iteration_settings
+
+    spec = CatheterRodSpec(contact_coupling_iterations=16, vessel_sweeps=2, vessel_pre_sweeps=1, containment_passes=3)
+    assert numerical_iteration_settings(spec, environ={}) == {
+        "contact_coupling_iterations": 16,
+        "vessel_sweeps": 2,
+        "vessel_pre_sweeps": 1,
+        "containment_passes": 3,
+    }
+    overridden = {
+        "I4H_CATHETER_CONTACT_ITERATIONS": " 8 ",
+        "I4H_CATHETER_VESSEL_SWEEPS": "1",
+        "I4H_CATHETER_VESSEL_PRE_SWEEPS": "0",
+        "I4H_CATHETER_CONTAINMENT_PASSES": "1",
+    }
+    assert numerical_iteration_settings(spec, environ=overridden) == {
+        "contact_coupling_iterations": 8,
+        "vessel_sweeps": 1,
+        "vessel_pre_sweeps": 0,
+        "containment_passes": 1,
+    }
+    for name, value in (
+        ("I4H_CATHETER_CONTACT_ITERATIONS", "0"),
+        ("I4H_CATHETER_VESSEL_SWEEPS", "0"),
+        ("I4H_CATHETER_VESSEL_PRE_SWEEPS", "-1"),
+        ("I4H_CATHETER_CONTAINMENT_PASSES", "one"),
+    ):
+        with pytest.raises(ValueError, match=name):
+            numerical_iteration_settings(spec, environ={name: value})
+    for field_name, value in (("vessel_sweeps", 0), ("vessel_pre_sweeps", -1), ("containment_passes", 1.5)):
+        with pytest.raises(ValueError, match="CatheterRodSpec"):
+            CatheterRodSpec(**{field_name: value})

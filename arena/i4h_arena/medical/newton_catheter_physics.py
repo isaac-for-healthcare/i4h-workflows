@@ -59,6 +59,22 @@ COUPLING_RELAXATION_ENV_VAR = "I4H_CATHETER_COUPLING_RELAXATION"
 COUPLING_SOLVERS = ("sequential", "proxy")
 COUPLING_RELAXATIONS = ("fixed", "aitken")
 
+#: Documented overrides of the numerical scene's per-substep iteration counts on
+#: :class:`CatheterRodSpec`; see :func:`numerical_iteration_settings`. The
+#: contact coupling count shares ``I4H_CATHETER_CONTACT_ITERATIONS`` with the
+#: legacy solver.
+VESSEL_SWEEPS_ENV_VAR = "I4H_CATHETER_VESSEL_SWEEPS"
+VESSEL_PRE_SWEEPS_ENV_VAR = "I4H_CATHETER_VESSEL_PRE_SWEEPS"
+CONTAINMENT_PASSES_ENV_VAR = "I4H_CATHETER_CONTAINMENT_PASSES"
+
+#: Spec field, override and smallest accepted value of each numerical iteration count.
+_NUMERICAL_ITERATIONS = (
+    ("contact_coupling_iterations", CONTACT_ITERATIONS_ENV_VAR, 1),
+    ("vessel_sweeps", VESSEL_SWEEPS_ENV_VAR, 1),
+    ("vessel_pre_sweeps", VESSEL_PRE_SWEEPS_ENV_VAR, 0),
+    ("containment_passes", CONTAINMENT_PASSES_ENV_VAR, 1),
+)
+
 #: Spatial resolution. Material stiffness is independent of this count.
 DEFAULT_NUM_SEGMENTS = 120
 
@@ -100,6 +116,33 @@ def numerical_coupling_settings(spec: CatheterRodSpec, environ: Any = None) -> d
     ]
     source = ", ".join(overridden) if overridden else "CatheterRodSpec"
     return _checked_coupling(solver, iterations, relaxation, source)
+
+
+def numerical_iteration_settings(spec: CatheterRodSpec, environ: Any = None) -> dict[str, int]:
+    """The numerical scene's per-substep iteration counts: the spec's fields, then any env overrides.
+
+    ``I4H_CATHETER_CONTACT_ITERATIONS``, ``I4H_CATHETER_VESSEL_SWEEPS``,
+    ``I4H_CATHETER_VESSEL_PRE_SWEEPS`` and ``I4H_CATHETER_CONTAINMENT_PASSES``
+    override ``contact_coupling_iterations``, ``vessel_sweeps``,
+    ``vessel_pre_sweeps`` and ``containment_passes``. Each count is a launch
+    count inside the captured substep, so it trades fidelity for step time
+    directly. An invalid override raises here, naming the variable.
+    """
+    env = environ if environ is not None else os.environ
+    settings = {}
+    for name, variable, smallest in _NUMERICAL_ITERATIONS:
+        value: Any = getattr(spec, name)
+        source = "CatheterRodSpec"
+        if variable in env:
+            source = variable
+            try:
+                value = int(str(env[variable]).strip())
+            except ValueError:
+                value = env[variable]
+        if isinstance(value, bool) or not isinstance(value, int) or value < smallest:
+            raise ValueError(f"{source}: {name} must be an integer of at least {smallest}, got {value!r}")
+        settings[name] = value
+    return settings
 
 
 def containment_stage_override(environ: Any = None) -> str | None:
@@ -990,6 +1033,15 @@ class CatheterRodSpec:
             global elastic solves per substep, updating stretch/shear and
             bend/twist together with positions and material frames. Zero
             selects the legacy global solve plus cleanup.
+        vessel_sweeps: Numerical scene only. Colored Gauss-Seidel sweeps of
+            the vessel wall's Cosserat rod in every contact coupling
+            iteration. ``I4H_CATHETER_VESSEL_SWEEPS`` overrides it.
+        vessel_pre_sweeps: Numerical scene only. Wall sweeps once per
+            substep, after prediction and before the coupling iterations.
+            ``I4H_CATHETER_VESSEL_PRE_SWEEPS`` overrides it.
+        containment_passes: Numerical scene only. Catheter-against-wall
+            containment projections in every contact coupling iteration.
+            ``I4H_CATHETER_CONTAINMENT_PASSES`` overrides it.
         tip_length_m: Distal steering span in metres, rounded up to whole
             segments. Default 25 mm preserves approximately ten edges at the
             current s0011 resolution. Set from the intended device geometry.
@@ -1048,6 +1100,9 @@ class CatheterRodSpec:
     tip_bend_fraction: float = 1.0
     tip_length_m: float = 0.025
     contact_coupling_iterations: int = 32
+    vessel_sweeps: int = 4
+    vessel_pre_sweeps: int = 4
+    containment_passes: int = 2
     soft_contact_overrides: dict[str, Any] = field(default_factory=dict)
     solver_overrides: dict[str, Any] = field(default_factory=dict)
     env_anatomies: tuple[CatheterEnvAnatomy, ...] | None = None
@@ -1083,6 +1138,10 @@ class CatheterRodSpec:
             or self.contact_coupling_iterations < 0
         ):
             raise ValueError("contact_coupling_iterations must be a nonnegative integer")
+        for name, _, smallest in _NUMERICAL_ITERATIONS[1:]:
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < smallest:
+                raise ValueError(f"CatheterRodSpec: {name} must be an integer of at least {smallest}, got {value!r}")
         if self.drive_body_name is not None and not self.rigid_bodies_enabled:
             raise ValueError(
                 f"drive_body_name={self.drive_body_name!r} asks the catheter's holder to feel "
