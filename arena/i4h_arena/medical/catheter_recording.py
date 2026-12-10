@@ -88,6 +88,10 @@ class CatheterStateRecorder(RecorderTerm):
                 if isinstance(drive, ArmDrivenCatheterAction)
                 else CatheterCArmJointStateProvider(catheter, carm)
             )
+        # Recorded tensors stay where they are until export, so a device row costs no readback.
+        positions = getattr(self._provider, "joint_positions", None)
+        if positions is not None:
+            return "obs/joint_pos", positions().reshape(self._env.num_envs, -1)
         state = np.asarray(self._provider.joint_state().pos, dtype=np.float32).reshape(self._env.num_envs, -1)
         return "obs/joint_pos", torch.from_numpy(state)
 
