@@ -12,7 +12,7 @@ Each workflow is an [IsaacLab-Arena](https://github.com/isaac-sim/IsaacLab-Arena
 | `surgical_reach_dual_psm` | Two dVRK PSM arms reach separate targets in parallel. | `DualPsmReach`, `dual_psm_reach` | `reach.CartesianReachPolicy` |
 | `surgical_reach_star` | A STAR arm reaches a target. | `StarReach`, `star_reach` | `reach.CartesianReachPolicy --duration_s 0.01` |
 | `surgical_coupled_poke` | A STAR probe indents a deformable tissue block. | `CoupledPoke`, `coupled_poke` | `coupled_poke.CoupledPokePolicy` |
-| `surgical_coupled_poke_chole` | A STAR probe indents life-size liver anatomy. | `CoupledPokeChole`, `coupled_poke_chole` | `coupled_poke.CoupledPokePolicy` |
+| `surgical_coupled_poke_chole` | A STAR probe indents the original enlarged liver anatomy. | `CoupledPokeChole`, `coupled_poke_chole` | `coupled_poke.CoupledPokePolicy` |
 | `surgical_lift_block` | A dVRK PSM grasps and lifts a peg-transfer block. | `PsmBlock`, `psm_block` | `lift.CartesianLiftPolicy` |
 | `surgical_lift_needle` | A dVRK PSM grasps and lifts a suture needle. | `PsmNeedle`, `psm_needle` | `lift.CartesianLiftPolicy` |
 | `surgical_lift_needle_organs` | A dVRK PSM lifts a suture needle from an organ bed. | `PsmNeedleOrgans`, `psm_needle_organs` | `lift.CartesianLiftPolicy --position_tolerance 0.07` |
@@ -110,8 +110,9 @@ These Newton-only tasks share the physics package's STAR robot, 6 mm spherical
 probe and measured-indentation controller. Success requires 3 mm ±1.5 mm tissue
 indentation for 0.5 seconds, lateral error below 6 mm and tip-to-patch distance
 below 12 mm. The control rate is 30 Hz and the episode limit is 150 steps.
-The chole workflow uses the life-size anatomy profile; its material settings
-are not calibrated at that scale.
+The chole workflow uses the shared original enlarged `chole` profile, retaining
+its cavity contacts, robot configuration and tissue patch. It applies no local
+life-size or cavity-free overrides.
 
 ```bash
 ./run.sh surgical_coupled_poke --rule-based --episodes 10 --presets newton
@@ -123,9 +124,10 @@ The workflow needs the matching numerical package revision and production tissue
 data. Actions are three normalized XYZ velocities, with fixed tool orientation.
 A zero action holds the current target. Contact reactions feed back to the arm.
 
-Native scripted checks passed 10/10 episodes for both tissue profiles in eager
-and CUDA-graph modes; both Arena workflows also passed 10/10 episodes. Contact,
-reaction and masked reset checks passed. Historical results from a different
-robot are not STAR results. See the physics package's
+Final-revision scripted qualification remains outstanding for both Arena workflows:
+eager and CUDA-graph runs with two environments, at least 9/10 successful episodes,
+per-episode termination checks, contact/reaction and selected-reset checks, and
+visual inspection. Earlier experiments and results from other robots or anatomy
+setups do not establish acceptance of these workflows. See the physics package's
 [Coupled poke README](https://github.com/isaac-for-healthcare/i4h-physics-simulation/blob/main/numerical_sim/examples/coupled_poke/README.md)
 for native Isaac Lab commands and the training gate.
