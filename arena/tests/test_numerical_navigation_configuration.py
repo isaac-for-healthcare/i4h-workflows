@@ -202,10 +202,14 @@ def test_free_numerical_default_reaches_the_solver_and_asset(write_patient_bundl
         centerline_scan=(points, np.int32([[0, 1], [1, 2], [2, 3]]), np.full(4, 5.0)),
     )
     monkeypatch.delenv("I4H_CATHETER_CONTACT_ITERATIONS", raising=False)
+    assert CatheterRodSpec().contact_coupling_iterations == 32
     for embodiment_type, expected in (
-        (NumericalCatheterEmbodiment, CatheterRodSpec().contact_coupling_iterations),
+        (NumericalCatheterEmbodiment, 16),
         (NumericalFrankaCatheterEmbodiment, 8),
     ):
         embodiment = embodiment_type(patient_twin_manifest=str(manifest))
         assert component_configuration(embodiment.rod_spec).sim["iterations"] == expected
         assert embodiment.scene_config.catheter.rod_spec.contact_coupling_iterations == expected
+        monkeypatch.setenv("I4H_CATHETER_CONTACT_ITERATIONS", "32")
+        assert component_configuration(embodiment.rod_spec).sim["iterations"] == 32
+        monkeypatch.delenv("I4H_CATHETER_CONTACT_ITERATIONS")

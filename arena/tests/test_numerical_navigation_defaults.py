@@ -59,7 +59,7 @@ def test_reduced_budget_is_only_applied_to_free_numerical_navigation(monkeypatch
     else:
         embodiment = module.NumericalCatheterEmbodiment()
     expected = {
-        "contact_coupling_iterations": 8 if mounted else shared_iterations,
+        "contact_coupling_iterations": 8 if mounted else 16,
         "vessel_sweeps": 4 if mounted else 1,
         "vessel_pre_sweeps": 4 if mounted else 1,
         "containment_passes": 2 if mounted else 1,
@@ -70,6 +70,7 @@ def test_reduced_budget_is_only_applied_to_free_numerical_navigation(monkeypatch
     for name in ("vessel_sweeps", "vessel_pre_sweeps", "containment_passes"):
         assert getattr(asset_spec, name) == expected[name]
     shared = CatheterRodSpec()
+    assert shared.contact_coupling_iterations == 32
     assert (shared.vessel_sweeps, shared.vessel_pre_sweeps, shared.containment_passes) == (4, 4, 2)
 
 
@@ -81,13 +82,13 @@ def test_explicit_experiment_overrides_remain_effective_for_both_embodiments(mon
     else:
         embodiment = module.NumericalCatheterEmbodiment()
     overridden = {
-        "I4H_CATHETER_CONTACT_ITERATIONS": "16",
+        "I4H_CATHETER_CONTACT_ITERATIONS": "32",
         "I4H_CATHETER_VESSEL_SWEEPS": "2",
         "I4H_CATHETER_VESSEL_PRE_SWEEPS": "0",
         "I4H_CATHETER_CONTAINMENT_PASSES": "3",
     }
     assert numerical_iteration_settings(embodiment.rod_spec, environ=overridden) == {
-        "contact_coupling_iterations": 16,
+        "contact_coupling_iterations": 32,
         "vessel_sweeps": 2,
         "vessel_pre_sweeps": 0,
         "containment_passes": 3,
