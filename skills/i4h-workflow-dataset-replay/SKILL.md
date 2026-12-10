@@ -1,6 +1,7 @@
 ---
 name: i4h-workflow-dataset-replay
 description: Replay recorded HDF5 episodes in the workflow's Arena environment with replay_demos.py. Use for visual trajectory and recording verification; do not use for policy evaluation or LeRobot data.
+compatibility: Uses an existing i4h-workflows checkout, or clones github.com/isaac-for-healthcare/i4h-workflows over the network when none is found; any other source needs the user's confirmation. Runs ./run.sh --replay, which launches Isaac Sim on an NVIDIA GPU with Isaac Lab's replay_demos.py, and the tools/dataset CLI.
 license: Apache-2.0
 metadata:
   author: "Isaac for Healthcare Team <isaac-for-healthcare-support@nvidia.com>"
@@ -41,10 +42,10 @@ if [ ! -d "$ROOT/arena/i4h_arena/scenes/manifest" ]; then
   ROOT="${I4H_WORKFLOWS:-$HOME/$I4H_REPO_DIR_NAME}"
   [ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || {
     case "${I4H_WORKFLOWS_REPO_URL%/}" in
-      https://github.com/isaac-for-healthcare/i4h-workflows|https://github.com/isaac-for-healthcare/i4h-workflows.git|git@github.com:isaac-for-healthcare/i4h-workflows.git) ;;
+      https://github.com/isaac-for-healthcare/i4h-workflows|https://github.com/isaac-for-healthcare/i4h-workflows.git) ;;
       *) [ "${I4H_WORKFLOWS_REPO_URL_TRUSTED:-}" = "${I4H_WORKFLOWS_REPO_URL%/}" ] || { echo "Untrusted workflows source $I4H_WORKFLOWS_REPO_URL: ask the user to confirm it, then set I4H_WORKFLOWS_REPO_URL_TRUSTED to the same URL" >&2; exit 2; } ;;
     esac
-    git clone "$I4H_WORKFLOWS_REPO_URL" "$ROOT"
+    git clone "$I4H_WORKFLOWS_REPO_URL" "$ROOT" || exit 2
   }
 fi
 export I4H_WORKFLOWS="$ROOT"

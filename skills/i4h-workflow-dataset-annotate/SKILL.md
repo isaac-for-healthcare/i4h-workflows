@@ -1,6 +1,7 @@
 ---
 name: i4h-workflow-dataset-annotate
 description: Grade or filter Isaac Lab HDF5 episodes of i4h workflows with an OpenAI-compatible vision model. Use for visual success labels; do not use for replay, policy evaluation, or recordings without frames.
+compatibility: Uses an existing i4h-workflows checkout, or clones github.com/isaac-for-healthcare/i4h-workflows over the network when none is found; any other source needs the user's confirmation. Runs the tools/annotator CLI with uv against a caller-provided OpenAI-compatible vision endpoint, or starts the local vLLM server with tools/annotator/scripts/vllm.sh; writes labels only with --write.
 license: Apache-2.0
 metadata:
   author: "Isaac for Healthcare Team <isaac-for-healthcare-support@nvidia.com>"
@@ -41,10 +42,10 @@ if [ ! -d "$ROOT/arena/i4h_arena/scenes/manifest" ]; then
   ROOT="${I4H_WORKFLOWS:-$HOME/$I4H_REPO_DIR_NAME}"
   [ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || {
     case "${I4H_WORKFLOWS_REPO_URL%/}" in
-      https://github.com/isaac-for-healthcare/i4h-workflows|https://github.com/isaac-for-healthcare/i4h-workflows.git|git@github.com:isaac-for-healthcare/i4h-workflows.git) ;;
+      https://github.com/isaac-for-healthcare/i4h-workflows|https://github.com/isaac-for-healthcare/i4h-workflows.git) ;;
       *) [ "${I4H_WORKFLOWS_REPO_URL_TRUSTED:-}" = "${I4H_WORKFLOWS_REPO_URL%/}" ] || { echo "Untrusted workflows source $I4H_WORKFLOWS_REPO_URL: ask the user to confirm it, then set I4H_WORKFLOWS_REPO_URL_TRUSTED to the same URL" >&2; exit 2; } ;;
     esac
-    git clone "$I4H_WORKFLOWS_REPO_URL" "$ROOT"
+    git clone "$I4H_WORKFLOWS_REPO_URL" "$ROOT" || exit 2
   }
 fi
 export I4H_WORKFLOWS="$ROOT"

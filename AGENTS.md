@@ -42,10 +42,10 @@ if [ ! -d "$ROOT/arena/i4h_arena/scenes/manifest" ]; then
   ROOT="${I4H_WORKFLOWS:-$HOME/$I4H_REPO_DIR_NAME}"
   [ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || {
     case "${I4H_WORKFLOWS_REPO_URL%/}" in
-      https://github.com/isaac-for-healthcare/i4h-workflows|https://github.com/isaac-for-healthcare/i4h-workflows.git|git@github.com:isaac-for-healthcare/i4h-workflows.git) ;;
+      https://github.com/isaac-for-healthcare/i4h-workflows|https://github.com/isaac-for-healthcare/i4h-workflows.git) ;;
       *) [ "${I4H_WORKFLOWS_REPO_URL_TRUSTED:-}" = "${I4H_WORKFLOWS_REPO_URL%/}" ] || { echo "Untrusted workflows source $I4H_WORKFLOWS_REPO_URL: ask the user to confirm it, then set I4H_WORKFLOWS_REPO_URL_TRUSTED to the same URL" >&2; exit 2; } ;;
     esac
-    git clone "$I4H_WORKFLOWS_REPO_URL" "$ROOT"
+    git clone "$I4H_WORKFLOWS_REPO_URL" "$ROOT" || exit 2
   }
 fi
 export I4H_WORKFLOWS="$ROOT"

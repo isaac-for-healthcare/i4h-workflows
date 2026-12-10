@@ -1,6 +1,7 @@
 ---
 name: i4h-workflow-scene-edit
 description: Edit an existing i4h workflow scene or its policy and task contracts. Use for assets, layout, cameras, randomization, policies, task text, or success rules; do not use to create a new workflow.
+compatibility: Uses or clones the i4h-workflows checkout. Edits scene, policy, and task sources; runs ./run.sh, the live Isaac Sim bridge, live_scene_edit.py, authoring_info.py, and repository tests.
 license: Apache-2.0
 metadata:
   author: "Isaac for Healthcare Team <isaac-for-healthcare-support@nvidia.com>"
@@ -44,10 +45,10 @@ if [ ! -d "$ROOT/arena/i4h_arena/scenes/manifest" ]; then
   ROOT="${I4H_WORKFLOWS:-$HOME/$I4H_REPO_DIR_NAME}"
   [ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || {
     case "${I4H_WORKFLOWS_REPO_URL%/}" in
-      https://github.com/isaac-for-healthcare/i4h-workflows|https://github.com/isaac-for-healthcare/i4h-workflows.git|git@github.com:isaac-for-healthcare/i4h-workflows.git) ;;
+      https://github.com/isaac-for-healthcare/i4h-workflows|https://github.com/isaac-for-healthcare/i4h-workflows.git) ;;
       *) [ "${I4H_WORKFLOWS_REPO_URL_TRUSTED:-}" = "${I4H_WORKFLOWS_REPO_URL%/}" ] || { echo "Untrusted workflows source $I4H_WORKFLOWS_REPO_URL: ask the user to confirm it, then set I4H_WORKFLOWS_REPO_URL_TRUSTED to the same URL" >&2; exit 2; } ;;
     esac
-    git clone "$I4H_WORKFLOWS_REPO_URL" "$ROOT"
+    git clone "$I4H_WORKFLOWS_REPO_URL" "$ROOT" || exit 2
   } || exit 2
 fi
 [ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] && [ -x "$ROOT/setup.sh" ] || { echo "Incomplete workflow checkout: $ROOT" >&2; exit 2; }
@@ -57,7 +58,7 @@ ls arena/i4h_arena/scenes/manifest
 grep -rn "\`<workflow>\`" docs/workflows/
 ```
 
-Treat the resolver above as part of the skill contract: a hosted copy may run outside the base repository, so never assume the current checkout contains the scene manifests in `arena/i4h_arena/scenes/manifest`. `I4H_WORKFLOWS_REPO_URL` selects the clone source. When `I4H_WORKFLOWS` is unset, derive the fallback directory from that URL; set `I4H_WORKFLOWS` only to reuse or choose a specific destination. Never replace an existing checkout. The resolver clones only the maintained URL: any other `I4H_WORKFLOWS_REPO_URL` stops it until the user has confirmed that source and `I4H_WORKFLOWS_REPO_URL_TRUSTED` is set to the same URL.
+A hosted copy may run outside the base repository, so never assume the current checkout contains `arena/i4h_arena/scenes/manifest`. Never replace an existing checkout; the resolver clones only the maintained URL unless the user confirmed another source and set `I4H_WORKFLOWS_REPO_URL_TRUSTED` to it.
 
 Map the workflow to its scene first: a maintained workflow id maps through its `docs/workflows/` table (`scissor_pick_and_place` → `SoarmScissors`, scene `soarm_scissors`), and a scene from `i4h-workflow-create` uses the workflow name (`my_workflow` → `MyWorkflow`). Commands below take the scene id as `<scene>` and the class as `<Class>`.
 

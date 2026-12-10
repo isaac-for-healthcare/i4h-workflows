@@ -1,6 +1,7 @@
 ---
 name: i4h-workflow
 description: Orient users to the i4h IsaacLab-Arena workflows and route them to the correct stage skill. Use for architecture, support, or where-to-start questions; do not use to execute a known stage.
+compatibility: Read-only. Reads files in an existing i4h-workflows checkout; it does not clone, install, or run repository scripts or tests, and routes a missing checkout to i4h-workflow-setup.
 license: Apache-2.0
 metadata:
   author: "Isaac for Healthcare Team <isaac-for-healthcare-support@nvidia.com>"
@@ -21,49 +22,33 @@ Orient the user from live repository facts, then hand execution to the narrowest
 
 ## Instructions
 
-1. Run the base-checkout resolver.
-2. Read `AGENTS.md`, `DESIGN.md`, and the live workflow tables in `docs/workflows/`.
+1. Locate an existing checkout; if there is none, route to `i4h-workflow-setup` and stop.
+2. Read `AGENTS.md`, `DESIGN.md`, the live workflow tables in `docs/workflows/`, and the declarations in `workflows/`.
 3. Use only current architecture facts in the answer.
 4. Use the narrowest stage skill for execution.
 
-## Resolve the checkout
+## Locate the checkout
 
 ```bash
-export I4H_WORKFLOWS_REPO_URL="${I4H_WORKFLOWS_REPO_URL:-https://github.com/isaac-for-healthcare/i4h-workflows}"
-I4H_REPO_DIR_NAME="${I4H_WORKFLOWS_REPO_URL%/}"
-I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*/}"
-I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*:}"
-I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME%.git}"
-[ -n "$I4H_REPO_DIR_NAME" ] || { echo "Cannot derive a checkout name from I4H_WORKFLOWS_REPO_URL" >&2; exit 2; }
 ROOT="${I4H_WORKFLOWS:-$(git rev-parse --show-toplevel 2>/dev/null)}"
-if [ ! -d "$ROOT/arena/i4h_arena/scenes/manifest" ]; then
-  ROOT="${I4H_WORKFLOWS:-$HOME/$I4H_REPO_DIR_NAME}"
-  [ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || {
-    case "${I4H_WORKFLOWS_REPO_URL%/}" in
-      https://github.com/isaac-for-healthcare/i4h-workflows|https://github.com/isaac-for-healthcare/i4h-workflows.git|git@github.com:isaac-for-healthcare/i4h-workflows.git) ;;
-      *) [ "${I4H_WORKFLOWS_REPO_URL_TRUSTED:-}" = "${I4H_WORKFLOWS_REPO_URL%/}" ] || { echo "Untrusted workflows source $I4H_WORKFLOWS_REPO_URL: ask the user to confirm it, then set I4H_WORKFLOWS_REPO_URL_TRUSTED to the same URL" >&2; exit 2; } ;;
-    esac
-    git clone "$I4H_WORKFLOWS_REPO_URL" "$ROOT"
-  }
-fi
-export I4H_WORKFLOWS="$ROOT"
-cd "$ROOT"
+[ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || ROOT="$HOME/i4h-workflows"
+[ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || { echo "No i4h-workflows checkout found: route to i4h-workflow-setup" >&2; exit 2; }
+echo "$ROOT"
 ```
 
-Treat this resolver as part of the skill contract: a hosted copy may run outside the base repository, so never assume the current checkout contains the scene manifests in `arena/i4h_arena/scenes/manifest`. `I4H_WORKFLOWS_REPO_URL` selects the clone source. When `I4H_WORKFLOWS` is unset, derive the fallback directory from that URL; set `I4H_WORKFLOWS` only to reuse or choose a specific destination. Never replace an existing checkout. The resolver clones only the maintained URL: any other `I4H_WORKFLOWS_REPO_URL` stops it until the user has confirmed that source and `I4H_WORKFLOWS_REPO_URL_TRUSTED` is set to the same URL.
+This router only reads files under `$ROOT`. A hosted copy may run outside the base repository, so never assume the current directory contains `arena/i4h_arena/scenes/manifest`. When no checkout is found, do not clone one: `i4h-workflow-setup` resolves or clones the repository and installs its environments.
 
 ## Inspect before answering
 
-Read `./AGENTS.md` and `./DESIGN.md` for architecture and `skills/i4h-workflow/references/repo-map.md` for ownership. Discover current support instead of copying a static table:
+Read `$ROOT/AGENTS.md` and `$ROOT/DESIGN.md` for architecture and `skills/i4h-workflow/references/repo-map.md` for ownership. Discover current support from the files instead of copying a static table:
 
 ```bash
-ls docs/workflows workflows/*
-./run.sh list
+ls "$ROOT"/docs/workflows "$ROOT"/workflows/*/*.yaml
 ```
 
-`./run.sh list` prints every workflow id, such as `scissor_pick_and_place`, with its scene, such as `soarm_scissors`, and its modes; `workflows/<specialty>/<workflow>.yaml` declares them. The Workflows table of each `docs/workflows/<specialty>.md` page adds the environment class, such as `SoarmScissors`, and describes the policies and teleoperation devices. Map a natural-language name to the workflow id first, then to its mode.
+Each `workflows/<specialty>/<workflow>.yaml` is a workflow id, such as `scissor_pick_and_place`; its `scene:` key names the scene, such as `soarm_scissors`, and its `modes:` keys the modes. These are the facts `./run.sh list` prints. The Workflows table of each `docs/workflows/<specialty>.md` page adds the environment class, such as `SoarmScissors`, and describes the policies and teleoperation devices. Map a natural-language name to the workflow id first, then to its mode.
 
-Discovery needs only the `common` environment that `./run.sh list` runs in; reading `workflows/` needs none. If `arena/.venv` is missing, report that running a workflow needs setup and route to `i4h-workflow-setup`.
+Reading these files needs no component environment. If `arena/.venv` is missing, report that running a workflow needs setup and route to `i4h-workflow-setup`.
 
 ## Explain the design
 
@@ -100,19 +85,19 @@ Do not describe the retired i4h runtime (Workflow modules, TaskGraphs, the Engin
 | Profile step time with Nsight Systems and optimize it | `i4h-workflow-profile` |
 | Run the maintained complete pipeline | `i4h-workflow-e2e` |
 
-For `Stop all`, do not load a stage skill. From the repository root, stop the runs this agent started: interrupt a foreground run with Ctrl+C and stop a background one with `./stop.sh <workflow>`, which stops its simulator and policy server, and a background trainer with `./stop.sh rl-<workflow>`; `stop.sh` stops only processes still recorded by this checkout. Stop each live scene session that has a `<scene>.pid` file in `.run/local-agent-bridge/` with `./local-agent/bridge.sh stop <scene>`, and anything else this agent started by its recorded PID. Never stop processes by tool or module name, because other sessions run the same tools. Report what was stopped.
+`Stop all` is not a routing question and needs no stage skill: follow the stop rules in `AGENTS.md`. From the repository root, stop the runs this agent started: interrupt a foreground run with Ctrl+C and stop a background one with `./stop.sh <workflow>`, which stops its simulator and policy server, and a background trainer with `./stop.sh rl-<workflow>`; `stop.sh` stops only processes still recorded by this checkout. Stop each live scene session that has a `<scene>.pid` file in `.run/local-agent-bridge/` with `./local-agent/bridge.sh stop <scene>`, and anything else this agent started by its recorded PID. Never stop processes by tool or module name, because other sessions run the same tools. Report what was stopped.
 
 ## Troubleshooting
 
-If discovery fails, verify the resolved checkout. If a workflow, mode, or teleoperation device is absent from `./run.sh list` and the workflow declarations, report it as unsupported.
+If no checkout is found, route to `i4h-workflow-setup`. If a workflow, mode, or teleoperation device is absent from the workflow declarations and `docs/workflows/` pages, report it as unsupported.
 
 ## Prerequisites
 
-Require a readable base checkout or network access to clone it.
+Require a readable i4h-workflows checkout; `i4h-workflow-setup` creates one.
 
 ## Limitations
 
-This router does not install, author, simulate, process data, train, or evaluate.
+This router only reads files. It does not clone, install, author, simulate, process data, train, or evaluate, and it does not run `run.sh` or tests; the stage skills do.
 
 ## Examples
 

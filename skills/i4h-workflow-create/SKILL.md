@@ -1,6 +1,7 @@
 ---
 name: i4h-workflow-create
 description: Create a blank i4h workflow, a ground-and-light scene that runs as an IsaacLab-Arena environment, listed under its specialty. Use for fast new workflow scaffolding; not to edit an existing scene.
+compatibility: Uses the repository resolver in AGENTS.md to find or clone the i4h-workflows checkout. Runs scripts/create_blank_environment.py, which writes a new scene and workflow declaration, and the repository's pytest checks; needs the common and arena environments.
 license: Apache-2.0
 metadata:
   author: "Isaac for Healthcare Team <isaac-for-healthcare-support@nvidia.com>"

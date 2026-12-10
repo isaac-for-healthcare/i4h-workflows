@@ -1,6 +1,7 @@
 ---
 name: i4h-workflow-profile
 description: Profile a workflow with Nsight Systems and apply a measured step-time optimization. Use for slow steps or nsys reports; do not use for rollout success or policy accuracy.
+compatibility: Uses an existing i4h-workflows checkout, or clones github.com/isaac-for-healthcare/i4h-workflows over the network when none is found; any other source needs the user's confirmation. Runs ./run.sh under Nsight Systems (nsys) on an NVIDIA GPU and scripts/nsys_step_table.py, then edits scene or policy code only for a measured optimization.
 license: Apache-2.0
 metadata:
   author: "Isaac for Healthcare Team <isaac-for-healthcare-support@nvidia.com>"
