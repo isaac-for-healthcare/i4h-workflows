@@ -16,6 +16,7 @@ patcher = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(patcher)
 PATCH = ROOT / "third_party/isaaclab_teleop_no_record.patch"
 ACCEPT = ROOT / "third_party/isaaclab_teleop_accept.patch"
+SOLVER_RESET = ROOT / "third_party/isaaclab_teleop_solver_reset.patch"
 
 
 @pytest.mark.parametrize("state", ["fresh", "previous", "current", "conflict"])
@@ -78,7 +79,8 @@ def _preimage(tmp_path: Path, text: str) -> None:
 
 
 @pytest.mark.parametrize("conflict", [False, True])
-def test_a_rerun_recognises_the_patch_under_the_accept_patch(tmp_path, monkeypatch, conflict):
+@pytest.mark.parametrize("with_solver_reset", [False, True])
+def test_a_rerun_recognises_the_patch_under_the_accept_patch(tmp_path, monkeypatch, conflict, with_solver_reset):
     """setup.sh applies the accept patch on top, so a second run must still see the no-record patch."""
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
@@ -86,33 +88,37 @@ def test_a_rerun_recognises_the_patch_under_the_accept_patch(tmp_path, monkeypat
     source = tmp_path / "scripts/tools/record_demos.py"
     _preimage(tmp_path, text)
     patcher.apply(tmp_path, PATCH)
-    # Fill the padding the accept patch's context lands on with that context, so it applies.
-    lines = source.read_text().splitlines(keepends=True)
-    for hunk in re.split(r"(?m)^@@ ", ACCEPT.read_text())[1:]:
-        header, body = hunk.split("\n", 1)
-        start = int(re.match(r"-(\d+)", header)[1])
-        context = [line[1:] for line in body.splitlines(keepends=True) if line.startswith((" ", "-"))]
-        lines.extend(["# padding\n"] * (start - 1 + len(context) - len(lines)))
-        for offset, line in enumerate(context):
-            if lines[start - 1 + offset] == "# padding\n":
-                lines[start - 1 + offset] = line
-            assert lines[start - 1 + offset] == line
-    source.write_text("".join(lines))
-    subprocess.run(["git", "-C", str(tmp_path), "apply", str(ACCEPT)], check=True)
+    follow_ons = (ACCEPT, SOLVER_RESET) if with_solver_reset else (ACCEPT,)
+    for follow_on in follow_ons:
+        # Fill padding where each follow-on's context lands, then apply it in setup order.
+        lines = source.read_text().splitlines(keepends=True)
+        for hunk in re.split(r"(?m)^@@ ", follow_on.read_text())[1:]:
+            header, body = hunk.split("\n", 1)
+            start = int(re.match(r"-(\d+)", header)[1])
+            context = [line[1:] for line in body.splitlines(keepends=True) if line.startswith((" ", "-"))]
+            lines.extend(["# padding\n"] * (start - 1 + len(context) - len(lines)))
+            for offset, line in enumerate(context):
+                if lines[start - 1 + offset] == "# padding\n":
+                    lines[start - 1 + offset] = line
+                assert lines[start - 1 + offset] == line
+        source.write_text("".join(lines))
+        subprocess.run(["git", "-C", str(tmp_path), "apply", str(follow_on)], check=True)
     if conflict:
         source.write_text(source.read_text().replace("action = teleop_interface.advance()", "action = custom()"))
     before = source.read_bytes()
 
     if conflict:
         with pytest.raises(RuntimeError, match="Unrecognized"):
-            patcher.apply(tmp_path, PATCH, follow_ons=(ACCEPT,))
+            patcher.apply(tmp_path, PATCH, follow_ons=follow_ons)
     else:
         # Without lifting the accept patch the installed state is unrecognisable.
         with pytest.raises(RuntimeError, match="Unrecognized"):
             patcher.apply(tmp_path, PATCH)
-        patcher.apply(tmp_path, PATCH, follow_ons=(ACCEPT,))
+        patcher.apply(tmp_path, PATCH, follow_ons=follow_ons)
 
     assert source.read_bytes() == before
     if not conflict:
         reverse = ["git", "-C", str(tmp_path), "apply", "--check", "--reverse", str(ACCEPT)]
         assert subprocess.run(reverse).returncode == 0  # setup.sh's apply_patch_once still sees it applied
+        if with_solver_reset:
+            assert subprocess.run(reverse[:-1] + [str(SOLVER_RESET)]).returncode == 0

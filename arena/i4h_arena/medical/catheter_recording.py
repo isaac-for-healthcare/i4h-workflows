@@ -207,13 +207,19 @@ class NavigationProvenanceRecorder(RecorderTerm):
             numerical_sim_revision=revision,
             continuation_schema_version=CONTINUATION_SCHEMA,
             fluoro_device=self._env.scene["fluoroscopy"].cfg.slang_device_type,
+            fluoro_resolution=int(self._env.scene["fluoroscopy"].cfg.width),
             patient_twin=patients[0] if patients else None,
             patient_twin_sha256=hashes[0] if hashes else None,
             patient_twins=list(patients) if len(patients) > 1 else None,
             patient_twin_sha256s=hashes if len(patients) > 1 else None,
+            # Pixels differ with hardware sampling; an absent key is a software-sampled recording.
+            fluoro_hardware_sampling=bool(getattr(self._env.scene["fluoroscopy"].cfg, "hardware_sampling", False)),
         )
         for handler in handlers:
             existing = json.loads(handler._hdf5_data_group.attrs.get("env_args", "{}"))
+            if "catheter_backend" in existing:
+                # A navigation recording from before the key existed was software-sampled.
+                existing.setdefault("fluoro_hardware_sampling", False)
             for key in PROVENANCE_KEYS:
                 if key in existing and existing[key] != provenance[key]:
                     raise ValueError(f"conflicting native recording provenance: {key}")

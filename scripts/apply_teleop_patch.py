@@ -95,7 +95,10 @@ if __name__ == "__main__":
         apply(
             Path(sys.argv[1]),
             third_party / "isaaclab_teleop_no_record.patch",
-            follow_ons=(third_party / "isaaclab_teleop_accept.patch",),
+            follow_ons=(
+                third_party / "isaaclab_teleop_accept.patch",
+                third_party / "isaaclab_teleop_solver_reset.patch",
+            ),
         )
     except RuntimeError as error:
         sys.exit(str(error))

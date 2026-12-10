@@ -53,6 +53,21 @@ Run both navigation workflows with `./run.sh` from the repository root. It runs 
 
 The [physics reference](#unified-simulation-loop) below describes the legacy rod. The numerical solver is configured from the same rod and patient description in `arena/i4h_arena/envcfg/endoluminal_navigation/numerical.py`. To see where a step's time goes on either solver, see [Profiling with Nsight Systems](endoluminal-profiling.md).
 
+For numerical iteration experiments, these environment variables override the embodiment's `CatheterRodSpec` values:
+
+Free numerical navigation uses 16 contact coupling iterations with one vessel sweep, one pre-sweep and one containment pass. Mounted numerical navigation retains four vessel sweeps, four pre-sweeps and two containment passes with its eight contact coupling iterations. Legacy navigation, including the mounted arm and current RL profiles, retains the shared default of 32 contact coupling iterations. The free-catheter reduction was measured on s0011 only; it does not qualify other anatomies or reduced mounted-arm budgets. Physics-owner sign-off and additional anatomy qualification remain required before broad reliance on the reduced budget.
+
+| Environment variable | Spec field | Accepted values |
+| --- | --- | --- |
+| `I4H_CATHETER_CONTACT_ITERATIONS` | `contact_coupling_iterations` | Integer ≥ 1 |
+| `I4H_CATHETER_VESSEL_SWEEPS` | `vessel_sweeps` | Integer ≥ 1 |
+| `I4H_CATHETER_VESSEL_PRE_SWEEPS` | `vessel_pre_sweeps` | Integer ≥ 0 |
+| `I4H_CATHETER_CONTAINMENT_PASSES` | `containment_passes` | Integer ≥ 1 |
+
+`I4H_CATHETER_CONTACT_ITERATIONS` affects **both legacy and numerical** runs. A value exported for legacy tuning also replaces the numerical embodiment's contact count, including the arm's value of 8. Unset it to restore the selected embodiment's default. Overrides are applied when building the solver; the asset's `rod_spec` retains its authored values. Invalid numerical overrides raise an error naming the variable.
+
+`scripts/profile_navigation_backends.py` saves the effective counts from the built solver configuration in each result's `numerical_iterations` object. Numerical runs without a vessel use one contact iteration and report `null` for the absent vessel and containment systems; legacy runs report `numerical_iterations: null`.
+
 ### Procedural demonstration
 
 Exercise every channel once without patient data: settle, advance, hold, rotate, bend and unbend the tip, retract, then orbit the C-arm out and back.
@@ -112,6 +127,21 @@ Inference uses imports in the current environment; `--python` optionally selects
 without `--input` to generate paired CT/anatomy. See the [builder setup](../../tools/patient_twin/README.md)
 for the pinned library and local development override. Always choose a new output directory.
 
+The IL dataset and the RL stages below use subjects `s0058`, `s0223` and `s0250`. Build them the same way, adding `--allow-disconnected-centerline`:
+
+```bash
+for subject in s0058 s0223 s0250; do
+  ./tools/patient_twin/run.sh --source nvsegment \
+    --input "./data/TotalSegmentator/${subject}/ct.nii.gz" --classes aorta \
+    --bundle-root /path/to/NV-Segment-CTMR/NV-Segment-CTMR \
+    --allow-disconnected-centerline \
+    --output "./data/patient_twins/${subject}_aorta"
+done
+```
+
+NV-Segment leaves the `s0058` aorta centerline in two pieces, of 164 and 15 nodes, 66.4 mm apart at the nearest, farther than the legacy solver stitches across (30 mm). Without the flag the builder refuses that twin ("Navigation centerline for aorta is disconnected (2 components)"). With it, the build prints a warning and records the count as `quality.centerline_components` in `patient_twin.yaml`.
+For `s0058`, whose pieces are too far apart to stitch, both catheter solvers then build the vessel wall from the piece the catheter route runs through and log a WARNING giving how many nodes they leave out and how far away they are. The numerical solver never stitches, so on a twin whose pieces lie within 30 mm it also leaves out nodes the legacy solver keeps. `s0223` and `s0250` give one piece each, so the flag changes nothing for them. These counts come from an NV-Segment-CTMR output per subject saved in October 2026, and a fresh inference with the command above at twin `a01431d` gave the same counts; check `quality.centerline_components` in your own build.
+
 Pass the generated manifest to any command with `--patient-twin`:
 
 ```bash
@@ -127,10 +157,10 @@ Patient runs default to `--fluoro-device auto`, which renders on CUDA after a su
 Each run prints the renderer's frame time when the simulation stops, and every 500 frames during a long run. It leaves out the first 10 frames, which compile shaders and allocate. A frame is one render of every environment, timed until its pixels are complete on the simulation GPU; the navigation scenes render at 1024 px with DSA and the cinematic look, one frame every other control step:
 
 ```text
-[fluoroscopy] frame time on cuda at close: 41.95 ms per frame (max 142.49 ms) over 88 frames of 1 env, after 10 warm-up frames
+[fluoroscopy] frame time on cuda at close: 10.52 ms per frame (max 11.17 ms) over 88 frames of 1 env, after 10 warm-up frames
 ```
 
-On an NVIDIA RTX PRO 6000 Blackwell Workstation Edition (driver 595.112.07, x86_64) with a 1-environment `--mode demo --seed 0` run of an NV-Generate patient twin, CUDA took 40.4 to 42.0 ms per frame and Vulkan 67.2 to 72.2 ms over three runs each, so Vulkan takes about **1.7 times** as long. Vulkan hands each frame to PyTorch through the host; CUDA keeps it on the GPU. The GPU was shared with other jobs during the measurement, so treat the absolute times as an upper bound and the ratio as approximate; other GPUs and hosts give other figures.
+On an otherwise idle NVIDIA RTX PRO 6000 Blackwell Workstation Edition (driver 595.112.07, x86_64) with a 1-environment `--mode demo --seed 0` run of a patient twin (CT of 311 x 311 x 431 voxels), CUDA took 10.5 to 10.6 ms per frame and Vulkan 42.5 to 45.2 ms over three runs each, so Vulkan takes about **4 times** as long. Vulkan hands each frame to PyTorch through the host; CUDA keeps it on the GPU. Before the per-frame host round trips and synchronizes were removed (NVBug 7202940), the same runs took 21.0 to 21.8 ms on CUDA and 50.0 to 51.5 ms on Vulkan (about 2.3 times). Other GPUs and hosts give other figures.
 
 The two devices do not produce bit-identical frames, and the catheter drawn into each frame changes it more than the device does, so compare the devices only along the same catheter path. Record the same scripted run on each device, for example `--mode demo --seed 0 --record` with `--fluoro-device cuda` and then `vulkan`, and check that the two recordings' `diagnostics/tip_world_m` are identical before comparing their `obs/fluoroscopy_attenuation` frames:
 
@@ -158,6 +188,38 @@ Drive the catheter with Isaac Lab's `record_demos.py`. Teleoperation captures no
 ```
 
 Click inside the Isaac window before using the keyboard. The fluoroscopy window provides image, C-arm view, velocity, and brightness controls; its velocity slider sets the insertion speed.
+
+With `--catheter-backend numerical`, the **Endoluminal Solver** panel also opens.
+With a patient vessel, the free numerical catheter starts with 16 contact
+iterations; the panel does not change that default. The mounted numerical arm retains
+8, and a scene without a vessel retains 1. Launch-time iteration overrides, when
+available, are reflected in the panel's active values.
+It shows physics/control rates and the effective substep timestep. Edit physics
+substeps, constraint iterations, contact passes per iteration, or vessel sweeps
+per iteration, then click **Apply and reset**. Changes take effect together at the next
+control step; resume the simulation if paused. The physics graph is recaptured
+and all environments reset to prepare a fresh settled start. Values apply to all environments
+for this session, including subsequent model rebuilds. **Reload active values**
+discards unsubmitted edits. Contact and vessel controls appear only with a vessel.
+Tune in teleop without `--record` or an episode limit, after initial settling;
+recording and episode-limited sessions reject solver changes. If settling fails,
+the previous live and persisted settings and saved settled start are restored.
+The reset completes once and returns fresh observations with a manual episode
+termination and zero reward; the action sampled before the reset is discarded.
+Teleop clears device and success history before sampling another action. A rejected
+preparation that never starts a reset preserves the running episode and its action.
+These controls do not change
+the 120 Hz physics rate, control decimation, material parameters, or settling tolerance.
+
+The panel's **Performance** section averages the latest 30 measured control steps.
+Physics time uses completed CUDA events around render-free simulation calls
+(CPU wall time on CPU). It shows milliseconds per physics step and per control
+step, excluding rendering and the teleop rate limiter's sleep. CUDA timing includes
+host dispatch gaps; it is not the sum of isolated kernel durations. `env.step`
+wall time includes rendering and observations; actual control Hz also reflects
+time spent outside `env.step`, including the teleop limiter (30 Hz by default).
+The first five control steps after opening or changing settings, paused simulation
+calls, and reset/settling batches are excluded from the physics averages.
 
 | Keys  | Action                                              |
 | ----- | --------------------------------------------------- |
@@ -217,7 +279,10 @@ A fresh recording of the armless demo also differed from the first by 0.037 mm. 
 
 Roll out a finetuned GR00T N1.7 checkpoint against the same goal the demonstrations were terminated on. [`gr00t_n17/catheter_navigation`](../../tasks/gr00t_n17/i4h_tasks/gr00t_n17/manifest/catheter_navigation.yaml) declares no published checkpoint, so pass one with `--checkpoint`.
 
-Catheter navigation in this release is post-trained from the generic GR00T N1.7 base model (`nvidia/GR00T-N1.7-3B`), not from GR00T-H. No GR00T-H weights and no catheter-navigation SFT checkpoint are published, so train your own checkpoint with [Fine-tune and evaluate GR00T N1.7](#2-fine-tune-and-evaluate-gr00t-n17) and pass it here:
+Catheter navigation in this release is post-trained from the generic GR00T N1.7 base model (`nvidia/GR00T-N1.7-3B`), not from GR00T-H. GR00T-H is published as [`nvidia/GR00T-H-N1.7`](https://huggingface.co/nvidia/GR00T-H-N1.7), the GR00T N1.7 architecture post-trained on real-world surgical-robot data, under the same NVIDIA Open Model License as the base, with its code at [NVIDIA-Medtech/GR00T-H](https://github.com/NVIDIA-Medtech/GR00T-H).
+Its [model card](https://huggingface.co/nvidia/GR00T-H-N1.7/blob/04938f866d67568a28a7ea429216b325768ba834/README.md) says the post-training used only real-world surgical datasets from 7 robot platforms, leaving out ultrasound, endoscopy and simulation data. It has no fluoroscopy or endovascular data, so it is not the default; the fine-tune section below shows how to try it as the base.
+
+No catheter-navigation SFT checkpoint is published, so train your own checkpoint with [Fine-tune and evaluate GR00T N1.7](#2-fine-tune-and-evaluate-gr00t-n17) and pass it here:
 
 ```bash
 ./run.sh endoluminal_navigation --mode policy_n17 --checkpoint /path/to/checkpoint --episodes 10 \
@@ -260,6 +325,16 @@ The RL Scene additionally publishes the tip's 3-D position and direction, produc
 The four outputs are insertion velocity (m/s), axial rotation rate (rad/s), tip bend rate (rad/s), and C-arm orbit rate (rad/s). They are commands to move the instrument and imaging gantry, rather than desired XYZ tip coordinates. IL predicts 16-step action sequences; the RL configuration uses one action chunk for its PPO policy.
 
 Older checkpoints trained with only `catheter` and `carm` state do not have the current target/route contract. Reconvert compatible demonstrations and fine-tune with the current modality configuration and normalization statistics before using those checkpoints with this profile. Changing the input configuration alone does not teach an existing checkpoint to use the new values.
+
+#### Detector resolution and checkpoint compatibility
+
+Both navigation RL profiles render native 256 × 256 fluoroscopy through `simulation.fluoro_resolution`. This changes the image distribution from a 1024 × 1024 detector followed by the policy's resize: a native pixel samples one ray, whereas downsampling combines samples, and overlay rasterization differs. Matching the model's 256 × 256 input shape does not establish checkpoint compatibility or policy quality.
+
+Catheter annotations, guidance strokes, nodes, tip outline and tip centre scale from their original sizes at a 1024-pixel detector edge. The 1024 overlay stays unchanged. Thin strokes still have a one-pixel minimum, so native-256 overlays are not pixel-identical to resized-1024 overlays.
+
+For the native-256 profiles, collect demonstrations with `--fluoro-resolution 256`, convert them and retrain the catheter SFT checkpoint before RL post-training. Use `--fluoro-resolution 256` for the IL baseline and exported-checkpoint evaluation as well. Re-resizing old 1024 recordings cannot reproduce native ray sampling. Existing checkpoints trained on 1024-rendered demonstrations should retain `simulation.fluoro_resolution: 1024` in the RL profile and use `--fluoro-resolution 1024` for evaluation until a separate migration is qualified. Keep the solver, patient, action contract and preprocessing consistent across these stages.
+
+Performance measurements alone do not qualify this migration. Checkpoint success, containment and training quality at native 256 still need evaluation against the existing 1024 pipeline; no equivalence is claimed here.
 
 ### 1. Collect and convert demonstrations
 
@@ -305,7 +380,18 @@ uv run --project tasks/gr00t_n17 i4h-tasks-gr00t-n17-train \
 
 Remove `--dry-run` to train. These example values match the Task defaults: base model `nvidia/GR00T-N1.7-3B`, 10,000 optimizer steps, and checkpoints every 1,000 steps. The training wrapper defaults to learning rate `1e-4`, training the projector and diffusion model while leaving the language backbone and vision tower frozen. The resolved dry-run output is the authority for an individual run.
 
-For reference, QA measured this configuration on one NVIDIA RTX PRO 6000 Blackwell Server Edition (96 GB) with the v0.9.0 code: 0.325 s per step of wall time, or 54 minutes for the 10,000 steps including start-up and checkpoint saves (the trainer itself reported 3.11 steps/s, 0.32 s per step), and a peak of about 39 GB of GPU memory. This is a measurement on that GPU, not a guarantee for others. It was measured with one dataset; a multi-dataset run should take about the same time per step at the same batch size. A run several times slower points to the bf16 Conv3d patch-embed path having returned (see `tasks/gr00t_n17/i4h_tasks/gr00t_n17/_patch_embed.py`); before it was fixed, a step took about 40 s. Leave about 40 GB of the GPU free before training next to other jobs.
+For reference, QA measured the base configuration (`nvidia/GR00T-N1.7-3B`) on one NVIDIA RTX PRO 6000 Blackwell Server Edition (96 GB) with the v0.9.0 code: 0.325 s per step of wall time, or 54 minutes for the 10,000 steps including start-up and checkpoint saves (the trainer itself reported 3.11 steps/s, 0.32 s per step), and a peak of about 39 GB of GPU memory.
+This is a measurement on that GPU, not a guarantee for others. It was measured with one dataset; a multi-dataset run should take about the same time per step at the same batch size. A run several times slower points to the bf16 Conv3d patch-embed path having returned (see `tasks/gr00t_n17/i4h_tasks/gr00t_n17/_patch_embed.py`); before it was fixed, a step took about 40 s. Leave about 40 GB of the GPU free before training next to other jobs.
+
+**Experimental: GR00T-H as the base model.** Add `--base-model nvidia/GR00T-H-N1.7` to start from GR00T-H instead; the Task default stays `nvidia/GR00T-N1.7-3B`. The pinned Isaac-GR00T cannot load this checkpoint on its own, so `./setup.sh` applies `third_party/gr00t_n17_gr00t_h_base.patch`, which the trainer, the inference server and RLinf all use. A checkpoint fine-tuned from GR00T-H keeps GR00T-H's settings where they differ from the base's:
+
+- It predicts 50-step action chunks instead of 40. The catheter still executes the first 16.
+- It preprocesses images as GR00T-H does, with torchvision transforms instead of albumentations: it resizes the frame to fit 236 × 414 keeping its aspect ratio, pads the rest black, and crops 224 × 392, so the square fluoroscopy frame is scaled to 236 × 236 between black side bars and at inference the centre crop trims 6 rows from its top and bottom; training crops at a random offset instead. The base keeps the aspect ratio too, but differently: it scales the shortest edge to 256, crops 95 % and scales the shortest edge back to 256, so a square frame stays square at 256 × 256. During training GR00T-H also rotates images by up to 5° and applies milder colour jitter.
+- Its processor keeps only the catheter's embodiment. All 22 pretrained embodiment configurations in GR00T-H's processor are dropped (its 14 Open-H surgical robots and 8 from GR00T N1.7 pretraining), because the pinned Isaac-GR00T cannot read them.
+
+GR00T-H brings no fluoroscopy or catheter prior, and nothing yet shows that it navigates better than the base. The step time and memory above were measured with the base.
+A same-host comparison found no GR00T-H penalty: on one NVIDIA RTX PRO 6000 Blackwell Workstation Edition, 200-step fine-tunes on one small catheter dataset at batch size 32 took a median 0.26 s per optimizer step from either base (three runs each), and the trainer reported 2.88 steps/s from GR00T-H against 3.10 from the base, the difference being GR00T-H's longer start-up. A GR00T-H fine-tune peaked at about 36 GB of GPU memory, against about 40 GB for the base on the same host, so the memory advice above covers it.
+Roll the checkpoint out with the [policy rollout command](#policy-rollout). RLinf post-training from a GR00T-H checkpoint has not been tested; RLinf loads GR00T-H's per-embodiment state-dropout values but does not apply them, which makes no difference for the catheter, whose state GR00T-H never drops.
 
 Select an actual saved checkpoint directory and establish a baseline with the [policy rollout command](#policy-rollout), using `--catheter-backend legacy` and the arm environment for arm deployment. Compare success, final route distance, and wall behavior across repeated episodes. A lower IL loss means closer agreement with demonstration commands; it does not establish navigation success.
 
@@ -757,7 +843,10 @@ This is an integration demonstration, not validated intravascular mechanics. The
 
 The vessel wall is a deformable vessel built from the twin's centerline and lumen radii, not the segmented vessel surface, and it is not a tissue model: it keeps the rod inside the lumen without modelling vessel injury. The solver's static-mesh collision path is unused. Containment is a projection, so the rod can still end up partly outside the lumen; the RL reward measures that against the same radii and penalises it.
 
-The rod physics and patient fluoroscopy both run batched across environments: the Slang renderer poses every environment in one dispatch through `render_batch` in the pinned `xray_simulator`, and falls back to one render per environment on a release without it. The catheter's own attenuation is still computed, and the guidance overlays drawn on the host, one environment at a time.
+The rod physics and patient fluoroscopy both run batched across environments: the Slang renderer poses every environment in one dispatch through `render_batch` in the pinned `xray_simulator`, and falls back to one render per environment on a release without it. The catheter's own attenuation is still computed, and the guidance overlays rasterized on the host, one environment at a time; the overlays are composited on the GPU, so no frame is read back for them.
+
+`./run.sh endoluminal_navigation --patient-twin ... --fluoro-hardware-sampling` (`FluoroscopySensorCfg.hardware_sampling`, off by default) marches the CT with one hardware-filtered texture sample per step instead of eight blended in software. In the runs above it took 5.3 to 5.9 ms per frame on CUDA and 35.6 to 36.3 ms on Vulkan, against 10.5 to 10.6 ms and 42.5 to 45.2 ms without it.
+It changes pixels slightly: in a 192-step demo recording at 256 px its largest attenuation difference (4.7e-3) is above the 1e-3 bound that CUDA and Vulkan keep, while its per-frame mean difference (1.5e-5) is within 1e-4. So it is not the default, and recordings and checkpoints made without it do not match it exactly. Recordings and their `run.json` note it as `fluoro_hardware_sampling` (a recording without the key is software-sampled). `run.sh` refuses to append to a recording with the other setting, and `--replay` renders with the recorded setting.
 
 Ray marching uses `FluoroscopySensorCfg.step_mm = 1.0` against the twin's 1.5 mm voxels, which is coarser than the 0.75 mm half-spacing that would sample every voxel along a ray. That is a deliberate trade for an interactive frame rate; lower it when line-integral accuracy matters more than throughput.
 
@@ -772,8 +861,11 @@ Ray marching uses `FluoroscopySensorCfg.step_mm = 1.0` against the twin's 1.5 mm
 Numerical and legacy navigation (with or without the arm) settle once on the first
 whole-batch reset after construction. Controls remain at their reset values while
 the catheter and vessel relax; material rest curvature is unchanged. Preparation
-requires two consecutive one-second windows below 0.001 mm movement per physics
-step, after at least five simulated seconds, and fails if this is not reached
+requires two consecutive one-second windows below 10 micrometres (0.01 mm)
+movement per completed physics step, taking the maximum over every catheter/vessel
+point, environment and step in each window. This bounds step-to-step displacement,
+rather than total travel over the window. The gate applies after at least five
+simulated seconds and fails if this is not reached
 within 30 seconds or the state becomes non-finite. This preparation does not call
 the environment's policy step, reward calculation or demo recorder.
 

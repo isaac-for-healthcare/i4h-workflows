@@ -120,7 +120,15 @@ class Gr00tN17RemotePolicy(ChunkReplay, PolicyBase[Gr00tN17RemotePolicyCfg]):
     def _frame(self, image: torch.Tensor) -> np.ndarray:
         frame = uint8_image(image.cpu()).numpy()
         edge = self.layout["frame_edge"]
-        return downsample_frame(frame, edge) if edge else frame
+        if not edge:
+            return frame
+        reduced = downsample_frame(frame, edge)
+        if reduced.shape[:2] != (edge, edge):
+            raise ValueError(
+                f"a {frame.shape[1]}x{frame.shape[0]} frame does not box-average to the {edge}x{edge} the checkpoint "
+                f"was trained on; render a square detector at a multiple of {edge}"
+            )
+        return reduced
 
 
 def _widths(keys: tuple[str, ...], parts: list[np.ndarray]) -> dict[str, int]:

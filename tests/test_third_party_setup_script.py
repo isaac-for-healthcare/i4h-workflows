@@ -54,6 +54,9 @@ def _run_setup(
     shutil.copy2(ROOT / "scripts/apply_teleop_patch.py", workspace / "scripts/apply_teleop_patch.py")
     shutil.copy2(ROOT / "third_party/isaaclab_teleop_no_record.patch", third_party / "isaaclab_teleop_no_record.patch")
     shutil.copy2(ROOT / "third_party/isaaclab_teleop_accept.patch", third_party / "isaaclab_teleop_accept.patch")
+    shutil.copy2(
+        ROOT / "third_party/isaaclab_teleop_solver_reset.patch", third_party / "isaaclab_teleop_solver_reset.patch"
+    )
     for name in retired:
         (third_party / name).mkdir()
 
@@ -222,6 +225,11 @@ def test_notice_links_name_the_pinned_commits() -> None:
     # A licence link pinned to a commit must name the commit setup.sh checks out, so a pin bump
     # also updates NOTICE.txt; links to a branch such as blob/main are not compared.
     pins = _setup_pins()
+    # Code that a patch ports from another repository is pinned by the commit setup.sh cites next to
+    # that patch ("ported from <repo url> at <sha>"), e.g. GR00T-H for the GR00T N1.7 patch.
+    setup = THIRD_PARTY_SETUP.read_text(encoding="utf-8")
+    for repo, sha in re.findall(r"ported from (https://github\.com/[\w.-]+/[\w.-]+) at ([0-9a-f]{40})", setup):
+        pins.setdefault(repo, set()).add(sha)
     notice = (ROOT / "NOTICE.txt").read_text(encoding="utf-8")
     links: dict[str, set[str]] = {}
     for repo, sha in re.findall(r"(https://github\.com/[^/\s]+/[^/\s]+)/blob/([0-9a-f]{40})/", notice):

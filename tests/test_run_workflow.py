@@ -181,6 +181,30 @@ def test_the_pi0_server_is_held_to_one_gpu(monkeypatch, capsys) -> None:
     assert _plan("ultrasound_liver_scan", "--policy", "--policy-endpoint", "thor:8000").server_env == {}
 
 
+@pytest.mark.parametrize("mode", ["--policy", "--rule-based"])
+def test_show_prints_how_the_vlm_grades_the_scenes_recordings(capsys, tmp_path, mode) -> None:
+    # NVBug 7066075: the touchdown count #362 added reached only scripts/e2e/run.sh; show now prints the
+    # manifest's annotate settings and the i4h-annotator --scene command that applies them.
+    import yaml
+
+    annotate = yaml.safe_load((run_workflow.SCENE_MANIFESTS / "panda_phantom.yaml").read_text())["annotate"]
+    record = tmp_path / "scans.hdf5"
+    run_workflow.show(_plan("ultrasound_liver_scan", mode, "--record", str(record)))
+    out = capsys.readouterr().out.splitlines()
+    (grading,) = (line for line in out if line.startswith("# VLM grading of panda_phantom recordings"))
+    state = " ".join(annotate["state"].split())
+    for field in ("judge=trajectory", "cameras=room,wrist", f'state="{state}"', "min_fraction=0.6"):
+        assert field in grading, field
+    assert f"#   uv run --project tools/annotator i4h-annotator --scene panda_phantom offline {record}" in out
+
+
+def test_show_prints_no_grading_for_a_scene_without_an_annotate_block(capsys) -> None:
+    built = _plan("surgical_reach_psm", "--rule-based")
+    assert "annotate" not in (run_workflow._scene_manifest(built.workflow.scene) or {})
+    run_workflow.show(built)
+    assert "VLM grading" not in capsys.readouterr().out
+
+
 def test_recording_paths_follow_the_caller(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("I4H_CALLER_CWD", str(tmp_path))
     built = _plan("surgical_reach_psm", "--rule-based", "--record", "out/verify.hdf5", "--headless")
@@ -387,6 +411,24 @@ def test_an_unknown_fluoroscopy_backend_is_refused_before_launch(value: str) -> 
         _plan("endoluminal_navigation", "--mode", "demo", "--fluoro-backend", value)
     command = _plan("endoluminal_navigation", "--mode", "demo", "--fluoro-backend", "slang").command
     assert command[command.index("--fluoro_backend") + 1] == "slang"
+
+
+def test_the_fluoroscopy_resolution_reaches_the_navigation_scene() -> None:
+    command = _plan("endoluminal_navigation_arm", "--mode", "demo", "--fluoro-resolution", "512").command
+    index = command.index("--fluoro_resolution")
+    assert command[index + 1] == "512"
+    assert "--fluoro_resolution" not in _plan("endoluminal_navigation", "--mode", "demo").command
+
+
+@pytest.mark.parametrize("edge", ["0", "-512"])
+def test_a_non_positive_fluoroscopy_resolution_is_refused_before_launch(edge: str) -> None:
+    with pytest.raises(run_workflow.UsageError, match="positive pixel count"):
+        _plan("endoluminal_navigation", "--mode", "demo", f"--fluoro-resolution={edge}")
+
+
+def test_the_fluoroscopy_resolution_applies_only_to_navigation() -> None:
+    with pytest.raises(run_workflow.UsageError, match="only to navigation workflows"):
+        _plan("surgical_reach_psm", "--rule-based", "--fluoro-resolution", "512")
 
 
 def test_usage_lists_every_option_the_parser_accepts() -> None:
@@ -1222,6 +1264,89 @@ def test_fluoroscopy_replay_device(recorded, override, expected, tmp_path):
     assert built.env["I4H_FLUORO_DEVICE_REQUEST"] == expected
 
 
+def test_fluoroscopy_hardware_sampling_reaches_only_slang_navigation_scenes() -> None:
+    """Opt-in hardware texture sampling (NVBug 7202940) is a navigation scene flag, off by default."""
+    command = _plan("endoluminal_navigation", "--mode", "demo", "--fluoro-backend", "slang").command
+    assert "--fluoro_hardware_sampling" not in command
+    for scene in ("endoluminal_navigation", "endoluminal_navigation_arm"):
+        command = _plan(scene, "--mode", "demo", "--fluoro-backend", "slang", "--fluoro-hardware-sampling").command
+        assert "--fluoro_hardware_sampling" in command
+    for argv in (
+        ("endoluminal_navigation", "--mode", "demo"),
+        ("endoluminal_navigation", "--mode", "demo", "--fluoro-backend", "synthetic"),
+    ):
+        with pytest.raises(run_workflow.UsageError, match="needs Slang fluoroscopy"):
+            _plan(*argv, "--fluoro-hardware-sampling")
+    with pytest.raises(run_workflow.UsageError, match="only to navigation workflows"):
+        _plan("surgical_reach_psm", "--rule-based", "--fluoro-hardware-sampling")
+
+
+@pytest.mark.parametrize("recorded", [None, False, True])
+def test_fluoroscopy_replay_uses_the_recorded_sampling(recorded, tmp_path):
+    import h5py
+
+    path = tmp_path / "demos.hdf5"
+    metadata = {"catheter_backend": "legacy"}
+    if recorded is not None:
+        metadata["fluoro_hardware_sampling"] = recorded
+    with h5py.File(path, "w") as handle:
+        handle.create_group("data").attrs["env_args"] = json.dumps(metadata)
+    replay = ("endoluminal_navigation", "--replay", str(path), "--fluoro-backend", "slang")
+    assert ("--fluoro_hardware_sampling" in _plan(*replay).command) is bool(recorded)
+    if recorded:
+        assert "--fluoro_hardware_sampling" in _plan(*replay, "--fluoro-hardware-sampling").command
+    else:
+        with pytest.raises(run_workflow.UsageError, match="recorded fluoroscopy sampling"):
+            _plan(*replay, "--fluoro-hardware-sampling")
+    with pytest.raises(run_workflow.UsageError, match="recorded fluoroscopy sampling"):
+        _plan(*replay, "--", "--fluoro_hardware_sampling")
+
+
+def test_recordings_refuse_to_append_with_the_other_fluoroscopy_sampling(tmp_path):
+    """run.json records the sampling, and a recording from before the key is software-sampled (NVBug 7202940)."""
+    import h5py
+
+    def recording(name, *options):
+        return _plan(
+            "endoluminal_navigation",
+            "--mode",
+            "demo",
+            "--catheter-backend",
+            "legacy",
+            "--fluoro-backend",
+            "slang",
+            *options,
+            "--record",
+            str(tmp_path / name / "demos.hdf5"),
+        )
+
+    built = recording("new", "--fluoro-hardware-sampling")
+    run_workflow._write_recording_metadata(built)
+    assert json.loads((tmp_path / "new/run.json").read_text())["fluoro_hardware_sampling"] is True
+    with pytest.raises(run_workflow.UsageError, match="conflicting fluoro_hardware_sampling"):
+        run_workflow._write_recording_metadata(recording("new"))
+
+    # Metadata written before this change: run.json and env_args without the key.
+    old = tmp_path / "old"
+    old.mkdir()
+    (old / "run.json").write_text(json.dumps({"catheter_backend": "legacy", "patient_twin": None}))
+    with h5py.File(old / "demos.hdf5", "w") as handle:
+        handle.create_group("data").attrs["env_args"] = json.dumps({"catheter_backend": "legacy"})
+    with pytest.raises(run_workflow.UsageError, match="conflicting fluoro_hardware_sampling"):
+        run_workflow._write_recording_metadata(recording("old", "--fluoro-hardware-sampling"))
+    (old / "run.json").unlink()
+    with pytest.raises(run_workflow.UsageError, match="demos.hdf5: conflicting fluoro_hardware_sampling"):
+        run_workflow._write_recording_metadata(recording("old", "--fluoro-hardware-sampling"))
+    run_workflow._write_recording_metadata(recording("old"))
+    assert json.loads((old / "run.json").read_text())["fluoro_hardware_sampling"] is False
+
+    with pytest.raises(run_workflow.UsageError, match="before the -- separator"):
+        _plan(
+            "endoluminal_navigation", "--mode", "demo", "--fluoro-backend", "slang", "--", "--fluoro_hardware_sampling"
+        )
+    assert run_workflow.plan(["surgical_reach_psm", "--rule-based"]).fluoro_hardware_sampling is None
+
+
 def test_navigation_replay_checks_the_tip_path_in_its_run_directory(tmp_path):
     """A navigation replay reports its tip deviation; other replays and runs do not (NVBug 7048574)."""
     import h5py
@@ -1237,6 +1362,30 @@ def test_navigation_replay_checks_the_tip_path_in_its_run_directory(tmp_path):
     assert "I4H_REPLAY_TIP_CHECK" not in _plan("surgical_reach_psm", "--replay", str(recording)).env
     with pytest.raises(run_workflow.UsageError, match="replay_tip_world_m.npz"):
         _plan("endoluminal_navigation", "--replay", str(path), "--record")
+
+
+@pytest.mark.parametrize("recorded", [None, 512])
+def test_fluoroscopy_replay_resolution(recorded, tmp_path):
+    import h5py
+
+    path = tmp_path / "demos.hdf5"
+    metadata = {"catheter_backend": "legacy"}
+    if recorded is not None:
+        metadata["fluoro_resolution"] = recorded
+    with h5py.File(path, "w") as handle:
+        handle.create_group("data").attrs["env_args"] = json.dumps(metadata)
+    command = _plan("endoluminal_navigation", "--replay", str(path)).command
+    if recorded is None:
+        assert "--fluoro_resolution" not in command
+    else:
+        assert command[command.index("--fluoro_resolution") + 1] == "512"
+    for override in (
+        ["--fluoro-resolution", "512"],
+        ["--", "--fluoro_resolution", "256"],
+        ["--", "--fluoro_resolution=256"],
+    ):
+        with pytest.raises(run_workflow.UsageError, match="recorded fluoroscopy resolution"):
+            _plan("endoluminal_navigation", "--replay", str(path), *override)
 
 
 def test_navigation_discovery_and_device_selection_stay_dependency_light():

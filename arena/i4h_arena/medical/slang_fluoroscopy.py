@@ -14,7 +14,6 @@ from dataclasses import asdict, dataclass, replace
 
 import numpy as np
 import torch
-from PIL import Image, ImageDraw
 from xray_simulator.absorbers import CatheterAttenuation, CatheterMaterial, DetectorRays
 from xray_simulator.config import DisplaySettings
 from xray_simulator.display import calibrate_display
@@ -25,8 +24,8 @@ from i4h_arena.profiling import phase as nvtx_range
 from .carm import CArmState
 from .catheter import CatheterState
 from .centerline import ordered_centerline_path
-from .fluoroscopy_display import CinematicStyle, display_frames, percentile, vessel_overlay
-from .fluoroscopy_guidance import draw_catheter_guidance
+from .fluoroscopy_display import CinematicStyle, device_rows, display_frames, host_env_mask, percentile, vessel_overlay
+from .fluoroscopy_guidance import OVERLAY_PALETTE, draw_catheter_annotation_layer, draw_catheter_guidance_layer
 from .patient_volume import PatientVolume
 from .slang_cuda import DEVICE_FAILURE, cuda_device_error
 from .vessel_motion import VesselMotion
@@ -349,6 +348,19 @@ def solve_projection_geometry(
     )
 
 
+_OVERLAY_PALETTES: dict[str, torch.Tensor] = {}
+
+
+def _composite_overlay(frames: torch.Tensor, layer: torch.Tensor) -> torch.Tensor:
+    """``(N, H, W, 3)`` uint8 frames with each nonzero index of ``layer`` painted its palette colour."""
+    palette = _OVERLAY_PALETTES.get(str(frames.device))
+    if palette is None:
+        palette = torch.as_tensor(OVERLAY_PALETTE, device=frames.device)
+        _OVERLAY_PALETTES[str(frames.device)] = palette
+    # One pass over the frame: gather every pixel's palette colour, keep the frame where it is 0.
+    return torch.where(layer[..., None] > 0, palette[layer.long()], frames)
+
+
 class SlangFluoroscopyRenderer:
     """Render patient attenuation with upstream xray_simulator and composite catheter geometry."""
 
@@ -374,9 +386,15 @@ class SlangFluoroscopyRenderer:
         catheter_device: str | None = None,
         share_device_with: SlangFluoroscopyRenderer | None = None,
         label: str | None = None,
+        hardware_sampling: bool = False,
     ) -> None:
         """
         Args:
+            hardware_sampling: March both volumes (the DRR and, without ``vessel_contrast``, the
+                boosted DSA volume) with one hardware-filtered texture sample per step instead
+                of eight blended in software. Faster, and different only by the texture unit's
+                fixed-point filter weights; off by default because that changes pixels
+                (NVBug 7202940).
             share_device_with: Another patient's renderer whose Slang device and
                 compiled kernels this one reuses, so several patients render in
                 one process on one device.
@@ -398,6 +416,7 @@ class SlangFluoroscopyRenderer:
         self._patient = patient
         self._display = display if display is not None else DisplaySettings()
         self._display_states = None
+        self._gamma: tuple[tuple[float, ...], torch.Tensor] | None = None
         self._display_calibrated = False
         self._base_log_window: tuple[float, float] | None = None
         self._window_level = 0.0
@@ -445,6 +464,7 @@ class SlangFluoroscopyRenderer:
             normalize=False,
             invert=False,
             device_type=device_type,
+            hardware_sampling=bool(hardware_sampling),
         )
         # The renderer marches the native grid through its voxel-to-patient affine and poses
         # about the grid centre, the same centre solve_projection_geometry measures from.
@@ -495,6 +515,8 @@ class SlangFluoroscopyRenderer:
                 voxel_to_world_mm=patient.voxel_to_volume_mm,
             )
         self._dsa_renderer = None
+        # The last march of each renderer, keyed by its id: (rotations, translations, transmission).
+        self._marches: dict[int, tuple[np.ndarray, np.ndarray, torch.Tensor]] = {}
         if self._dsa and vessel_contrast:
             # Nothing to build: the mask is the carved volume this renderer already produces, so
             # subtraction needs no second pass over the anatomy.
@@ -593,15 +615,14 @@ class SlangFluoroscopyRenderer:
         """Map each world through its own display settings, one batch per distinct setting.
 
         Worlds normally share one fitted window, so this is one ``display_frames`` call per
-        stream rather than one per world, and the mask is read to the host once.
+        stream rather than one per world. ``env_mask`` is best a host mask: a device one is read
+        back here, which waits for the frame's queued renders.
         """
         num_envs = len(transmission)
         self.continuation_arrays(num_envs)
-        selected = (
-            np.ones(num_envs, dtype=bool) if env_mask is None else torch.as_tensor(env_mask).cpu().numpy().astype(bool)
-        )
+        selected = host_env_mask(env_mask, num_envs)
         states = [self._decode_display(row) for row in self._display_states]
-        for world in np.flatnonzero(selected):
+        for world in range(num_envs) if selected is None else np.flatnonzero(selected):
             if not states[world]["calibrated"]:
                 self._load_display(states[world])
                 self._calibrate_display(transmission[world].cpu().numpy())
@@ -616,12 +637,15 @@ class SlangFluoroscopyRenderer:
             if len(worlds) == num_envs:
                 plain, contrast = display_frames(transmission, settings), display_frames(boosted, settings)
                 break
-            rows = torch.as_tensor(worlds, device=transmission.device)
+            rows = device_rows(worlds, transmission.device)
             plain[rows] = display_frames(transmission[rows], settings)
             contrast[rows] = display_frames(boosted[rows], settings)
         self.sync_display_state()
-        gamma = torch.tensor([state["gamma"] for state in states], device=self._device)
-        return plain, contrast, gamma[:, None, None]
+        # Uploaded only when a world's gamma changes: a per-frame upload is a device sync.
+        gammas = tuple(state["gamma"] for state in states)
+        if self._gamma is None or self._gamma[0] != gammas:
+            self._gamma = (gammas, torch.tensor(gammas, device=self._device)[:, None, None])
+        return plain, contrast, self._gamma[1]
 
     def render(
         self,
@@ -633,13 +657,18 @@ class SlangFluoroscopyRenderer:
     ) -> dict[str, torch.Tensor]:
         """Render one detector frame per environment, and time it for :attr:`frame_time`.
 
-        The time runs until the frames are complete on the simulation GPU. The overlays usually
-        end in a host copy that already waits for them; the synchronize covers frames without one.
+        The time runs until the frames are complete on the simulation GPU: the synchronize waits
+        for the work the frame queued, which no host copy of a frame waits for any more.
         """
         start = time.perf_counter()
         frames = self._render(catheter, carm, vessel, env_mask=env_mask)
         if self._device.type == "cuda":
-            torch.cuda.synchronize(self._device)
+            # The frame's torch work makes no synchronizing call, so most of its GPU time shows
+            # here on the host. A CUDA timeline shows no CUDA synchronize or blocking-copy call in
+            # fluoroscopy.drr/dsa, but fluoroscopy.dsa still takes ~3 ms of unexplained host time,
+            # possibly a wait inside the second Slang dispatch (NVBug 7202940).
+            with nvtx_range("fluoroscopy.wait"):
+                torch.cuda.synchronize(self._device)
         self.frame_time.add(time.perf_counter() - start, catheter.num_envs)
         return frames
 
@@ -654,7 +683,7 @@ class SlangFluoroscopyRenderer:
         """Render one detector frame per environment, stacked along the leading axis.
 
         Every environment is posed in one batched dispatch and mapped to display values as a
-        batch, on the renderer's torch device; only the guidance overlays are drawn on the host.
+        batch, on the renderer's torch device; only the guidance overlays are rasterized on the host.
         Every catheter embodiment pins ``env_spacing`` to zero, which puts each environment's
         catheter and C-arm in the patient's own world frame; no origin shift is applied here.
 
@@ -665,15 +694,27 @@ class SlangFluoroscopyRenderer:
                 built with ``vessel_contrast``. Omitting it renders the vessel undeformed at the
                 scan's own contrast, which reproduces the uncarved image and is the check the
                 carve has to pass.
+            env_mask: The environments whose display and cine state this frame advances, or
+                ``None`` for all. A host (numpy) mask costs nothing; a device mask is read back
+                once here, before any render is queued, rather than after (NVBug 7202940).
         """
         num_envs = catheter.num_envs
         if carm is not None and carm.num_envs != num_envs:
             raise ValueError(f"C-arm state has {carm.num_envs} environments; catheter has {num_envs}")
+        env_mask = host_env_mask(env_mask, num_envs)
         projections = [self._projection_for(carm, env_index) for env_index in range(num_envs)]
         # Carved anatomy with no contrast and no instrument: exactly the mask frame a DSA run
         # acquires before injecting, held here rather than recorded because it is deterministic.
         with nvtx_range("fluoroscopy.drr"):
             mask_transmission = self._render_volume(self._renderer, projections)
+        # The overlay strokes depend only on the projections, so they are rasterized on the host
+        # and uploaded once the march is queued (a CUDA timeline shows this overlapping the DRR
+        # march). They are composited at the end.
+        with nvtx_range("fluoroscopy.overlays"):
+            annotate = self._catheter_attenuation is None
+            overlay_layers = self._overlay_layers(
+                catheter, projections, annotate=annotate, shape=tuple(mask_transmission.shape), device=self._device
+            )
         transmission = mask_transmission
         with nvtx_range("fluoroscopy.vessel"):
             vessel_transmission = self._vessel_transmission(vessel, projections, num_envs=num_envs)
@@ -716,13 +757,10 @@ class SlangFluoroscopyRenderer:
         dsa_rgb = dsa_grayscale.to(torch.uint8)[..., None].expand(-1, -1, -1, 3).contiguous()
         guidance = vessel_overlay(rgb, vessel_alpha) if vessel_alpha is not None else rgb.clone()
         dsa_guidance = dsa_rgb.clone()
-        # The one host round trip per frame: the overlays are drawn with PIL.
-        with nvtx_range("fluoroscopy.overlays"):
-            rgb, guidance, dsa_rgb, dsa_guidance = self._draw_catheter_overlays(
-                catheter,
-                projections,
-                annotate=self._catheter_attenuation is None,
-                frames=(rgb, guidance, dsa_rgb, dsa_guidance),
+        # No frame is read back for the overlays: the layers drawn above are composited here.
+        with nvtx_range("fluoroscopy.composite"):
+            rgb, guidance, dsa_rgb, dsa_guidance = self._composite_overlays(
+                overlay_layers, annotate=annotate, frames=(rgb, guidance, dsa_rgb, dsa_guidance)
             )
         return {
             "rgb": rgb,
@@ -733,15 +771,22 @@ class SlangFluoroscopyRenderer:
         }
 
     def _render_volume(self, renderer, projections: list[ProjectionGeometry]) -> torch.Tensor:
-        """Transmission ``(N, H, W)`` for every pose, in one dispatch when the renderer batches."""
+        """Transmission ``(N, H, W)`` for every pose, in one dispatch when the renderer batches.
+
+        A renderer's volume is fixed when it is built, so its march depends only on the poses: a
+        frame whose poses all equal that renderer's last ones returns the last march, and a static
+        C-arm marches each volume once. The returned tensor is shared with later frames, so callers
+        must not write into it.
+        """
+        rotations = np.asarray([projection.rotation_zxy_rad for projection in projections], dtype=np.float32)
+        translations = np.asarray([projection.translation_xyz_mm for projection in projections], dtype=np.float32)
+        last = self._marches.get(id(renderer))
+        if last is not None and np.array_equal(last[0], rotations) and np.array_equal(last[1], translations):
+            return last[2]
         render_batch = getattr(renderer, "render_batch", None)
         with self._slang_context():
             if render_batch is not None:
-                images = render_batch(
-                    np.asarray([projection.rotation_zxy_rad for projection in projections], dtype=np.float32),
-                    np.asarray([projection.translation_xyz_mm for projection in projections], dtype=np.float32),
-                    as_torch=True,
-                )
+                images = render_batch(rotations, translations, as_torch=True)
             else:
                 images = torch.from_numpy(
                     np.stack(
@@ -751,7 +796,9 @@ class SlangFluoroscopyRenderer:
                         ]
                     )
                 )
-        return images.to(device=self._device, dtype=torch.float32)
+        images = images.to(device=self._device, dtype=torch.float32)
+        self._marches[id(renderer)] = (rotations, translations, images)
+        return images
 
     def _draw_catheter_overlays(
         self,
@@ -761,38 +808,68 @@ class SlangFluoroscopyRenderer:
         annotate: bool,
         frames: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor],
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Draw the guidance overlays, and the catheter itself when it is not in the beam, on the host.
+        """Draw the guidance overlays, and the catheter itself when it is not in the beam.
 
-        These are vector drawings with no batched GPU equivalent, so the frames that carry them make
-        one round trip together. ``rgb`` only makes it when the catheter is an annotation.
+        The strokes are vector drawings with no batched GPU equivalent, so they are rasterized on
+        the host, but into uint8 palette-index layers rather than onto the frames: one small
+        upload, composited on the frames' own device. Every stroke is an opaque fill, so this is
+        pixel for pixel what drawing on host copies of the frames gave, without reading any frame
+        back (NVBug 7202940). ``rgb`` and ``dsa`` change only when the catheter is an annotation.
+        :meth:`_render` calls the two halves apart, so the rasterization overlaps the patient march.
+        """
+        rgb = frames[0]
+        layers = self._overlay_layers(
+            catheter, projections, annotate=annotate, shape=tuple(rgb.shape[:3]), device=rgb.device
+        )
+        return self._composite_overlays(layers, annotate=annotate, frames=frames)
+
+    def _overlay_layers(
+        self,
+        catheter: CatheterState,
+        projections: list[ProjectionGeometry],
+        *,
+        annotate: bool,
+        shape: tuple[int, int, int],
+        device: torch.device,
+    ) -> torch.Tensor | None:
+        """The ``(L, N, H, W)`` palette-index layers on ``device``, or ``None`` when nothing is drawn.
+
+        Layer 0 carries the guidance, drawn over the annotation as it is on the guidance frames;
+        layer 1, only when annotating, the annotation alone for rgb and dsa. The upload goes
+        through pinned memory on CUDA, so it is queued rather than waited for.
         """
         drawn = [index for index in range(catheter.num_envs) if int(catheter.valid_nodes[index]) >= 2]
         if not drawn:
-            return frames
-        rgb, guidance, dsa_rgb, dsa_guidance = frames
-        host_rgb = rgb.cpu().numpy() if annotate else None
-        host_guidance = guidance.cpu().numpy()
-        host_dsa = dsa_rgb.cpu().numpy()
-        host_dsa_guidance = dsa_guidance.cpu().numpy()
+            return None
+        host = torch.zeros((2 if annotate else 1, *shape), dtype=torch.uint8, pin_memory=device.type == "cuda")
+        layers = host.numpy()
         for env_index in drawn:
             valid = int(catheter.valid_nodes[env_index])
             pixels, visible = self._project_catheter(
                 catheter.positions_world_m[env_index, :valid], projections[env_index]
             )
             if annotate:
-                # Without beam compositing the catheter exists only as an annotation.
-                self._draw_catheter(host_rgb[env_index], pixels, visible)
-                self._draw_catheter(host_guidance[env_index], pixels, visible)
-                self._draw_catheter(host_dsa[env_index], pixels, visible)
-            host_guidance[env_index] = draw_catheter_guidance(host_guidance[env_index], pixels, visible)
-            host_dsa_guidance[env_index] = draw_catheter_guidance(host_dsa[env_index], pixels, visible)
+                draw_catheter_annotation_layer(layers[1, env_index], pixels, visible)
+                layers[0, env_index] = layers[1, env_index]
+            draw_catheter_guidance_layer(layers[0, env_index], pixels, visible)
+        return host.to(device, non_blocking=True)
 
-        device = rgb.device
+    @staticmethod
+    def _composite_overlays(
+        layers: torch.Tensor | None,
+        *,
+        annotate: bool,
+        frames: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor],
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Paint :meth:`_overlay_layers`' layers onto ``(rgb, guidance, dsa, dsa_guidance)``."""
+        if layers is None:
+            return frames
+        rgb, guidance, dsa_rgb, dsa_guidance = frames
         return (
-            torch.from_numpy(host_rgb).to(device) if annotate else rgb,
-            torch.from_numpy(host_guidance).to(device),
-            torch.from_numpy(host_dsa).to(device) if annotate else dsa_rgb,
-            torch.from_numpy(host_dsa_guidance).to(device),
+            _composite_overlay(rgb, layers[1]) if annotate else rgb,
+            _composite_overlay(guidance, layers[0]),
+            _composite_overlay(dsa_rgb, layers[1]) if annotate else dsa_rgb,
+            _composite_overlay(dsa_guidance, layers[0]),
         )
 
     def _projection_for(self, carm: CArmState | None, env_index: int) -> ProjectionGeometry:
@@ -1055,11 +1132,3 @@ class SlangFluoroscopyRenderer:
         u = scale * local[:, 0] / projection.pixel_spacing_mm + 0.5 * self.width
         v = scale * local[:, 1] / projection.pixel_spacing_mm + 0.5 * self.height
         return np.stack((u, v), axis=-1), visible
-
-    def _draw_catheter(self, image: np.ndarray, pixels: np.ndarray, visible: np.ndarray) -> None:
-        valid_pixels = [tuple(point) for point, keep in zip(pixels, visible, strict=True) if keep]
-        if len(valid_pixels) < 2:
-            return
-        canvas = Image.fromarray(image)
-        ImageDraw.Draw(canvas).line(valid_pixels, fill=(12, 12, 12), width=3, joint="curve")
-        image[...] = np.asarray(canvas)

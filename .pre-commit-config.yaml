@@ -3,9 +3,11 @@ ci:
   autoupdate_commit_msg: '[pre-commit.ci] pre-commit suggestions'
   autoupdate_schedule: quarterly
 
-# Signed skill artifacts: skill.oms.sig records per-file digests of the
-# generated BENCHMARK.md and skill-card.md, so any lint fix to these files
-# breaks signature verification. Keep them out of all hooks.
+# Signed skill artifacts: skill.oms.sig records per-file digests of every file
+# in its skill directory (SKILL.md, evals/, references/ too), so any edit there
+# needs a new signature (TESTING.md, Verify Skill Signatures). The generated
+# BENCHMARK.md and skill-card.md and the signature itself are kept out of all
+# hooks, so a lint fix cannot change them.
 exclude: '^skills/[^/]+/(BENCHMARK\.md|skill-card\.md|skill\.oms\.sig)$'
 
 repos:
