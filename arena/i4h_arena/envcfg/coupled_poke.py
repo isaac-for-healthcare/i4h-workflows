@@ -14,6 +14,7 @@ from i4h_isaaclab.coupled_poke.task import (
 )
 from i4h_isaaclab.manager import I4hHostMixin
 from isaaclab.assets import ArticulationCfg
+from isaaclab.managers import RecorderTerm, RecorderTermCfg
 from isaaclab.sensors import CameraCfg
 from isaaclab.utils import configclass
 from isaaclab_arena.embodiments.embodiment_base import EmbodimentBase
@@ -27,6 +28,7 @@ from isaaclab_arena.utils.cameras import ArenaCameraCfg
 from isaaclab_arena.utils.physics_backend import PhysicsBackend
 
 from i4h_arena.assets.config_asset import ConfigAsset
+from i4h_arena.embodiments.recorders import action_state_recorders
 from i4h_arena.embodiments.star import STAR_ROOM_CAMERA_CFG
 
 
@@ -54,6 +56,22 @@ class PokeStar(EmbodimentBase):
         )
         self.camera_config.set_use_tiled_camera(False)
         self.action_config = ActionsCfg()
+
+    def get_recorder_term_cfg(self, record_trajectories=False):
+        return action_state_recorders(super().get_recorder_term_cfg(record_trajectories))
+
+
+class PokeDisplaySync(RecorderTerm):
+    """Publish the current tissue after physics, before Lab renders cameras."""
+
+    def record_post_physics_decimation_step(self):
+        self._env.sync_poke_display()
+        return None, None
+
+
+@configclass
+class PokeDisplayRecorderCfg:
+    sync_poke_display: RecorderTermCfg = RecorderTermCfg(class_type=PokeDisplaySync)
 
 
 class PokeTask(TaskBase):
@@ -83,6 +101,9 @@ class PokeTask(TaskBase):
     def get_metrics(self):
         return []
 
+    def get_recorder_term_cfg(self):
+        return PokeDisplayRecorderCfg()
+
 
 class CoupledPokeEnv(PokeRuntimeMixin, I4hHostMixin, IsaacLabArenaManagerBasedRLEnv):
     """Arena owns stepping; the shared mixin owns contact, IK and reset."""
@@ -96,16 +117,15 @@ class CoupledPokeEnv(PokeRuntimeMixin, I4hHostMixin, IsaacLabArenaManagerBasedRL
         target = self.reference_patch[0].detach().cpu().numpy()
         self.sim.set_camera_view(tuple(target + (0.9, -1.2, 0.7)), tuple(target))
 
-    def step(self, actions):
-        result = super().step(actions)
-        self.poke_display.update()
-        return result
-
-    def reset(self, *args, **kwargs):
-        result = super().reset(*args, **kwargs)
+    def sync_poke_display(self):
         if self.poke_display is not None:
             self.poke_display.update()
-        return result
+
+    def _reset_idx(self, env_ids):
+        # PokeRuntimeMixin completes the physical restore before this returns.
+        # Both explicit and automatic resets pass here, before reset renders/obs.
+        super()._reset_idx(env_ids)
+        self.sync_poke_display()
 
 
 class CoupledPokeBuilder(ArenaEnvBuilder):
@@ -137,7 +157,7 @@ def make_environment(name, profile, *, enable_cameras=True):
         cfg.sim.gravity = authored.sim.gravity
         cfg.sim.physics = copy.deepcopy(authored.sim.physics)
         cfg.terminations = TerminationsCfg()
-        cfg.observations = ObservationsCfg()
+        # Arena has already composed task policy and embodiment camera groups.
         cfg.rewards = RewardsCfg()
         cfg.actions = ActionsCfg()
         cfg.idle_action = [0.0, 0.0, 0.0]
