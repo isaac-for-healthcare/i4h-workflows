@@ -256,6 +256,9 @@ Replay a recording with Isaac Lab's `replay_demos.py`, against the patient twin 
 
 Replay restores the recorded initial state, so its first step matches the recording exactly, and then reapplies the stored actions. It is not bit-exact: GPU float atomics in either catheter solver can change a step by a fraction of a micrometre, and contact can amplify that for a few steps before it settles.
 
+A legacy recording holds the arm's joint state but no catheter state, so its replay starts from the [settled start](#settled-episode-starts) the replaying run prepares, which is the state the recorded episode started from on the same checkout, patient twin and host. Isaac Lab writes the recorded arm state after the reset, and that write makes Newton reset the solvers of the written worlds, which puts the catheter back on its unsettled seed.
+`LegacyNavigationEnv.reset_to` therefore restores the settled start once more after the write, and gives the arm back the joint targets it settled with: Isaac Lab leaves the recorded joint velocity as a velocity target, which the arm action, commanding positions only, never clears. Before this, a mounted-arm legacy replay began with the tip 7.6 mm from where its recording began and reported itself outside the tolerance (NVBug 7048574).
+
 Every navigation replay through `run.sh` checks itself against the recording. Before each replayed step it samples the catheter tip, the point a recording stores as `diagnostics/tip_world_m` at that step, and when an episode's recorded steps are done it prints how far the replayed tip strayed, for example:
 
 ```text
@@ -272,6 +275,8 @@ For scripted recordings replayed on the same checkout, patient twin and host, th
 | `endoluminal_navigation` | legacy | 3 | 0.002 mm |
 | `endoluminal_navigation_arm` | numerical | 3 | 0.019 mm |
 | `endoluminal_navigation_arm` | legacy | 3 | 0.029 mm |
+
+Measured at v0.10.0-rc4 with this restore, the mounted-arm legacy demo (192 steps, default seed, patient twin `s0011`) replays with the catheter bit-exact, 0.0000 mm at every step, on an NVIDIA L40S, a DGX Station (GB300) and a DGX Spark (GB10). The arm's joints are bit-exact on the L40S and stay within 0.004 rad of the recording on the DGX Station and the DGX Spark, where a restored start and the live settled start differ by that much in the arm (two episodes of one recording differ the same way).
 
 A fresh recording of the armless demo also differed from the first by 0.037 mm. Teleoperated recordings and longer or more contact-heavy episodes were not measured; there a deviation above 0.1 mm is not by itself a regression, so compare it with a scripted replay on the same host before reporting it. Across checkouts, dependency pins or hosts no bound is promised, and a numerical recording refuses to replay on another revision (see [Catheter solver](#catheter-solver)).
 
@@ -888,7 +893,9 @@ reset. A solver rebuild invalidates the cached start and requires a
 whole-batch reset. Recreate the scene after changing physical parameters or
 anatomy; the snapshot represents the configuration that was settled. Numerical replay still restores the recording's
 complete state after the ordinary reset, rather than substituting the settled
-start. The separate static-aorta diagnostic retains its existing initialization.
+start. A legacy recording has no catheter state to restore, so a legacy replay
+restores the settled start once more after Isaac Lab has written the recorded
+arm state (see [Recording and replay](#recording-and-replay)). The separate static-aorta diagnostic retains its existing initialization.
 
 Use this together with the physics checkout containing
 `i4h_endoluminal.settling`; the existing editable `i4h-endoluminal` dependency
