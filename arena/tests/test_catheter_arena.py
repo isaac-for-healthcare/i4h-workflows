@@ -38,6 +38,31 @@ def test_the_demo_sweep_follows_the_task_graph_schedule_to_the_step() -> None:
     assert torch.equal(policy.get_action(env, None), torch.zeros(1, 4))
 
 
+def test_a_scheduled_command_is_the_last_segment_that_holds_the_time() -> None:
+    schedule = [(0.5, (1.0, 0.0, 0.0, 0.0)), (0.0, (9.0, 9.0, 9.0, 9.0)), (0.25, (0.0, 2.0, 0.0, 0.0))]
+    schedule += [(0.1, (0.0, 0.0, 3.0, 0.0))]
+    elapsed = torch.tensor([-0.1, 0.0, 0.25, 0.5, 0.6, 0.75, 0.8, 0.85, 2.0], dtype=torch.float64)
+
+    expected = torch.zeros(elapsed.shape[0], 4)
+    start = 0.0
+    for duration, values in schedule:
+        expected[(elapsed >= start) & (elapsed < start + duration)] = torch.tensor(values)
+        start += duration
+    assert torch.equal(catheter._command_at(elapsed, schedule), expected)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA to observe a host synchronization")
+def test_a_scheduled_command_does_not_synchronize_the_device() -> None:
+    elapsed = torch.linspace(0.0, 4.0, 64, dtype=torch.float64, device="cuda")
+    schedule = [(1.0, (0.0, 0.0, 0.0, 0.0)), (0.6, (0.012, 0.0, 0.0, 0.0)), (1.2, (0.0, 0.0, 0.0, 0.45))]
+    catheter._command_at(elapsed, schedule)
+    torch.cuda.set_sync_debug_mode("error")
+    try:
+        catheter._command_at(elapsed, schedule)
+    finally:
+        torch.cuda.set_sync_debug_mode(0)
+
+
 def test_the_carm_sweep_reports_whether_the_image_followed(capsys) -> None:
     env = _env()
     frames = iter([np.zeros((1, 8, 8, 3), np.uint8), np.full((1, 8, 8, 3), 9, np.uint8)] * 2)
@@ -89,6 +114,45 @@ def test_fluoroscopy_is_recorded_as_the_image_and_its_signal() -> None:
     assert values["fluoroscopy_attenuation"].shape == (1, 256, 256, 1)
     assert values["fluoroscopy_attenuation"].dtype == torch.float32
     assert float(values["fluoroscopy_attenuation"].max()) == pytest.approx(0.25)
+
+
+def test_joint_positions_are_recorded_from_the_device_when_the_provider_offers_them() -> None:
+    positions = torch.arange(8, dtype=torch.float32).reshape(2, 4)
+
+    class Provider:
+        def joint_positions(self):
+            return positions
+
+        def joint_state(self):
+            raise AssertionError("the host copy is not needed")
+
+    term = object.__new__(catheter_recording.CatheterStateRecorder)
+    term._env = SimpleNamespace(num_envs=2)
+    term._provider = Provider()
+
+    key, recorded = term.record_pre_step()
+    assert key == "obs/joint_pos" and recorded.data_ptr() == positions.data_ptr()
+
+    term._provider = SimpleNamespace(joint_state=lambda: SimpleNamespace(pos=positions.numpy()))
+    key, recorded = term.record_pre_step()
+    assert key == "obs/joint_pos"
+    torch.testing.assert_close(recorded, positions)
+
+
+@pytest.mark.parametrize("bend", [None, torch.tensor([0.3, -0.2])])
+def test_the_rods_device_joint_positions_match_its_joint_state(bend) -> None:
+    from i4h_arena.medical.xpbd_catheter import XpbdCatheterAsset
+
+    rod = object.__new__(XpbdCatheterAsset)
+    rod._num_envs, rod._device, rod._tip_bend_rad = 2, "cpu", bend
+    rod._data = SimpleNamespace(insertion_m=None, rotation_rad=None, command=None)
+    np.testing.assert_array_equal(rod.joint_positions().numpy(), rod.joint_state().pos)
+
+    rod._data = SimpleNamespace(
+        insertion_m=torch.tensor([0.1, 0.2]), rotation_rad=torch.tensor([1.0, -1.0]), command=torch.zeros(2, 2)
+    )
+    np.testing.assert_array_equal(rod.joint_positions().numpy(), rod.joint_state().pos)
+    assert rod.joint_positions().dtype == torch.float32
 
 
 def test_diagnostics_are_recorded_every_step_with_nan_until_measured(monkeypatch) -> None:

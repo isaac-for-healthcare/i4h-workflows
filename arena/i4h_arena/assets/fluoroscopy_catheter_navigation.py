@@ -465,6 +465,7 @@ def make_assets(
     vessel_contrast: bool = False,
     hu_to_mu_preset: str | None = None,
     fluoro_hardware_sampling: bool = False,
+    fluoro_dsa: bool = True,
 ) -> list[ConfigAsset]:
     """Return the patient/C-arm world and custom image sensor.
 
@@ -473,7 +474,9 @@ def make_assets(
     swaps in the others on startup. ``fluoro_resolution`` is the detector's
     edge in pixels; ``None`` keeps the scene's. It is one number because the
     C-arm's physical detector is square and the Slang renderer needs square
-    pixels.
+    pixels. ``fluoro_dsa=False`` skips the second, contrast-volume march; the
+    plain ``rgb`` image is unchanged, and the ``dsa`` and guidance outputs lose
+    their vessel contrast.
 
     Raises:
         ValueError: If ``vessel_contrast`` is requested without the Slang backend,
@@ -488,7 +491,7 @@ def make_assets(
             raise ValueError(f"fluoro_resolution needs a positive integer pixel count, got {fluoro_resolution!r}")
         source.fluoroscopy.width = source.fluoroscopy.height = fluoro_resolution
     source.fluoroscopy.backend = fluoro_backend
-    source.fluoroscopy.dsa = fluoro_backend == "slang"
+    source.fluoroscopy.dsa = fluoro_backend == "slang" and bool(fluoro_dsa)
     source.fluoroscopy.vessel_contrast = vessel_contrast
     source.fluoroscopy.slang_device_type = fluoro_device
     shared = patient_twin_manifest
