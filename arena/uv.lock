@@ -20,7 +20,7 @@ overrides = [
     { name = "gymnasium", specifier = "==1.2.1" },
     { name = "mujoco-core", specifier = "==4.1.0" },
     { name = "mujoco-warp", specifier = "==4.1.0" },
-    { name = "newton", extras = ["sim"], git = "https://github.com/newton-physics/newton.git?rev=8cb799e785406b25c800de2a55a0599695e5d3a0" },
+    { name = "newton", extras = ["sim"], specifier = "==1.9.0" },
     { name = "newton-usd-schemas", specifier = ">=0.5.0" },
     { name = "numpy", specifier = ">=2,<3" },
     { name = "packaging", specifier = "==26.0" },
@@ -1439,19 +1439,19 @@ requires-dist = [
     { name = "i4h-isaaclab", editable = "../third_party/i4h-physics-simulation/numerical_sim/isaaclab" },
     { name = "i4h-physics", extras = ["coupled"], editable = "../third_party/i4h-physics-simulation/numerical_sim/physics" },
     { name = "i4h-surgical", editable = "../third_party/i4h-physics-simulation/numerical_sim/surgical" },
-    { name = "isaaclab", editable = "../third_party/IsaacLab-3939445/source/isaaclab" },
+    { name = "isaaclab", editable = "../third_party/IsaacLab-0e073af/source/isaaclab" },
     { name = "isaaclab-arena", editable = "../third_party/IsaacLab-Arena-67f5b19" },
-    { name = "isaaclab-assets", editable = "../third_party/IsaacLab-3939445/source/isaaclab_assets" },
-    { name = "isaaclab-contrib", editable = "../third_party/IsaacLab-3939445/source/isaaclab_contrib" },
-    { name = "isaaclab-dev", extras = ["isaacsim", "ov", "mimic", "rsl-rl"], editable = "../third_party/IsaacLab-3939445" },
-    { name = "isaaclab-mimic", editable = "../third_party/IsaacLab-3939445/source/isaaclab_mimic" },
-    { name = "isaaclab-newton", editable = "../third_party/IsaacLab-3939445/source/isaaclab_newton" },
-    { name = "isaaclab-ov", editable = "../third_party/IsaacLab-3939445/source/isaaclab_ov" },
-    { name = "isaaclab-physx", editable = "../third_party/IsaacLab-3939445/source/isaaclab_physx" },
-    { name = "isaaclab-rl", extras = ["rsl-rl"], editable = "../third_party/IsaacLab-3939445/source/isaaclab_rl" },
-    { name = "isaaclab-tasks", editable = "../third_party/IsaacLab-3939445/source/isaaclab_tasks" },
-    { name = "isaaclab-teleop", editable = "../third_party/IsaacLab-3939445/source/isaaclab_teleop" },
-    { name = "isaaclab-visualizers", editable = "../third_party/IsaacLab-3939445/source/isaaclab_visualizers" },
+    { name = "isaaclab-assets", editable = "../third_party/IsaacLab-0e073af/source/isaaclab_assets" },
+    { name = "isaaclab-contrib", editable = "../third_party/IsaacLab-0e073af/source/isaaclab_contrib" },
+    { name = "isaaclab-dev", extras = ["isaacsim", "ov", "mimic", "rsl-rl"], editable = "../third_party/IsaacLab-0e073af" },
+    { name = "isaaclab-mimic", editable = "../third_party/IsaacLab-0e073af/source/isaaclab_mimic" },
+    { name = "isaaclab-newton", editable = "../third_party/IsaacLab-0e073af/source/isaaclab_newton" },
+    { name = "isaaclab-ov", editable = "../third_party/IsaacLab-0e073af/source/isaaclab_ov" },
+    { name = "isaaclab-physx", editable = "../third_party/IsaacLab-0e073af/source/isaaclab_physx" },
+    { name = "isaaclab-rl", extras = ["rsl-rl"], editable = "../third_party/IsaacLab-0e073af/source/isaaclab_rl" },
+    { name = "isaaclab-tasks", editable = "../third_party/IsaacLab-0e073af/source/isaaclab_tasks" },
+    { name = "isaaclab-teleop", editable = "../third_party/IsaacLab-0e073af/source/isaaclab_teleop" },
+    { name = "isaaclab-visualizers", editable = "../third_party/IsaacLab-0e073af/source/isaaclab_visualizers" },
     { name = "isaacsim", extras = ["all", "extscache"], specifier = "==6.2.0.0", index = "https://pypi.nvidia.com/" },
     { name = "leisaac", editable = "../third_party/leisaac-cd61a20/source/leisaac" },
     { name = "numpy", specifier = ">=2,<3" },
@@ -1752,7 +1752,7 @@ wheels = [
 [[package]]
 name = "isaaclab"
 version = "28.0.2"
-source = { editable = "../third_party/IsaacLab-3939445/source/isaaclab" }
+source = { editable = "../third_party/IsaacLab-0e073af/source/isaaclab" }
 
 [[package]]
 name = "isaaclab-arena"
@@ -1852,7 +1852,7 @@ openpi = [{ name = "openpi-client", git = "https://github.com/Physical-Intellige
 [[package]]
 name = "isaaclab-assets"
 version = "2.0.1"
-source = { editable = "../third_party/IsaacLab-3939445/source/isaaclab_assets" }
+source = { editable = "../third_party/IsaacLab-0e073af/source/isaaclab_assets" }
 dependencies = [
     { name = "isaaclab", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
     { name = "isaaclab-contrib", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
@@ -1862,27 +1862,27 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "isaaclab", editable = "../third_party/IsaacLab-3939445/source/isaaclab" },
-    { name = "isaaclab-contrib", editable = "../third_party/IsaacLab-3939445/source/isaaclab_contrib" },
-    { name = "isaaclab-newton", editable = "../third_party/IsaacLab-3939445/source/isaaclab_newton" },
-    { name = "isaaclab-physx", editable = "../third_party/IsaacLab-3939445/source/isaaclab_physx" },
+    { name = "isaaclab", editable = "../third_party/IsaacLab-0e073af/source/isaaclab" },
+    { name = "isaaclab-contrib", editable = "../third_party/IsaacLab-0e073af/source/isaaclab_contrib" },
+    { name = "isaaclab-newton", editable = "../third_party/IsaacLab-0e073af/source/isaaclab_newton" },
+    { name = "isaaclab-physx", editable = "../third_party/IsaacLab-0e073af/source/isaaclab_physx" },
 ]
 
 [[package]]
 name = "isaaclab-contrib"
 version = "3.2.0"
-source = { editable = "../third_party/IsaacLab-3939445/source/isaaclab_contrib" }
+source = { editable = "../third_party/IsaacLab-0e073af/source/isaaclab_contrib" }
 dependencies = [
     { name = "isaaclab", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "isaaclab", editable = "../third_party/IsaacLab-3939445/source/isaaclab" }]
+requires-dist = [{ name = "isaaclab", editable = "../third_party/IsaacLab-0e073af/source/isaaclab" }]
 
 [[package]]
 name = "isaaclab-dev"
 version = "0.1.0"
-source = { editable = "../third_party/IsaacLab-3939445" }
+source = { editable = "../third_party/IsaacLab-0e073af" }
 dependencies = [
     { name = "alphashape", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
     { name = "botocore", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
@@ -1997,24 +1997,24 @@ requires-dist = [
     { name = "hydra-core" },
     { name = "imgui-bundle", specifier = ">=1.92.5" },
     { name = "ipywidgets", marker = "extra == 'mimic'", specifier = ">=8.1.5" },
-    { name = "isaaclab", editable = "../third_party/IsaacLab-3939445/source/isaaclab" },
-    { name = "isaaclab-assets", editable = "../third_party/IsaacLab-3939445/source/isaaclab_assets" },
-    { name = "isaaclab-contrib", editable = "../third_party/IsaacLab-3939445/source/isaaclab_contrib" },
+    { name = "isaaclab", editable = "../third_party/IsaacLab-0e073af/source/isaaclab" },
+    { name = "isaaclab-assets", editable = "../third_party/IsaacLab-0e073af/source/isaaclab_assets" },
+    { name = "isaaclab-contrib", editable = "../third_party/IsaacLab-0e073af/source/isaaclab_contrib" },
     { name = "isaaclab-dev", extras = ["sb3", "skrl", "rl-games", "rsl-rl", "viser", "rerun", "ov"], marker = "extra == 'all'" },
     { name = "isaaclab-dev", extras = ["test"], marker = "extra == 'dev'" },
-    { name = "isaaclab-experimental", editable = "../third_party/IsaacLab-3939445/source/isaaclab_experimental" },
-    { name = "isaaclab-mimic", marker = "extra == 'mimic'", editable = "../third_party/IsaacLab-3939445/source/isaaclab_mimic" },
-    { name = "isaaclab-mimic", marker = "extra == 'teleop'", editable = "../third_party/IsaacLab-3939445/source/isaaclab_mimic" },
-    { name = "isaaclab-newton", editable = "../third_party/IsaacLab-3939445/source/isaaclab_newton" },
-    { name = "isaaclab-ov", editable = "../third_party/IsaacLab-3939445/source/isaaclab_ov" },
-    { name = "isaaclab-physx", editable = "../third_party/IsaacLab-3939445/source/isaaclab_physx" },
-    { name = "isaaclab-ppisp", editable = "../third_party/IsaacLab-3939445/source/isaaclab_ppisp" },
-    { name = "isaaclab-rl", editable = "../third_party/IsaacLab-3939445/source/isaaclab_rl" },
-    { name = "isaaclab-tasks", editable = "../third_party/IsaacLab-3939445/source/isaaclab_tasks" },
-    { name = "isaaclab-tasks-experimental", editable = "../third_party/IsaacLab-3939445/source/isaaclab_tasks_experimental" },
-    { name = "isaaclab-teleop", marker = "extra == 'mimic'", editable = "../third_party/IsaacLab-3939445/source/isaaclab_teleop" },
-    { name = "isaaclab-teleop", marker = "extra == 'teleop'", editable = "../third_party/IsaacLab-3939445/source/isaaclab_teleop" },
-    { name = "isaaclab-visualizers", editable = "../third_party/IsaacLab-3939445/source/isaaclab_visualizers" },
+    { name = "isaaclab-experimental", editable = "../third_party/IsaacLab-0e073af/source/isaaclab_experimental" },
+    { name = "isaaclab-mimic", marker = "extra == 'mimic'", editable = "../third_party/IsaacLab-0e073af/source/isaaclab_mimic" },
+    { name = "isaaclab-mimic", marker = "extra == 'teleop'", editable = "../third_party/IsaacLab-0e073af/source/isaaclab_mimic" },
+    { name = "isaaclab-newton", editable = "../third_party/IsaacLab-0e073af/source/isaaclab_newton" },
+    { name = "isaaclab-ov", editable = "../third_party/IsaacLab-0e073af/source/isaaclab_ov" },
+    { name = "isaaclab-physx", editable = "../third_party/IsaacLab-0e073af/source/isaaclab_physx" },
+    { name = "isaaclab-ppisp", editable = "../third_party/IsaacLab-0e073af/source/isaaclab_ppisp" },
+    { name = "isaaclab-rl", editable = "../third_party/IsaacLab-0e073af/source/isaaclab_rl" },
+    { name = "isaaclab-tasks", editable = "../third_party/IsaacLab-0e073af/source/isaaclab_tasks" },
+    { name = "isaaclab-tasks-experimental", editable = "../third_party/IsaacLab-0e073af/source/isaaclab_tasks_experimental" },
+    { name = "isaaclab-teleop", marker = "extra == 'mimic'", editable = "../third_party/IsaacLab-0e073af/source/isaaclab_teleop" },
+    { name = "isaaclab-teleop", marker = "extra == 'teleop'", editable = "../third_party/IsaacLab-0e073af/source/isaaclab_teleop" },
+    { name = "isaaclab-visualizers", editable = "../third_party/IsaacLab-0e073af/source/isaaclab_visualizers" },
     { name = "isaacsim", extras = ["all", "extscache"], marker = "extra == 'isaacsim'", specifier = "==6.2.0.0" },
     { name = "isaacsim-asset-isolated", marker = "extra == 'importers'", specifier = "==6.2.0.0" },
     { name = "isaacteleop", extras = ["retargeters", "ui", "cloudxr"], marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'teleop'", specifier = "~=1.4.145" },
@@ -2109,18 +2109,18 @@ provides-extras = ["tetrahedralization", "video", "importers", "test", "dev", "s
 [[package]]
 name = "isaaclab-experimental"
 version = "0.2.6"
-source = { editable = "../third_party/IsaacLab-3939445/source/isaaclab_experimental" }
+source = { editable = "../third_party/IsaacLab-0e073af/source/isaaclab_experimental" }
 dependencies = [
     { name = "isaaclab", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "isaaclab", editable = "../third_party/IsaacLab-3939445/source/isaaclab" }]
+requires-dist = [{ name = "isaaclab", editable = "../third_party/IsaacLab-0e073af/source/isaaclab" }]
 
 [[package]]
 name = "isaaclab-mimic"
 version = "2.0.12"
-source = { editable = "../third_party/IsaacLab-3939445/source/isaaclab_mimic" }
+source = { editable = "../third_party/IsaacLab-0e073af/source/isaaclab_mimic" }
 dependencies = [
     { name = "isaaclab", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
     { name = "isaaclab-assets", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
@@ -2129,26 +2129,26 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "isaaclab", editable = "../third_party/IsaacLab-3939445/source/isaaclab" },
-    { name = "isaaclab-assets", editable = "../third_party/IsaacLab-3939445/source/isaaclab_assets" },
-    { name = "isaaclab-tasks", editable = "../third_party/IsaacLab-3939445/source/isaaclab_tasks" },
+    { name = "isaaclab", editable = "../third_party/IsaacLab-0e073af/source/isaaclab" },
+    { name = "isaaclab-assets", editable = "../third_party/IsaacLab-0e073af/source/isaaclab_assets" },
+    { name = "isaaclab-tasks", editable = "../third_party/IsaacLab-0e073af/source/isaaclab_tasks" },
 ]
 
 [[package]]
 name = "isaaclab-newton"
 version = "9.1.6"
-source = { editable = "../third_party/IsaacLab-3939445/source/isaaclab_newton" }
+source = { editable = "../third_party/IsaacLab-0e073af/source/isaaclab_newton" }
 dependencies = [
     { name = "isaaclab", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "isaaclab", editable = "../third_party/IsaacLab-3939445/source/isaaclab" }]
+requires-dist = [{ name = "isaaclab", editable = "../third_party/IsaacLab-0e073af/source/isaaclab" }]
 
 [[package]]
 name = "isaaclab-ov"
 version = "5.1.7"
-source = { editable = "../third_party/IsaacLab-3939445/source/isaaclab_ov" }
+source = { editable = "../third_party/IsaacLab-0e073af/source/isaaclab_ov" }
 dependencies = [
     { name = "isaaclab", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
     { name = "ovstage", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
@@ -2156,36 +2156,36 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "isaaclab", editable = "../third_party/IsaacLab-3939445/source/isaaclab" },
+    { name = "isaaclab", editable = "../third_party/IsaacLab-0e073af/source/isaaclab" },
     { name = "ovstage", specifier = "==0.2.1.385922" },
 ]
 
 [[package]]
 name = "isaaclab-physx"
 version = "8.0.3"
-source = { editable = "../third_party/IsaacLab-3939445/source/isaaclab_physx" }
+source = { editable = "../third_party/IsaacLab-0e073af/source/isaaclab_physx" }
 dependencies = [
     { name = "isaaclab", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "isaaclab", editable = "../third_party/IsaacLab-3939445/source/isaaclab" }]
+requires-dist = [{ name = "isaaclab", editable = "../third_party/IsaacLab-0e073af/source/isaaclab" }]
 
 [[package]]
 name = "isaaclab-ppisp"
 version = "0.3.1"
-source = { editable = "../third_party/IsaacLab-3939445/source/isaaclab_ppisp" }
+source = { editable = "../third_party/IsaacLab-0e073af/source/isaaclab_ppisp" }
 dependencies = [
     { name = "isaaclab", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "isaaclab", editable = "../third_party/IsaacLab-3939445/source/isaaclab" }]
+requires-dist = [{ name = "isaaclab", editable = "../third_party/IsaacLab-0e073af/source/isaaclab" }]
 
 [[package]]
 name = "isaaclab-rl"
 version = "1.5.1"
-source = { editable = "../third_party/IsaacLab-3939445/source/isaaclab_rl" }
+source = { editable = "../third_party/IsaacLab-0e073af/source/isaaclab_rl" }
 dependencies = [
     { name = "isaaclab", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
     { name = "isaaclab-assets", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
@@ -2194,15 +2194,15 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "isaaclab", editable = "../third_party/IsaacLab-3939445/source/isaaclab" },
-    { name = "isaaclab-assets", editable = "../third_party/IsaacLab-3939445/source/isaaclab_assets" },
-    { name = "isaaclab-tasks", editable = "../third_party/IsaacLab-3939445/source/isaaclab_tasks" },
+    { name = "isaaclab", editable = "../third_party/IsaacLab-0e073af/source/isaaclab" },
+    { name = "isaaclab-assets", editable = "../third_party/IsaacLab-0e073af/source/isaaclab_assets" },
+    { name = "isaaclab-tasks", editable = "../third_party/IsaacLab-0e073af/source/isaaclab_tasks" },
 ]
 
 [[package]]
 name = "isaaclab-tasks"
 version = "25.2.0"
-source = { editable = "../third_party/IsaacLab-3939445/source/isaaclab_tasks" }
+source = { editable = "../third_party/IsaacLab-0e073af/source/isaaclab_tasks" }
 dependencies = [
     { name = "isaaclab", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
     { name = "isaaclab-assets", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
@@ -2210,14 +2210,14 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "isaaclab", editable = "../third_party/IsaacLab-3939445/source/isaaclab" },
-    { name = "isaaclab-assets", editable = "../third_party/IsaacLab-3939445/source/isaaclab_assets" },
+    { name = "isaaclab", editable = "../third_party/IsaacLab-0e073af/source/isaaclab" },
+    { name = "isaaclab-assets", editable = "../third_party/IsaacLab-0e073af/source/isaaclab_assets" },
 ]
 
 [[package]]
 name = "isaaclab-tasks-experimental"
 version = "1.0.1"
-source = { editable = "../third_party/IsaacLab-3939445/source/isaaclab_tasks_experimental" }
+source = { editable = "../third_party/IsaacLab-0e073af/source/isaaclab_tasks_experimental" }
 dependencies = [
     { name = "isaaclab", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
     { name = "isaaclab-assets", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
@@ -2225,31 +2225,31 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "isaaclab", editable = "../third_party/IsaacLab-3939445/source/isaaclab" },
-    { name = "isaaclab-assets", editable = "../third_party/IsaacLab-3939445/source/isaaclab_assets" },
+    { name = "isaaclab", editable = "../third_party/IsaacLab-0e073af/source/isaaclab" },
+    { name = "isaaclab-assets", editable = "../third_party/IsaacLab-0e073af/source/isaaclab_assets" },
 ]
 
 [[package]]
 name = "isaaclab-teleop"
 version = "0.10.3"
-source = { editable = "../third_party/IsaacLab-3939445/source/isaaclab_teleop" }
+source = { editable = "../third_party/IsaacLab-0e073af/source/isaaclab_teleop" }
 dependencies = [
     { name = "isaaclab", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "isaaclab", editable = "../third_party/IsaacLab-3939445/source/isaaclab" }]
+requires-dist = [{ name = "isaaclab", editable = "../third_party/IsaacLab-0e073af/source/isaaclab" }]
 
 [[package]]
 name = "isaaclab-visualizers"
 version = "2.1.0"
-source = { editable = "../third_party/IsaacLab-3939445/source/isaaclab_visualizers" }
+source = { editable = "../third_party/IsaacLab-0e073af/source/isaaclab_visualizers" }
 dependencies = [
     { name = "isaaclab", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "isaaclab", editable = "../third_party/IsaacLab-3939445/source/isaaclab" }]
+requires-dist = [{ name = "isaaclab", editable = "../third_party/IsaacLab-0e073af/source/isaaclab" }]
 
 [[package]]
 name = "isaacsim"
@@ -3287,10 +3287,13 @@ wheels = [
 
 [[package]]
 name = "newton"
-version = "1.9.0rc1"
-source = { git = "https://github.com/newton-physics/newton.git?rev=8cb799e785406b25c800de2a55a0599695e5d3a0#8cb799e785406b25c800de2a55a0599695e5d3a0" }
+version = "1.9.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "warp-lang", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a0/64/6e00888721f3d5bf757da89f6837fee4a96a84270719fac9b81fce23075d/newton-1.9.0-py3-none-any.whl", hash = "sha256:1307f81f4aacccc122504e3d28c451f4b1e1be3011b4e419b293ee01387a22c6", size = 9694204, upload-time = "2026-12-10T15:08:53.989Z" },
 ]
 
 [package.optional-dependencies]

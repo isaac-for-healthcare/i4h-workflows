@@ -167,7 +167,7 @@ def _runtime_env(workflows_root: Path, profile: RLProfile) -> dict[str, str]:
         workflows_root / "tasks" / task_dir,
         rlinf_dirs[-1],
         third_party / gr00t_source,
-        third_party / "IsaacLab-3939445/source/isaaclab_contrib",
+        third_party / "IsaacLab-0e073af/source/isaaclab_contrib",
     )
     env = os.environ.copy()
     env.pop("VIRTUAL_ENV", None)

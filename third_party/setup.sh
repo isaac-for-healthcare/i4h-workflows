@@ -14,8 +14,8 @@ TARGET="${1:-all}"
 
 # Isaac Lab release/3.0.0: v3.0.0 GA plus its backported fixes. Like GA, it requires Isaac Sim
 # 6.2.0.0 (arena/pyproject.toml). The qualified i4h override uses Warp 1.19.0.
-ISAACLAB_REV="39394453ceaac256349ad822e675a93485373667"
-ISAACLAB_DIR="IsaacLab-3939445"
+ISAACLAB_REV="0e073af84d22439a71dcbb5078d37e354673c058"
+ISAACLAB_DIR="IsaacLab-0e073af"
 LEISAAC_REV="cd61a20c75f7b72c347538089602201349af6dc8"
 LEISAAC_DIR="leisaac-cd61a20"
 # Arena main qualification pin. Arena itself pins the v3.0.0 GA submodule; i4h runs it on the
@@ -28,12 +28,12 @@ POLICY_ARENA_DIR="IsaacLab-Arena-c7edf3a"
 ISAACSIM_SKILLS_REV="74a9356b20250dd60337d90b4b4d913c9454d32b"
 ISAACSIM_SKILLS_DIR="IsaacSim-74a9356"
 # Physics integrates patient-fixed routing, explicit coupling ownership and settled-reset
-# continuation on Newton 1.9.0rc1 / Warp 1.19 / MuJoCo Core-Warp 4.1.
+# continuation on Newton 1.9.0 / Warp 1.19 / MuJoCo Core-Warp 4.1.
 # The sensor simulation and patient twin pins keep the matching vessel territory sidecar
 # contract; the twin includes the --allow-disconnected-centerline build opt-out (twin #51,
 # NVBug 7198901). Override *_REF for qualification;
 # release defaults always name an immutable physics commit.
-I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-9e185370d3697eca990ce8d1ddf39ea1ae331a3c}"
+I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-b1c55434f67ed192cd1ead11f037eff84c1dd6c3}"
 I4H_PHYSICS_SIM_DIR="i4h-physics-simulation"
 I4H_SENSOR_SIM_REF="${I4H_SENSOR_SIM_REF:-25ed548696dd1a69b51eba63fe34be8c48ce6635}"
 I4H_SENSOR_SIM_DIR="i4h-sensor-simulation"

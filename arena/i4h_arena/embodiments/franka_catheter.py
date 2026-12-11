@@ -514,7 +514,7 @@ class ArmDrivenCatheterAction(ActionTerm):
         # observations; they do not carry the prescribed root away from its guide.
         self.mount_position_error.copy_(flange_pos - self._approach.command_pos)
         # XYZW throughout: the flange pose, the servo command and, at the pinned
-        # Lab (3939445, release/3.0.0), isaaclab.utils.math's quat_mul, quat_inv
+        # Lab (0e073af, release/3.0.0), isaaclab.utils.math's quat_mul, quat_inv
         # and axis_angle_from_quat. test_arm_servo pins this against that source.
         # The host route API below (root_quat, the rail) is WXYZ; keep it separate.
         relative = math_utils.quat_mul(flange_quat, math_utils.quat_inv(self._approach.command_quat))
