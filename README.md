@@ -247,6 +247,13 @@ Physics simulation, sensor simulation and the patient digital twin are now check
 rm -rf third_party/i4h-physics-simulation-internal third_party/i4h-sensor-simulation-internal third_party/i4h-digital-twin-internal && ./setup.sh
 ```
 
+Before switching a v0.9.0 checkout to this release, discard the lock files v0.9.0's `setup.sh` rewrote. It ran `uv sync` without `--locked`, so every v0.9.0 setup leaves `arena/uv.lock` and `tasks/gr00t_n15`, `gr00t_n16` and `gr00t_n17` `uv.lock` modified (about 1,500 changed lines), and `git checkout` of this release then stops with "Your local changes to the following files would be overwritten". Do not stash or commit them: that would carry v0.9.0's re-locked versions forward. This release's `setup.sh` installs from the committed locks with `--locked` / `--frozen`, so nothing is lost:
+
+```bash
+git restore -- arena/uv.lock tasks/gr00t_n15/uv.lock tasks/gr00t_n16/uv.lock tasks/gr00t_n17/uv.lock
+git fetch origin && git checkout <release tag>
+```
+
 A checkout upgraded from v0.9.0 also keeps the environments of the projects this release removed and the third-party checkouts at v0.9.0's pins. Nothing reads them either, and you can remove them:
 
 ```bash
