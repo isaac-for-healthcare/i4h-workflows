@@ -67,6 +67,10 @@ simulation:
   # with `run.sh ... --fluoro-resolution 256`. For an existing 1024-trained
   # checkpoint, set this to 1024; equal policy input shapes are not equivalence.
   fluoro_resolution: 256
+  # Hardware texture filtering marches the CT faster but moves a few pixels by
+  # up to 4/255. Collect and evaluate with `run.sh ... --fluoro-hardware-sampling`
+  # too, or set this to false for a checkpoint trained without it.
+  fluoro_hardware_sampling: true
   # Only the legacy rod gives each environment its own patient (a repeated
   # --patient-twin). Validate a checkpoint on the same solver, with
   # `run.sh ... --catheter-backend legacy`.
