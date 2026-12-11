@@ -99,7 +99,7 @@ def test_a_twin_in_pieces_walls_only_the_route_piece(write_patient_bundle, caplo
     tree = sim.scene.body("lumen").tree
     world = np.asarray(cfg.assets["lumen"]["points"])
     np.testing.assert_allclose(tree.positions[0], world, atol=1e-7)
-    assert len(world) == 4 and tree.root == 0
+    assert len(world) == 4 and tree.root.tolist() == [0]
     np.testing.assert_allclose(tree.radii[0], np.float32([5, 6, 7, 8]) * 0.001)
     assert np.isfinite(tree.root_arc).all()
     twin = PatientTwin.load(manifest)
@@ -183,6 +183,54 @@ def test_a_connected_centerline_reaches_the_lumen_unchanged():
     np.testing.assert_array_equal(kept_points, points)
     np.testing.assert_array_equal(kept_edges, edges)
     np.testing.assert_array_equal(kept_radii, radii)
+
+
+def test_a_repeating_patient_list_loads_each_patient_once():
+    from i4h_arena.envcfg.endoluminal_navigation.numerical import anatomy_period
+
+    assert anatomy_period(["a"] * 4) == 1
+    assert anatomy_period(["a", "b", "a", "b"]) == 2
+    assert anatomy_period(["a", "b", "c", "a", "b", "c"]) == 3
+    assert anatomy_period(["a", "b", "b", "a"]) == 4
+
+
+def test_a_patient_per_environment_reaches_the_numerical_solver(write_patient_bundle):
+    import numpy as np
+    from i4h_host.composition import load_case
+
+    from i4h_arena.envcfg.endoluminal_navigation.numerical import NumericalCatheterEmbodiment, component_configuration
+
+    straight = np.float32([[0, 0, 0], [0, 0, 100], [0, 0, 200], [0, 0, 300]])
+    bent = np.float32([[0, 0, 0], [0, 0, 80], [0, 0, 160], [20, 0, 240], [40, 0, 330]])
+    shift = np.eye(4)
+    shift[:3, 3] = [0.05, 0.0, 0.0]
+    manifests = [
+        str(write_patient_bundle(np.zeros((3, 3, 3)), np.eye(4), name="straight",
+                                 centerline_scan=(straight, np.int32([[0, 1], [1, 2], [2, 3]]), np.full(4, 5.0)))),
+        str(write_patient_bundle(np.zeros((3, 3, 3)), np.eye(4), name="bent", world_from_scan_m=shift,
+                                 centerline_scan=(bent, np.int32([[0, 1], [1, 2], [2, 3], [3, 4]]), np.full(5, 6.0)))),
+    ]
+    embodiment = NumericalCatheterEmbodiment(patient_twin_manifest=manifests * 2)
+    spec = embodiment.rod_spec
+    spec.device = "cpu"
+    assert len({anatomy.length_m for anatomy in spec.env_anatomies}) == 1
+    cfg = component_configuration(spec)
+    assert len(cfg.assets["catheter"]["variants"]) == 2 and len(cfg.assets["lumen"]["variants"]) == 2
+    sim = load_case(
+        dict(sim=dict(device="cpu", envs=4, **cfg.sim), assets=cfg.assets, systems=cfg.systems),
+        loaders=cfg.loaders,
+        systems=cfg.systems_registry,
+    )
+    catheter, wall = sim.scene.body("catheter"), sim.scene.body("lumen")
+    assert wall.variant_of_env.tolist() == [0, 1, 0, 1] and wall.tree.positions.shape[1] == 6
+    roots = sim.scene.field("q", catheter).numpy()[:, 0]
+    np.testing.assert_allclose(roots, spec.env_origins_world_m(), atol=1e-6)
+    assert not np.allclose(roots[0], roots[1])
+    control = next(item for item in sim.systems if item.id == "catheter_control")
+    assert np.allclose(control.rod.rest_len.numpy(), spec.segment_length_m)
+    for _ in range(3):
+        sim.step()
+    assert np.isfinite(sim.scene.q.numpy()).all()
 
 
 def test_free_numerical_default_reaches_the_solver_and_asset(write_patient_bundle, monkeypatch):
