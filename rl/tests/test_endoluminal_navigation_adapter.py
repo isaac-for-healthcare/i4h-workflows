@@ -591,6 +591,77 @@ def test_every_rl_launcher_passes_the_profiles_solver():
     assert _scene_args(args).catheter_backend == "legacy"
 
 
+@pytest.mark.parametrize("path", [PROFILE_PATH, ARM_PROFILE_PATH])
+def test_the_profiles_detector_size_reaches_the_simulators_scene(path):
+    from i4h_rl.backends.rlinf import _simulation_args
+    from i4h_rl.sim_server import _parser, _scene_args
+
+    profile = RLProfile.load(path)
+    assert profile.simulation.fluoro_resolution == 256
+    required = ["--scene", profile.scene, "--socket", "/tmp/s", "--ready-file", "/tmp/r"]
+    sizes = ["--num-envs", "1", "--max-episode-steps", "8", "--env-spacing", "2.0", "--presets", "physx"]
+    args = _parser().parse_args([*required, *sizes, *_simulation_args(profile.simulation)])
+    assert _scene_args(args).fluoro_resolution == 256
+
+
+@pytest.mark.parametrize("path", [PROFILE_PATH, ARM_PROFILE_PATH])
+def test_the_profiles_hardware_sampling_reaches_the_simulators_scene_without_a_dsa_march(path):
+    from i4h_rl.backends.rlinf import _simulation_args
+    from i4h_rl.sim_server import _parser, _scene_args
+
+    profile = RLProfile.load(path)
+    assert profile.simulation.fluoro_hardware_sampling is True
+    required = ["--scene", profile.scene, "--socket", "/tmp/s", "--ready-file", "/tmp/r"]
+    sizes = ["--num-envs", "1", "--max-episode-steps", "8", "--env-spacing", "2.0", "--presets", "physx"]
+    scene = _scene_args(_parser().parse_args([*required, *sizes, *_simulation_args(profile.simulation)]))
+    assert scene.fluoro_hardware_sampling is True
+    assert scene.fluoro_dsa is False
+
+    plain = _scene_args(_parser().parse_args([*required, *sizes]))
+    assert plain.fluoro_hardware_sampling is False
+    assert plain.fluoro_dsa is False
+
+
+@pytest.mark.parametrize(
+    ("edit", "message"),
+    [
+        (lambda raw: raw["simulation"].update(fluoro_hardware_sampling="yes"), "must be bool"),
+        (lambda raw: raw.update(cameras=[]), "needs the fluoroscopy camera"),
+    ],
+)
+def test_a_profile_with_unusable_hardware_sampling_is_refused(tmp_path, edit, message):
+    from i4h_rl.profile import ProfileError
+
+    raw = yaml.safe_load(PROFILE_PATH.read_text())
+    raw["trainer_config"] = str(CONFIG_PATH.resolve())
+    raw["simulation"].pop("fluoro_resolution")
+    edit(raw)
+    path = tmp_path / PROFILE_PATH.name
+    path.write_text(yaml.safe_dump(raw))
+    with pytest.raises(ProfileError, match=f"simulation.fluoro_hardware_sampling {message}"):
+        RLProfile.load(path)
+
+
+@pytest.mark.parametrize(
+    ("edit", "message"),
+    [
+        (lambda raw: raw["simulation"].update(fluoro_resolution=0), "must be a positive pixel count"),
+        (lambda raw: raw["simulation"].update(fluoro_resolution=True), "must be a positive pixel count"),
+        (lambda raw: raw.update(cameras=[]), "needs the fluoroscopy camera"),
+    ],
+)
+def test_a_profile_with_an_unusable_detector_size_is_refused(tmp_path, edit, message):
+    from i4h_rl.profile import ProfileError
+
+    raw = yaml.safe_load(PROFILE_PATH.read_text())
+    raw["trainer_config"] = str(CONFIG_PATH.resolve())
+    edit(raw)
+    path = tmp_path / PROFILE_PATH.name
+    path.write_text(yaml.safe_dump(raw))
+    with pytest.raises(ProfileError, match=f"simulation.fluoro_resolution {message}"):
+        RLProfile.load(path)
+
+
 def test_a_profile_naming_an_unknown_solver_is_refused(tmp_path):
     from i4h_rl.profile import ProfileError
 

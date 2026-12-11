@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+impl: i4h_arena.scenes.three_psm_chole:ThreePsmCholeScene
+description: Three PSM arms manipulate life-size chole anatomy.
+embodiment: three_psm
+action_space: three_psm_velocity
+dof: 24
+gripper: true
+cameras: []
+objects: [tissue]
+robots: [left, right, hook]
+max_envs: 1
+max_steps: 108000
+control_hz: 30.0

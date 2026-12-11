@@ -45,6 +45,7 @@ from typing import Any
 
 import torch
 
+from i4h_arena.medical.navigation_goal import target_world_tensor
 from i4h_arena.medical.navigation_reward import tip_route_state
 
 #: Width of each term, for sizing ``state_dof`` in an RL profile without
@@ -136,8 +137,7 @@ def target_offset(env: Any, target_world_m: Iterable[float]) -> torch.Tensor:
     points = _polyline(env)
     if points is None:
         return _zeros(env, TARGET_OFFSET_DIM)
-    target = torch.as_tensor(tuple(target_world_m), dtype=torch.float32, device=env.device)
-    return target - points[:, -1, :]
+    return target_world_tensor(target_world_m, env.device) - points[:, -1, :]
 
 
 def fluoroscopy_image(env: Any, sensor_cfg: Any, data_type: str = "rgb") -> torch.Tensor:

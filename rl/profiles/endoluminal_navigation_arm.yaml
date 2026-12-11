@@ -63,6 +63,11 @@ simulation:
   # A batching renderer hands CUDA frames over as GPU tensors; Vulkan reads every
   # frame back through the host. Needs the CUDA Toolkit's NVRTC on the host.
   fluoro_device: cuda
+  # Requires SFT retraining on native-256 demonstrations; see the armless profile.
+  # Collect/evaluate at 256; retain 1024 here for existing 1024-trained checkpoints.
+  fluoro_resolution: 256
+  # Collect/evaluate with `--fluoro-hardware-sampling`; see the armless profile.
+  fluoro_hardware_sampling: true
   # Only the legacy rod gives each environment its own patient (a repeated
   # --patient-twin). Validate a checkpoint on the same solver, with
   # `run.sh ... --catheter-backend legacy`.

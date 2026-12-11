@@ -105,6 +105,9 @@ can be selected with `RHEO_H2_SHARPA_ASSETS_DIR`.
 
 ```bash
 ./run.sh spread_tablecloth_g1 --replay /absolute/path/to/demos.hdf5
+
+# Also compare the recorded articulation and rigid-object states during replay.
+./run.sh spread_tablecloth_g1 --replay /absolute/path/to/demos.hdf5 -- --validate_states
 ```
 
 Use the workflow matching the recording; replay runs Isaac Lab's `replay_demos.py`
@@ -112,7 +115,25 @@ without cameras. Replaying
 cloth actions does not restore an arbitrary deformed initial mesh, and
 contact-rich trajectories may diverge.
 
+Record H2 demonstrations again after updating to the joint-target reset fix in
+[PR #378](https://github.com/isaac-for-healthcare/i4h-workflows/pull/378). Earlier H2
+datasets contain leg drift caused by stale drive targets at reset and will not replay
+correctly with the corrected targets. Re-recording removes that initial-target mismatch,
+but state-validated H2 replay still has the known limitation described below.
+
 ## Validation
+
+On 2026-12-09, x86 checks on Isaac Sim 6.2 with the pinned Isaac Lab/Newton stack
+recorded two 60-step demonstrations per robot using synthetic wrist/finger targets and
+programmatic acceptance. Numeric recorded data was finite and expected camera streams
+were present. With `--validate_states`, G1 replay matched all 120 compared frames.
+H2 recordings made with the joint-target reset fix matched 14/120 frames; joint-velocity
+differences began at action 7 in each demonstration and persisted with hard resets.
+This is a known H2 replay limitation, including for newly recorded demonstrations;
+re-recording older H2 data does not establish state-equivalent replay. The comparison
+uses the existing absolute tolerance of 0.01 and does not compare cloth state. Check the
+validation messages: the replay script can finish with exit code 0 despite mismatches.
+These checks do not qualify DGX Station/Spark or headset/operator sessions.
 
 Under IsaacLab-Arena on Isaac Sim 6.2 (2026-10-22): `HoldPolicy` held the G1 for
 150 steps (joints within 0.0002 rad) and the H2 for 300; Isaac Lab replayed the G1

@@ -1014,6 +1014,26 @@ def test_the_navigation_scenes_take_hardware_sampling_from_the_command_line(name
         make_assets(fluoro_backend="synthetic", fluoro_hardware_sampling=True)
 
 
+@pytest.mark.parametrize("name", ["endoluminal_navigation", "endoluminal_navigation_arm"])
+def test_the_navigation_scenes_can_skip_the_dsa_march(name) -> None:
+    import argparse
+
+    from i4h_arena.assets.fluoroscopy_catheter_navigation import make_assets
+    from i4h_arena.scenes.base import load_scene
+
+    parser = argparse.ArgumentParser()
+    load_scene(name, types.SimpleNamespace(), register_assets=False).add_cli_args(parser)
+    assert parser.parse_args(["--no_fluoro_dsa"]).fluoro_dsa is False
+    assert parser.parse_args([]).fluoro_dsa is True
+
+    def sensor(assets):
+        return next(asset for asset in assets if asset.name == "fluoroscopy").get_object_cfg()[1]
+
+    assert sensor(make_assets(fluoro_backend="slang")).dsa is True
+    assert sensor(make_assets(fluoro_backend="slang", fluoro_dsa=False)).dsa is False
+    assert sensor(make_assets(fluoro_backend="synthetic")).dsa is False
+
+
 def test_the_shared_state_is_what_upstream_init_slang_creates() -> None:
     """Fails when an xray_simulator pin changes what the device setup creates, before rendering breaks."""
     import inspect

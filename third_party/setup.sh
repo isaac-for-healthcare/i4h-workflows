@@ -35,7 +35,7 @@ ISAACSIM_SKILLS_DIR="IsaacSim-74a9356"
 # release defaults always name an immutable physics commit.
 I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-9e185370d3697eca990ce8d1ddf39ea1ae331a3c}"
 I4H_PHYSICS_SIM_DIR="i4h-physics-simulation"
-I4H_SENSOR_SIM_REF="${I4H_SENSOR_SIM_REF:-2f0a54b396ea395216a27a9ae02dd182dfe71ea2}"
+I4H_SENSOR_SIM_REF="${I4H_SENSOR_SIM_REF:-25ed548696dd1a69b51eba63fe34be8c48ce6635}"
 I4H_SENSOR_SIM_DIR="i4h-sensor-simulation"
 I4H_SENSOR_SIM_URL="${I4H_SENSOR_SIM_URL:-https://github.com/isaac-for-healthcare/i4h-sensor-simulation.git}"
 I4H_DIGITAL_TWIN_REF="${I4H_DIGITAL_TWIN_REF:-a01431d9f3de77f8a0fbffbf70444f57bdfa88cc}"
@@ -341,6 +341,9 @@ if [[ -d "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}/.git" ]]; then
   apply_patch_once "Isaac Lab teleop solver reset boundary" \
     "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}" \
     "${THIRD_PARTY_DIR}/isaaclab_teleop_solver_reset.patch"
+  apply_patch_once "Isaac Lab native teleop accept control" \
+    "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}" \
+    "${THIRD_PARTY_DIR}/isaaclab_teleop_native_accept.patch"
   # Isaac Lab 3.0's replay_demos.py builds a keyboard for pause/resume unconditionally, which
   # fails without a Kit window; headless replays need it skipped.
   # The keyboard window check then replaces that patch's try/except with a check made before the keyboard is
@@ -356,6 +359,11 @@ if [[ -d "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}/.git" ]]; then
   apply_patch_once "Isaac Lab replay_demos keyboard window check" \
     "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}" \
     "${THIRD_PARTY_DIR}/isaaclab_replay_demos_keyboard_window.patch"
+  # EpisodeData retains a singleton env dimension in recorded states. Compare the selected
+  # states with matching shapes, and report non-finite values as mismatches.
+  apply_patch_once "Isaac Lab replay state validation" \
+    "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}" \
+    "${THIRD_PARTY_DIR}/isaaclab_replay_state_validation.patch"
 fi
 
 if [[ -d "${THIRD_PARTY_DIR}/${LEISAAC_DIR}/.git" ]]; then
