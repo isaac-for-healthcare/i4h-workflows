@@ -405,6 +405,12 @@ if [[ -d "${THIRD_PARTY_DIR}/${ISAACLAB_ARENA_DIR}/.git" ]]; then
   apply_patch_once "IsaacLab-Arena fresh physics scene per episode hook" \
     "${THIRD_PARTY_DIR}/${ISAACLAB_ARENA_DIR}" \
     "${THIRD_PARTY_DIR}/isaaclab_arena_fresh_physics_per_episode.patch"
+
+  # The progress snapshot after every step read five GPU values per env, each a wait for the GPU:
+  # 330 waits a step at 64 envs. It now copies each tensor to the host once.
+  apply_patch_once "IsaacLab-Arena progress snapshot host reads" \
+    "${THIRD_PARTY_DIR}/${ISAACLAB_ARENA_DIR}" \
+    "${THIRD_PARTY_DIR}/isaaclab_arena_progress_snapshot_host_reads.patch"
 fi
 
 if [[ -d "${THIRD_PARTY_DIR}/${LEROBOT_DIR}/.git" ]]; then
