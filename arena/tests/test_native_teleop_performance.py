@@ -39,7 +39,7 @@ def tool_namespace(no_record):
         no_record=no_record, num_success_steps=2, num_demos=1, xr=False, reset_sim_buffer_each_episode=False
     )
     return functions(
-        ROOT / "third_party/IsaacLab-3939445/scripts/tools/record_demos.py",
+        ROOT / "third_party/IsaacLab-0e073af/scripts/tools/record_demos.py",
         # process_accept_request is the tablecloth accept control's (isaaclab_teleop_accept.patch).
         {
             "setup_output_directories",
@@ -250,7 +250,7 @@ def test_config_disables_all_dataset_terms_and_keeps_progress_hook(record, monke
         gym=SimpleNamespace(spec=lambda *a: SimpleNamespace(kwargs={})),
         ActionStateRecorderManagerCfg=RecorderManagerBaseCfg,
     )
-    functions(ROOT / "third_party/IsaacLab-3939445/scripts/tools/record_demos.py", {"create_environment_config"}, ns)
+    functions(ROOT / "third_party/IsaacLab-0e073af/scripts/tools/record_demos.py", {"create_environment_config"}, ns)
     result, term, xr = ns["create_environment_config"]("/tmp/unused", "capture")
     assert term is not None and xr is False
     if record:
@@ -365,7 +365,7 @@ def test_native_device_factories_preserve_callbacks_and_xr_haptics(device, monke
     )
     monkeypatch.setitem(sys.modules, "isaaclab_teleop", SimpleNamespace(create_isaac_teleop_device=factory))
     ns.update(env_cfg=cfg, create_teleop_device=factory, logger=Mock(), _resolve_cloudxr_env=lambda *a: None)
-    functions(ROOT / "third_party/IsaacLab-3939445/scripts/tools/record_demos.py", {"setup_teleop_device"}, ns)
+    functions(ROOT / "third_party/IsaacLab-0e073af/scripts/tools/record_demos.py", {"setup_teleop_device"}, ns)
     assert ns["setup_teleop_device"](callbacks, device == "xr") is factory.return_value
     if device == "xr":
         assert factory.call_args.kwargs["callbacks"] is callbacks

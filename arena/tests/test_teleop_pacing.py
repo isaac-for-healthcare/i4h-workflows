@@ -25,7 +25,7 @@ class Clock:
 def limiter(hz=30):
     clock = Clock()
     ns = functions(
-        ROOT / "third_party/IsaacLab-3939445/scripts/tools/record_demos.py", {"RateLimiter"}, {"time": clock}
+        ROOT / "third_party/IsaacLab-0e073af/scripts/tools/record_demos.py", {"RateLimiter"}, {"time": clock}
     )
     sim = SimpleNamespace(render_generation=0, renders=0)
 

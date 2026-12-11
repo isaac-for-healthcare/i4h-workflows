@@ -136,4 +136,6 @@ def test_runtime_verifier_matches_declared_stack_pins():
     for distribution, _, version in artifacts.RUNTIME_PINS:
         if version is not None:
             assert version in declared[distribution].specifier
-    assert any("newton.git@" + artifacts.NEWTON_COMMIT in req for req in requirements)
+    lock = tomllib.loads((artifacts.ROOT / "arena/uv.lock").read_text())
+    newton = next(p for p in lock["package"] if p["name"] == "newton")
+    assert newton["version"] == "1.9.0" and "registry" in newton["source"]

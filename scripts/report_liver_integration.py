@@ -87,10 +87,10 @@ def main():
         numerical_patch_sha256=None,
         solver_patch_sha256=hashlib.sha256(solver_diff).hexdigest(),
         numerical_has_shared_object_alternates=(num / ".git/objects/info/alternates").exists(),
-        isaaclab_head=git_head(root / "third_party/IsaacLab-3939445"),
+        isaaclab_head=git_head(root / "third_party/IsaacLab-0e073af"),
         arena_head=git_head(root / "third_party/IsaacLab-Arena-67f5b19"),
         isaaclab_local_diff_sha256=hashlib.sha256(
-            subprocess.check_output(["git", "diff"], cwd=root / "third_party/IsaacLab-3939445")
+            subprocess.check_output(["git", "diff"], cwd=root / "third_party/IsaacLab-0e073af")
         ).hexdigest(),
         arena_local_diff_sha256=hashlib.sha256(
             subprocess.check_output(["git", "diff"], cwd=root / "third_party/IsaacLab-Arena-67f5b19")

@@ -20,7 +20,7 @@ WINDOW = ROOT / "third_party/isaaclab_replay_demos_keyboard_window.patch"
 TARGET = "scripts/tools/replay_demos.py"
 # Complete, unmodified TARGET from isaac-sim/IsaacLab at this revision, exported with git show REV:TARGET.
 # Keep independent of the patches under test.
-ISAACLAB_REV = "39394453ceaac256349ad822e675a93485373667"
+ISAACLAB_REV = "0e073af84d22439a71dcbb5078d37e354673c058"
 FIXTURE = ROOT / "tests/fixtures/replay_demos_headless/replay_demos.py.txt"
 
 

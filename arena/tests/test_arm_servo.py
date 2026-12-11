@@ -12,7 +12,7 @@ import torch
 import warp as wp
 
 ROOT = Path(__file__).resolve().parents[2]
-LAB = ROOT / "third_party/IsaacLab-3939445/source/isaaclab/isaaclab"
+LAB = ROOT / "third_party/IsaacLab-0e073af/source/isaaclab/isaaclab"
 
 
 def load_math_and_ik():

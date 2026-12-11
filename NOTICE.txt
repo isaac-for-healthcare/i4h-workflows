@@ -61,7 +61,7 @@ Licensed under Python Software Foundation License (https://github.com/matplotlib
 
 Isaac Lab (https://github.com/isaac-sim/IsaacLab)
 Copyright (c) 2022-2026, The Isaac Lab Project Developers.
-Licensed under BSD-3-Clause (https://github.com/isaac-sim/IsaacLab/blob/39394453ceaac256349ad822e675a93485373667/LICENSE)
+Licensed under BSD-3-Clause (https://github.com/isaac-sim/IsaacLab/blob/0e073af84d22439a71dcbb5078d37e354673c058/LICENSE)
 
 Isaac Lab Arena (https://github.com/isaac-sim/IsaacLab-Arena)
 Licensed under Apache 2.0 (https://github.com/isaac-sim/IsaacLab-Arena/blob/67f5b19fd604859fecbe1aa91a6361b815e80f5c/LICENSE.md)
@@ -95,7 +95,7 @@ Licensed under Apache 2.0 (https://github.com/RLinf/RLinf/blob/a4b6abe205d7942f4
 
 i4h-physics-simulation (https://github.com/isaac-for-healthcare/i4h-physics-simulation)
 Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
-Licensed under Apache 2.0 (https://github.com/isaac-for-healthcare/i4h-physics-simulation/blob/9e185370d3697eca990ce8d1ddf39ea1ae331a3c/LICENSE)
+Licensed under Apache 2.0 (https://github.com/isaac-for-healthcare/i4h-physics-simulation/blob/b1c55434f67ed192cd1ead11f037eff84c1dd6c3/LICENSE)
 
 i4h-sensor-simulation (https://github.com/isaac-for-healthcare/i4h-sensor-simulation)
 Licensed under Apache 2.0 (https://github.com/isaac-for-healthcare/i4h-sensor-simulation/blob/25ed548696dd1a69b51eba63fe34be8c48ce6635/LICENSE)
