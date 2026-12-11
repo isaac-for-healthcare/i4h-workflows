@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+name: star_poke
+joint_names: [star_joint_1, star_joint_2, star_joint_3, star_joint_4, star_joint_5, star_joint_6, star_joint_7, endo360_joint_1]
+action_names: [velocity_x, velocity_y, velocity_z]
+state_names: [star_joint_1.pos, star_joint_2.pos, star_joint_3.pos, star_joint_4.pos, star_joint_5.pos, star_joint_6.pos, star_joint_7.pos, endo360_joint_1.pos]
