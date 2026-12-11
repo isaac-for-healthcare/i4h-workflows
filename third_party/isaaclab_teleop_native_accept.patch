@@ -1,0 +1,16 @@
+diff --git a/scripts/tools/record_demos.py b/scripts/tools/record_demos.py
+--- a/scripts/tools/record_demos.py
++++ b/scripts/tools/record_demos.py
+@@ -707,9 +707,12 @@
+         "START": start_recording_instance,
+         "STOP": stop_recording_instance,
+         "RESET": reset_recording_instance,
++        "ENTER": accept_recording_instance,
+     }
+ 
+     teleop_interface = setup_teleop_device(teleoperation_callbacks, use_isaac_teleop)
++    if not use_isaac_teleop:
++        print("Native teleoperation: [Enter] accept demonstration")
+ 
+     # Optional controller haptics: no-ops unless the env declares a
+     # ``haptic_feedback`` config and the device can render it (Isaac Capture).

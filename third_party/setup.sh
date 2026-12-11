@@ -341,6 +341,9 @@ if [[ -d "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}/.git" ]]; then
   apply_patch_once "Isaac Lab teleop solver reset boundary" \
     "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}" \
     "${THIRD_PARTY_DIR}/isaaclab_teleop_solver_reset.patch"
+  apply_patch_once "Isaac Lab native teleop accept control" \
+    "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}" \
+    "${THIRD_PARTY_DIR}/isaaclab_teleop_native_accept.patch"
   # Isaac Lab 3.0's replay_demos.py builds a keyboard for pause/resume unconditionally, which
   # fails without a Kit window; headless replays need it skipped.
   # The keyboard window check then replaces that patch's try/except with a check made before the keyboard is

@@ -60,6 +60,7 @@ SO-ARM Starter, Telesurgery, the standalone Robotic Surgery and Robotic Ultrasou
 | ![PSM organ-bed needle scene](docs/workflows/images/thumbnail-surgical_lift_needle_organs.webp) | [`surgical_lift_needle_organs`](docs/workflows/laparoscopic-robotics.md) | Lift a suture needle from an organ bed. | dVRK PSM | — | ✓ |
 | ![Dual PSM reach scene](docs/workflows/images/thumbnail-surgical_reach_dual_psm.webp) | [`surgical_reach_dual_psm`](docs/workflows/laparoscopic-robotics.md) | Reach two targets with two arms. | dual dVRK PSM | — | ✓ |
 | ![PSM reach scene](docs/workflows/images/thumbnail-surgical_reach_psm.webp) | [`surgical_reach_psm`](docs/workflows/laparoscopic-robotics.md) | Reach a target with one PSM arm. | dVRK PSM | — | ✓ |
+| | [`surgical_three_psm_chole`](docs/workflows/laparoscopic-robotics.md#three-psm-chole-exploration) | Interactive three-arm chole scene with graspers and a diathermy hook. | three dVRK PSM arms | — | — |
 | ![STAR reach scene](docs/workflows/images/thumbnail-surgical_reach_star.webp) | [`surgical_reach_star`](docs/workflows/laparoscopic-robotics.md) | Reach a target with a STAR arm. | STAR | — | ✓ |
 | | [`liver_reach_retract`](docs/workflows/liver_reach_retract.md) | Reach, acquire, retract, hold and release a pinned liver patch. | Virtual grasper | RL training required | ✓ |
 
