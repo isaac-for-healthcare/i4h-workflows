@@ -99,7 +99,9 @@ def test_unknown_project_selection_is_rejected(tmp_path: Path) -> None:
     assert result.stderr.strip() == "unknown I4H_SETUP_PROJECTS entry: not-a-project"
 
 
-@pytest.mark.parametrize("project", ["tasks/gr00t_n15", "tasks/gr00t_n16", "tasks/gr00t_n17"])
+@pytest.mark.parametrize(
+    "project", ["tasks/gr00t_n15", "tasks/gr00t_n16", "tasks/gr00t_n17", "tasks/gr00t_n17_tactile"]
+)
 def test_gr00t_projects_install_the_committed_lock_without_rewriting_it(tmp_path: Path, project: str) -> None:
     # NVBug 7038223: a plain uv sync with uv newer than 0.11.8 re-resolves the
     # GR00T locks and leaves the tracked uv.lock files modified.

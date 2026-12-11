@@ -6,12 +6,14 @@ source =
     tasks/gr00t_n15/i4h_tasks/gr00t_n15
     tasks/gr00t_n16/i4h_tasks/gr00t_n16
     tasks/gr00t_n17/i4h_tasks/gr00t_n17
+    tasks/gr00t_n17_tactile/i4h_tasks/gr00t_n17_tactile
     tasks/openpi_pi0/i4h_tasks/openpi_pi0
     rl/i4h_rl
     tools/annotator/i4h_tools/annotator
     tools/cosmos/i4h_tools/cosmos
     tools/dataset/i4h_tools/dataset
     tools/mimic/i4h_tools/mimic
+    tools/tactile/i4h_tools/tactile
     scripts
 
 [report]

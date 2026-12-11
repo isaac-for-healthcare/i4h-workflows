@@ -104,6 +104,26 @@ i4h-digital-twin (https://github.com/isaac-for-healthcare/i4h-digital-twin)
 Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 Licensed under Apache 2.0 (https://github.com/isaac-for-healthcare/i4h-digital-twin/blob/a01431d9f3de77f8a0fbffbf70444f57bdfa88cc/LICENSE)
 
+xr_teleoperate (https://github.com/unitreerobotics/xr_teleoperate, fetched from the fork https://github.com/isaac-for-healthcare/xr_teleoperate)
+2025 HangZhou YuShu TECHNOLOGY CO.,LTD. ("Unitree Robotics")
+Licensed under Apache 2.0 (https://github.com/isaac-for-healthcare/xr_teleoperate/blob/1cb9c7fb21af24e8191db59e4894a7a71150497f/LICENSE)
+
+unitree_sdk2_python (https://github.com/unitreerobotics/unitree_sdk2_python)
+2016-2024 HangZhou YuShu TECHNOLOGY CO.,LTD. ("Unitree Robotics")
+Licensed under BSD-3-Clause (https://github.com/unitreerobotics/unitree_sdk2_python/blob/794fb2b3fd9165fd245a7b568698d9e97d8ac0a0/LICENSE)
+
+sharpawave-deform-encoder (https://github.com/sharpa-robotics/sharpawave-deform-encoder)
+2026 Sharpa Group
+Licensed under Apache 2.0 (https://github.com/sharpa-robotics/sharpawave-deform-encoder/blob/7a30b37b93e53e8a5836a07808e13767ad8aca8b/LICENSE)
+
+sharpa-urdf-usd-xml (https://github.com/sharpa-robotics/sharpa-urdf-usd-xml)
+2025 Sharpa Group
+Licensed under Apache 2.0 (https://github.com/sharpa-robotics/sharpa-urdf-usd-xml/blob/0d19cac602f46456b819e4b6a2c09a74982c9a3e/LICENSE.txt)
+
+T-Rex (https://github.com/ZhuoyangLiu2005/T-Rex)
+2026 The Regents of the University of California
+Licensed under MIT (https://github.com/ZhuoyangLiu2005/T-Rex/blob/ba4047ce3e9f3d2013d60de600e136897e90ccb8/LICENSE)
+
 third_party/setup.sh (i4h-workflows dependency setup helper)
 Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 Licensed under Apache 2.0; the complete license is in third_party/LICENSE.setup.
