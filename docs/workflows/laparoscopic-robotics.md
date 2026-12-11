@@ -138,6 +138,7 @@ To record, run `./run.sh surgical_three_psm_chole --teleop --record` and press
 **Enter** to accept and save the current demonstration, then begin a new one.
 **R** discards the current attempt and resets. Acceptance is the operator's
 label; it does not establish surgical task success or qualify the data for training.
+
 ## Coupled poke
 
 These Newton-only tasks share the physics package's STAR robot, 6 mm spherical
