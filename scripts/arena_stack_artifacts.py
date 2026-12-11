@@ -25,9 +25,8 @@ RUNTIME_PINS = (
     ("warp-lang", "warp", "1.19.0"),
     ("mujoco-core", "mujoco", "4.1.0"),
     ("mujoco-warp", "mujoco_warp", "4.1.0"),
-    ("newton", "newton", None),
+    ("newton", "newton", "1.9.0"),
 )
-NEWTON_COMMIT = "8cb799e785406b25c800de2a55a0599695e5d3a0"
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSET_SHA256 = "b9eeaa91038c261ad10364e522837be3225c9432ad3740b45941f0676abde91c"
@@ -99,10 +98,6 @@ def verify_runtime(numerical_root: Path | None = None) -> None:
         if expected is not None and version.split("+")[0] != expected:
             raise ValueError(f"{distribution}: expected {expected}, received {version}")
         versions[distribution] = {"version": version, "path": module.__file__}
-    newton_source = json.loads(importlib.metadata.distribution("newton").read_text("direct_url.json"))
-    if newton_source.get("vcs_info", {}).get("commit_id") != NEWTON_COMMIT:
-        raise ValueError(f"Unexpected Newton source: {newton_source}")
-    versions["newton"]["source"] = newton_source
     from i4h_isaaclab.newton_manager import host_api
 
     host = host_api().__name__
