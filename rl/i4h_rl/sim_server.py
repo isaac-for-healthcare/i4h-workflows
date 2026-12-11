@@ -61,6 +61,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--fluoro-backend", choices=("synthetic", "slang"), default=None)
     parser.add_argument("--fluoro-device", choices=("cuda", "vulkan"), default="vulkan")
     parser.add_argument("--fluoro-resolution", type=int, default=None)
+    parser.add_argument("--fluoro-hardware-sampling", action="store_true", default=False)
     parser.add_argument("--catheter-backend", choices=CATHETER_BACKENDS, default=None)
     parser.add_argument(
         "--hu-to-mu",
@@ -94,6 +95,10 @@ def _scene_args(args: argparse.Namespace) -> argparse.Namespace:
         fluoro_backend=args.fluoro_backend,
         fluoro_device=args.fluoro_device,
         fluoro_resolution=args.fluoro_resolution,
+        fluoro_hardware_sampling=args.fluoro_hardware_sampling,
+        # The policy reads only the plain fluoroscopy image, so the second (DSA) march
+        # would only feed outputs nothing here reads.
+        fluoro_dsa=False,
         vessel_contrast=False,
         hu_to_mu=args.hu_to_mu,
         catheter_backend=args.catheter_backend,

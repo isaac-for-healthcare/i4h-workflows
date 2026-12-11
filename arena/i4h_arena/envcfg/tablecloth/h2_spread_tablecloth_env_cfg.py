@@ -199,7 +199,9 @@ class H2EventCfg:
     a kinematic RigidObject so IsaacLab respawns it at ``init_state`` on reset
     automatically -- no explicit reset event needed."""
 
-    reset_scene = EventTermCfg(func=base_mdp.reset_scene_to_default, mode="reset")
+    # Pink commands only the wrists and fingers. Hold the other joints at their authored
+    # reset pose, matching the targets Isaac Lab restores when it replays a demonstration.
+    reset_scene = EventTermCfg(func=base_mdp.reset_scene_to_default, mode="reset", params={"reset_joint_targets": True})
 
 
 @configclass

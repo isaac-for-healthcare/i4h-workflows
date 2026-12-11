@@ -831,6 +831,86 @@ def test_the_rail_reports_feed_against_the_route(caplog, monkeypatch):
     assert "route=150.0/150 mm" in caplog.text
 
 
+def test_a_feed_is_an_advance_then_a_root_target():
+    fed, stepped = rail(CORNER, 2), rail(CORNER, 2)
+    for insertion, rotation in ((0.04, 0.3), (0.2, -0.1), (-0.05, 0.0)):
+        commanded = torch.tensor([insertion, 0.5 * insertion]), torch.tensor([rotation, -rotation])
+        position, quat, spent = fed.feed(*commanded, dt=0.5)
+        spent_alone = torch.stack(stepped.advance(*commanded, dt=0.5), dim=-1)
+        torch.testing.assert_close(spent, spent_alone, rtol=0, atol=0)
+        for actual, expected in zip((position, quat), stepped.root_target()):
+            torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+needs_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="a captured feed needs CUDA")
+
+
+def cuda_rail(num_envs: int = 2, **kwargs) -> RouteRailedIntroducer:
+    return RouteRailedIntroducer([torch.tensor(CORNER), torch.tensor(ARCH)], num_envs, device="cuda", **kwargs)
+
+
+def feed_sequence(unit: RouteRailedIntroducer, feed_fn) -> list[torch.Tensor]:
+    """Feeds that turn the corner, clamp the slew, hit the stop and reset one environment."""
+    outputs = []
+    commands = [(0.05, 0.4), (0.5, 9.0), (0.3, -2.0), (-0.2, 0.1), (1.0, 0.0), (0.0, 0.0)]
+    for step, (insertion, rotation) in enumerate(commands * 3):
+        if step == 7:
+            unit.reset(torch.tensor([1], device="cuda"))
+        commanded = (
+            torch.tensor([insertion, 0.7 * insertion], device="cuda"),
+            torch.tensor([rotation, -rotation], device="cuda"),
+        )
+        outputs.extend(tensor.clone() for tensor in feed_fn(unit, *commanded))
+    return outputs
+
+
+@needs_cuda
+def test_a_captured_feed_matches_the_eager_one_bit_for_bit(monkeypatch):
+    monkeypatch.delenv(FEED_LOG_ENV_VAR, raising=False)
+
+    def eager(unit, insertion, rotation):
+        spent, spin = unit.advance(insertion, rotation, 0.1)
+        return (*unit.root_target(), torch.stack((spent, spin), dim=-1))
+
+    captured = cuda_rail(max_angular_speed=3.0)
+    expected = feed_sequence(cuda_rail(max_angular_speed=3.0), eager)
+    actual = feed_sequence(captured, lambda unit, *commanded: unit.feed(*commanded, 0.1))
+
+    assert captured._feed_graphs[(0.1, 3.0, math.inf)] is not None, "the feed was never captured"
+    for got, want in zip(actual, expected, strict=True):
+        torch.testing.assert_close(got, want, rtol=0, atol=0)
+
+
+@needs_cuda
+def test_a_captured_feed_follows_a_changed_step_and_slew_limit(monkeypatch):
+    monkeypatch.delenv(FEED_LOG_ENV_VAR, raising=False)
+    unit, reference = cuda_rail(), cuda_rail()
+    # Each pair runs eagerly once, then is captured, then replays.
+    steps = ((0.1, 2.0),) * 3 + ((0.05, 2.0),) * 3 + ((0.05, 0.5),) * 3
+    for dt, max_angular_speed in steps:
+        unit.max_angular_speed = reference.max_angular_speed = max_angular_speed
+        commanded = torch.tensor([0.1, 0.2], device="cuda"), torch.tensor([5.0, -5.0], device="cuda")
+        actual = unit.feed(*commanded, dt)
+        spent, spin = reference.advance(*commanded, dt)
+        expected = (*reference.root_target(), torch.stack((spent, spin), dim=-1))
+        for got, want in zip(actual, expected, strict=True):
+            torch.testing.assert_close(got, want, rtol=0, atol=0)
+
+    for dt, max_angular_speed in set(steps):
+        assert unit._feed_graphs[(dt, max_angular_speed, unit._travel_limit_m)] is not None
+
+
+@needs_cuda
+def test_a_logged_feed_stays_eager(monkeypatch):
+    """The feed log reads the device on the host, which a captured graph cannot do."""
+    monkeypatch.setenv(FEED_LOG_ENV_VAR, "100")
+    unit = cuda_rail()
+    for _ in range(3):
+        unit.feed(torch.zeros(2, device="cuda"), torch.zeros(2, device="cuda"), 0.1)
+
+    assert unit._feed_graphs == {}
+
+
 # --------------------------------------------------------------------------- #
 # Wiring the keyboard drive
 # --------------------------------------------------------------------------- #
@@ -852,8 +932,7 @@ def test_the_keyboard_drive_feeds_along_the_route():
     """
     body = source_of(PLAIN_CATHETER, "_feed")
 
-    assert "self._rail.advance(" in body
-    assert "self._rail.root_target()" in body
+    assert "self._rail.feed(" in body
     assert "place_proximal" in body
 
 
@@ -861,7 +940,7 @@ def test_the_keyboard_drive_records_the_feed_the_route_allowed():
     """Not the keypress: a command the route could not take is not insertion."""
     body = source_of(PLAIN_CATHETER, "_feed")
 
-    assert "torch.stack((spent, spin)" in body
+    assert "place_proximal(position, quat, spent, dt)" in body
 
 
 def test_the_embodiment_rails_the_drive_onto_the_seeded_path():

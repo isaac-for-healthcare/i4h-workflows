@@ -336,6 +336,12 @@ For the native-256 profiles, collect demonstrations with `--fluoro-resolution 25
 
 Performance measurements alone do not qualify this migration. Checkpoint success, containment and training quality at native 256 still need evaluation against the existing 1024 pipeline; no equivalence is claimed here.
 
+#### Rendering cost under RL
+
+The RL simulator never marches the DSA contrast volume: the policy reads only the plain fluoroscopy image, which is bit-identical without that march, while the DSA and guidance views it does not read lose their vessel contrast. Other runs keep the DSA march unless the scene is given `--no_fluoro_dsa`.
+
+Both navigation profiles also set `simulation.fluoro_hardware_sampling: true`, which marches the patient CT with hardware texture filtering. At a 1024-pixel detector this moved about 2% of pixels by at most 4/255 (64.5 dB PSNR); it was not measured at 256. Collect demonstrations and evaluate checkpoints for these profiles with `run.sh ... --fluoro-resolution 256 --fluoro-hardware-sampling`, which recordings carry in their provenance and replay restores. Set the profile value to `false` for a checkpoint trained without it.
+
 ### 1. Collect and convert demonstrations
 
 Use a patient twin so recording, goal labels, and reward all refer to the same route. For current RL post-training, collect demonstrations with `--catheter-backend legacy` and evaluate the IL baseline with that same backend. For the intended Franka deployment, collect and validate in `endoluminal_navigation_arm`, which uses the coupled MJWarp + XPBD solver. Its four command channels match the armless scene, but the carrier arm changes the simulated dynamics.

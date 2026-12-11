@@ -14,6 +14,7 @@ to achieve rather than something initialization hands it.
 
 from __future__ import annotations
 
+import functools
 import logging
 import math
 import os
@@ -122,6 +123,28 @@ def catheter_tip_world_m(env: Any) -> torch.Tensor:
     return positions[:, -1, :]
 
 
+def _nested_tuple(value: Any) -> Any:
+    if isinstance(value, str) or not isinstance(value, Iterable):
+        return float(value)
+    return tuple(_nested_tuple(item) for item in value)
+
+
+@functools.lru_cache(maxsize=64)
+def _target_on_device(target: tuple, device: str) -> torch.Tensor:
+    return torch.tensor(target, dtype=torch.float32, device=device)
+
+
+def target_world_tensor(target_world_m: Any, device: Any) -> torch.Tensor:
+    """``target_world_m`` as float32 on ``device``, copied there once per distinct target.
+
+    The terms read it every step, and copying a Python sequence to the GPU waits for
+    the stream. The returned tensor is shared between callers; do not write into it.
+    """
+    if isinstance(target_world_m, torch.Tensor):
+        return target_world_m.to(device=device, dtype=torch.float32)
+    return _target_on_device(_nested_tuple(target_world_m), str(device))
+
+
 def tip_distance_to_target_m(env: Any, target_world_m: Iterable[float]) -> torch.Tensor:
     """Distance from each catheter tip to the navigation target.
 
@@ -130,7 +153,7 @@ def tip_distance_to_target_m(env: Any, target_world_m: Iterable[float]) -> torch
     is a world-space point: one ``(3,)`` shared by every environment, or one
     per environment, ``(E, 3)``, when each holds its own patient.
     """
-    target = torch.as_tensor(tuple(target_world_m), device=env.device, dtype=torch.float32)
+    target = target_world_tensor(target_world_m, env.device)
     return torch.linalg.norm(catheter_tip_world_m(env) - target, dim=-1)
 
 

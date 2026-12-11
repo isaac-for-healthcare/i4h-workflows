@@ -59,6 +59,14 @@ class EndoluminalNavigationScene(Scene):
             help="March the patient CT with hardware texture filtering (Slang): faster, slightly different pixels.",
         )
         parser.add_argument(
+            "--no_fluoro_dsa",
+            dest="fluoro_dsa",
+            action="store_false",
+            default=True,
+            help="Skip the DSA contrast march (Slang). The plain fluoroscopy image is unchanged; the DSA and "
+            "guidance views lose their vessel contrast.",
+        )
+        parser.add_argument(
             "--catheter_backend",
             choices=BACKENDS,
             default=None,
@@ -171,6 +179,7 @@ class EndoluminalNavigationScene(Scene):
             hu_to_mu_preset=getattr(self.args, "hu_to_mu", None),
             vessel_contrast=getattr(self.args, "vessel_contrast", None),
             fluoro_hardware_sampling=bool(getattr(self.args, "fluoro_hardware_sampling", False)),
+            fluoro_dsa=bool(getattr(self.args, "fluoro_dsa", True)),
         )
         if self._catheter_backend == "numerical":
             import copy

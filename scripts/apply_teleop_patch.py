@@ -98,6 +98,7 @@ if __name__ == "__main__":
             follow_ons=(
                 third_party / "isaaclab_teleop_accept.patch",
                 third_party / "isaaclab_teleop_solver_reset.patch",
+                third_party / "isaaclab_teleop_native_accept.patch",
             ),
         )
     except RuntimeError as error:

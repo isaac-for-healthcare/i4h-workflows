@@ -11,6 +11,9 @@ Each workflow is an [IsaacLab-Arena](https://github.com/isaac-sim/IsaacLab-Arena
 | `surgical_reach_psm` | One dVRK PSM reaches a target. | `PsmReach`, `psm_reach` | `reach.CartesianReachPolicy` |
 | `surgical_reach_dual_psm` | Two dVRK PSM arms reach separate targets in parallel. | `DualPsmReach`, `dual_psm_reach` | `reach.CartesianReachPolicy` |
 | `surgical_reach_star` | A STAR arm reaches a target. | `StarReach`, `star_reach` | `reach.CartesianReachPolicy --duration_s 0.01` |
+| `surgical_three_psm_chole` | Three PSM arms manipulate life-size chole anatomy. | `ThreePsmChole`, `three_psm_chole` | Keyboard teleoperation |
+| `surgical_coupled_poke` | A STAR probe indents a deformable tissue block. | `CoupledPoke`, `coupled_poke` | `coupled_poke.CoupledPokePolicy` |
+| `surgical_coupled_poke_chole` | A STAR probe indents the original enlarged liver anatomy. | `CoupledPokeChole`, `coupled_poke_chole` | `coupled_poke.CoupledPokePolicy` |
 | `surgical_lift_block` | A dVRK PSM grasps and lifts a peg-transfer block. | `PsmBlock`, `psm_block` | `lift.CartesianLiftPolicy` |
 | `surgical_lift_needle` | A dVRK PSM grasps and lifts a suture needle. | `PsmNeedle`, `psm_needle` | `lift.CartesianLiftPolicy` |
 | `surgical_lift_needle_organs` | A dVRK PSM lifts a suture needle from an organ bed. | `PsmNeedleOrgans`, `psm_needle_organs` | `lift.CartesianLiftPolicy --position_tolerance 0.07` |
@@ -101,3 +104,65 @@ This workflow originated from the [ORBIT-Surgical](https://orbit-surgical.github
   doi={10.1109/ICRA55743.2025.11127797}
 }
 ```
+
+## Three PSM chole exploration
+
+![Rendered three-PSM chole scene with two lateral graspers and a central hook](images/three-psm-chole-overview.png)
+
+Visible Kit capture from the interactive workflow on 2026-12-11. The perspective
+camera was moved for this overview; scene layout and physics were unchanged.
+
+`./run.sh surgical_three_psm_chole --teleop` opens a life-size medium chole
+scene with two Cadiere graspers and a diathermy hook. The abdominal cavity and
+its contact systems are removed. The tissue mechanics are not calibrated and
+this interactive scene has no surgical success criterion. It uses one-way
+coupling: tools deform tissue, without reaction feedback to the arms. The
+medium case retains its blood and bile systems.
+
+Cavity removal changes physics as well as display: tissue and blood/bile no
+longer collide with the abdominal wall, and fluids retain only their remaining
+contacts and bounds. This is an intentional exploration setting; cavity-free
+tissue/fluid stability has not been qualified. The visible view was inspected with all three tool tips and the liver present.
+Synthetic keyboard callbacks verified selected-arm target motion, grip/energy
+channels, finite state and reset. Operator checks of contact grasping, actual
+hook cutting and recording/replay remain required; these checks do not qualify
+physical devices or training data.
+
+Use **1/2/3** to select the left grasper, right grasper or hook. **W/S, A/D,
+Q/E** move the selected tip; **U/O, I/K, J/L** rotate it. **F/V** close/open
+a selected grasper, and holding **Shift** energizes the selected hook. **R**
+resets the scene. The teleop session runs without recording by default.
+This workflow currently supports keyboard input; MiniMou is not integrated.
+
+To record, run `./run.sh surgical_three_psm_chole --teleop --record` and press
+**Enter** to accept and save the current demonstration, then begin a new one.
+**R** discards the current attempt and resets. Acceptance is the operator's
+label; it does not establish surgical task success or qualify the data for training.
+
+## Coupled poke
+
+These Newton-only tasks share the physics package's STAR robot, 6 mm spherical
+probe and measured-indentation controller. Success requires 3 mm ±1.5 mm tissue
+indentation for 0.5 seconds, lateral error below 6 mm and tip-to-patch distance
+below 12 mm. The control rate is 30 Hz and the episode limit is 150 steps.
+The chole workflow uses the shared original enlarged `chole` profile, retaining
+its cavity contacts, robot configuration and tissue patch. It applies no local
+life-size or cavity-free overrides.
+
+```bash
+./run.sh surgical_coupled_poke --rule-based --episodes 10 --presets newton
+./run.sh surgical_coupled_poke_chole --rule-based --episodes 10 --presets newton
+```
+
+The published STAR asset loads by default; `I4H_STAR_USD` selects a local copy.
+The workflow needs the matching numerical package revision and production tissue
+data. Actions are three normalized XYZ velocities, with fixed tool orientation.
+A zero action holds the current target. Contact reactions feed back to the arm.
+
+Final-revision scripted qualification remains outstanding for both Arena workflows:
+eager and CUDA-graph runs with two environments, at least 9/10 successful episodes,
+per-episode termination checks, contact/reaction and selected-reset checks, and
+visual inspection. Earlier experiments and results from other robots or anatomy
+setups do not establish acceptance of these workflows. See the physics package's
+[Coupled poke README](https://github.com/isaac-for-healthcare/i4h-physics-simulation/blob/main/numerical_sim/examples/coupled_poke/README.md)
+for native Isaac Lab commands and the training gate.

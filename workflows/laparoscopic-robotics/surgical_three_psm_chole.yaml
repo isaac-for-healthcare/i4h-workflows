@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+description: Three PSM arms manipulate life-size chole anatomy.
+scene: three_psm_chole
+presets: [newton]
+modes:
+  teleop:
+    devices: [three_psm_keyboard]
+    args: [--no-reset_sim_buffer_each_episode]

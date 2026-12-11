@@ -31,6 +31,7 @@ from i4h_arena.medical.navigation_goal import (
     reached_navigation_target,
     reset_arrival_progress,
     resolve_arrival_tolerance_m,
+    target_world_tensor,
     tip_distance_to_target_m,
 )
 
@@ -143,6 +144,34 @@ def test_the_target_is_not_offset_per_environment():
     env.scene["env_origins"] = torch.tensor([[0.0, 0.0, 0.0], [5.0, 0.0, 0.0]])
 
     assert tip_distance_to_target_m(env, TARGET).tolist() == pytest.approx([0.0, 0.0])
+
+
+@pytest.mark.parametrize(
+    "target", [TARGET, list(TARGET), [[1.0, 0.0, 0.0], [0.0, 2.0, 0.0]], torch.tensor([[1.0, 0, 0], [0, 2.0, 0]])]
+)
+def test_the_target_reaches_the_device_once_per_distinct_value(target):
+    first = target_world_tensor(target, "cpu")
+    torch.testing.assert_close(first, torch.as_tensor(target, dtype=torch.float32))
+    if not isinstance(target, torch.Tensor):
+        assert target_world_tensor(_copy(target), "cpu") is first
+
+
+def _copy(value):
+    return [_copy(item) for item in value] if isinstance(value, list | tuple) else value
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")
+def test_a_cached_target_reads_without_waiting_on_the_stream():
+    target_world_tensor(TARGET, "cuda")
+    env = _env_at((1.0, 0.0, 0.0))
+    env.device = "cuda"
+    env.scene["catheter"].data.positions_world_m = env.scene["catheter"].data.positions_world_m.cuda()
+    torch.cuda.set_sync_debug_mode("error")
+    try:
+        distance = tip_distance_to_target_m(env, TARGET)
+    finally:
+        torch.cuda.set_sync_debug_mode(0)
+    assert distance.item() == pytest.approx(0.0)
 
 
 # --------------------------------------------------------------------------- #
