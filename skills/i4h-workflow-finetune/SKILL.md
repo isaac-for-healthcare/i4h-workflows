@@ -39,8 +39,14 @@ uv run --project "tasks/<stack>" "i4h-tasks-<stack-with-hyphens>-train" \
 
 ```bash
 ROOT="${I4H_WORKFLOWS:-$(git rev-parse --show-toplevel 2>/dev/null)}"
-[ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || ROOT="$HOME/i4h-workflows"
-[ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || { echo "No i4h-workflows checkout found: run i4h-workflow-setup first" >&2; exit 2; }
+if [ -z "${I4H_WORKFLOWS:-}" ] && [ ! -d "$ROOT/arena/i4h_arena/scenes/manifest" ]; then
+  I4H_REPO_DIR_NAME="${I4H_WORKFLOWS_REPO_URL:-https://github.com/isaac-for-healthcare/i4h-workflows}"
+  I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME%/}"
+  I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*/}"
+  I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*:}"
+  ROOT="$HOME/${I4H_REPO_DIR_NAME%.git}"
+fi
+[ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || { echo "No i4h-workflows checkout at $ROOT: run i4h-workflow-setup first" >&2; exit 2; }
 export I4H_WORKFLOWS="$ROOT"
 cd "$ROOT" || exit 2
 ls tasks/*/i4h_tasks/*/manifest/
@@ -50,7 +56,7 @@ test -f "$DATASET_DIR/meta/info.json" || { echo "No LeRobot dataset at $DATASET_
 nvidia-smi
 ```
 
-Set `DATASET_DIR` and `OUTPUT_DIR` to absolute paths and keep them set in the shell that runs the commands below. A hosted copy may run outside the base repository, so never assume the current directory is a checkout. This skill does not clone or install anything: when no checkout is found, stop and use `i4h-workflow-setup`, which clones the maintained repository.
+Set `DATASET_DIR` and `OUTPUT_DIR` to absolute paths and keep them set in the shell that runs the commands below. Honor an explicit `I4H_WORKFLOWS`; never fall back if it is invalid. Otherwise try the current git root, then the URL-derived directory under `$HOME`. Missing checkout: use `i4h-workflow-setup`; this skill does not clone or install.
 
 The workflow's page in `docs/workflows/` names the stack and task that serve its policy: `tasks/<stack>/.venv/bin/python -m i4h_tasks.<stack>.serve <task>` means task id `<stack>/<task>` (GR00T N1.6 tasks live under `tasks/gr00t_n16`). When a workflow has two stacks, use the one the user names, otherwise its ordinary policy: `scissor_pick_and_place` trains `gr00t_n15/scissor_pick_and_place`, and `gr00t_n17/scissor_pick_and_place` only when N1.7 is requested. Open `tasks/<stack>/i4h_tasks/<stack>/manifest/<task>.yaml` and require `train:`; a task without it, such as `gr00t_n15/assemble_trocar`, is inference-only. Resolve the base model/config, output defaults, and modality contract from that manifest and the stack's `train.py`.
 

@@ -40,8 +40,14 @@ uv run --project tools/mimic i4h-mimic "$HDF5_PATH" "$RUN_DIR/expanded.hdf5" \
 
 ```bash
 ROOT="${I4H_WORKFLOWS:-$(git rev-parse --show-toplevel 2>/dev/null)}"
-[ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || ROOT="$HOME/i4h-workflows"
-[ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || { echo "No i4h-workflows checkout found: run i4h-workflow-setup first" >&2; exit 2; }
+if [ -z "${I4H_WORKFLOWS:-}" ] && [ ! -d "$ROOT/arena/i4h_arena/scenes/manifest" ]; then
+  I4H_REPO_DIR_NAME="${I4H_WORKFLOWS_REPO_URL:-https://github.com/isaac-for-healthcare/i4h-workflows}"
+  I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME%/}"
+  I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*/}"
+  I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*:}"
+  ROOT="$HOME/${I4H_REPO_DIR_NAME%.git}"
+fi
+[ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || { echo "No i4h-workflows checkout at $ROOT: run i4h-workflow-setup first" >&2; exit 2; }
 export I4H_WORKFLOWS="$ROOT"
 cd "$ROOT" || exit 2
 find runs -name '*.hdf5' -type f -printf '%T@ %p\n' | sort -nr | head
@@ -49,7 +55,7 @@ HDF5_PATH=/absolute/path/to/source.hdf5
 uv run --project tools/dataset i4h-dataset inspect "$HDF5_PATH"
 ```
 
-A hosted copy may run outside the base repository, so never assume the current directory is a checkout. This skill does not clone or install anything: when no checkout is found, stop and use `i4h-workflow-setup`, which clones the maintained repository.
+Honor an explicit `I4H_WORKFLOWS`; never fall back if it is invalid. Otherwise try the current git root, then the URL-derived directory under `$HOME`. Missing checkout: use `i4h-workflow-setup`; this skill does not clone or install.
 
 Use the explicit or current-chain recording; otherwise select the newest plausible HDF5 and state that choice. Require at least one episode marked `ok` (its `success` attribute): the policy runner records every episode with its flag, and `record_demos.py` writes only successful ones.
 

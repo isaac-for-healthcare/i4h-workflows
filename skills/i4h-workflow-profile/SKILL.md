@@ -49,8 +49,14 @@ Use an existing checkout; when none is found, stop and use `i4h-workflow-setup`.
 
 ```bash
 ROOT="${I4H_WORKFLOWS:-$(git rev-parse --show-toplevel 2>/dev/null)}"
-[ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || ROOT="$HOME/i4h-workflows"
-[ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || { echo "No i4h-workflows checkout found: run i4h-workflow-setup first" >&2; exit 2; }
+if [ -z "${I4H_WORKFLOWS:-}" ] && [ ! -d "$ROOT/arena/i4h_arena/scenes/manifest" ]; then
+  I4H_REPO_DIR_NAME="${I4H_WORKFLOWS_REPO_URL:-https://github.com/isaac-for-healthcare/i4h-workflows}"
+  I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME%/}"
+  I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*/}"
+  I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*:}"
+  ROOT="$HOME/${I4H_REPO_DIR_NAME%.git}"
+fi
+[ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || { echo "No i4h-workflows checkout at $ROOT: run i4h-workflow-setup first" >&2; exit 2; }
 [ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] && [ -x "$ROOT/run.sh" ] || { echo "Incomplete workflow checkout: $ROOT" >&2; exit 2; }
 export I4H_WORKFLOWS="$ROOT"
 cd "$ROOT" || exit 2

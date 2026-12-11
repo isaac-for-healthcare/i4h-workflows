@@ -31,8 +31,14 @@ Orient the user from live repository facts, then hand execution to the narrowest
 
 ```bash
 ROOT="${I4H_WORKFLOWS:-$(git rev-parse --show-toplevel 2>/dev/null)}"
-[ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || ROOT="$HOME/i4h-workflows"
-[ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || { echo "No i4h-workflows checkout found: route to i4h-workflow-setup" >&2; exit 2; }
+if [ -z "${I4H_WORKFLOWS:-}" ] && [ ! -d "$ROOT/arena/i4h_arena/scenes/manifest" ]; then
+  I4H_REPO_DIR_NAME="${I4H_WORKFLOWS_REPO_URL:-https://github.com/isaac-for-healthcare/i4h-workflows}"
+  I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME%/}"
+  I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*/}"
+  I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*:}"
+  ROOT="$HOME/${I4H_REPO_DIR_NAME%.git}"
+fi
+[ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || { echo "No i4h-workflows checkout at $ROOT: route to i4h-workflow-setup" >&2; exit 2; }
 echo "$ROOT"
 ```
 
@@ -46,7 +52,7 @@ Read `$ROOT/AGENTS.md` and `$ROOT/DESIGN.md` for architecture and `skills/i4h-wo
 ls "$ROOT"/docs/workflows "$ROOT"/workflows/*/*.yaml
 ```
 
-Each `workflows/<specialty>/<workflow>.yaml` is a workflow id, such as `scissor_pick_and_place`; its `scene:` key names the scene, such as `soarm_scissors`, and its `modes:` keys the modes. These are the facts `./run.sh list` prints. The Workflows table of each `docs/workflows/<specialty>.md` page adds the environment class, such as `SoarmScissors`, and describes the policies and teleoperation devices. Map a natural-language name to the workflow id first, then to its mode.
+Each `workflows/<specialty>/<workflow>.yaml` is a workflow id, such as `scissor_pick_and_place`; its `scene:` key names the scene, such as `soarm_scissors`, and its `modes:` keys the declared modes. Every workflow also supports the built-in `idle`, `live`, and `replay` modes: `Workflow.mode_names()` in `$ROOT/scripts/run_workflow.py` adds them to `./run.sh list`. Read that source when checking built-in support; do not execute it. The Workflows table of each `docs/workflows/<specialty>.md` page adds the environment class, such as `SoarmScissors`, and describes the policies and teleoperation devices. Map a natural-language name to the workflow id first, then to its mode.
 
 Reading these files needs no component environment. If `arena/.venv` is missing, report that running a workflow needs setup and route to `i4h-workflow-setup`.
 
@@ -89,7 +95,7 @@ Do not describe the retired i4h runtime (Workflow modules, TaskGraphs, the Engin
 
 ## Troubleshooting
 
-If no checkout is found, route to `i4h-workflow-setup`. If a workflow, mode, or teleoperation device is absent from the workflow declarations and `docs/workflows/` pages, report it as unsupported.
+If no checkout is found, route to `i4h-workflow-setup`. Check the workflow declarations, `docs/workflows/` pages, and built-in modes in `$ROOT/scripts/run_workflow.py` before reporting a workflow, mode, or device as unsupported.
 
 ## Prerequisites
 

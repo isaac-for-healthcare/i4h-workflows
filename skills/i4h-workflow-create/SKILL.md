@@ -28,7 +28,7 @@ The core command, run only after the steps below resolve its inputs:
 
 ## Instructions
 
-1. Resolve the checkout using `I4H_WORKFLOWS` when set; otherwise use the current git root. If neither contains `arena/i4h_arena/scenes/manifest`, stop and use `i4h-workflow-setup`, which clones the maintained repository; this skill does not clone.
+1. Use an explicit `I4H_WORKFLOWS` or fail if it lacks `arena/i4h_arena/scenes/manifest`. Otherwise try the current git root, then `$HOME/<repository-name>` derived from `I4H_WORKFLOWS_REPO_URL` (default `i4h-workflows`, stripping `.git`). If absent, use `i4h-workflow-setup`; this skill does not clone.
 2. Use the requested workflow name as a lowercase snake_case scene id; it is also the workflow id.
 3. Select exactly one approved specialty: `laparoscopic-robotics`, `ultrasound-robotics`, `endoluminal-robotics`, or `hospital-automation-robotics`.
 4. Check that the id is neither an existing scene nor an existing workflow id.
