@@ -205,10 +205,23 @@ def test_a_patient_per_environment_reaches_the_numerical_solver(write_patient_bu
     shift = np.eye(4)
     shift[:3, 3] = [0.05, 0.0, 0.0]
     manifests = [
-        str(write_patient_bundle(np.zeros((3, 3, 3)), np.eye(4), name="straight",
-                                 centerline_scan=(straight, np.int32([[0, 1], [1, 2], [2, 3]]), np.full(4, 5.0)))),
-        str(write_patient_bundle(np.zeros((3, 3, 3)), np.eye(4), name="bent", world_from_scan_m=shift,
-                                 centerline_scan=(bent, np.int32([[0, 1], [1, 2], [2, 3], [3, 4]]), np.full(5, 6.0)))),
+        str(
+            write_patient_bundle(
+                np.zeros((3, 3, 3)),
+                np.eye(4),
+                name="straight",
+                centerline_scan=(straight, np.int32([[0, 1], [1, 2], [2, 3]]), np.full(4, 5.0)),
+            )
+        ),
+        str(
+            write_patient_bundle(
+                np.zeros((3, 3, 3)),
+                np.eye(4),
+                name="bent",
+                world_from_scan_m=shift,
+                centerline_scan=(bent, np.int32([[0, 1], [1, 2], [2, 3], [3, 4]]), np.full(5, 6.0)),
+            )
+        ),
     ]
     embodiment = NumericalCatheterEmbodiment(patient_twin_manifest=manifests * 2)
     spec = embodiment.rod_spec

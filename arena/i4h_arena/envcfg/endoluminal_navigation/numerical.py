@@ -255,7 +255,9 @@ def component_configuration(spec):
     length = spec.segment_length_m
     area = math.pi * spec.radius_m**2
     inertia = math.pi * spec.radius_m**4 / 4
-    placements = [catheter_placement(spec, settings, origin, direction, path) for _, origin, direction, path in patients]
+    placements = [
+        catheter_placement(spec, settings, origin, direction, path) for _, origin, direction, path in patients
+    ]
     assets = {
         "catheter": dict(
             type="rod",
