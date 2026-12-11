@@ -105,6 +105,11 @@ This workflow originated from the [ORBIT-Surgical](https://orbit-surgical.github
 
 ## Three PSM chole exploration
 
+![Rendered three-PSM chole scene with two lateral graspers and a central hook](images/three-psm-chole-overview.png)
+
+Visible Kit capture from the interactive workflow on 2026-12-11. The perspective
+camera was moved for this overview; scene layout and physics were unchanged.
+
 `./run.sh surgical_three_psm_chole --teleop` opens a life-size medium chole
 scene with two Cadiere graspers and a diathermy hook. The abdominal cavity and
 its contact systems are removed. The tissue mechanics are not calibrated and
@@ -115,8 +120,11 @@ medium case retains its blood and bile systems.
 Cavity removal changes physics as well as display: tissue and blood/bile no
 longer collide with the abdominal wall, and fluids retain only their remaining
 contacts and bounds. This is an intentional exploration setting; cavity-free
-tissue/fluid stability has not been qualified. Rendered-scene inspection and
-operator checks of grasping, cutting, reset and recording/replay remain required.
+tissue/fluid stability has not been qualified. The visible view was inspected with all three tool tips and the liver present.
+Synthetic keyboard callbacks verified selected-arm target motion, grip/energy
+channels, finite state and reset. Operator checks of contact grasping, actual
+hook cutting and recording/replay remain required; these checks do not qualify
+physical devices or training data.
 
 Use **1/2/3** to select the left grasper, right grasper or hook. **W/S, A/D,
 Q/E** move the selected tip; **U/O, I/K, J/L** rotate it. **F/V** close/open
