@@ -265,7 +265,8 @@ class CinematicStyle:
                 continue
             # RNG state belongs to an episode, so restoring one world cannot rewind a peer.
             generator.set_state(torch.from_numpy(self._rng_states[world].copy()))
-            noise[world] = torch.randn(frame.shape[1:], generator=generator, device=frame.device, dtype=frame.dtype)
+            # Drawn straight into the row: the same values as assigning a drawn frame, one copy fewer.
+            torch.randn(frame.shape[1:], generator=generator, device=frame.device, dtype=frame.dtype, out=noise[world])
             self._rng_states[world] = generator.get_state().numpy()
         styled = ((persisted + 0.012 * noise).clamp(0.0, 1.0) * self._vignette).pow(1.06).clamp(0.0, 1.0)
         return torch.round(255.0 * styled)
