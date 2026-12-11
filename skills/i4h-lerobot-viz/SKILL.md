@@ -1,6 +1,7 @@
 ---
 name: i4h-lerobot-viz
 description: Serve and visually inspect a converted LeRobot dataset in the browser. Use for videos and state/action timelines; do not use for raw HDF5 recordings or incomplete conversion output.
+compatibility: Needs an existing i4h-workflows checkout and does not clone one; i4h-workflow-setup does. Runs tools/dataset/scripts/viz.sh, which serves a local browser viewer for a converted LeRobot dataset.
 license: Apache-2.0
 metadata:
   author: "Isaac for Healthcare Team <isaac-for-healthcare-support@nvidia.com>"
@@ -20,6 +21,12 @@ metadata:
 
 Serve one completed local dataset and verify its episode videos and timelines in a browser.
 
+The core command, run only after the steps below resolve its inputs:
+
+```bash
+tools/dataset/scripts/viz.sh "$DATASET_DIR" --state-dir "$STATE_DIR"
+```
+
 ## Instructions
 
 1. Resolve the base checkout and one completed LeRobot dataset.
@@ -30,31 +37,23 @@ Serve one completed local dataset and verify its episode videos and timelines in
 ## Resolve the dataset
 
 ```bash
-export I4H_WORKFLOWS_REPO_URL="${I4H_WORKFLOWS_REPO_URL:-https://github.com/isaac-for-healthcare/i4h-workflows}"
-I4H_REPO_DIR_NAME="${I4H_WORKFLOWS_REPO_URL%/}"
-I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*/}"
-I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*:}"
-I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME%.git}"
-[ -n "$I4H_REPO_DIR_NAME" ] || { echo "Cannot derive a checkout name from I4H_WORKFLOWS_REPO_URL" >&2; exit 2; }
 ROOT="${I4H_WORKFLOWS:-$(git rev-parse --show-toplevel 2>/dev/null)}"
-if [ ! -d "$ROOT/arena/i4h_arena/scenes/manifest" ]; then
-  ROOT="${I4H_WORKFLOWS:-$HOME/$I4H_REPO_DIR_NAME}"
-  [ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || {
-    case "${I4H_WORKFLOWS_REPO_URL%/}" in
-      https://github.com/isaac-for-healthcare/i4h-workflows|https://github.com/isaac-for-healthcare/i4h-workflows.git|git@github.com:isaac-for-healthcare/i4h-workflows.git) ;;
-      *) [ "${I4H_WORKFLOWS_REPO_URL_TRUSTED:-}" = "${I4H_WORKFLOWS_REPO_URL%/}" ] || { echo "Untrusted workflows source $I4H_WORKFLOWS_REPO_URL: ask the user to confirm it, then set I4H_WORKFLOWS_REPO_URL_TRUSTED to the same URL" >&2; exit 2; } ;;
-    esac
-    git clone "$I4H_WORKFLOWS_REPO_URL" "$ROOT"
-  }
+if [ -z "${I4H_WORKFLOWS:-}" ] && [ ! -d "$ROOT/arena/i4h_arena/scenes/manifest" ]; then
+  I4H_REPO_DIR_NAME="${I4H_WORKFLOWS_REPO_URL:-https://github.com/isaac-for-healthcare/i4h-workflows}"
+  I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME%/}"
+  I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*/}"
+  I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*:}"
+  ROOT="$HOME/${I4H_REPO_DIR_NAME%.git}"
 fi
+[ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || { echo "No i4h-workflows checkout at $ROOT: run i4h-workflow-setup first" >&2; exit 2; }
 export I4H_WORKFLOWS="$ROOT"
-cd "$ROOT"
+cd "$ROOT" || exit 2
 find runs "${HF_LEROBOT_HOME:-$HOME/.cache/huggingface/lerobot}" \
   -name info.json -path '*/meta/*' -printf '%T@ %h\n' 2>/dev/null \
   | sort -nr | head
 ```
 
-Treat the resolver above as part of the skill contract: a hosted copy may run outside the base repository, so never assume the current checkout contains `arena/i4h_arena/scenes/manifest`. `I4H_WORKFLOWS_REPO_URL` selects the clone source. When `I4H_WORKFLOWS` is unset, derive the fallback directory from that URL; set `I4H_WORKFLOWS` only to reuse or choose a specific destination. Never replace an existing checkout. The resolver clones only the maintained URL: any other `I4H_WORKFLOWS_REPO_URL` stops it until the user has confirmed that source and `I4H_WORKFLOWS_REPO_URL_TRUSTED` is set to the same URL.
+Honor an explicit `I4H_WORKFLOWS`; never fall back if it is invalid. Otherwise try the current git root, then the URL-derived directory under `$HOME`. Missing checkout: use `i4h-workflow-setup`; this skill does not clone or install.
 
 Use the explicit/current-chain converted directory. Otherwise select the newest candidate and state the choice. Require `<dataset>/meta/info.json`; route raw HDF5 to `i4h-workflow-dataset-convert`.
 

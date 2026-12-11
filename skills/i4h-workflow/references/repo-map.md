@@ -53,11 +53,6 @@ Confirm these families in `docs/workflows/` and `arena/i4h_arena/scenes/manifest
 
 ## Validation order
 
-```bash
-cd "$(git rev-parse --show-toplevel)"
-ls arena/i4h_arena/scenes/manifest
-python3 scripts/run_tests.py --suite light
-arena/.venv/bin/python -m pytest arena/tests/test_scene.py -q
-```
+This router does not run checks. `TESTING.md` lists them, and `i4h-workflow-setup` or the stage skill that changed code runs them: `python3 scripts/run_tests.py --suite light`, then `arena/.venv/bin/python -m pytest arena/tests/test_scene.py -q`.
 
 The light suite covers contracts, manifests, and layering without Isaac Sim; `arena/tests/test_scene.py` checks that every scene is an Arena environment named after it. Run focused tests in each owning component environment. For scene, asset, or task changes, finish with a visible policy-runner run (`--viz kit`) of every affected policy or device; `HoldPolicy` viewing proves only a stationary layout.
