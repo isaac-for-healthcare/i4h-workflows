@@ -19,7 +19,7 @@ def test_h2_reset_restores_the_authored_joint_targets():
     call = next(n.value for n in event_class.body if isinstance(n, ast.Assign))
     params = next((ast.literal_eval(k.value) for k in call.keywords if k.arg == "params"), {})
 
-    source = ROOT / "third_party/IsaacLab-3939445/source/isaaclab/isaaclab/envs/mdp/events.py"
+    source = ROOT / "third_party/IsaacLab-0e073af/source/isaaclab/isaaclab/envs/mdp/events.py"
     tree = ast.parse(source.read_text())
     function = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "reset_scene_to_default")
     namespace = {"torch": torch, "ManagerBasedEnv": object}
