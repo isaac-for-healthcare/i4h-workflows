@@ -1,6 +1,7 @@
 ---
 name: i4h-workflow-create
 description: Create a blank i4h workflow, a ground-and-light scene that runs as an IsaacLab-Arena environment, listed under its specialty. Use for fast new workflow scaffolding; not to edit an existing scene.
+compatibility: Needs an existing i4h-workflows checkout and does not clone one; i4h-workflow-setup does. Runs scripts/create_blank_environment.py, which writes a new scene and workflow declaration, and the repository's pytest checks; needs the common and arena environments.
 license: Apache-2.0
 metadata:
   author: "Isaac for Healthcare Team <isaac-for-healthcare-support@nvidia.com>"
@@ -19,9 +20,15 @@ metadata:
 
 Create a complete, runnable blank workflow without searching for an existing workflow or booting Isaac Sim. The scene is an IsaacLab-Arena environment as soon as its manifest exists, and its declaration under the specialty makes `./run.sh list` list it.
 
+The core command, run only after the steps below resolve its inputs:
+
+```bash
+./scripts/create_blank_environment.py <scene_id> --specialty <specialty>
+```
+
 ## Instructions
 
-1. Resolve the checkout using `I4H_WORKFLOWS` when set; otherwise use the current git root. If neither contains `arena/i4h_arena/scenes/manifest`, use the checkout resolver from the repository `AGENTS.md`.
+1. Use an explicit `I4H_WORKFLOWS` or fail if it lacks `arena/i4h_arena/scenes/manifest`. Otherwise try the current git root, then `$HOME/<repository-name>` derived from `I4H_WORKFLOWS_REPO_URL` (default `i4h-workflows`, stripping `.git`). If absent, use `i4h-workflow-setup`; this skill does not clone.
 2. Use the requested workflow name as a lowercase snake_case scene id; it is also the workflow id.
 3. Select exactly one approved specialty: `laparoscopic-robotics`, `ultrasound-robotics`, `endoluminal-robotics`, or `hospital-automation-robotics`.
 4. Check that the id is neither an existing scene nor an existing workflow id.
@@ -96,7 +103,7 @@ Once the scene has a robot and a rule-based policy, add the workflow's modes to 
 
 ## Troubleshooting
 
-- If the checkout cannot be resolved, set `I4H_WORKFLOWS` to the existing repository root or use the resolver in `AGENTS.md`.
+- If the checkout cannot be resolved, set `I4H_WORKFLOWS` to the existing repository root or use `i4h-workflow-setup`.
 - If the id check or the generator reports an existing scene or workflow, report its manifest, declaration, or `docs/workflows/` page and ask whether to edit it or use a different id; never overwrite, relocate, or duplicate it.
 - If the generator reports a missing or invalid `--specialty`, ask the user to choose one of the four specialties.
 - If `--validate` reports a missing component environment, run `./setup.sh` and repeat the same validation.
