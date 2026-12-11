@@ -616,10 +616,12 @@ def test_the_profiles_hardware_sampling_reaches_the_simulators_scene_without_a_d
     scene = _scene_args(_parser().parse_args([*required, *sizes, *_simulation_args(profile.simulation)]))
     assert scene.fluoro_hardware_sampling is True
     assert scene.fluoro_dsa is False
+    assert scene.fluoro_guidance is False
 
     plain = _scene_args(_parser().parse_args([*required, *sizes]))
     assert plain.fluoro_hardware_sampling is False
     assert plain.fluoro_dsa is False
+    assert plain.fluoro_guidance is False
 
 
 @pytest.mark.parametrize(

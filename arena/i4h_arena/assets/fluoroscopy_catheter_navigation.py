@@ -466,6 +466,7 @@ def make_assets(
     hu_to_mu_preset: str | None = None,
     fluoro_hardware_sampling: bool = False,
     fluoro_dsa: bool = True,
+    fluoro_guidance: bool = True,
 ) -> list[ConfigAsset]:
     """Return the patient/C-arm world and custom image sensor.
 
@@ -476,7 +477,8 @@ def make_assets(
     C-arm's physical detector is square and the Slang renderer needs square
     pixels. ``fluoro_dsa=False`` skips the second, contrast-volume march; the
     plain ``rgb`` image is unchanged, and the ``dsa`` and guidance outputs lose
-    their vessel contrast.
+    their vessel contrast. ``fluoro_guidance=False`` stops drawing the catheter
+    guidance strokes, which only the guidance outputs carry.
 
     Raises:
         ValueError: If ``vessel_contrast`` is requested without the Slang backend,
@@ -492,6 +494,7 @@ def make_assets(
         source.fluoroscopy.width = source.fluoroscopy.height = fluoro_resolution
     source.fluoroscopy.backend = fluoro_backend
     source.fluoroscopy.dsa = fluoro_backend == "slang" and bool(fluoro_dsa)
+    source.fluoroscopy.guidance = bool(fluoro_guidance)
     source.fluoroscopy.vessel_contrast = vessel_contrast
     source.fluoroscopy.slang_device_type = fluoro_device
     shared = patient_twin_manifest
