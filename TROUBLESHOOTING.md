@@ -237,6 +237,9 @@ architectures (for example an x86 A40 and a DGX Station GB300), so the same seed
 one host and fail on another. In QA runs before the move to Arena's policy runner, the
 rule-based needle lift failed a different seed or two of seeds 0 to 19 on each (NVBug
 7089506). Compare success rates over many seeds across hosts, not one seed's outcome.
+The needle lift's own cause, a needle that rattled between the jaw pads and was thrown out
+of them on DGX Spark at the default seed, is fixed (NVBug 7233927; see the
+[laparoscopic guide](docs/workflows/laparoscopic-robotics.md)).
 
 ## A G1 recording made on a retry drifts on replay
 
