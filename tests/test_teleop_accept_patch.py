@@ -153,3 +153,33 @@ def test_setup_installs_the_accept_patch_after_the_no_record_patch():
     assert setup.index("apply_teleop_patch.py") < setup.index("isaaclab_teleop_accept.patch")
     assert "isaaclab_teleop_accept.patch" in GUIDE.read_text()
     assert NO_RECORD.exists()
+
+
+def test_native_accept_routes_enter_to_the_existing_export_flow():
+    patch = ROOT / "third_party/isaaclab_teleop_native_accept.patch"
+    # Execute the patched callback map with the actual acceptance/export helper.
+    # A remains available to keyboard devices as a movement key.
+    postimage = "".join(
+        line[1:]
+        for line in patch.read_text().splitlines(keepends=True)
+        if line.startswith((" ", "+")) and not line.startswith("+++")
+    )
+    start = postimage.index('        "START":')
+    end = postimage.index("    }", start)
+    env = _env()
+
+    def accept():
+        return _load_helper(no_record=False)(env, None, True)
+
+    namespace = {
+        "accept_recording_instance": accept,
+        "start_recording_instance": lambda: None,
+        "stop_recording_instance": lambda: None,
+        "reset_recording_instance": lambda: None,
+    }
+    exec("callbacks = {\n" + postimage[start:end] + "}\n", namespace)  # noqa: S102
+    assert "A" not in namespace["callbacks"]
+    assert namespace["callbacks"]["ENTER"]() is True
+    assert env.recorder_manager.calls[-1] == ("export", [0])
+    setup = SETUP.read_text()
+    assert setup.index('"${THIRD_PARTY_DIR}/isaaclab_teleop_accept.patch"') < setup.index(patch.name)
