@@ -27,6 +27,16 @@ from i4h_arena.assets.constants import (
 REACH_TARGET_POS = (0.02, 0.0, 0.055)
 STAR_TABLE_USD = f"{ISAAC_NUCLEUS_DIR}/Props/Mounts/SeattleLabTable/table_instanceable.usd"
 
+#: Fastest speed PhysX may give the suture needle to push it out of an overlap [m/s] (NVBug 7233927).
+#: The PSM closes its jaws to 0.09 rad on the needle's 1.65 mm wire. There the jaw pads stand 1.60 to
+#: 1.67 mm apart over the 0.4 mm of their tips that reach the wire, so the grasp is an overlap of about
+#: 0.1 mm, and PhysX resolves it by moving the 0.13 g needle. The source task allowed that correction
+#: 1.0 m/s, which is 5 mm in one 5 ms solver step, far more than the overlap: the needle rattled between
+#: the pads instead of coming to rest in them, and on some start poses it was thrown out during the lift.
+#: At 0.1 m/s a correction moves the needle at most 0.5 mm in a step, less than the wire's 0.83 mm radius,
+#: and the needle comes to rest between the pads.
+NEEDLE_MAX_DEPENETRATION_VELOCITY = 0.1
+
 
 def _spawn_static_usd(
     prim_path: str,
@@ -105,7 +115,7 @@ class SurgicalSceneCfg(InteractiveSceneCfg):
                 solver_velocity_iteration_count=8,
                 max_angular_velocity=200,
                 max_linear_velocity=200,
-                max_depenetration_velocity=1.0,
+                max_depenetration_velocity=NEEDLE_MAX_DEPENETRATION_VELOCITY,
                 disable_gravity=False,
             ),
         ),
@@ -126,7 +136,7 @@ class SurgicalSceneCfg(InteractiveSceneCfg):
                 solver_velocity_iteration_count=8,
                 max_angular_velocity=200,
                 max_linear_velocity=200,
-                max_depenetration_velocity=1.0,
+                max_depenetration_velocity=NEEDLE_MAX_DEPENETRATION_VELOCITY,
                 # The organ USD has no reliable support collision under the
                 # needle, so hold its authored placement until the PSM grasps it.
                 disable_gravity=True,
