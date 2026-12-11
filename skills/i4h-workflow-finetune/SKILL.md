@@ -1,6 +1,7 @@
 ---
 name: i4h-workflow-finetune
 description: Fine-tune a manifest-backed GR00T or openpi policy task on compatible LeRobot data. Use for training; do not use for inference-only tasks or checkpoint rollout.
+compatibility: Needs an existing i4h-workflows checkout and does not clone one; i4h-workflow-setup does. Runs the policy stack's trainer with uv on an NVIDIA GPU and starts its policy server once to check the checkpoint loads.
 license: Apache-2.0
 metadata:
   author: "Isaac for Healthcare Team <isaac-for-healthcare-support@nvidia.com>"
@@ -20,6 +21,13 @@ metadata:
 
 Resolve and run training for the policy task that serves the selected workflow, from its owning task manifest.
 
+The core command, run only after the steps below resolve its inputs:
+
+```bash
+uv run --project "tasks/<stack>" "i4h-tasks-<stack-with-hyphens>-train" \
+  --task <stack>/<task> --dataset "$DATASET_DIR" --output-dir "$OUTPUT_DIR"
+```
+
 ## Instructions
 
 1. Resolve the base checkout, the workflow's policy stack, and its task.
@@ -30,31 +38,25 @@ Resolve and run training for the policy task that serves the selected workflow, 
 ## Resolve the workflow, task, and data
 
 ```bash
-export I4H_WORKFLOWS_REPO_URL="${I4H_WORKFLOWS_REPO_URL:-https://github.com/isaac-for-healthcare/i4h-workflows}"
-I4H_REPO_DIR_NAME="${I4H_WORKFLOWS_REPO_URL%/}"
-I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*/}"
-I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*:}"
-I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME%.git}"
-[ -n "$I4H_REPO_DIR_NAME" ] || { echo "Cannot derive a checkout name from I4H_WORKFLOWS_REPO_URL" >&2; exit 2; }
 ROOT="${I4H_WORKFLOWS:-$(git rev-parse --show-toplevel 2>/dev/null)}"
-if [ ! -d "$ROOT/arena/i4h_arena/scenes/manifest" ]; then
-  ROOT="${I4H_WORKFLOWS:-$HOME/$I4H_REPO_DIR_NAME}"
-  [ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || {
-    case "${I4H_WORKFLOWS_REPO_URL%/}" in
-      https://github.com/isaac-for-healthcare/i4h-workflows|https://github.com/isaac-for-healthcare/i4h-workflows.git|git@github.com:isaac-for-healthcare/i4h-workflows.git) ;;
-      *) [ "${I4H_WORKFLOWS_REPO_URL_TRUSTED:-}" = "${I4H_WORKFLOWS_REPO_URL%/}" ] || { echo "Untrusted workflows source $I4H_WORKFLOWS_REPO_URL: ask the user to confirm it, then set I4H_WORKFLOWS_REPO_URL_TRUSTED to the same URL" >&2; exit 2; } ;;
-    esac
-    git clone "$I4H_WORKFLOWS_REPO_URL" "$ROOT"
-  }
+if [ -z "${I4H_WORKFLOWS:-}" ] && [ ! -d "$ROOT/arena/i4h_arena/scenes/manifest" ]; then
+  I4H_REPO_DIR_NAME="${I4H_WORKFLOWS_REPO_URL:-https://github.com/isaac-for-healthcare/i4h-workflows}"
+  I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME%/}"
+  I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*/}"
+  I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*:}"
+  ROOT="$HOME/${I4H_REPO_DIR_NAME%.git}"
 fi
+[ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || { echo "No i4h-workflows checkout at $ROOT: run i4h-workflow-setup first" >&2; exit 2; }
 export I4H_WORKFLOWS="$ROOT"
-cd "$ROOT"
+cd "$ROOT" || exit 2
 ls tasks/*/i4h_tasks/*/manifest/
-test -f /absolute/path/to/dataset/meta/info.json
+DATASET_DIR=/absolute/path/to/dataset        # the LeRobot dataset to train on
+OUTPUT_DIR=/absolute/path/to/checkpoints     # a new directory for this run
+test -f "$DATASET_DIR/meta/info.json" || { echo "No LeRobot dataset at $DATASET_DIR" >&2; exit 2; }
 nvidia-smi
 ```
 
-Treat the resolver above as part of the skill contract: a hosted copy may run outside the base repository, so never assume the current checkout contains `arena/i4h_arena/scenes/manifest`. `I4H_WORKFLOWS_REPO_URL` selects the clone source. When `I4H_WORKFLOWS` is unset, derive the fallback directory from that URL; set `I4H_WORKFLOWS` only to reuse or choose a specific destination. Never replace an existing checkout. The resolver clones only the maintained URL: any other `I4H_WORKFLOWS_REPO_URL` stops it until the user has confirmed that source and `I4H_WORKFLOWS_REPO_URL_TRUSTED` is set to the same URL.
+Set `DATASET_DIR` and `OUTPUT_DIR` to absolute paths and keep them set in the shell that runs the commands below. Honor an explicit `I4H_WORKFLOWS`; never fall back if it is invalid. Otherwise try the current git root, then the URL-derived directory under `$HOME`. Missing checkout: use `i4h-workflow-setup`; this skill does not clone or install.
 
 The workflow's page in `docs/workflows/` names the stack and task that serve its policy: `tasks/<stack>/.venv/bin/python -m i4h_tasks.<stack>.serve <task>` means task id `<stack>/<task>` (GR00T N1.6 tasks live under `tasks/gr00t_n16`). When a workflow has two stacks, use the one the user names, otherwise its ordinary policy: `scissor_pick_and_place` trains `gr00t_n15/scissor_pick_and_place`, and `gr00t_n17/scissor_pick_and_place` only when N1.7 is requested. Open `tasks/<stack>/i4h_tasks/<stack>/manifest/<task>.yaml` and require `train:`; a task without it, such as `gr00t_n15/assemble_trocar`, is inference-only. Resolve the base model/config, output defaults, and modality contract from that manifest and the stack's `train.py`.
 
@@ -67,8 +69,8 @@ All policy train entry points support `--dry-run`:
 ```bash
 uv run --project "tasks/<stack>" "i4h-tasks-<stack-with-hyphens>-train" \
   --task <stack>/<task> \
-  --dataset /absolute/path/to/dataset \
-  --output-dir /absolute/path/to/checkpoints \
+  --dataset "$DATASET_DIR" \
+  --output-dir "$OUTPUT_DIR" \
   --max-steps <N> \
   --batch-size <N> \
   --dry-run
@@ -87,8 +89,8 @@ Remove `--dry-run` and keep the command in the foreground:
 ```bash
 uv run --project "tasks/<stack>" "i4h-tasks-<stack-with-hyphens>-train" \
   --task <stack>/<task> \
-  --dataset /absolute/path/to/dataset \
-  --output-dir /absolute/path/to/checkpoints \
+  --dataset "$DATASET_DIR" \
+  --output-dir "$OUTPUT_DIR" \
   --max-steps <N> \
   --save-steps <N> \
   --batch-size <N> \
@@ -107,7 +109,7 @@ Load-check the checkpoint with the stack's own server before reporting it usable
 
 ```bash
 CHECKPOINT=/absolute/path/to/checkpoint
-LOG="/absolute/path/to/checkpoints/load-check.log"
+LOG="$OUTPUT_DIR/load-check.log"
 PYTHONUNBUFFERED=1 tasks/<stack>/.venv/bin/python -m i4h_tasks.<stack>.serve <task> \
   --model-path "$CHECKPOINT" --port <free-port> >"$LOG" 2>&1 &
 SERVER_PID=$!
