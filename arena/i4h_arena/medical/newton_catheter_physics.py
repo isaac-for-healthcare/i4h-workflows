@@ -860,7 +860,9 @@ def _seed_shaft_rest_darboux(
         rest[:, :shaft] = source[:, :shaft].to(device=rest.device, dtype=rest.dtype)
 
 
-@dataclass(frozen=True)
+# Slots: Isaac Lab configclasses (the numerical asset cfg's rod_spec) assign every field of a nested
+# dataclass that has a __dict__, which a frozen one refuses.
+@dataclass(frozen=True, slots=True)
 class CatheterEnvAnatomy:
     """One environment's patient: its vessel, access site, route and catheter length.
 
