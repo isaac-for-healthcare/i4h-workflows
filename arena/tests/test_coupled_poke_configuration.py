@@ -2,22 +2,29 @@
 # SPDX-License-Identifier: Apache-2.0
 """Pinned Arena builder/recorder integration; run inside the Kit environment."""
 
+import os
 from types import SimpleNamespace
 
-import gymnasium as gym
 import pytest
-import torch
-from isaaclab.envs.mdp.recorders.recorders import InitialStateRecorder, PreStepActionsRecorder
-from isaaclab.managers.recorder_manager import RecorderTermCfg
-from isaaclab_arena.environments.arena_env_builder_cfg import ArenaEnvBuilderCfg
-from isaaclab_arena.video.camera_observation_video_recorder import CameraObsVideoRecorder
 
-from i4h_arena.envcfg.coupled_poke import CoupledPokeBuilder, PokeDisplaySync, make_environment
+pytestmark = pytest.mark.skipif(
+    os.environ.get("I4H_COUPLED_POKE_KIT_TESTS") != "1",
+    reason="Run arena/scripts/check_coupled_poke_configuration.py to start Kit before these integration checks",
+)
 
 
 @pytest.mark.parametrize("profile", ["block", "chole"])
 @pytest.mark.parametrize("cameras", [False, True])
 def test_final_arena_config_preserves_camera_and_action_state_recorders(profile, cameras, tmp_path):
+    import gymnasium as gym
+    import torch
+    from isaaclab.envs.mdp.recorders.recorders import InitialStateRecorder, PreStepActionsRecorder
+    from isaaclab.managers.recorder_manager import RecorderTermCfg
+    from isaaclab_arena.environments.arena_env_builder_cfg import ArenaEnvBuilderCfg
+    from isaaclab_arena.video.camera_observation_video_recorder import CameraObsVideoRecorder
+
+    from i4h_arena.envcfg.coupled_poke import CoupledPokeBuilder, PokeDisplaySync, make_environment
+
     environment = make_environment("coupled_poke", profile, enable_cameras=cameras)
     builder = CoupledPokeBuilder(
         environment,
