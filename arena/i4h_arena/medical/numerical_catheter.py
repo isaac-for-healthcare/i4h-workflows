@@ -97,25 +97,28 @@ class NumericalCatheterAsset(XpbdCatheterAsset):
         from .newton_catheter_physics import containment_report
 
         spec = self.cfg.rod_spec
-        if spec.initial_path_world_m is None or spec.lumen_radii_m is None:
+        path, radii = spec.env_paths_world_m()[env_index], spec.env_lumen_radii_m()[env_index]
+        if path is None or radii is None:
             return {}
         report = containment_report(
             points,
-            path_world_m=np.asarray(spec.initial_path_world_m),
-            lumen_radii_m=np.asarray(spec.lumen_radii_m),
+            path_world_m=np.asarray(path),
+            lumen_radii_m=np.asarray(radii),
             segment_length_m=spec.segment_length_m,
         )
         if spec.wants_vessel:
             body = self._component.scene.body("lumen")
+            tree, v = body.tree, int(body.variant_of_env[env_index])
             wall = self._component.positions("lumen").view(self._num_envs, -1, 3)[env_index].cpu().numpy()
+            edges = tree.edges[v][tree.edges[v, :, 0] != tree.edges[v, :, 1]]  # padded variants: drop spare self-loops
             gaps = tube_surface_gaps_m(
                 points,
                 wall,
-                body.tree.edges[0],
-                body.tree.radii[0],
+                edges,
+                tree.radii[v],
                 spec.radius_m,
-                open_root=body.tree.root,
-                open_root_neighbor=body.tree.root_neighbor,
+                open_root=int(tree.root[v]),
+                open_root_neighbor=int(tree.root_neighbor[v]),
             )
             report.update(
                 live_worst_penetration_mm=float(gaps.max()) * 1000 if gaps.size else 0.0,
