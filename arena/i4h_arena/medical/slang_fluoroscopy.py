@@ -387,6 +387,7 @@ class SlangFluoroscopyRenderer:
         share_device_with: SlangFluoroscopyRenderer | None = None,
         label: str | None = None,
         hardware_sampling: bool = False,
+        guidance: bool = True,
     ) -> None:
         """
         Args:
@@ -395,6 +396,10 @@ class SlangFluoroscopyRenderer:
                 of eight blended in software. Faster, and different only by the texture unit's
                 fixed-point filter weights; off by default because that changes pixels
                 (NVBug 7202940).
+            guidance: Draw the catheter guidance strokes onto the ``guidance`` and
+                ``dsa_guidance`` frames. They are rasterized on the host, one environment at a
+                time, so turning them off saves that work for a reader of only ``rgb`` and
+                ``dsa``, whose pixels it leaves unchanged.
             share_device_with: Another patient's renderer whose Slang device and
                 compiled kernels this one reuses, so several patients render in
                 one process on one device.
@@ -427,6 +432,7 @@ class SlangFluoroscopyRenderer:
         self.width = int(width)
         self.height = int(height)
         self._dsa = bool(dsa)
+        self._guidance = bool(guidance)
         self._dsa_gamma = float(np.clip(dsa_gamma, 0.3, 3.0))
         self._visual_style = str(visual_style)
         if self._visual_style not in {"default", "cinematic"}:
@@ -835,9 +841,12 @@ class SlangFluoroscopyRenderer:
         """The ``(L, N, H, W)`` palette-index layers on ``device``, or ``None`` when nothing is drawn.
 
         Layer 0 carries the guidance, drawn over the annotation as it is on the guidance frames;
-        layer 1, only when annotating, the annotation alone for rgb and dsa. The upload goes
-        through pinned memory on CUDA, so it is queued rather than waited for.
+        layer 1, only when annotating, the annotation alone for rgb and dsa. Without guidance,
+        layer 0 is the annotation alone. The upload goes through pinned memory on CUDA, so it
+        is queued rather than waited for.
         """
+        if not annotate and not self._guidance:
+            return None
         drawn = [index for index in range(catheter.num_envs) if int(catheter.valid_nodes[index]) >= 2]
         if not drawn:
             return None
@@ -851,7 +860,8 @@ class SlangFluoroscopyRenderer:
             if annotate:
                 draw_catheter_annotation_layer(layers[1, env_index], pixels, visible)
                 layers[0, env_index] = layers[1, env_index]
-            draw_catheter_guidance_layer(layers[0, env_index], pixels, visible)
+            if self._guidance:
+                draw_catheter_guidance_layer(layers[0, env_index], pixels, visible)
         return host.to(device, non_blocking=True)
 
     @staticmethod

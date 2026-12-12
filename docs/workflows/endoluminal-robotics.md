@@ -340,6 +340,8 @@ Performance measurements alone do not qualify this migration. Checkpoint success
 
 The RL simulator never marches the DSA contrast volume: the policy reads only the plain fluoroscopy image, which is bit-identical without that march, while the DSA and guidance views it does not read lose their vessel contrast. Other runs keep the DSA march unless the scene is given `--no_fluoro_dsa`.
 
+It also skips the catheter guidance strokes, which only the guidance views carry. They are rasterized on the host one environment at a time, about 50 ms per frame at 64 environments, and the plain and DSA images are bit-identical without them. Other runs keep them unless the scene is given `--no_fluoro_guidance`.
+
 Both navigation profiles also set `simulation.fluoro_hardware_sampling: true`, which marches the patient CT with hardware texture filtering. At a 1024-pixel detector this moved about 2% of pixels by at most 4/255 (64.5 dB PSNR); it was not measured at 256. Collect demonstrations and evaluate checkpoints for these profiles with `run.sh ... --fluoro-resolution 256 --fluoro-hardware-sampling`, which recordings carry in their provenance and replay restores. Set the profile value to `false` for a checkpoint trained without it.
 
 ### 1. Collect and convert demonstrations
