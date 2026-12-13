@@ -84,6 +84,8 @@ if [ -n "${I4H_AGENT_VL_BASE_URL:-}" ] && [ -n "${I4H_AGENT_VL_MODEL:-}" ]; then
 fi
 ```
 
+`EMPTY` is only the placeholder key that keyless endpoints accept. If the endpoint rejects it as unauthorized, stop and ask the user for the endpoint's key; do not retry with guessed values.
+
 If no caller-provided endpoint/model is available, start the repository's local service:
 
 ```bash
@@ -119,7 +121,7 @@ uv run --project tools/annotator i4h-annotator \
 
 For a scene with an `annotate:` block, replace `--task "<success criterion>"` with `--scene <scene>`.
 
-Global options go before `offline`: add `--base-url`, `--model`, `--camera`, `--judge`, `--frames`, `--state`, `--min-fraction`, or `--state-samples` only when selected. `offline` takes `--write`, `--filter`, and `--node`. `--write` stores `vlm_success` and `vlm_success_reason` on each demo, and `vlm_success_state_fraction` with `--state`. Add `--filter "$RUN_DIR/filtered.hdf5"` only when filtering was requested; a summarize-only prompt must grade all episodes without requiring at least one success. `--node` grades one node's frames and works only for recordings that carry per-node `segments`, which only the removed `run.sh` launcher wrote; Isaac Lab recordings have none. Keep credentials in environment variables or key files; never print or cat them.
+Global options go before `offline`: add `--base-url`, `--model`, `--camera`, `--judge`, `--frames`, `--state`, `--min-fraction`, or `--state-samples` only when selected. `offline` takes `--write`, `--filter`, and `--node`. `--write` stores `vlm_success` and `vlm_success_reason` on each demo, and `vlm_success_state_fraction` with `--state`. Add `--filter "$RUN_DIR/filtered.hdf5"` only when filtering was requested; a summarize-only prompt must grade all episodes without requiring at least one success. `--node` grades one node's frames and works only for recordings that carry per-node `segments`, which only the earlier `run.sh` launcher wrote; Isaac Lab recordings have none. Keep credentials in environment variables or key files; never print or cat them.
 
 Stop the local VLM only if this invocation started it:
 
@@ -137,7 +139,7 @@ uv run --project tools/dataset i4h-dataset inspect "$RUN_DIR/filtered.hdf5"
 
 Require a verdict for every selected episode and reconcile pass/fail counts plus filtered counts when applicable. Episodes with identical sampled frames, such as `tools/mimic` variants of one source demo, receive one verdict; the summary line counts graded and reused verdicts separately, and `--write` records the episode it came from in `vlm_success_from` (`--filter` rewrites it to the renumbered name). The filtered file keeps the source's `format_version` and `env_args`, so it still replays and converts. Treat endpoint errors, absent cameras, partial writes, and unexplained zero-episode output as failure. An all-failure verdict set is a valid completed grading run for summarize-only prompts; it is not a valid filtered dataset.
 
-The annotator warns about demos that predate `recording_version` 1 only in recordings from the removed `run.sh` launcher, whose final frame may show the next episode; re-record those rather than grade their final frames. Isaac Lab's recorder writes an episode before resetting it.
+The annotator warns about demos that predate `recording_version` 1 only in recordings from the earlier `run.sh` launcher, whose final frame may show the next episode; re-record those rather than grade their final frames. Isaac Lab's recorder writes an episode before resetting it.
 
 ## Troubleshooting
 

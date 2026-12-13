@@ -50,7 +50,7 @@ export I4H_WORKFLOWS="$ROOT"
 cd "$ROOT" || exit 2
 find runs "${HF_LEROBOT_HOME:-$HOME/.cache/huggingface/lerobot}" \
   -name info.json -path '*/meta/*' -printf '%T@ %h\n' 2>/dev/null \
-  | sort -nr | head
+  | sort -nr | head | sed 's#/meta$##'
 ```
 
 Honor an explicit `I4H_WORKFLOWS`; never fall back if it is invalid. Otherwise try the current git root, then the URL-derived directory under `$HOME`. Missing checkout: use `i4h-workflow-setup`; this skill does not clone or install.
