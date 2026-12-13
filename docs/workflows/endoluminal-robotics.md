@@ -201,6 +201,8 @@ control step; resume the simulation if paused. The physics graph is recaptured
 and all environments reset to prepare a fresh settled start. Values apply to all environments
 for this session, including subsequent model rebuilds. **Reload active values**
 discards unsubmitted edits. Contact and vessel controls appear only with a vessel.
+While the solver is stopped, rebuilding or closed the panel keeps its last readout,
+and **Apply and reset** reports that the solver is not running.
 Tune in teleop without `--record` or an episode limit, after initial settling;
 recording and episode-limited sessions reject solver changes. If settling fails,
 the previous live and persisted settings and saved settled start are restored.

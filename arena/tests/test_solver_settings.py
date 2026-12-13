@@ -19,7 +19,7 @@ def make_settings():
     contact.iterations = 2
     wall = type("RodPbd", (), {})()
     wall.body, wall.sweeps = SimpleNamespace(name="lumen"), 4
-    binding = SimpleNamespace(substeps=1, iterations=32, dt=1 / 120)
+    binding = SimpleNamespace(substeps=1, iterations=32, dt=1 / 120, valid=True)
     prepared = []
 
     def prepare():
@@ -41,6 +41,7 @@ def make_settings():
 
     env = SimpleNamespace(
         i4h=SimpleNamespace(
+            sim=SimpleNamespace(physics=binding),
             physics=binding,
             systems=[contact, wall],
             sync_views=lambda: None,
@@ -319,3 +320,88 @@ def test_failed_apply_keeps_the_draft_available_for_correction():
     assert settings.values()["iterations"] == 32
     assert window.models["iterations"].as_int == 99
     assert window._status.text == "Not applied: capture failed"
+
+
+def invalidate_binding(settings):
+    """What I4hHostMixin.close and the construction context do: the binding goes invalid and reads raise."""
+
+    class Component(SimpleNamespace):
+        def _live(self):
+            if not self.sim.physics.valid:
+                raise RuntimeError("Physics binding invalidated by stop, hard rebuild, failure or close; bind again")
+            return self.sim
+
+        physics = property(lambda self: self._live().physics)
+        systems = property(lambda self: self._live().systems)
+
+    binding = settings.env.i4h.physics
+    binding.valid, binding.physics = False, binding
+    settings.env.i4h = Component(sim=SimpleNamespace(physics=binding, systems=settings.env.i4h.systems))
+    return binding
+
+
+def test_panel_refresh_survives_an_invalidated_solver_binding():
+    """Kit refreshes the panel after the env closed its binding; the window must not read through it."""
+    settings, _, _ = make_settings()
+    window = make_window(settings)
+    window.update()
+    shown = window._readout.text
+    assert shown.startswith("Numerical / Newton")
+
+    binding = invalidate_binding(settings)
+    with pytest.raises(RuntimeError, match="Physics binding invalidated"):
+        settings.readout()
+    settings.status = "closing"
+    window.models["iterations"].set_value(16)
+    settings.revision += 1  # a reload is due, and must wait as well
+    window.update()
+    assert window._readout.text == shown and window._status.text == "closing"
+    assert window.models["iterations"].as_int == 16 and not settings.live()
+    window.reload()
+    assert window.models["iterations"].as_int == 16
+    # The Apply button reports it instead of raising into Kit's callback.
+    window.apply()
+    assert settings.pending is None and settings.status == "The solver is not running; nothing to apply."
+
+    # Bound again (a hard rebuild): the panel reads the solver and reloads the active values.
+    binding.valid = True
+    window.update()
+    assert settings.live() and window.models["iterations"].as_int == 32 and window._readout.text == shown
+
+
+def test_live_refresh_keeps_the_panel_through_an_invalidated_binding(monkeypatch, caplog):
+    from i4h_arena.ui import live
+
+    settings, _, _ = make_settings()
+    window = make_window(settings)
+    closed = []
+    window.close = lambda: closed.append(True)
+    env = settings.env
+    env.common_step_counter, env.episode_length_buf = 3, torch.tensor([3])
+    monkeypatch.setattr(live, "_env", lambda: env)
+    monkeypatch.setattr(live, "_windows", [window])
+    monkeypatch.setattr(live, "_view", None)
+    monkeypatch.setattr(live, "_last_episode_step", None)
+    invalidate_binding(settings)
+    with caplog.at_level("ERROR", logger="i4h_arena.ui.live"):
+        live._refresh(None)
+    assert not caplog.records, caplog.text
+    assert not closed and live._windows == [window]
+
+
+def test_a_solver_binding_reports_validity_the_way_the_panel_reads_it():
+    """Pins the Numerical Sim attributes NumericalSolverSettings.live reads; a rename fails here, not at close."""
+    from i4h_isaaclab.component import I4hComponent
+    from i4h_physics.bindings import PhysicsBinding
+
+    component = I4hComponent(solver_cfg=object())
+    settings = NumericalSolverSettings(SimpleNamespace(i4h=component))
+    assert component.sim is None and not settings.live()
+    binding = PhysicsBinding.__new__(PhysicsBinding)
+    binding.valid = True
+    component.sim = binding
+    assert component.physics is binding and settings.live()
+    binding.invalidate()
+    assert not settings.live()
+    with pytest.raises(RuntimeError, match="invalidated"):
+        component.physics
