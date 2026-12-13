@@ -459,3 +459,4 @@ nsys profile --output "$RUN_DIR/profile" --trace=cuda,nvtx \
 - See the individual links in the [workflow catalog](#supported-workflows) for workflow-specific setup and usage.
 - See [DESIGN.md](DESIGN.md) for the architecture and ownership rules.
 - Use the repository skills under `skills/` for AI-agent workflows. Generic Isaac Sim scene, physics, camera, USD, rendering, and spatial-authoring work routes through the upstream skills selected by [`i4h-workflow-scene-edit`](skills/i4h-workflow-scene-edit/references/isaacsim-skill-routing.md).
+
