@@ -52,10 +52,8 @@ cameras:
 default_num_envs: 8
 default_epochs: 500
 simulation:
-  # Single-digit spacing is deliberate: the cloned environments currently
-  # share one absolute world-space route, so they are coincident regardless
-  # of this value. Left at a sane number so the figure means something once
-  # the route is made per-environment.
+  # Retain the requested profile spacing. The numerical scene owns each
+  # patient's route and catheter placement, including shared-patient batches.
   env_spacing: 2.0
   presets: physx
   enable_cameras: true

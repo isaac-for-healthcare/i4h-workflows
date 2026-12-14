@@ -846,10 +846,7 @@ class RouteRailedIntroducer:
         index = torch.minimum((index.squeeze(-1) - 1).clamp_min(0), self._segment_counts[row] - 1)
         direction = self._direction[row, index]
         position = self._start[row, index] + direction * (self._arc_m - self._arc_at_start[row, index]).unsqueeze(-1)
-        # Axial rotation is composed on here rather than sent as a rate command,
-        # because the solver latches one proximal command per step and a pose
-        # would overwrite the rate. See
-        # :meth:`catheter_vasculature_solver.xpbd_rod_solver.CathRodSolver.set_root_pose_gpu`.
+        # Compose axial rotation into the proximal pose consumed by the drive.
         # The target frame's local Z is the route tangent. Right multiplication
         # keeps explicit axial twist separate from the route's minimal swing.
         # Filled on the device: a host-built axis is a copy, which a captured feed cannot hold.
