@@ -600,6 +600,31 @@ def test_live_edits_outside_the_local_agent_leave_no_stamp(tmp_path, monkeypatch
     assert not (tmp_path / ".run").exists()
 
 
+def test_local_agent_adds_prims_only_under_the_environment_root(tmp_path, monkeypatch) -> None:
+    # NVBug 7184853: the Local Agent put the table at /Table and the room camera at /World/RoomCamera; export-scene
+    # reads only /World/envs/env_0, so the bake kept the robot alone.
+    module = _load_script()
+    sent = _fake_checkout(tmp_path, module, monkeypatch)
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    for argv in (
+        ["add-known-asset", "--asset", "surgical_table", "--prim-path", "/Table"],
+        ["add-cube", "--prim-path", "/World/RedCube"],
+        ["add-usd", "--prim-path", "/World/Tray", "--usd-path", "tray.usd"],
+        ["camera-from-view", "--prim-path", "/World/RoomCamera"],
+    ):
+        name = argv[argv.index("--prim-path") + 1].rsplit("/", 1)[-1]
+        with pytest.raises(SystemExit, match=f"outside the environment root .*--prim-path /World/envs/env_0/{name}"):
+            module.main(argv)
+    assert sent == []
+    assert not (tmp_path / ".run").exists()
+
+    assert module.main(["add-cube", "--prim-path", "/World/envs/env_0/RedCube"]) == 0
+    assert module.main(["camera-from-view", "--prim-path", "/World/envs/env_0/RoomCamera"]) == 0
+    # Outside the Local Agent the helper stays a plain tool.
+    monkeypatch.delenv("I4H_LOCAL_AGENT")
+    assert module.main(["add-cube", "--prim-path", "/World/RedCube"]) == 0
+
+
 def test_export_outside_the_local_agent_needs_no_visual_check(tmp_path, monkeypatch) -> None:
     module = _load_script()
     sent = _fake_checkout(tmp_path, module, monkeypatch)
@@ -1049,10 +1074,14 @@ def test_verify_bake_flags_a_live_capture_older_than_the_last_edit(tmp_path, mon
     module = _load_script()
     run_dir, _ = _bake_run(tmp_path, module, monkeypatch, "Is the blue cube on the table?")
     # The robot was moved after its head camera was checked; the room camera was checked again afterwards.
+    # A move stamps both the live edit and the change of what the cameras show.
     stamp = tmp_path / ".run" / "local-agent-bridge" / "live_edit.stamp"
     stamp.parent.mkdir(parents=True)
     stamp.touch()
     edit = stamp.stat().st_mtime_ns
+    content = stamp.with_name("live_content_edit.stamp")
+    content.touch()
+    os.utime(content, ns=(edit, edit))
     os.utime(run_dir / "captures" / "head.png.vlcheck.json", ns=(edit - 1_000_000,) * 2)
     os.utime(run_dir / "captures" / "room.png.vlcheck.json", ns=(edit - 1_000_000,) * 2)
     newer = run_dir / "captures" / "room-after-move.png"
@@ -1127,6 +1156,46 @@ def test_local_agent_export_needs_a_check_of_each_attached_camera(tmp_path, monk
     sent.clear()
     assert module.main(_export_argv(run_dir)) == 0
     assert (run_dir / "live_scene.json").is_file()
+
+
+def test_a_room_camera_added_after_the_head_check_does_not_void_it(tmp_path, monkeypatch) -> None:
+    # NVBug 7184853, DGX Station: the agent checked the G1 head camera, set the view and added a room camera from
+    # it, checked the room camera, and export-scene then refused the head camera as unchecked since the last edit.
+    module = _load_script()
+    sent = _fake_checkout(tmp_path, module, monkeypatch, snapshot=_snapshot(_g1(LIVE_HEAD)))
+    run_dir = tmp_path / "runs" / "my_workflow" / "20261207_120000"
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    state = tmp_path / ".run" / "local-agent-bridge"
+    head = run_dir / "head.png"
+    head.parent.mkdir(parents=True)
+    head.write_bytes(b"png")
+    capture = ["capture-camera", "--prim-path", LIVE_HEAD, "--output-path", str(head), "--check", "Table ahead?"]
+    assert module.main(capture) == 0
+    head_record = run_dir / "head.png.vlcheck.json"
+
+    def after(record: Path, stamp: str) -> None:
+        # The edit came after the check: date the check one millisecond before the stamp.
+        os.utime(record, ns=((state / stamp).stat().st_mtime_ns - 1_000_000,) * 2)
+
+    assert module.main(["set-view", "--eye", "0,5,5", "--target", "0,0,0"]) == 0
+    assert module.main(["camera-from-view", "--prim-path", f"{ROOT}/RoomCamera"]) == 0
+    after(head_record, "live_edit.stamp")
+    assert not (state / "live_content_edit.stamp").exists()
+    # The new camera is a live edit: it still needs a visual check of its own before the bake.
+    sent.clear()
+    with pytest.raises(SystemExit, match="only checks older than the last live edit"):
+        module.main(_export_argv(run_dir))
+    _check_capture(module, run_dir / "room.png")
+    sent.clear()
+    assert module.main(_export_argv(run_dir)) == 0
+    assert (run_dir / "live_scene.json").is_file()
+
+    # Negative control: moving the robot changes what its head camera shows, so that check is void again.
+    assert module.main(["set-transform", "--prim-path", f"{ROOT}/Robot", "--position=0,2.3,0"]) == 0
+    after(head_record, "live_content_edit.stamp")
+    _check_capture(module, run_dir / "room-after-move.png")
+    with pytest.raises(SystemExit, match=f"(?s)no visual check of an attached camera .*Robot:head \\({LIVE_HEAD}\\)"):
+        module.main(_export_argv(run_dir))
 
 
 def test_the_missing_camera_refusal_names_the_manifest_for_an_embodiment(tmp_path, monkeypatch) -> None:
