@@ -158,8 +158,10 @@ export function shellCommands(command, depth = 0) {
   return commands;
 }
 
-export const isPipeline = (command) => shellCommands(command).some((words) =>
-  !isInspection(words) && words.some((word) => /(?:^|\/)scripts\/e2e\/run\.sh$/.test(word)));
+export const isPipelineCommand = (words) =>
+  !isInspection(words) && words.some((word) => /(?:^|\/)scripts\/e2e\/run\.sh$/.test(word));
+
+export const isPipeline = (command) => shellCommands(command).some(isPipelineCommand);
 
 // Only explicit readers are exempt from the source-mutation prerequisite.
 // Redirections/substitutions remain conservative; inspect every compound part.

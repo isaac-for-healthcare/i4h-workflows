@@ -267,7 +267,8 @@ test("e2e refuses ungranted skips and keeps only user-granted skips across resum
 test("run evidence cannot be removed, relocated or rewritten", async () => {
   const hooks = await gate();
   await load(hooks);
-  for (const command of ["rm -rf runs/example/failed", "rm -rf $RUN_DIR", "python -c 'import shutil; shutil.rmtree(path)'", "mv runs/example/failed /tmp/old"]) {
+  for (const command of ["rm -rf runs/example/failed", 'RUN_DIR=runs/example/failed; rm -rf "$RUN_DIR"',
+    "python -c 'import shutil; shutil.rmtree(\"runs/example/failed\")'", "mv runs/example/failed /tmp/old"]) {
     await assert.rejects(hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses_a" }, { args: { command } }), /preserve failed run artifacts/);
   }
   await assert.rejects(hooks["tool.execute.before"]({ tool: "write", sessionID: "ses_a" },
@@ -547,5 +548,167 @@ test("multiline here-strings remain valid in both scanners and keep their substi
   for (const command of ['cat <<< "$(./scripts/e2e/run.sh)"\nprintf done',
     'value="$(cat <<< "$(./scripts/e2e/run.sh)"\nprintf done)"']) {
     await assert.rejects(hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"},{args:{command}}),/requires i4h-workflow-e2e/);
+  }
+});
+
+test("one refusal authorizes all requested skips without revoking an existing selection", async () => {
+  const hooks = await gate();
+  await load(hooks, "ses_a", "i4h-workflow-e2e");
+  await say(hooks, 'I4H authorization: {"skip_stages":["replay"]}');
+  const run = () => hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"},
+    {args:{command:"./scripts/e2e/run.sh --skip-mimic --skip-viz --skip-replay --skip-mimic"}});
+  let directive;
+  await assert.rejects(run(), (error) => {
+    assert.match(error.message, /skip mimic, visualize requires explicit user authorization/);
+    directive = error.message.match(/I4H authorization: (\{.*\})/)[0];
+    assert.deepEqual(JSON.parse(directive.slice("I4H authorization: ".length)).skip_stages,
+      ["replay", "mimic", "visualize"]);
+    return true;
+  });
+  await say(hooks, `Run the campaign with these explicit skips.\n${directive}\nKeep every failed artifact.`);
+  await run();
+  await say(hooks, 'I4H authorization: {"skip_stages":[]}');
+  await assert.rejects(run(), /requires explicit user authorization/);
+});
+
+test("quoted authorization examples do not grant rights inside a larger prompt", async () => {
+  const hooks = await gate();
+  await load(hooks, "ses_a", "i4h-workflow-e2e");
+  for (const text of ['An example:\n```text\nI4H authorization: {"skip_stages":["mimic"]}\n```',
+    '> I4H authorization: {"skip_stages":["mimic"]}',
+    'Do not send I4H authorization: {"skip_stages":["mimic"]}']) {
+    await say(hooks, text);
+    await assert.rejects(hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"},
+      {args:{command:"scripts/e2e/run.sh --skip-mimic"}}), /requires explicit user authorization/);
+  }
+});
+
+test("pipeline results are scoped to one user turn, including restored sessions", async () => {
+  const { mkdtempSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const folder = mkdtempSync(join(tmpdir(), "i4h-turn-facts-"));
+  const failed = join(folder, "failed.json"), passed = join(folder, "passed.json");
+  for (const [path, status, exit] of [[failed, "failed", 1], [passed, "passed", 0]]) {
+    writeFileSync(path, JSON.stringify({schema_version:1,status,exit_status:exit,stages:{validate:{status}},
+      validation:{successes:exit ? 0 : 1,episodes:10}}));
+  }
+  const completed = (path) => {
+    const message = toolCall("bash", "completed", {command:"scripts/e2e/run.sh"});
+    message.parts[0].state.output = `[e2e] result=${path}\n`;
+    return message;
+  };
+  const hooks = await gate();
+  await say(hooks, "Run the first campaign");
+  await hooks["tool.execute.after"]({tool:"bash",sessionID:"ses_a",args:{command:"scripts/e2e/run.sh"}},
+    {output:`[e2e] result=${failed}\n`});
+  // Both attempts in one turn are relevant, including an earlier failure.
+  await hooks["tool.execute.after"]({tool:"bash",sessionID:"ses_a",args:{command:"scripts/e2e/run.sh"}},
+    {output:`[e2e] result=${passed}\n`});
+  const sameTurn = {text:"Everything passed"};
+  await hooks["experimental.text.complete"]({sessionID:"ses_a"}, sameTurn);
+  assert.match(sameTurn.text, /FAILED/);
+  assert.match(sameTurn.text, /PASSED/);
+
+  await say(hooks, "Run a new campaign");
+  await hooks["tool.execute.after"]({tool:"bash",sessionID:"ses_a",args:{command:"scripts/e2e/run.sh"}},
+    {output:`[e2e] result=${passed}\n`});
+  const resumed = await gate({}, {ses_a:[user("First campaign"),completed(failed),user("New campaign"),completed(passed),summary]});
+  for (const current of [hooks, resumed]) {
+    const output = {text:"Everything passed"};
+    await current["experimental.text.complete"]({sessionID:"ses_a"},output);
+    assert.match(output.text, /PASSED, exit 0; 1\/10/);
+    assert.doesNotMatch(output.text, /FAILED|failed.json/);
+  }
+  const awaiting = await gate({}, {ses_a:[user("First campaign"),completed(failed),user("Run again")]});
+  const output = {text:"No new execution yet"};
+  await awaiting["experimental.text.complete"]({sessionID:"ses_a"},output);
+  assert.equal(output.text,"No new execution yet");
+});
+
+test("cleanup guards allow ordinary readers and non-run cleanup", async () => {
+  const hooks = await gate();
+  await load(hooks);
+  await load(hooks, "ses_a", "i4h-workflow-setup");
+  for (const command of ['rm -f /tmp/i4h-dry-run.json', 'grep -rn "rm -rf" docs',
+    'python3 -m pytest -k unlink', 'rm -rf third_party/example-internal && ./setup.sh',
+    'rm -rf engine/.venv tools/cosmos/.venv', 'echo "rm -rf runs/example"',
+    String.raw`python3 -c 'print("shutil.rmtree(\"runs/example\")")'`,
+    "python3 - <<'PY'\n# shutil.rmtree('runs/example')\nprint(\"shutil.rmtree('runs/example')\")\nPY\n",
+    "python3 -c 'import shutil; shutil.rmtree(\"/tmp/i4h-cache\")'",
+    "python3 - <<'PY'\nimport shutil\nshutil.rmtree('/tmp/i4h-cache')\nPY\n"]) {
+    await hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"},{args:{command}});
+  }
+  for (const command of ['rmdir runs/example', 'unlink "runs/example/execution.json"',
+    'mv -- runs/example /tmp/archive', 'bash -c "rm -rf runs/example"',
+    'env rm -f runs/example/log.txt', 'RUN_DIR=runs/example; rm -rf "$RUN_DIR"',
+    "python3 -c 'import shutil; path=\"runs/example\"; shutil.rmtree(path)'",
+    "python3 -c 'from pathlib import Path; Path(\"runs/example/execution.json\").unlink()'",
+    "python3 -c 'import os; os.rename(\"/tmp/file\", \"runs/example/execution.json\")'",
+    "python3 - <<'PY'\nimport shutil\nshutil.rmtree('runs/example')\nPY\n"]) {
+    await assert.rejects(hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"},{args:{command}}),
+      /preserve failed run artifacts/);
+  }
+});
+
+test("explicit run directories stay protected across user turns and resume", async () => {
+  const { mkdtempSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const folder = mkdtempSync(join(tmpdir(), "i4h-custom-evidence-"));
+  const hooks = await gate();
+  await load(hooks, "ses_a", "i4h-workflow-e2e");
+  const command = `scripts/e2e/run.sh --run-dir "${folder}/campaign"`;
+  await hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"},{args:{command}});
+  await say(hooks, "Inspect the failed campaign");
+  const resumed = await gate({}, {ses_a:[toolCall("skill"),user("Run the campaign"),
+    toolCall("bash","completed",{command}),user("Inspect the failed campaign")]});
+  for (const current of [hooks, resumed]) {
+    await load(current);
+    for (const command of [`rm -rf "${folder}/campaign"`, `mv "${folder}/campaign/log.txt" /tmp/log.txt`]) {
+      await assert.rejects(current["tool.execute.before"]({tool:"bash",sessionID:"ses_a"},{args:{command}}),
+        /preserve failed run artifacts/);
+    }
+    await assert.rejects(current["tool.execute.before"]({tool:"write",sessionID:"ses_a"},
+      {args:{filePath:`${folder}/campaign/execution.json`,content:"passed"}}), /run artifacts are preserved/);
+  }
+});
+
+test("new run scripts can be written while existing evidence and the ledger stay protected", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, readFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const folder = join(mkdtempSync(join(tmpdir(), "i4h-script-evidence-")), "runs", "example");
+  mkdirSync(folder, {recursive:true});
+  const evidence = join(folder, "failed.log");
+  writeFileSync(evidence,"preserve this failure");
+  const hooks = await gate();
+  await load(hooks);
+  await hooks["tool.execute.before"]({tool:"write",sessionID:"ses_a"},
+    {args:{filePath:join(folder,"edit_cube.py"),content:"print('new script')"}});
+  await hooks["tool.execute.before"]({tool:"apply_patch",sessionID:"ses_a"},
+    {args:{patchText:`*** Add File: ${folder}/new_check.json\n+{}`}});
+  for (const [tool, args] of [["write",{filePath:evidence,content:"success"}],
+    ["edit",{filePath:evidence,oldString:"failure",newString:"success"}],
+    ["apply_patch",{patchText:`*** Delete File: ${evidence}`}],
+    ["write",{filePath:join(folder,"execution.json"),content:"{}"}]]) {
+    await assert.rejects(hooks["tool.execute.before"]({tool,sessionID:"ses_a"},{args}), /run artifacts are preserved/);
+  }
+  assert.equal(readFileSync(evidence,"utf8"),"preserve this failure");
+});
+
+test("supported --mode spellings require the same skills as their shortcut flags", async () => {
+  for (const [mode, skill] of [["policy","i4h-workflow-validate"], ["rule-based","i4h-workflow-validate"],
+    ["demo","i4h-workflow-validate"], ["replay","i4h-workflow-dataset-replay"], ["teleop","i4h-workflow-dataset-teleop"]]) {
+    const hooks = await gate();
+    await load(hooks);
+    for (const option of [`--mode ${mode}`,`--mode=${mode}`]) {
+      const command = `./run.sh scissor_pick_and_place ${option}`;
+      await assert.rejects(hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"},{args:{command}}),
+        new RegExp(`requires ${skill}`));
+      const permitted = await gate();
+      await load(permitted,"ses_a",skill);
+      await permitted["tool.execute.before"]({tool:"bash",sessionID:"ses_a"},{args:{command}});
+    }
   }
 });
