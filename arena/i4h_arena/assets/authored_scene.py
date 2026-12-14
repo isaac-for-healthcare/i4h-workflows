@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 from importlib import import_module
 from typing import Any
 
@@ -34,6 +35,21 @@ def _spawn_authored_cube(
 class _AuthoredCubeCfg(sim_utils.CuboidCfg):
     func = _spawn_authored_cube
     root_scale: tuple[float, float, float] = (1.0, 1.0, 1.0)
+
+
+def _restore_authoring_marker(spawn: Any, item: dict[str, Any]) -> None:
+    """Keep baked content discoverable by the next baseline-free live export."""
+    original_spawn = spawn.func
+    marker = json.dumps(item)
+
+    @sim_utils.clone
+    def spawn_marked(prim_path: str, cfg: Any, translation=None, orientation=None, **kwargs) -> Usd.Prim:
+        prim = original_spawn(prim_path, cfg, translation, orientation, **kwargs)
+        # Set the marker before clone copies the source into the other environments.
+        prim.SetCustomDataByKey("i4h_authoring", marker)
+        return prim
+
+    spawn.func = spawn_marked
 
 
 def _camera(item: dict[str, Any], prim_path: str) -> CameraCfg:
@@ -102,12 +118,20 @@ def build_authored_content(items: tuple[dict[str, Any], ...], *, enable_cameras:
             embodiment.set_initial_pose(
                 Pose(position_xyz=tuple(item["position_m"]), rotation_xyzw=tuple(item["rotation_xyzw"]))
             )
+            _restore_authoring_marker(embodiment.scene_config.robot.spawn, item)
+            if metadata.registry_name == "franka_ultrasound":
+                # The scan task's phantom location is not part of a free-form authored scene.
+                embodiment.observation_config.policy.object_position = None
             continue
 
         prim_path = "{ENV_REGEX_NS}/" + item["relative_prim_path"]
         if item["kind"] == "camera":
             if enable_cameras:
-                assets.append(ConfigAsset(item["alias"], _camera(item, prim_path)))
+                cfg = _camera(item, prim_path)
+                _restore_authoring_marker(cfg.spawn, item)
+                assets.append(ConfigAsset(item["alias"], cfg))
         else:
-            assets.append(ConfigAsset(item["name"], _prop(item, prim_path, preset)))
+            cfg = _prop(item, prim_path, preset)
+            _restore_authoring_marker(cfg.spawn, item)
+            assets.append(ConfigAsset(item["name"], cfg))
     return assets, embodiment
