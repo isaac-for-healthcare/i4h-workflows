@@ -6,6 +6,7 @@ Entries describe the repository layout at the time of each release. Links to rem
 
 ## [Unreleased] - Workflows as IsaacLab-Arena Environments
 
+- **Navigation profiling budget.** `scripts/nsys_step_table.py --budget scripts/navigation_step_budget.json` checks captured phase times against GPU-specific limits and reports missing or over-budget phases (NVBug 7203811).
 - **Less host time per catheter navigation step.** The route rail's per-substep feed, about a hundred few-element torch kernels that were two thirds of the step's torch launches, is captured once as a CUDA graph and replayed, bit-for-bit equal to the eager path; with the feed log (`I4H_CATHETER_FEED`) on, or off CUDA, it stays eager.
   The scripted catheter sweep looks its command up on the device instead of selecting rows with masks, which removes 18 host synchronizations per control step.
   On a GB300 with one environment and patient twin s0011, on top of the other open optimization PRs, kernel launches per step drop from 1,730 to 415 and the demo's median step from 45.5 to 35.7 ms (0.73 to 0.93 of real time), and the benchmark's control loop from 48.8 to 35.2 ms at one environment, 183.9 to 172.2 ms at 16 and 583.4 to 569.9 ms at 64.

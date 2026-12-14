@@ -1,7 +1,7 @@
 # v0.10 performance qualification
 
 Reviewed 2026-12-14 at Workflows `21ad72ae`. Both issues below remain open;
-this review adds no runtime fix or current-release performance benchmark.
+timing checks do not establish physics or release acceptance.
 
 ## Navigation — NVBug 7203811
 
@@ -14,9 +14,23 @@ Historical Dec-10 diagnostics found a 0.048 mm live-surface crossing with free
 navigation at 16 iterations and 1/1/1 wall sweeps, and 0.156 mm with the mounted
 baseline at 8 iterations and 4/4/2 sweeps. These are control-boundary samples,
 not bounds on substep peaks; physics and QA acceptance remain pending.
-Captured traces had incomplete buffers, so they do not establish whole-capture GPU
+The Dec-10 traces had incomplete buffers, so they do not establish whole-capture GPU
 utilization or overlap. Reduced solver budgets and changed image settings require
 separate qualification; their gains are not equivalent-workload speedups.
+
+The optional [phase budget](../../scripts/navigation_step_budget.json) covers A40
+and GB300: one environment, s0011 patient, numerical solver, CUDA fluoroscopy
+1024 px, 20 warmup steps and no recording. Limits are twice the recorded rc5
+phase times; source revisions and driver are in the budget. It does not cover
+other GPUs or workloads, or establish equivalent physics across release defaults.
+
+```bash
+python3 scripts/nsys_step_table.py "$RUN_DIR" --budget scripts/navigation_step_budget.json
+```
+
+Pass `--gpu "NVIDIA GB300"` when analyzing that GPU's capture on another host or a
+host with mixed GPU models. Missing or over-budget phases exit 4; an unsupported
+GPU is reported as not judged. Keep raw captures and exports in the run directory.
 
 ## DGX Station rendering — NVBug 7197504
 
