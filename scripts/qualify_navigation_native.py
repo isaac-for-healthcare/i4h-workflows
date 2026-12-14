@@ -72,6 +72,44 @@ def source_revisions(driver_path):
     )
 
 
+def read_recording(path):
+    """Read the same initial-state payload used by numerical demo replay."""
+    from isaaclab.utils.datasets import HDF5DatasetFileHandler
+
+    from i4h_arena.medical.navigation_continuation import numpy_bundle
+
+    handler = HDF5DatasetFileHandler()
+    handler.open(str(path))
+    try:
+        return numpy_bundle(handler.load_episode("demo_0", device="cpu").get_initial_state()["navigation"])
+    finally:
+        handler.close()
+
+
+def write_recording(snapshot, path):
+    """Persist one selected episode with Lab's normal HDF5 dataset schema."""
+    import torch
+    from isaaclab.utils.datasets import EpisodeData, HDF5DatasetFileHandler
+
+    def row(value):
+        if isinstance(value, dict):
+            return {key: row(item) for key, item in value.items()}
+        if len(value) != 1:
+            raise ValueError("persist exactly one selected episode")
+        return torch.from_numpy(np.asarray(value[0]).copy())
+
+    episode = EpisodeData()
+    episode.add("initial_state/navigation", row(snapshot))
+    episode.pre_export()
+    handler = HDF5DatasetFileHandler()
+    handler.create(str(path), env_name="numerical_navigation_qualification")
+    try:
+        handler.write_episode(episode)
+    finally:
+        handler.close()
+    return read_recording(path)
+
+
 def main():
     parser = argparse.ArgumentParser(__doc__)
     parser.add_argument("--workflow", default="endoluminal_navigation")
@@ -79,10 +117,15 @@ def main():
     parser.add_argument("--patient-twin")
     parser.add_argument("--visible", action="store_true")
     parser.add_argument("--resume", type=Path)
+    parser.add_argument(
+        "--resume-world", type=int, help="restore the single recorded episode into this destination world"
+    )
     parser.add_argument("--reconstruct", action="store_true")
     parser.add_argument("--warmup", type=int, default=6)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
+    if args.resume_world is not None and (args.resume is None or not 0 <= args.resume_world < args.worlds):
+        parser.error("--resume-world requires --resume and an index inside --worlds")
     os.environ["I4H_WORKFLOWS"] = str(Path(__file__).resolve().parents[1])
     os.environ.setdefault("OMNI_KIT_ACCEPT_EULA", "YES")
     from isaaclab.app import AppLauncher
@@ -113,6 +156,7 @@ def main():
         worlds=args.worlds,
         patient=args.patient_twin,
         visible=args.visible,
+        resume_world=args.resume_world,
         warmup_control_steps=0 if args.resume else args.warmup,
         **source_revisions(__file__),
     )
@@ -135,13 +179,15 @@ def main():
                     ), "visible check requires an active Kit viewport"
                 action = torch.tensor([0.009, 0.2, 0.15, 0.12], device=env.device).repeat(args.worlds, 1)
 
-                def observation_arrays(value):
+                def observation_arrays(value, ids=None):
                     if isinstance(value, dict):
-                        return {key: observation_arrays(item) for key, item in value.items()}
-                    return value.detach().cpu().numpy().copy()
+                        return {key: observation_arrays(item, ids) for key, item in value.items()}
+                    array = value.detach().cpu().numpy().copy()
+                    return array if ids is None else array[ids]
 
                 if args.resume:
-                    archive = np.load(args.resume)
+                    recorded = args.resume.suffix == ".hdf5"
+                    archive = np.load(args.resume.with_suffix(".npz") if recorded else args.resume)
                     bundle = {
                         family: {
                             key.split("__", 1)[1]: archive[key]
@@ -151,8 +197,20 @@ def main():
                         for family in ("numerical", "host")
                     }
                     bundle["identity"] = archive["identity"]
-                    env.restore_complete_state(bundle)
-                    equal(bundle, env.capture_complete_state())
+                    if recorded:
+                        bundle = read_recording(args.resume)
+                        result["persisted_recording_replay"] = True
+                    ids = None if args.resume_world is None else [args.resume_world]
+                    peers = np.setdiff1d(np.arange(args.worlds), ids) if ids is not None else []
+                    before_restore = env.capture_complete_state() if len(peers) else None
+                    env.restore_complete_state(bundle, ids)
+                    equal(bundle, env.capture_complete_state(ids))
+                    if before_restore is not None:
+                        after_restore = env.capture_complete_state()
+                        for family in ("numerical", "host"):
+                            for key, value in before_restore[family].items():
+                                assert value[peers].tobytes() == after_restore[family][key][peers].tobytes(), key
+                        result["replay_peers_unchanged"] = True
                     result["fresh_state_roundtrip"] = True
                     expected = {}
                     for key in archive.files:
@@ -163,19 +221,35 @@ def main():
                                 target = target.setdefault(part, {})
                             target[parts[-1]] = archive[key]
                     if expected:
-                        equal(expected, observation_arrays(env.observation_manager.compute(update_history=False)))
+                        equal(expected, observation_arrays(env.observation_manager.compute(update_history=False), ids))
                         result["fresh_observation_roundtrip"] = True
                     errors = []
                     robot_errors = []
+                    robot_joint_errors = None
                     for index, expected in enumerate(archive["trajectory"]):
                         env.step(action)
                         actual = env.scene["catheter"].data.positions_world_m.cpu().numpy().copy()
+                        if ids is not None:
+                            actual = actual[ids]
                         errors.append(float(np.max(np.abs(actual - expected))))
                         if "robot_trajectory" in archive:
                             joints = env.scene["robot"].data.joint_pos.torch.cpu().numpy()
-                            robot_errors.append(float(np.max(np.abs(joints - archive["robot_trajectory"][index]))))
+                            if ids is not None:
+                                joints = joints[ids]
+                            difference = np.abs(joints - archive["robot_trajectory"][index])
+                            robot_errors.append(float(np.max(difference)))
+                            per_joint = np.max(difference, axis=0)
+                            robot_joint_errors = (
+                                per_joint if robot_joint_errors is None else np.maximum(robot_joint_errors, per_joint)
+                            )
+                    result["fresh_trajectory_errors_by_step_m"] = errors
                     if robot_errors:
                         result["fresh_robot_max_abs_rad"] = max(robot_errors)
+                        result["fresh_robot_errors_by_step"] = robot_errors
+                        names = env.scene["robot"].joint_names
+                        result["fresh_robot_joint_errors"] = dict(
+                            zip(names, map(float, robot_joint_errors), strict=True)
+                        )
                     result.update(
                         fresh_trajectory_exact=max(errors) == 0, fresh_trajectory_max_abs_m=max(errors), passed=True
                     )
@@ -189,6 +263,15 @@ def main():
                 expected_observation = observation_arrays(env.observation_manager.compute(update_history=False))
                 before = env.capture_complete_state()
                 saved = env.capture_complete_state([args.worlds // 2])
+                pending = saved["numerical"].get("proxy_feedback_v1")
+                if pending is not None:
+                    assert np.isfinite(pending).all() and np.any(
+                        pending
+                    ), "proxy checkpoint must carry a finite nonzero load"
+                    result["proxy_pending_force_norm_max"] = float(np.linalg.norm(pending[..., :3], axis=-1).max())
+                    result["proxy_pending_torque_norm_max"] = float(np.linalg.norm(pending[..., 3:], axis=-1).max())
+                equal(saved, write_recording(saved, args.output.with_suffix(".hdf5")))
+                result["persisted_recording_roundtrip"] = True
                 sensor_cfg = env.scene["fluoroscopy"].cfg
                 gamma = sensor_cfg.dsa_gamma
                 sensor_cfg.dsa_gamma = gamma + 0.1

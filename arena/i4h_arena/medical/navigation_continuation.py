@@ -176,10 +176,9 @@ def host_arrays(env):
                 result[f"{label}{name}"] = getattr(owner, name)
     coupled = env.i4h.physics.coupled
     if coupled is not None:
-        feedback = getattr(coupled, "feedback_state", None)
-        if feedback is not None:
-            for name, array in feedback().items():
-                result[f"feedback_{name}"] = wp.to_torch(array).view(env.num_envs, -1, *array.shape[1:])
+        # Physics portable continuation owns proxy loads and remaps their body
+        # and per-world Aitken mapping identities. Raw arrays remain only in
+        # same-allocation settling snapshots (navigation_settling.py).
         rigid = coupled.rigid
         for name in ("qacc_warmstart", "qfrc_applied", "xfrc_applied", "ctrl", "act", "time"):
             result[f"mj_{name}"] = wp.to_torch(getattr(rigid.mjw_data, name))

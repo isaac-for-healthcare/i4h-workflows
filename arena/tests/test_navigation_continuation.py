@@ -153,7 +153,7 @@ def test_coupling_configuration_is_part_of_continuation_identity(monkeypatch, na
     assert not np.array_equal(initial, continuation.configuration_identity(env))
 
 
-def test_feedback_names_cannot_overwrite_host_action_state(monkeypatch):
+def test_portable_host_arrays_exclude_physics_owned_proxy_feedback(monkeypatch):
     import warp as wp
 
     from i4h_arena.medical import fluoroscopy_sources
@@ -208,4 +208,31 @@ def test_feedback_names_cannot_overwrite_host_action_state(monkeypatch):
     monkeypatch.setattr(fluoroscopy_sources, "bind_fluoroscopy_sources", lambda env: None)
     arrays = continuation.host_arrays(env)
     assert arrays["action"] is t
-    torch.testing.assert_close(arrays["feedback_action"], torch.ones((2, 1)))
+    assert not any(name.startswith("feedback_") for name in arrays)
+
+
+def test_persisted_numerical_recording_keeps_portable_feedback_and_host_state(tmp_path):
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).parents[2] / "scripts/qualify_navigation_native.py"
+    spec = importlib.util.spec_from_file_location("qualify_portable_navigation", path)
+    driver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(driver)
+    snapshot = {
+        "identity": np.array([[1, 2, 3]], np.uint8),
+        "numerical": {
+            "proxy_feedback_v1": np.arange(12, dtype=np.float32).reshape(1, 2, 6),
+            "proxy_feedback_layout_v1": np.array([[4, 5, 6]], np.uint8),
+        },
+        "host": {
+            "episode_length": np.array([3], np.int64),
+            "robot": np.arange(7, dtype=np.float32).reshape(1, 7),
+            "controller": np.array([[0.2, 0.4]], np.float32),
+        },
+    }
+    restored = driver.write_recording(snapshot, tmp_path / "recording.hdf5")
+    driver.equal(snapshot, restored)
+    driver.equal(snapshot, driver.read_recording(tmp_path / "recording.hdf5"))
+    assert restored["numerical"]["proxy_feedback_v1"].dtype == np.float32
+    assert restored["numerical"]["proxy_feedback_layout_v1"].dtype == np.uint8
