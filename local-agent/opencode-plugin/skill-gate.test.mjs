@@ -499,3 +499,36 @@ test("a wrapped privileged pipeline grant remains single-use after resume", asyn
   const resumed = await gate({}, {ses_a:[user(authorization),toolCall("skill","completed",{name:"i4h-workflow-e2e"}),completed]});
   await assert.rejects(resumed["tool.execute.before"]({tool:"bash",sessionID:"ses_a"},{args:{command}}),/requires explicit user authorization/);
 });
+
+
+test("comments and quoted heredocs are data while unquoted heredoc substitutions stay gated", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const hooks = await gate();
+  await load(hooks, "ses_a", "i4h-workflow");
+  const allowed = [
+    "python3 - <<'PY'\nprint(\"`\")\nprint(\"$(unfinished\")\nPY\n",
+    "output=\"$(python3 - <<'PY'\nprint(\"` $(unfinished )\")\nPY\n)\"",
+    "output=\"$(echo ok # literal ` $(unfinished )\n)\"",
+    'cat <<"DOC"\n./scripts/e2e/run.sh --skip-annotate\n` $(unfinished\nDOC\n',
+    "cat <<\\DOC\n` $(unfinished\nDOC\n",
+    "cat <<-'DOC'\n\t` $(unfinished\n\tDOC\n",
+    "python3 - <<'PY' # literal ` $( in a comment\nprint('ok')\nPY\n",
+    "echo ok # literal ` $(unfinished ./scripts/e2e/run.sh\n",
+  ];
+  for (const command of allowed) {
+    await hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"},{args:{command}});
+    const result = spawnSync("bash", ["--noprofile", "--norc", "-c", command], {encoding:"utf8"});
+    assert.equal(result.status, 0, result.stderr);
+  }
+  for (const command of [
+    'cat <<DOC\n$("./scripts/e2e/run.sh" --env scissor_pick_and_place)\nDOC\n',
+    'cat <<DOC\n\'$(./scripts/e2e/run.sh --env scissor_pick_and_place)\'\nDOC\n',
+    "cat <<'FIRST' <<SECOND\n` $(literal\nFIRST\n$(./scripts/e2e/run.sh)\nSECOND\n",
+    "cat <<'DOC'\n` $(literal\nDOC\n./scripts/e2e/run.sh --dry-run",
+    "output=\"$(cat <<'DOC'\n` $(literal\nDOC\n./scripts/e2e/run.sh --dry-run)\"",
+  ]) {
+    await assert.rejects(hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"},{args:{command}}),/requires i4h-workflow-e2e/);
+  }
+  await assert.rejects(hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"},
+    {args:{command:"python3 - <<'PY'\nfrom pathlib import Path\nPath('arena/i4h_arena/scenes/example.py').write_text('edit')\nPY\n"}}), /requires i4h-workflow-scene-edit/);
+});
