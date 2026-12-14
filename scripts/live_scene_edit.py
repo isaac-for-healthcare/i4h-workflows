@@ -17,18 +17,25 @@ in the open viewport before the next change starts.
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import math
 import os
 import re
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 
 WORKFLOWS_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORKFLOWS_ROOT / "arena"))
 
-from i4h_arena.assets.authoring_catalog import AUTHORING_ASSETS, authoring_asset
+from i4h_arena.assets.authoring_catalog import (
+    AUTHORING_ASSETS,
+    authoring_asset,
+    nearest_rectangle_side,
+    spawn_pose_facing_rectangle,
+)
 
 
 def _rotation_matrix_xyz(rotation_deg: tuple[float, float, float]) -> tuple[tuple[float, ...], ...]:
@@ -282,6 +289,61 @@ if not prim or not prim.IsValid():
     raise RuntimeError("missing prim: " + path)
 xform = UsdGeom.XformCommonAPI(prim)
 {chr(10).join(assignments)}
+""" + _visible_tail(args.prim_path, steps=args.steps)
+
+
+def _place_facing_code(args: argparse.Namespace) -> str:
+    """Move a +X-forward robot to a set distance from the nearest edge of a target's live bounds, facing its centre.
+
+    The pose math is the catalog's own (``spawn_pose_facing_rectangle``, ``nearest_rectangle_side``), sent to
+    Kit as source so that the live edit and the code that bakes it agree. The robot keeps its base height and
+    stays upright: only its translation and yaw change.
+    """
+    helpers = "\n\n".join(
+        textwrap.dedent(inspect.getsource(function))
+        for function in (nearest_rectangle_side, spawn_pose_facing_rectangle)
+    )
+    return f"""
+import math
+import omni.usd
+from isaacsim.core.experimental.utils import app as app_utils
+from pxr import Gf, Usd, UsdGeom
+
+{helpers}
+
+stage = omni.usd.get_context().get_stage()
+path = {args.prim_path!r}
+target_path = {args.target!r}
+robot = stage.GetPrimAtPath(path)
+target = stage.GetPrimAtPath(target_path)
+for name, prim in ((path, robot), (target_path, target)):
+    if not prim or not prim.IsValid():
+        raise RuntimeError("missing prim: " + name)
+now = Usd.TimeCode.Default()
+bounds = UsdGeom.BBoxCache(now, [UsdGeom.Tokens.default_, UsdGeom.Tokens.render], useExtentsHint=True)
+box = bounds.ComputeWorldBound(target).ComputeAlignedRange()
+low, high = box.GetMin(), box.GetMax()
+center = ((low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0)
+half = ((high[0] - low[0]) / 2.0, (high[1] - low[1]) / 2.0)
+parent_to_world = UsdGeom.Xformable(robot.GetParent()).ComputeLocalToWorldTransform(now)
+if abs(parent_to_world.ExtractRotationQuat().GetReal()) < 0.999999:
+    raise RuntimeError("place-facing needs an unrotated parent for " + path)
+base = UsdGeom.Xformable(robot).ComputeLocalToWorldTransform(now).ExtractTranslation()
+side = {args.side!r} or nearest_rectangle_side(center_xy=center, half_extents_xy=half, point_xy=(base[0], base[1]))
+position, rotation = spawn_pose_facing_rectangle(
+    center_xy=center,
+    half_extents_xy=half,
+    edge_distance_m={args.edge_distance!r},
+    base_z_m=float(base[2]),
+    side=side,
+)
+yaw_deg = math.degrees(2.0 * math.atan2(rotation[2], rotation[3]))
+xform = UsdGeom.XformCommonAPI(robot)
+xform.SetTranslate(parent_to_world.GetInverse().Transform(Gf.Vec3d(*position)))
+xform.SetRotate(Gf.Vec3f(0.0, 0.0, yaw_deg), UsdGeom.XformCommonAPI.RotationOrderXYZ)
+print("place_facing side=" + side + " edge_distance_m={args.edge_distance!r} yaw_deg=" + str(round(yaw_deg, 3)))
+print("place_facing base_world=" + str(tuple(round(v, 4) for v in position)) + " rotation_xyzw=" + str(rotation))
+print("place_facing target_center_xy=" + str(center) + " target_half_extents_xy=" + str(half))
 """ + _visible_tail(args.prim_path, steps=args.steps)
 
 
@@ -1282,6 +1344,22 @@ def build_parser() -> argparse.ArgumentParser:
     transform.add_argument("--rotation", type=_vec3)
     transform.add_argument("--scale", type=_vec3)
     transform.set_defaults(code_builder=_transform_code, before=_mark_live_edit)
+
+    facing = subparsers.add_parser(
+        "place-facing",
+        help="move a robot to a set distance from the nearest edge of a target's bounds, upright and facing its centre",
+    )
+    facing.add_argument("--prim-path", required=True, help="the robot, e.g. /World/envs/env_0/Robot")
+    facing.add_argument("--target", required=True, help="the prim to face, e.g. /World/envs/env_0/SurgicalTable")
+    facing.add_argument(
+        "--edge-distance", type=float, required=True, help="metres from the target's nearest edge to the robot base"
+    )
+    facing.add_argument(
+        "--side",
+        choices=("-x", "+x", "-y", "+y"),
+        help="the target edge to stand at; default: the edge nearest the robot now",
+    )
+    facing.set_defaults(code_builder=_place_facing_code, before=_mark_live_edit)
 
     scale_by = subparsers.add_parser("scale-by", help="multiply one live prim's current scale")
     scale_by.add_argument("--prim-path", required=True)

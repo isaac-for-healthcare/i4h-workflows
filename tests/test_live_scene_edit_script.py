@@ -1259,3 +1259,142 @@ def test_bake_success_requires_a_fresh_match_for_every_camera(tmp_path, monkeypa
         == expected
     )
     assert json.loads((run_dir / "verify_bake.json").read_text())["verified"] is (expected == 0)
+
+
+def _run_place_facing(code: str, *, table_bounds, robot_at, parent_at=(0.0, 0.0, 0.0)) -> dict[str, object]:
+    """Run place-facing's Kit code against a stub stage: an unrotated parent, a table box and a robot."""
+    applied: dict[str, object] = {}
+
+    class Matrix:
+        def __init__(self, offset):
+            self.offset = tuple(offset)
+
+        def ExtractRotationQuat(self):  # noqa: N802 - pxr API
+            return SimpleNamespace(GetReal=lambda: 1.0)
+
+        def ExtractTranslation(self):  # noqa: N802
+            return self.offset
+
+        def GetInverse(self):  # noqa: N802
+            return Matrix(tuple(-value for value in self.offset))
+
+        def Transform(self, point):  # noqa: N802
+            return tuple(a + b for a, b in zip(point, self.offset, strict=False))
+
+    class Prim:
+        def __init__(self, path, offset=(0.0, 0.0, 0.0), parent=None):
+            self.path, self.offset, self.parent = path, offset, parent
+
+        def IsValid(self):  # noqa: N802
+            return True
+
+        def GetParent(self):  # noqa: N802
+            return self.parent
+
+    parent = Prim("/World/envs/env_0", parent_at)
+    prims = {
+        "/World/envs/env_0/Robot": Prim("/World/envs/env_0/Robot", robot_at, parent),
+        "/World/envs/env_0/SurgicalTable": Prim("/World/envs/env_0/SurgicalTable"),
+    }
+    low, high = table_bounds
+
+    class XformCommonAPI:
+        RotationOrderXYZ = "XYZ"
+
+        def __init__(self, prim):
+            self.prim = prim
+
+        def SetTranslate(self, value):  # noqa: N802
+            applied["translate"] = tuple(value)
+
+        def SetRotate(self, value, order):  # noqa: N802
+            applied["rotate"] = tuple(value)
+
+    usd_geom = SimpleNamespace(
+        Tokens=SimpleNamespace(default_="default", render="render"),
+        BBoxCache=lambda *args, **kwargs: SimpleNamespace(
+            ComputeWorldBound=lambda prim: SimpleNamespace(
+                ComputeAlignedRange=lambda: SimpleNamespace(GetMin=lambda: low, GetMax=lambda: high)
+            )
+        ),
+        Xformable=lambda prim: SimpleNamespace(ComputeLocalToWorldTransform=lambda time: Matrix(prim.offset)),
+        XformCommonAPI=XformCommonAPI,
+    )
+    stage = SimpleNamespace(GetPrimAtPath=prims.get)
+    context = SimpleNamespace(
+        get_stage=lambda: stage, get_selection=lambda: SimpleNamespace(set_selected_prim_paths=lambda *a: None)
+    )
+    stubs = {
+        "omni": SimpleNamespace(usd=SimpleNamespace(get_context=lambda: context)),
+        "omni.usd": SimpleNamespace(get_context=lambda: context),
+        "isaacsim": SimpleNamespace(),
+        "isaacsim.core": SimpleNamespace(),
+        "isaacsim.core.experimental": SimpleNamespace(),
+        "isaacsim.core.experimental.utils": SimpleNamespace(app=SimpleNamespace(update_app=lambda steps: None)),
+        "pxr": SimpleNamespace(
+            Gf=SimpleNamespace(Vec3d=lambda *v: tuple(v), Vec3f=lambda *v: tuple(v)),
+            Usd=SimpleNamespace(TimeCode=SimpleNamespace(Default=lambda: 0)),
+            UsdGeom=usd_geom,
+        ),
+    }
+    saved = {name: sys.modules.get(name) for name in stubs}
+    sys.modules.update(stubs)
+    try:
+        exec(compile(code, "place_facing", "exec"), {})  # noqa: S102 - the code Kit would run, on stubs
+    finally:
+        for name, module in saved.items():
+            if module is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = module
+    return applied
+
+
+def test_place_facing_stands_the_robot_at_the_edge_distance_facing_the_table() -> None:
+    # NVBug 7184853 (WF-AI-004): the Local Agent left G1 2 m beyond the +x edge facing away from the table.
+    module = _load_script()
+    args = module.build_parser().parse_args(
+        [
+            "place-facing",
+            "--prim-path",
+            "/World/envs/env_0/Robot",
+            "--target",
+            "/World/envs/env_0/SurgicalTable",
+            "--edge-distance",
+            "2",
+        ]
+    )
+    assert args.before is module._mark_live_edit
+
+    applied = _run_place_facing(
+        args.code_builder(args), table_bounds=((-0.64, -0.4, 0.0), (0.64, 0.4, 0.9)), robot_at=(2.719, 0.0, 0.0)
+    )
+
+    assert applied["translate"] == pytest.approx((2.64, 0.0, 0.0))
+    assert applied["rotate"] == pytest.approx((0.0, 0.0, 180.0))
+
+
+def test_place_facing_works_in_the_parent_frame_and_honours_a_chosen_side() -> None:
+    module = _load_script()
+    args = module.build_parser().parse_args(
+        [
+            "place-facing",
+            "--prim-path",
+            "/World/envs/env_0/Robot",
+            "--target",
+            "/World/envs/env_0/SurgicalTable",
+            "--edge-distance=1.5",
+            "--side=-y",
+        ]
+    )
+
+    # The environment sits at x = 10 in the world; the robot keeps its base height of 0.8 m.
+    applied = _run_place_facing(
+        args.code_builder(args),
+        table_bounds=((9.36, -0.4, 0.0), (10.64, 0.4, 0.9)),
+        robot_at=(13.0, 0.0, 0.8),
+        parent_at=(10.0, 0.0, 0.0),
+    )
+
+    assert applied["translate"] == pytest.approx((0.0, -1.9, 0.8))
+    assert applied["rotate"] == pytest.approx((0.0, 0.0, 90.0))
