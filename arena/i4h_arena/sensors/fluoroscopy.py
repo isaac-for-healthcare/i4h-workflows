@@ -203,7 +203,7 @@ class FluoroscopySensor(SensorBase):
         self.display_revision[selected] += 1
         reset = np.zeros(self._num_envs, dtype=bool)
         reset[selected] = True
-        if self._patient_renderers:
+        if self._patient_renderers and not self._batches_patients():
             for renderer, group in zip(self._patient_renderers, self._group_env_ids):
                 renderer.forget_history(reset[np.asarray(group)])
         elif isinstance(self._renderer, SlangFluoroscopyRenderer):
@@ -274,8 +274,10 @@ class FluoroscopySensor(SensorBase):
     ) -> None:
         """Image each environment through its own patient's volume.
 
-        One renderer per distinct patient, all on the first one's Slang device,
-        and each renders only the environments holding its patient.
+        One renderer per distinct patient, all on the first one's Slang device. The first one
+        renders the whole batch in one pass, asking each patient's renderer for its volume
+        march; with ``vessel_contrast``, whose lumen is composited per patient, each renderer
+        renders only the environments holding its patient instead.
         """
         if not self._patient_renderers:
             groups = self.patient_groups
@@ -284,6 +286,17 @@ class FluoroscopySensor(SensorBase):
                 label = f"patient {index + 1} of {len(groups)}"
                 self._patient_renderers.append(self._slang_renderer(twin, carm.take(env_ids), shared, label=label))
             self._renderer = self._patient_renderers[0]
+            if not self.cfg.vessel_contrast:
+                env_patient = np.empty(self._num_envs, dtype=np.int64)
+                for index, env_ids in enumerate(self._group_env_ids):
+                    env_patient[env_ids] = index
+                label = f"{len(groups)} patients"
+                self._renderer.frame_time.label = f"{self.cfg.slang_device_type} ({label})"
+                self._renderer.batch_patients(self._patient_renderers, env_patient)
+        if self._batches_patients():
+            rendered = self._renderer.render(catheter, carm, vessel=None, env_mask=mask)
+            self._write(rendered, mask, None)
+            return
         for renderer, env_ids in zip(self._patient_renderers, self._group_env_ids):
             group = None if motion is None else _take_motion(motion, env_ids)
             rendered = renderer.render(
@@ -359,8 +372,13 @@ class FluoroscopySensor(SensorBase):
             hardware_sampling=self.cfg.hardware_sampling,
         )
 
+    def _batches_patients(self) -> bool:
+        """Whether the first patient's renderer images every environment (see :meth:`_render_each_patient`)."""
+        return bool(getattr(self._renderer, "batches_patients", False))
+
     def _slang_renderers(self) -> list[SlangFluoroscopyRenderer]:
-        if self._patient_renderers:
+        """The renderers holding display state: the batch renderer alone, or each patient's."""
+        if self._patient_renderers and not self._batches_patients():
             return self._patient_renderers
         return [self._renderer] if isinstance(self._renderer, SlangFluoroscopyRenderer) else []
 
