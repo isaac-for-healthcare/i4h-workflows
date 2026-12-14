@@ -4,9 +4,10 @@
 // guard, not an OS sandbox against arbitrary code with the user's permissions.
 import { readFileSync } from "node:fs";
 
+import { isPipeline } from "./shell-commands.js";
+
 const STAGES = new Set(["mimic", "annotate", "replay", "visualize"]);
 const PRIVILEGED = /(?:^|[\s;&|(`"'])\\?(?:[^\s;&|()"']*\/)?(?:sudo|doas|pkexec|su)(?=[\s;&|)"']|$)/;
-const E2E = /scripts\/e2e\/run\.sh(?:[\s;]|$)/;
 const ERASE = /\b(?:rm\s+[^;\n]*-[^\s]*[rR][^\s]*|rmdir|unlink|shutil\.rmtree)\b|\bmv\s+[^;\n]*\bruns\//;
 const RUN_ARTIFACT = /(?:^|\/)runs\//;
 
@@ -36,6 +37,11 @@ function collect(output, state) {
   const matches = [...String(output ?? "").matchAll(/^\[e2e\] result=(.+)$/gm)];
   for (const match of matches) state.results.add(match[1]);
   state.dryRun = String(output ?? "").includes("[e2e] dry run: no stages executed");
+  if (state.dryRun) {
+    state.dryRunPassed = true;
+    state.dryRunDetails = String(output ?? "").split("\n")
+      .filter((line) => /^\[e2e\] (?:env=|run_dir=)/.test(line)).join("\n");
+  }
   state.pendingAttempt = !matches.length && !state.dryRun;
 }
 
@@ -55,7 +61,7 @@ export async function executionPolicy({ client } = {}) {
               }
               if (part.type === "tool" && part.tool === "bash" && part.state?.status === "completed") {
                 state.privileged.delete(part.state.input?.command);
-                if (E2E.test(part.state.input?.command ?? "")) collect(part.state.output, state);
+                if (isPipeline(part.state.input?.command ?? "")) collect(part.state.output, state);
               }
             }
           }
@@ -88,7 +94,7 @@ export async function executionPolicy({ client } = {}) {
         if (!state.privileged.has(command)) throw new Error(
           'i4h execution guard: privileged command requires explicit user authorization. Report the exact command; the user may run it or send I4H authorization: {"privileged_command":"<exact command>"}.');
       }
-      if (E2E.test(normalized)) {
+      if (isPipeline(normalized)) {
         state.pipelineTurn = true;
         state.pendingAttempt = true;
         state.dryRun = false;
@@ -97,19 +103,23 @@ export async function executionPolicy({ client } = {}) {
           `i4h execution guard: skip ${stage} requires explicit user authorization. Ask for I4H authorization: {"skip_stages":["${stage}"]}.`);
         // Per invocation, not a persistent shell export. The driver also checks
         // its skip flags, including an indirect invocation through a script.
-        args.command = `export I4H_E2E_AUTHORIZED_SKIPS='${[...state.skips].join(" ")}'\n` + command;
+        args.command = `(\nexport I4H_E2E_AUTHORIZED_SKIPS='${[...state.skips].join(" ")}'\n${command}\n)`;
       }
       if (PRIVILEGED.test(normalized)) state.privileged.delete(command);
     },
     "tool.execute.after": async (input, output) => {
-      if (input.tool === "bash" && E2E.test(input.args?.command ?? "")) collect(output?.output, await stateFor(input.sessionID));
+      if (input.tool === "bash" && isPipeline(input.args?.command ?? "")) collect(output?.output, await stateFor(input.sessionID));
     },
     "experimental.text.complete": async (input, output) => {
       const state = await stateFor(input.sessionID);
       if (!state.pipelineTurn) return;
       const summaries = [];
       if (state.pendingAttempt) summaries.push("Latest pipeline request did not complete: no execution facts were recorded for that request.");
-      if (state.dryRun) summaries.push("Recorded pipeline result: dry run only; no stages executed.");
+      if (state.dryRun) summaries.push("Recorded pipeline result: dry run only; no stages executed.\n" +
+        `${state.dryRunDetails || "Workflow identity and planned run directory: not recorded."}\n` +
+        "Dry-run reached the completion marker. All stage outcomes: not executed. Skips/artifact paths are plans only; " +
+        "datasets, visualizer, checkpoint and validation artifacts: not produced by this dry-run. " +
+        "Validation: not run. Cleanup: no stage processes started. Final driver exit: 0 (completion marker).");
       for (const path of state.results) {
         try {
           const facts = JSON.parse(readFileSync(path, "utf8"));
@@ -117,7 +127,18 @@ export async function executionPolicy({ client } = {}) {
           const count = facts.validation;
           const counts = count ? `${count.successes}/${count.episodes} validation episodes succeeded` : "validation not run";
           const stages = Object.entries(facts.stages).map(([name, value]) => `${name}=${value.status}`).join(", ");
-          summaries.push(`Recorded pipeline result: ${facts.status.toUpperCase()}, exit ${facts.exit_status}; ${counts}. ${stages}. Evidence: ${path}`);
+          const context = facts.context ?? {};
+          const identity = ["workflow", "scene", "stack", "task", "embodiment", "trainable"]
+            .map((key) => `${key}=${context[key] ?? "not recorded"}`).join(", ");
+          const artifacts = ["datasets", "lerobot_metadata", "visualizer", "verification", "logs"]
+            .map((key) => `${key}: ${facts.artifacts?.[key]?.join(", ") || "none recorded; inspect run directory"}`).join("\n");
+          summaries.push(`Recorded pipeline result: ${facts.status.toUpperCase()}, exit ${facts.exit_status}; ${counts}.\n` +
+            `${identity}.\nDry-run: ${state.dryRunPassed ? "completed in session" : "not recorded in session; prerequisite unverified"}.\n` +
+            `Run directory: ${facts.run_dir ?? "not recorded"}.\nStages: ${stages}.\n` +
+            `Skips: ${Object.entries(facts.stages).filter(([, value]) => value.status === "skipped")
+              .map(([name, value]) => `${name} (${value.reason ?? "reason not recorded"})`).join(", ") || "none"}.\n` +
+            `${artifacts}\nCheckpoint: ${facts.checkpoint || "none recorded; unavailable if finetune did not complete"}.\n` +
+            `Cleanup: ${facts.cleanup ?? "not recorded; inspect owned processes before claiming cleanup"}\nEvidence: ${path}`);
         } catch { summaries.push(`Recorded pipeline result unavailable: ${path}. Do not claim pipeline success.`); }
       }
       // Pipeline conclusions are rendered from recorded facts, never model prose.

@@ -121,3 +121,24 @@ def test_the_runner_refuses_ungranted_local_agent_skips_before_setup(campaign):
     assert not run_dir.exists()
     permitted = run(I4H_LOCAL_AGENT="1", I4H_E2E_AUTHORIZED_SKIPS="mimic annotate replay visualize", WINS="1")
     assert permitted.returncode == 0, permitted.stdout + permitted.stderr
+
+
+def test_failed_run_records_completion_details_without_inventing_artifacts(campaign):
+    run, run_dir = campaign
+    result = run(SETUP_EXIT="7")
+    assert result.returncode == 7
+    facts = json.loads((run_dir / "execution.json").read_text())
+    assert facts["context"] == {
+        "workflow": "scissor_pick_and_place",
+        "scene": "soarm_scissors",
+        "stack": "gr00t_n15",
+        "task": "gr00t_n15/scissor_pick_and_place",
+        "embodiment": "so101_scissors",
+        "trainable": "1",
+    }
+    assert facts["run_dir"] == str(run_dir)
+    assert facts["artifacts"]["datasets"] == []
+    assert facts["artifacts"]["verification"] == []
+    assert facts["checkpoint"] == ""
+    assert "not started" in facts["cleanup"]
+    assert "not independently checked" in facts["cleanup"]

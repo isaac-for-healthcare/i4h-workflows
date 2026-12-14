@@ -239,13 +239,24 @@ cleanup() {
     if [[ "$CURRENT_STAGE" == validate ]]; then
       python3 scripts/e2e/execution.py "$FACTS" validate "$VALIDATE_EPISODES" || true
     fi
-    python3 scripts/e2e/execution.py "$FACTS" finish "$exit_code" || exit_code=1
   fi
+  local cleanup_state="Annotator: no stop required (not owned). Simulator/policy servers: stage runner owns teardown; process state not independently checked."
   if [ "$VLLM_OWNED" -eq 1 ]; then
-    tools/annotator/scripts/vllm.sh stop >/dev/null 2>&1 || true
+    if tools/annotator/scripts/vllm.sh stop >/dev/null 2>&1; then
+      cleanup_state="Annotator: owned container stop succeeded. Simulator/policy servers: stage runner owns teardown; process state not independently checked."
+    else
+      cleanup_state="Annotator: owned container stop failed; inspect before claiming cleanup. Simulator/policy servers: stage runner owns teardown; process state not independently checked."
+    fi
   fi
   if [ "$VIZ_STARTED" -eq 1 ]; then
     viz_hint
+    cleanup_state+=" Visualizer: deliberately left running; inspect $VIZ_STATE; stop with ./stop.sh $ENV_ID."
+  else
+    cleanup_state+=" Visualizer: not started by this run."
+  fi
+  if [[ -n "$FACTS" ]]; then
+    python3 scripts/e2e/execution.py "$FACTS" finish "$exit_code" --cleanup "$cleanup_state" \
+      --checkpoint "${CHECKPOINT:-}" || exit_code=1
   fi
   exit "$exit_code"
 }
@@ -269,7 +280,8 @@ if [ "$DRY_RUN" -eq 0 ]; then
   mkdir -p "$DATA_DIR" "$LOG_DIR"
   FACTS="$RUN_DIR/execution.json"
   if [[ "$TRAINABLE" == 0 ]]; then SELECTED_SKIPS+=(finetune validate); fi
-  python3 scripts/e2e/execution.py "$FACTS" init --skips "${SELECTED_SKIPS[*]}"
+  python3 scripts/e2e/execution.py "$FACTS" init --skips "${SELECTED_SKIPS[*]}" \
+    --workflow "$ENV_ID" --scene "$SCENE" --stack "$STACK" --task "$TASK_ID" --embodiment "$ROBOT" --trainable "$TRAINABLE"
   exec > >(tee -a "$LOG_DIR/workflow.log") 2>&1
   echo "[e2e] log=$LOG_DIR/workflow.log"
 fi

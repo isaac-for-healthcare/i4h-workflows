@@ -43,6 +43,8 @@ def main() -> int:
     parser.add_argument("action", choices=("init", "stage", "validate", "finish"))
     parser.add_argument("value", nargs="?", default="")
     parser.add_argument("--skips", default="")
+    for field in ("workflow", "scene", "stack", "task", "embodiment", "trainable", "cleanup", "checkpoint"):
+        parser.add_argument("--" + field)
     args = parser.parse_args()
     path = args.path
     if args.action == "init":
@@ -56,6 +58,11 @@ def main() -> int:
                     "stages": {name: {"status": "pending"} for name in STAGES},
                     "skips": args.skips.split(),
                     "validation": None,
+                    "context": {
+                        field: getattr(args, field)
+                        for field in ("workflow", "scene", "stack", "task", "embodiment", "trainable")
+                    },
+                    "run_dir": str(path.parent.resolve()),
                 },
                 stream,
             )
@@ -95,6 +102,19 @@ def main() -> int:
         if code == 0 and not complete:
             code = 1
         facts.update(status="passed" if code == 0 else "failed", exit_status=code)
+        facts["cleanup"] = args.cleanup or "not recorded; inspect owned processes before claiming cleanup"
+        facts["checkpoint"] = args.checkpoint
+        # List only artifacts which exist; a path in a plan is not evidence.
+        facts["artifacts"] = {
+            name: sorted(str(item.resolve()) for item in path.parent.glob(pattern) if item.is_file())
+            for name, pattern in {
+                "datasets": "data/*.hdf5",
+                "lerobot_metadata": "lerobot/**/meta/*.json*",
+                "visualizer": "viz-state/*",
+                "verification": "validate/**/*",
+                "logs": "**/*.log",
+            }.items()
+        }
         write(path, facts)
         count = facts["validation"]
         counts = f"{count['successes']}/{count['episodes']}" if count else "not run"

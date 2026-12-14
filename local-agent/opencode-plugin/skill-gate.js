@@ -10,6 +10,7 @@
 import { readFileSync } from "node:fs";
 
 import { executionPolicy, toolPaths } from "./execution-policy.js";
+import { shellCommands, isInspection } from "./shell-commands.js";
 
 // Tools that read, change or run something in the checkout, or start a subagent.
 const GATED_TOOLS = new Set([
@@ -58,25 +59,35 @@ function refusal(tool, table, other) {
 function operationSkills(tool, args) {
   const required = [];
   const command = String(args.command ?? "").replace(/\\\n/g, "");
+  const segments = shellCommands(command);
   if (tool === "bash") {
-    if (/(?:scripts\/e2e\/run\.sh)(?:[\s;]|$)/.test(command)) required.push("i4h-workflow-e2e");
-    if (/(?:live_scene_edit\.py|authoring_info\.py|isaacsim_send\.py|local-agent\/bridge\.sh)(?:[\s;]|$)/.test(command))
-      required.push("i4h-workflow-scene-edit");
-    if (/(?:^|[\s;&|])(?:\.\/)?setup\.sh(?:[\s;]|$)/.test(command)) required.push("i4h-workflow-setup");
-    if (/(?:^|[\s;&|])(?:\.\/)?train\.sh\s+rl(?:[\s;]|$)/.test(command)) required.push("i4h-workflow-train-rl");
-    else if (/(?:^|[\s;&|])(?:\.\/)?train\.sh(?:[\s;]|$)/.test(command)) required.push("i4h-workflow-finetune");
-    const run = command.match(/(?:^|[\s;&|])(?:\.\/)?run\.sh\s+([^;&|\n]+)/);
-    if (run && !/^(?:list|show|--help|-h)(?:\s|$)/.test(run[1])) {
-      required.push(/--replay\b/.test(run[1]) ? "i4h-workflow-dataset-replay" :
-        /--teleop\b/.test(run[1]) ? "i4h-workflow-dataset-teleop" :
-        /--(?:policy|rule-based|episodes)\b/.test(run[1]) ? "i4h-workflow-validate" : "i4h-workflow-scene-edit");
+    for (const words of segments) {
+      if (isInspection(words)) continue;
+      for (let index = 0; index < words.length; index++) {
+        const name = words[index].replace(/^.*\//, "");
+        const args = words.slice(index + 1);
+        if (/(?:^|\/)scripts\/e2e\/run\.sh$/.test(words[index])) {
+          required.push("i4h-workflow-e2e");
+          continue;
+        }
+        if (["live_scene_edit.py", "authoring_info.py", "isaacsim_send.py"].includes(name) ||
+            /(?:^|\/)local-agent\/bridge\.sh$/.test(words[index])) required.push("i4h-workflow-scene-edit");
+        if (name === "setup.sh") required.push("i4h-workflow-setup");
+        if (name === "train.sh") required.push(args[0] === "rl" ? "i4h-workflow-train-rl" : "i4h-workflow-finetune");
+        if (name === "run.sh" && !["list", "show", "--help", "-h"].includes(args[0])) {
+          required.push(args.some((arg) => /^--replay(?:=|$)/.test(arg)) ? "i4h-workflow-dataset-replay" :
+            args.some((arg) => /^--teleop(?:=|$)/.test(arg)) ? "i4h-workflow-dataset-teleop" :
+            args.some((arg) => /^--(?:policy|rule-based|episodes)(?:=|$)/.test(arg)) ?
+              "i4h-workflow-validate" : "i4h-workflow-scene-edit");
+        }
+        if (name === "create_blank_environment.py") required.push("i4h-workflow-create");
+        if ((name === "nsys" && args[0] === "profile") || name === "nsys_step_table.py") required.push("i4h-workflow-profile");
+      }
     }
-    if (/create_blank_environment\.py(?:[\s;]|$)/.test(command)) required.push("i4h-workflow-create");
-    if (/nsys(?:[\s]+profile)|nsys_step_table\.py/.test(command)) required.push("i4h-workflow-profile");
   }
   if (["edit", "write", "patch", "apply_patch", "multiedit", "bash"].includes(tool)) {
-    const target = tool === "bash" ? command : toolPaths(args).join("\n");
-    if (/(?:arena\/i4h_arena\/(?:scenes|policies|environments|envcfg|embodiments|devices|assets)|workflows\/[^\s]+\.yaml|tasks\/[^\s]+\.(?:yaml|py))/.test(target))
+    const targets = tool === "bash" ? segments.filter((words) => !isInspection(words)).map((words) => words.join(" ")) : toolPaths(args);
+    if (targets.some((target) => /(?:arena\/i4h_arena\/(?:scenes|policies|environments|envcfg|embodiments|devices|assets)|workflows\/[^\s]+\.yaml|tasks\/[^\s]+\.(?:yaml|py))/.test(target)))
       required.push("i4h-workflow-scene-edit");
   }
   return [...new Set(required)];

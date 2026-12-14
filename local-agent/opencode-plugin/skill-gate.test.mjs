@@ -281,7 +281,11 @@ test("the final pipeline summary comes from the recorded failure, across resume"
   const directory = mkdtempSync(join(tmpdir(), "i4h-facts-"));
   const path = join(directory, "execution.json");
   writeFileSync(path, JSON.stringify({schema_version: 1, status: "failed", exit_status: 1,
-    stages: {validate: {status: "failed"}}, validation: {successes: 0, episodes: 10}}));
+    stages: {validate: {status: "failed"}, annotate: {status: "skipped", reason:"explicit caller selection"}},
+    validation: {successes: 0, episodes: 10},
+    context: {workflow:"scissor_pick_and_place",scene:"soarm_scissors",stack:"gr00t_n15",task:"gr00t_n15/scissor_pick_and_place",embodiment:"so101_scissors",trainable:"1"},
+    run_dir:directory, artifacts:{datasets:["data/recording.hdf5"],verification:["validate/outputs/qa/episode_results_rank0.jsonl"]},
+    checkpoint:"checkpoints/checkpoint-20",cleanup:"Visualizer deliberately left running; stop with ./stop.sh scissor_pick_and_place"}));
   const hooks = await gate();
   await hooks["tool.execute.after"]({tool: "bash", sessionID: "ses_a", args: {command: "scripts/e2e/run.sh"}},
     {output: `[e2e] result=${path}\n`});
@@ -289,6 +293,11 @@ test("the final pipeline summary comes from the recorded failure, across resume"
   await hooks["experimental.text.complete"]({sessionID: "ses_a"}, output);
   assert.match(output.text, /FAILED, exit 1; 0\/10 validation episodes succeeded/);
   assert.doesNotMatch(output.text, /completed successfully|Exit status: 0/);
+  for (const detail of ["workflow=scissor_pick_and_place", "scene=soarm_scissors", "embodiment=so101_scissors", "trainable=1",
+    "Dry-run: not recorded", `Run directory: ${directory}`, "annotate (explicit caller selection)", "data/recording.hdf5",
+    "validate/outputs/qa/episode_results_rank0.jsonl", "Checkpoint: checkpoints/checkpoint-20", "stop with ./stop.sh"]) {
+    assert.ok(output.text.includes(detail), `missing completion detail: ${detail}`);
+  }
   const history = toolCall("bash", "completed", {command: "scripts/e2e/run.sh"});
   history.parts[0].state.output = `[e2e] result=${path}\n`;
   const resumed = await gate({}, {ses_a: [user("Run the pipeline"), history, summary]});
@@ -358,4 +367,74 @@ test("file guards inspect owning paths, not quoted scene or run paths in documen
     {args:{filePath:"docs/example.md",content:"See arena/i4h_arena/scenes/example.py and /checkout/runs/example/execution.json"}});
   await assert.rejects(hooks["tool.execute.before"]({tool:"write",sessionID:"ses_a"},
     {args:{filePath:"runs/example/execution.json",content:"success"}}), /run artifacts are preserved/);
+});
+
+test("quoted maintained paths require skills and produce a factual failure summary", async () => {
+  const hooks = await gate();
+  await load(hooks, "ses_a", "i4h-workflow");
+  for (const command of ['bash "./scripts/e2e/run.sh" --env scissor_pick_and_place', "'./scripts/e2e/run.sh' --skip-annotate", `bash -c '"./scripts/e2e/run.sh" --env scissor_pick_and_place'`]) {
+    await assert.rejects(hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"}, {args:{command}}), /requires i4h-workflow-e2e/);
+  }
+  await load(hooks, "ses_a", "i4h-workflow-e2e");
+  await assert.rejects(hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"},
+    {args:{command:'bash "./scripts/e2e/run.sh" --skip-annotate'}}), /requires explicit user authorization/);
+  await hooks["tool.execute.after"]({tool:"bash",sessionID:"ses_a",args:{command:'bash "./scripts/e2e/run.sh"'}}, {output:"setup failed"});
+  const output = {text:"Everything passed."};
+  await hooks["experimental.text.complete"]({sessionID:"ses_a"}, output);
+  assert.match(output.text, /did not complete/);
+  assert.doesNotMatch(output.text, /Everything passed/);
+});
+
+test("every invocation in compound commands must satisfy its own prerequisite", async () => {
+  const hooks = await gate();
+  await load(hooks, "ses_a", "i4h-workflow");
+  await assert.rejects(hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"},
+    {args:{command:'./run.sh list; "./run.sh" soarm_scissors --replay demo.hdf5'}}), /requires i4h-workflow-dataset-replay/);
+  await load(hooks, "ses_a", "i4h-workflow-dataset-replay");
+  await assert.rejects(hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"},
+    {args:{command:'./run.sh soarm_scissors --replay demo.hdf5 && ./run.sh soarm_scissors --policy'}}), /requires i4h-workflow-validate/);
+});
+
+test("read-only source inspection is allowed but cannot hide a later write", async () => {
+  const hooks = await gate();
+  await load(hooks, "ses_a", "i4h-workflow");
+  for (const command of ["git diff -- arena/i4h_arena/scenes/example.py", "cat arena/i4h_arena/scenes/example.py"]) {
+    await hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"}, {args:{command}});
+  }
+  for (const command of ["git diff -- arena/i4h_arena/scenes/example.py; echo bad > arena/i4h_arena/scenes/example.py",
+    "git diff --output=arena/i4h_arena/scenes/example.py", "cat /tmp/example > arena/i4h_arena/scenes/example.py"]) {
+    await assert.rejects(hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"}, {args:{command}}), /requires i4h-workflow-scene-edit/);
+  }
+});
+
+test("skip grants do not leak into a persistent shell after revocation", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const hooks = await gate();
+  await load(hooks, "ses_a", "i4h-workflow-e2e");
+  await say(hooks, 'I4H authorization: {"skip_stages":["annotate"]}');
+  const granted = {args:{command:""}};
+  // Use a real shell function at a quoted maintained path without running GPU stages.
+  granted.args.command = 'function scripts/e2e/run.sh { test "$I4H_E2E_AUTHORIZED_SKIPS" = annotate; }; scripts/e2e/run.sh';
+  await hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"}, granted);
+  await say(hooks, 'I4H authorization: {"skip_stages":[]}');
+  const revoked = {args:{command:'function scripts/e2e/run.sh { test -z "$I4H_E2E_AUTHORIZED_SKIPS"; }; "scripts/e2e/run.sh"'}};
+  await hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"}, revoked);
+  const result = spawnSync("bash", ["--noprofile", "--norc"], {
+    input: `set -e\nunset I4H_E2E_AUTHORIZED_SKIPS\n${granted.args.command}\ntest -z "\u0024{I4H_E2E_AUTHORIZED_SKIPS:-}"\n${revoked.args.command}\ntest -z "\u0024{I4H_E2E_AUTHORIZED_SKIPS:-}"\n`, encoding:"utf8",
+  });
+  assert.equal(result.status, 0, result.stderr);
+});
+
+
+test("dry-run reports retain identity and distinguish planned artifacts from execution", async () => {
+  const hooks = await gate();
+  await hooks["tool.execute.after"]({tool:"bash",sessionID:"ses_a",args:{command:'"./scripts/e2e/run.sh" --dry-run'}},
+    {output:"[e2e] env=scissor_pick_and_place scene=soarm_scissors stack=gr00t_n15 task=pick robot=so101 trainable=1\n[e2e] run_dir=/planned\n[e2e] dry run: no stages executed"});
+  const output = {text:"Everything trained and validated."};
+  await hooks["experimental.text.complete"]({sessionID:"ses_a"},output);
+  assert.match(output.text,/env=scissor_pick_and_place/);
+  assert.match(output.text,/run_dir=\/planned/);
+  assert.match(output.text,/Validation: not run/);
+  assert.match(output.text,/Cleanup: no stage processes started/);
+  assert.doesNotMatch(output.text,/Everything trained/);
 });
