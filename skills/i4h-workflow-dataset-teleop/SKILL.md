@@ -76,7 +76,7 @@ The demonstrations go to `$RUN_DIR/demos.hdf5`; `--record <path>.hdf5` chooses a
 
 Keep the session visible and in the foreground. If the agent shell must yield, start it in the background with its output in `$RUN_DIR/record.log` and wait on its PID. Stop a foreground session with Ctrl+C and a background one with `./stop.sh <workflow>`, never by tool or module name.
 
-`record_demos.py` saves a demo only after the environment's success term has held for `--num_success_steps` consecutive steps (default 10); time-outs and operator resets (`R`) are discarded. Tablecloth scenes have no success term: the operator accepts each demo through Isaac Teleop's controls. An endoluminal session without a patient twin has no goal, so it can save nothing.
+`record_demos.py` saves a demo only after the environment's success term has held for `--num_success_steps` consecutive steps (default 10); time-outs and operator resets (`R`) are discarded. Tablecloth scenes have no success term: the operator accepts each demo through Isaac Teleop's controls. An endoluminal session without a patient twin has no goal, so it can save nothing. Before launching one, confirm that the `patient_twin.yaml` manifest passed with `--patient-twin` exists; if it does not, stop and ask the user to build it with `tools/patient_twin` as `docs/workflows/endoluminal-robotics.md` describes.
 
 ## Verify
 

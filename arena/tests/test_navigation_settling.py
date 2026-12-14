@@ -392,3 +392,89 @@ def test_legacy_snapshot_restores_moving_rod_with_gravity(track_enabled):
     rod.reset([1])
     rod.step(1 / 120)
     assert np.abs(world(1) - truth).max() > 1e-6
+
+
+@pytest.mark.parametrize("env_ids", [torch.tensor([1]), slice(None), None], ids=["one world", "slice", "none"])
+def test_legacy_replay_reset_puts_the_settled_start_back_after_lab_writes_the_recorded_state(monkeypatch, env_ids):
+    """A mounted-arm replay starts from the settled rod, not the seed Newton's solver reset leaves (NVBug 7048574).
+
+    Lab's ``reset_to`` runs ``_reset_idx`` (the settled restore), writes the recorded articulation
+    state, and ends in ``sim.forward()``. The write marks the worlds for Newton's deferred solver
+    reset, which that ``forward`` runs: the rod manager re-seeds the rod. Lab also leaves the
+    recorded joint state as the arm's targets.
+    """
+    from isaaclab.envs import ManagerBasedEnv
+
+    from i4h_arena.envcfg.endoluminal_navigation.legacy import LegacyNavigationEnv
+
+    rod = ["seed", "seed"]
+    targets = ["settled", "settled"]
+    calls = []
+
+    class Start:
+        def restore(self, ids):
+            # NavigationStart.restore flushes a pending solver reset, then writes the settled history.
+            calls.append(("restore", ids.tolist()))
+            for world in ids.tolist():
+                rod[world] = "settled"
+
+        def restore_joint_targets(self, ids):
+            calls.append(("targets", ids.tolist()))
+            for world in ids.tolist():
+                targets[world] = "settled"
+
+    def lab_reset_to(self, state, env_ids, seed=None, is_relative=False):
+        env_ids = slice(None) if env_ids is None else env_ids
+        ids = range(2)[env_ids] if isinstance(env_ids, slice) else env_ids.tolist()
+        self._navigation_settled_start.restore(torch.as_tensor(list(ids)))  # _reset_idx
+        for world in ids if state["articulation"] else ():  # scene.reset_to, then sim.forward()
+            rod[world], targets[world] = "seed", "recorded"
+        return f"observed {rod}", {"from": "lab"}
+
+    monkeypatch.setattr(ManagerBasedEnv, "reset_to", lab_reset_to)
+    env = LegacyNavigationEnv.__new__(LegacyNavigationEnv)
+    env._is_closed = True  # nothing for __del__ to close
+    env.scene = SimpleNamespace(num_envs=2)
+    env.sim = SimpleNamespace(device="cpu")
+    env.extras = {"from": "env"}
+    history = []
+    env.observation_manager = SimpleNamespace(
+        compute=lambda update_history: history.append(update_history) or f"observed {rod}"
+    )
+    env._navigation_settled_start = Start()
+    worlds = [1] if isinstance(env_ids, torch.Tensor) else [0, 1]
+
+    recorded = {"articulation": {"robot": {"joint_position": torch.zeros(1, 9)}}}
+    observations, extras = env.reset_to(recorded, env_ids, is_relative=True)
+    assert [rod[world] for world in worlds] == ["settled"] * len(worlds)
+    assert [targets[world] for world in worlds] == ["settled"] * len(worlds)
+    # Once in Lab's own reset, then again after its write, followed by the targets.
+    assert calls == [("restore", worlds), ("restore", worlds), ("targets", worlds)]
+    # The observations Lab computed saw the re-seeded rod; they are recomputed without a second history entry.
+    assert observations == f"observed {rod}" and history == [False] and extras is env.extras
+
+    # Before the first settling there is no start to put back; Lab's result passes through.
+    del calls[:]
+    env._navigation_settled_start = None
+    monkeypatch.setattr(ManagerBasedEnv, "reset_to", lambda *args, **kwargs: ("lab", {}))
+    assert env.reset_to(recorded, env_ids) == ("lab", {}) and calls == [] and history == [False]
+
+
+def test_settled_joint_targets_replace_the_ones_a_state_reset_leaves():
+    from i4h_arena.medical.navigation_settling import NavigationStart
+
+    written = {}
+    command = SimpleNamespace(
+        set_position_index=lambda value, env_ids: written.update(position=(value.tolist(), env_ids.tolist())),
+        set_velocity_index=lambda value, env_ids: written.update(velocity=(value.tolist(), env_ids.tolist())),
+    )
+    start = NavigationStart.__new__(NavigationStart)
+    start.env = SimpleNamespace(scene={"robot": SimpleNamespace(actuators=SimpleNamespace(target_command=command))})
+    start.joint_targets = (torch.tensor([[1.0, 2.0], [3.0, 4.0]]), torch.zeros(2, 2))
+    start.restore_joint_targets(torch.tensor([1]))
+    assert written == {"position": ([[3.0, 4.0]], [1]), "velocity": ([[0.0, 0.0]], [1])}
+    # A scene without an arm captured none.
+    written.clear()
+    start.joint_targets = None
+    start.restore_joint_targets(torch.tensor([1]))
+    assert written == {}

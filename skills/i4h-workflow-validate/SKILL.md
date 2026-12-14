@@ -20,11 +20,7 @@ metadata:
 
 Run the selected workflow with `./run.sh`, which runs its IsaacLab-Arena environment under Arena's policy runner with a rule-based or served policy, then read the per-episode results and the recording and report simulator success.
 
-The core command, run only after the steps below resolve its inputs:
-
-```bash
-./run.sh <workflow> --rule-based --episodes <N> --run-dir "$RUN_DIR" --record "$RUN_DIR/verify.hdf5"
-```
+The core command is the recorded `./run.sh` rollout under Foreground execution rule, in the mode chosen below; run it only after the steps below resolve its inputs.
 
 ## Instructions
 
