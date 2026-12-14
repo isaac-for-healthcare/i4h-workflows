@@ -722,11 +722,11 @@ def _mark_live_edit(args: argparse.Namespace) -> None:
     _touch(_live_edit_stamp(), _content_edit_stamp())
 
 
-ENVIRONMENT_PRIM = re.compile(r"^/World/envs/env_\d+/[^/]")
+ENVIRONMENT_PRIM = re.compile(r"^/World/envs/env_0/[^/]")
 
 
 def _require_environment_prim(args: argparse.Namespace) -> None:
-    """Under the Local Agent, add prims only under an environment root: export-scene, and so the bake, reads only
+    """Under the Local Agent, add prims only under the supported env_0 root: export-scene, and so the bake, reads only
     that root, and a prim beside it is lost at bake without a word (NVBug 7184853)."""
     if os.environ.get("I4H_LOCAL_AGENT") != "1" or ENVIRONMENT_PRIM.match(args.prim_path):
         return
@@ -783,18 +783,29 @@ def _last_content_edit() -> int:
         return 0
 
 
-def _camera_checks(run_dir: Path) -> list[tuple[int, str, Path]]:
-    """(record mtime, camera prim, image) of each ``capture-camera --check`` record whose image exists."""
+def _capture_checks(run_dir: Path) -> list[tuple[int, str | None, Path]]:
+    """(mtime, camera prim or None for a viewport, image) of usable checked captures."""
     checks = []
     for record in _vlcheck_records(run_dir):
         try:
             data = json.loads(record.read_text(encoding="utf-8"))
+            if not isinstance(data, dict) or "camera" not in data:
+                continue
+            camera = data["camera"]
+            if camera is not None and (not isinstance(camera, str) or not camera):
+                continue
+            if not data.get("rubric") or data.get("status") not in {"verdict", "deferred"}:
+                continue
             mtime = record.stat().st_mtime_ns
-        except (OSError, ValueError):
+            image = Path(data.get("image") or "")
+            if not image.is_file() or not image.stat().st_size:
+                continue
+            # A fresh sidecar cannot make an old viewport image current.
+            if camera is None:
+                mtime = min(mtime, image.stat().st_mtime_ns)
+        except (OSError, ValueError, TypeError):
             continue
-        image = Path(data.get("image") or "")
-        if data.get("camera") and image.is_file():
-            checks.append((mtime, data["camera"].rstrip("/"), image))
+        checks.append((mtime, camera.rstrip("/") if camera else None, image))
     return checks
 
 
@@ -926,7 +937,7 @@ def _require_attached_cameras(args: argparse.Namespace) -> int:
     if os.environ.get("I4H_LOCAL_AGENT") == "1":
         # An attached camera's check stays valid until an edit changes what it shows; a new room camera does not.
         last_edit = _last_content_edit()
-        checked = {camera for mtime, camera, _ in _camera_checks(_visual_check_dir(args)) if mtime >= last_edit}
+        checked = {camera for mtime, camera, _ in _capture_checks(_visual_check_dir(args)) if mtime >= last_edit}
         unchecked = [
             f"{item['relative_prim_path']}:{camera['alias']} ({camera['prim_path']})"
             for item, camera in attached
@@ -1044,8 +1055,8 @@ def declared_cameras(expected: dict, actual: dict) -> list[dict[str, str | None]
     return cameras
 
 
-def _live_capture(run_dir: Path, camera: str, last_edit: int) -> tuple[Path | None, bool]:
-    """The newest ``capture-camera --check`` of a live camera in the bake's run directory, and whether it is stale.
+def _live_capture(run_dir: Path, camera: str | None, last_edit: int) -> tuple[Path | None, bool]:
+    """The newest checked capture of a camera (None for the viewport), and whether it is stale.
 
     A capture older than the bake's last live edit shows the scene before that edit, not the one that was baked;
     prefer a newer one, and flag an older one so its MISMATCH is not read as the bake's.
@@ -1053,8 +1064,8 @@ def _live_capture(run_dir: Path, camera: str, last_edit: int) -> tuple[Path | No
     captures = sorted(
         (
             (mtime >= last_edit, mtime, image)
-            for mtime, prim, image in _camera_checks(run_dir)
-            if prim == camera.rstrip("/")
+            for mtime, prim, image in _capture_checks(run_dir)
+            if prim == (camera.rstrip("/") if camera is not None else None)
         ),
         key=lambda capture: capture[:2],
     )
@@ -1065,14 +1076,14 @@ def _live_capture(run_dir: Path, camera: str, last_edit: int) -> tuple[Path | No
 
 
 PAIR_PROMPT = (
-    "{rubric}\n\nImage 1 is camera {name} in the live session the bake was made from. Image 2 is the same camera "
+    "{rubric}\n\nImage 1 is the {name} view in the live session the bake was made from. Image 2 is that view "
     "in the scene reopened from the baked source. Answer the question for each image, then say MATCH if both show "
     "the same objects in the same places, or MISMATCH and name each difference."
 )
 
 
 def _compare_captures(args: argparse.Namespace, expected: dict, actual: dict) -> list[dict]:
-    """Capture each declared camera in the reopened scene and judge it beside its live capture (NVBug 7184853).
+    """Compare declared cameras, or the viewport when none are declared, with live captures (NVBug 7184853).
 
     One Kit call per camera, so a capture that fails or writes nothing voids only that camera's check.
     """
@@ -1086,28 +1097,37 @@ def _compare_captures(args: argparse.Namespace, expected: dict, actual: dict) ->
     if not isinstance(last_edit, int):
         last_edit = _last_content_edit()
     checks = []
-    for camera in declared_cameras(expected, actual):
+    cameras = declared_cameras(expected, actual)
+    viewport = not cameras
+    if viewport:
+        cameras = [{"name": "viewport", "live": None, "reopened": None}]
+    for camera in cameras:
         check = {"camera": camera["name"], "live_prim": camera["live"], "reopened_prim": camera["reopened"]}
-        live_image, stale = _live_capture(run_dir, camera["live"], last_edit)
+        live_image, stale = _live_capture(run_dir, None if viewport else camera["live"] or "", last_edit)
         check["live_image"] = str(live_image or "")
         if stale:
             check["live_capture_stale"] = True
         if not live_image:
             check.update(
-                status="no live capture", verdict="", error=f"no capture-camera --check of {check['live_prim']}"
+                status="no live capture",
+                verdict="",
+                error="no capture-viewport --check"
+                if viewport
+                else f"no capture-camera --check of {check['live_prim']}",
             )
-        elif not camera["reopened"]:
+        elif not viewport and not camera["reopened"]:
             check.update(status="no reopened camera", verdict="", error="missing from the reopened scene")
         else:
             image = captures / (re.sub(r"[^A-Za-z0-9_.-]+", "_", camera["name"]) + ".png")
             check["reopened_image"] = str(image)
             capture = argparse.Namespace(prim_path=camera["reopened"], output_path=str(image), steps=args.steps)
             try:
-                _send(_capture_camera_code(capture), args.timeout)
+                code = _capture_viewport_code(capture) if viewport else _capture_camera_code(capture)
+                _send(code, args.timeout)
             except subprocess.CalledProcessError as error:
                 check.update(status="capture failed", verdict="", error=f"Kit capture exited {error.returncode}")
             else:
-                if not image.is_file():
+                if not image.is_file() or not image.stat().st_size:
                     check.update(status="capture failed", verdict="", error=f"Kit wrote no {image}")
                 else:
                     prompt = PAIR_PROMPT.format(rubric=args.check, name=check["camera"])
