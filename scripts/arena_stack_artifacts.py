@@ -74,6 +74,11 @@ def verify_asset() -> None:
     )
 
 
+def verify_newton_source() -> None:
+    if importlib.metadata.distribution("newton").read_text("direct_url.json") is not None:
+        raise ValueError("Expected Newton from a package index, found a direct URL installation")
+
+
 def verify_runtime(numerical_root: Path | None = None) -> None:
     from i4h_common.paths import package_source
 
@@ -98,6 +103,7 @@ def verify_runtime(numerical_root: Path | None = None) -> None:
         if expected is not None and version.split("+")[0] != expected:
             raise ValueError(f"{distribution}: expected {expected}, received {version}")
         versions[distribution] = {"version": version, "path": module.__file__}
+    verify_newton_source()
     from i4h_isaaclab.newton_manager import host_api
 
     host = host_api().__name__
