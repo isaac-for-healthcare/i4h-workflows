@@ -57,6 +57,11 @@ def main():
     parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    if (
+        args.backend == "legacy"
+        and not (args.repo_root / "arena/i4h_arena/medical/newton_catheter_physics.py").is_file()
+    ):
+        parser.error("legacy benchmarks require a compatible older checkout; select it with --repo-root")
     if args.steps < 1 or args.warmup < 0:
         parser.error("steps must be positive and warmup nonnegative")
     if args.patient_twin and len(args.patient_twin) not in (1, args.worlds):

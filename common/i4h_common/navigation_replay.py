@@ -13,12 +13,14 @@ def episode_configuration(path, episode=None):
     import h5py
 
     with h5py.File(path, "r") as handle:
-        demos = sorted(handle["data"], key=lambda name: int(name.rsplit("_", 1)[-1]))
+        # Match HDF5DatasetFileHandler.get_episode_names(): replay indexes the
+        # group's own iteration order, including tracked-order and sparse IDs.
+        demos = list(handle["data"])
         if not demos:
             raise ValueError("navigation recording contains no episodes")
-        selected = f"demo_{episode}" if episode is not None else demos[0]
-        if selected not in demos:
+        if episode is not None and not 0 <= episode < len(demos):
             raise ValueError(f"navigation recording has no episode {episode}")
+        selected = demos[episode] if episode is not None else demos[0]
         configurations = {}
         for name in [selected] if episode is not None else demos:
             field = handle["data"][name].get("initial_state/navigation/host/episode_configuration")

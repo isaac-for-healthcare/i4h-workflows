@@ -26,7 +26,7 @@ The implementation starts from Workflows `c9d00786` and physics `1675b89`, refre
 | --- | --- |
 | Physics full runtime/package suite | 1,549 passed, 22 skipped; eager/captured mixed anatomy and unequal-length cases included |
 | Six numerical package builds and artifact/private-access checks | Passed; physics changed-file pre-commit passed |
-| Workflows CPU CI | Run 49350282994 passed: core/common 1,808 passed, 14 skipped; mimic 22, Cosmos 8, annotation 93, dataset 84, RL 283 passed and 1 skipped; 63.0% aggregate coverage |
+| Workflows CPU CI | Run 49353808125 at the main-integrated source passed: core/common 1,839 passed, 14 skipped; mimic 22, Cosmos 8, annotation 93, dataset 84, RL 283 passed and 1 skipped; 63.0% aggregate coverage |
 | Final Arena suite | 1,718 passed, 8 skipped; includes the corrected fixtures and vertical-access regression |
 | Physical references | All five passed with original tolerances and the original four-iteration elastic-reference configuration |
 | Selected episode/configuration/continuation | 23 passed, including live material values and standalone padded reconstruction |
@@ -37,7 +37,7 @@ The implementation starts from Workflows `c9d00786` and physics `1675b89`, refre
 | Benchmarks / Nsight attribution | Shared-real-patient matrix running; mixed-real cases unavailable; no performance-parity claim |
 | Compatible checkpoints / physical input hardware | Unavailable / unqualified |
 | Local skill validation | NV-BASE passed, 0 errors and 17 warnings; all 15 eval schemas passed |
-| Skill signature | 14/15 match; `i4h-workflow-validate` needs a new NVSkills service signature after the numerical-default update; the user assigned signing to a maintainer |
+| Skill signature | 13/15 match; `i4h-workflow-validate` and `i4h-workflow-dataset-replay` need new NVSkills service signatures after their numerical-default updates; the user assigned signing to a maintainer |
 
 Raw logs, failed attempts, inspection JSON and baseline records are retained under `runs/endoluminal_navigation/20261214_legacy_retirement/`; mode-specific outputs use separate run directories. The mounted procedural recording and three reviewed fluoroscopy frames are under `runs/endoluminal_navigation_arm/20261214_retirement_procedural_visible_retry/`.
 
@@ -66,6 +66,11 @@ CPU CI initially failed 37 command-construction fixtures because they unexpected
 Main advanced during qualification to `1132100c` (phase budgets and the upstream `orjson` exclusion). That main is integrated, preserving numerical-only guidance and the existing phase-budget tooling. Locked synchronization passed, followed by another fresh Arena installation from the merged graph: legacy and `orjson` are absent, all six numerical imports resolve the final deletion revision, and runtime/native-pin checks pass. The merged configuration passed 389 focused CPU tests, the full Arena suite (1,718 passed, 8 skipped), and full-repository pre-commit checks.
 
 The first benchmark attempt completed one legacy and one numerical sample, then the second legacy startup segfaulted while its periodic traceback timer was dumping the stack. The completed samples remain preliminary and are excluded from the final matrix aggregate. The driver no longer installs a periodic traceback timer, persists Python failures before Kit shutdown and passes an explicit failure exit code; the harness also requires a complete result file. The crash's cause remains unattributed. Subsequent baseline failures are retained and reduce available benchmark coverage; numerical non-resource failures stop qualification.
+
+A final replay review found that native `--episode` selects a position in the HDF5 group's iteration order, while the initial reconstruction helper selected `demo_N` and sorted suffixes numerically. That selected the wrong configuration after `demo_9`, for sparse names, or for tracked-order groups. Reconstruction now follows the exact native order.
+Three before-fix regressions failed and pass with the correction; the focused CPU set passes 393 cases, including a profiler guard that rejects the retired solver before simulator import unless a compatible older checkout is explicitly selected. The replay skill and its evals now cover legacy-release compatibility and `demo_10` at replay index 2. Local NV-BASE again passed with 0 errors and 17 warnings; all 15 eval schemas passed. Service signing remains with a maintainer.
+
+The measurements remain frozen at `0f9516eb`; this prelaunch-selection correction does not change the measured stepping code. The native recordings below establish their stated cases on that frozen source. Final-source recording/replay, including a twelve-episode selection, is repeated after the captures because strict common-source identity deliberately invalidates earlier development continuations.
 
 ## Native recordings and replay
 
