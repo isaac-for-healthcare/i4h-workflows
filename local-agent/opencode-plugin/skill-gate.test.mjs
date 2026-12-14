@@ -438,3 +438,64 @@ test("dry-run reports retain identity and distinguish planned artifacts from exe
   assert.match(output.text,/Cleanup: no stage processes started/);
   assert.doesNotMatch(output.text,/Everything trained/);
 });
+
+
+test("quoted command substitutions and backticks cannot bypass pipeline prerequisites or reporting", async () => {
+  const hooks = await gate();
+  await load(hooks, "ses_a", "i4h-workflow");
+  const commands = [
+    'result="$(./scripts/e2e/run.sh --env scissor_pick_and_place)"',
+    'result="$(echo "$("./scripts/e2e/run.sh" --env scissor_pick_and_place)")"',
+    'result="`./scripts/e2e/run.sh --env scissor_pick_and_place`"',
+  ];
+  for (const command of commands) {
+    await assert.rejects(hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"}, {args:{command}}), /requires i4h-workflow-e2e/);
+  }
+  await load(hooks, "ses_a", "i4h-workflow-e2e");
+  await assert.rejects(hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"},
+    {args:{command:'result="$(./scripts/e2e/run.sh --skip-annotate)"'}}), /requires explicit user authorization/);
+  for (const command of commands) {
+    await hooks["tool.execute.after"]({tool:"bash",sessionID:"ses_a",args:{command}}, {output:""});
+    const output = {text:"Everything passed."};
+    await hooks["experimental.text.complete"]({sessionID:"ses_a"},output);
+    assert.match(output.text,/Latest pipeline request did not complete/);
+    assert.doesNotMatch(output.text,/Everything passed/);
+  }
+});
+
+test("pipeline grants preserve persistent exports, cd, failures and later revocation", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const hooks = await gate();
+  await load(hooks, "ses_a", "i4h-workflow-e2e");
+  await say(hooks, 'I4H authorization: {"skip_stages":["annotate"]}');
+  const first = {args:{command:'export VALIDATE_EPISODES=2; cd /; function scripts/e2e/run.sh { test "$I4H_E2E_AUTHORIZED_SKIPS" = annotate; }; scripts/e2e/run.sh'}};
+  await hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"},first);
+  await say(hooks, 'I4H authorization: {"skip_stages":[]}');
+  const second = {args:{command:'scripts/e2e/run.sh() { test -z "$I4H_E2E_AUTHORIZED_SKIPS" && test "$VALIDATE_EPISODES" = 2 && test "$PWD" = /; }; scripts/e2e/run.sh'}};
+  await hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"},second);
+  const failed = {args:{command:'function scripts/e2e/run.sh { return 7; }; scripts/e2e/run.sh'}};
+  await hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"},failed);
+  const result = spawnSync("bash", ["--noprofile", "--norc"], {input:
+    `unset I4H_E2E_AUTHORIZED_SKIPS\n${first.args.command}\n` +
+    `test -z "\u0024{I4H_E2E_AUTHORIZED_SKIPS:-}" || exit 31\n` +
+    `test "$VALIDATE_EPISODES" = 2 && test "$PWD" = / || exit 32\n${second.args.command}\n` +
+    `test $? = 0 || exit 33\n${failed.args.command}\ntest $? = 7 || exit 34\n` +
+    `test -z "\u0024{I4H_E2E_AUTHORIZED_SKIPS:-}" || exit 35\n` +
+    `! declare -F __i4h_execute_with_grants\n`, encoding:"utf8"});
+  assert.equal(result.status,0,result.stderr);
+});
+
+
+test("a wrapped privileged pipeline grant remains single-use after resume", async () => {
+  const command = "sudo ./scripts/e2e/run.sh --dry-run";
+  const authorization = `I4H authorization: ${JSON.stringify({privileged_command:command})}`;
+  const hooks = await gate();
+  await load(hooks, "ses_a", "i4h-workflow-e2e");
+  await say(hooks,authorization);
+  const output = {args:{command}};
+  await hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"},output);
+  const completed = toolCall("bash","completed",{command:output.args.command});
+  completed.parts[0].state.output = "[e2e] dry run: no stages executed";
+  const resumed = await gate({}, {ses_a:[user(authorization),toolCall("skill","completed",{name:"i4h-workflow-e2e"}),completed]});
+  await assert.rejects(resumed["tool.execute.before"]({tool:"bash",sessionID:"ses_a"},{args:{command}}),/requires explicit user authorization/);
+});

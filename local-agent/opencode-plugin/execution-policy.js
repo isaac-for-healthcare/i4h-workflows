@@ -11,6 +11,11 @@ const PRIVILEGED = /(?:^|[\s;&|(`"'])\\?(?:[^\s;&|()"']*\/)?(?:sudo|doas|pkexec|
 const ERASE = /\b(?:rm\s+[^;\n]*-[^\s]*[rR][^\s]*|rmdir|unlink|shutil\.rmtree)\b|\bmv\s+[^;\n]*\bruns\//;
 const RUN_ARTIFACT = /(?:^|\/)runs\//;
 
+function withGrants(command, skips) {
+  return `__i4h_execute_with_grants() {\nunset -f __i4h_execute_with_grants\n` +
+    `local -x I4H_E2E_AUTHORIZED_SKIPS='${[...skips].join(" ")}'\n${command}\n}\n__i4h_execute_with_grants`;
+}
+
 export function toolPaths(args) {
   const paths = [args.filePath, args.path, args.file_path];
   for (const edit of args.edits ?? []) paths.push(edit.filePath, edit.path, edit.file_path);
@@ -60,7 +65,11 @@ export async function executionPolicy({ client } = {}) {
                 grant(part.text ?? "", state);
               }
               if (part.type === "tool" && part.tool === "bash" && part.state?.status === "completed") {
-                state.privileged.delete(part.state.input?.command);
+                const command = part.state.input?.command;
+                state.privileged.delete(command);
+                for (const granted of state.privileged) {
+                  if (command === withGrants(granted, state.skips)) state.privileged.delete(granted);
+                }
                 if (isPipeline(part.state.input?.command ?? "")) collect(part.state.output, state);
               }
             }
@@ -101,9 +110,10 @@ export async function executionPolicy({ client } = {}) {
         const requested = [...normalized.matchAll(/--skip-(mimic|annotate|replay|viz)\b/g)].map(([, stage]) => stage === "viz" ? "visualize" : stage);
         for (const stage of requested) if (!state.skips.has(stage)) throw new Error(
           `i4h execution guard: skip ${stage} requires explicit user authorization. Ask for I4H authorization: {"skip_stages":["${stage}"]}.`);
-        // Per invocation, not a persistent shell export. The driver also checks
-        // its skip flags, including an indirect invocation through a script.
-        args.command = `(\nexport I4H_E2E_AUTHORIZED_SKIPS='${[...state.skips].join(" ")}'\n${command}\n)`;
+        // A function-local export expires on return without discarding the
+        // caller's other exports/cd. The self-removing function leaves no shell
+        // helper behind and returns the original command's exit status.
+        args.command = withGrants(command, state.skips);
       }
       if (PRIVILEGED.test(normalized)) state.privileged.delete(command);
     },
