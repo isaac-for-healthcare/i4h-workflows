@@ -361,7 +361,14 @@ def test_numerical_wall_contrast_keeps_independent_selected_history(tube_patient
     np.testing.assert_allclose(frame.displacement_world_m[0, :, 1], 0.002, atol=1e-8)
     np.testing.assert_array_equal(frame.displacement_world_m[1], 0.0)
     np.testing.assert_allclose(motion.times[:, 0], [0.1, 0.0])
+    assert np.any(motion.concentration[0] > 0), "the injected bolus must reach the renderer's saved state"
     np.testing.assert_array_equal(motion.concentration[1], 0.0)
+    saved = motion.concentration[0].copy(), motion.times[0].copy()
+    motion.snapshot_selected(2, np.array([True, False]))
+    expected = motion.concentration[0].copy()
+    motion.concentration[0], motion.times[0] = saved
+    motion.snapshot_selected(2, np.array([True, False]))
+    np.testing.assert_array_equal(motion.concentration[0], expected)
     motion.snapshot_selected(2, np.array([False, True]))
     peer_concentration = motion.concentration[1].copy()
     peer_time = motion.times[1].copy()

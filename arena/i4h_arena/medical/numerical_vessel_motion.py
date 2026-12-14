@@ -80,8 +80,13 @@ class NumericalVesselMotion:
             tips = tips.detach().cpu().numpy()
         for world in np.flatnonzero(env_mask):
             run = self.transports[world]
+            count = len(run._transport._concentration)
+            # Transport replaces its allocation each substep. Rebind restored
+            # history before advancing, then retain the float64 result.
+            run._transport._concentration = self.concentration[world, :count]
             run._transport._time_s = float(self.times[world, 0])
             run.advance(tips[world : world + 1])
+            self.concentration[world, :count] = run._transport._concentration
             self.times[world, 0] = run._transport.time_s
         result = {}
         for ids, matches, valid, count in self.groups:
