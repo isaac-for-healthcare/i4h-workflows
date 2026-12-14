@@ -754,7 +754,7 @@ class RouteRailedIntroducer:
         Returns:
             ``(position, quaternion)`` for the rod's root, world frame and
             w-first, matching what
-            :meth:`~i4h_arena.medical.xpbd_catheter.XpbdCatheterAsset.place_proximal`
+            :meth:`~i4h_arena.medical.numerical_catheter.NumericalCatheterAsset.place_proximal`
             consumes.
         """
         return self._sample()[0], self._orientation

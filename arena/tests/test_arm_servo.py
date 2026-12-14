@@ -277,8 +277,7 @@ def test_holder_tracking_errors_use_xyzw_and_do_not_move_the_patient_route(devic
         _rail=SimpleNamespace(
             needs_seed=lambda: True,
             seed_orientation=lambda q: None,
-            advance=lambda *args: (zero, zero),
-            root_target=lambda: (route_position, route_orientation),
+            feed=lambda *args: (route_position, route_orientation, torch.stack((zero, zero), -1)),
         ),
         _processed_actions=torch.zeros((4, 3), device=device),
         _tip_bend_angle=zero.clone(),

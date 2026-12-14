@@ -27,8 +27,17 @@ from i4h_arena.medical.vessel_motion import VesselMotion, VesselMotionProvider
 from i4h_arena.profiling import phase as nvtx_range
 
 
+def _snapshot_selected(provider, envs, mask):
+    if provider is None:
+        return None
+    method = getattr(provider, "snapshot_selected", None)
+    return method(envs, mask) if method is not None else provider.snapshot(envs)
+
+
 def _take_motion(motion: VesselMotion, env_ids: Any) -> VesselMotion:
     """Narrow a frame of motion to the environments one patient's renderer owns."""
+    if hasattr(motion, "take"):
+        return motion.take(env_ids)
     concentration = motion.concentration_mg_per_ml
     displacement = motion.displacement_world_m
     if isinstance(displacement, torch.Tensor):
@@ -203,6 +212,9 @@ class FluoroscopySensor(SensorBase):
         self.display_revision[selected] += 1
         reset = np.zeros(self._num_envs, dtype=bool)
         reset[selected] = True
+        provider = getattr(self, "_vessel_provider", None)
+        if provider is not None and hasattr(provider, "reset"):
+            provider.reset(np.flatnonzero(reset))
         if self._patient_renderers:
             for renderer, group in zip(self._patient_renderers, self._group_env_ids):
                 renderer.forget_history(reset[np.asarray(group)])
@@ -231,10 +243,10 @@ class FluoroscopySensor(SensorBase):
                 raise ValueError(
                     f"catheter provider returned {catheter.num_envs} environments; expected {self._num_envs}"
                 )
-            carm = self._carm_provider.snapshot(self._num_envs) if self._carm_provider is not None else None
+            carm = _snapshot_selected(self._carm_provider, self._num_envs, mask)
             if self.cfg.backend == "slang" and carm is None:
                 raise RuntimeError("the slang fluoroscopy backend requires a bound C-arm provider")
-            motion = self._vessel_provider.snapshot(self._num_envs) if self._vessel_provider is not None else None
+            motion = _snapshot_selected(self._vessel_provider, self._num_envs, mask)
         if self.cfg.backend == "slang" and self._group_twins:
             assert carm is not None
             self._render_each_patient(catheter, carm, mask, motion)
@@ -269,6 +281,15 @@ class FluoroscopySensor(SensorBase):
             assert carm is not None
             self._renderer = self._slang_renderer(self._patient_twin, carm)
 
+    def _ensure_patient_renderers(self, carm):
+        if not self._patient_renderers:
+            groups = self.patient_groups
+            for index, (twin, env_ids) in enumerate(groups):
+                shared = self._patient_renderers[0] if self._patient_renderers else None
+                label = f"patient {index + 1} of {len(groups)}"
+                self._patient_renderers.append(self._slang_renderer(twin, carm.take(env_ids), shared, label=label))
+            self._renderer = self._patient_renderers[0]
+
     def _render_each_patient(
         self, catheter: CatheterState, carm: Any, mask: np.ndarray, motion: VesselMotion | None
     ) -> None:
@@ -277,13 +298,7 @@ class FluoroscopySensor(SensorBase):
         One renderer per distinct patient, all on the first one's Slang device,
         and each renders only the environments holding its patient.
         """
-        if not self._patient_renderers:
-            groups = self.patient_groups
-            for index, (twin, env_ids) in enumerate(groups):
-                shared = self._patient_renderers[0] if self._patient_renderers else None
-                label = f"patient {index + 1} of {len(groups)}"
-                self._patient_renderers.append(self._slang_renderer(twin, carm.take(env_ids), shared, label=label))
-            self._renderer = self._patient_renderers[0]
+        self._ensure_patient_renderers(carm)
         for renderer, env_ids in zip(self._patient_renderers, self._group_env_ids):
             group = None if motion is None else _take_motion(motion, env_ids)
             rendered = renderer.render(

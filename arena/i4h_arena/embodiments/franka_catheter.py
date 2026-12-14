@@ -53,6 +53,7 @@ from i4h_arena.embodiments.catheter import (
     CatheterEmbodiment,
     _CatheterSceneCfg,
 )
+from i4h_arena.medical.catheter_asset import CatheterAsset
 from i4h_arena.medical.catheter_drive import (
     FlangeMountedIntroducer,
     HolderApproach,
@@ -61,9 +62,7 @@ from i4h_arena.medical.catheter_drive import (
     RouteRailedIntroducer,
     RouteWorldM,
 )
-from i4h_arena.medical.newton_catheter_physics import newton_physics_cfg
 from i4h_arena.medical.route_progress import is_per_env_routes
-from i4h_arena.medical.xpbd_catheter import XpbdCatheterAsset
 from i4h_common.types import JointState
 
 #: Isaac Lab's stock Franka, carrying the two-finger hand.
@@ -745,7 +744,7 @@ class ArmCatheterCArmJointStateProvider:
 
     def __init__(
         self,
-        catheter: XpbdCatheterAsset,
+        catheter: CatheterAsset,
         carm_orbit: CArmOrbitAction,
         arm: ArmDrivenCatheterAction,
     ) -> None:
@@ -966,7 +965,6 @@ class FrankaCatheterEmbodiment(CatheterEmbodiment):
         # environment its own world, so the overlapping arms never see each
         # other, exactly as the overlapping rods already do not.
         env_cfg.scene.env_spacing = 0.0
-        env_cfg.sim.physics = newton_physics_cfg(self.rod_spec)
         self._seed_the_arm_pose_on_reset(env_cfg)
         if self.per_env_anatomy:
             self._place_each_arm_at_its_patient(env_cfg)

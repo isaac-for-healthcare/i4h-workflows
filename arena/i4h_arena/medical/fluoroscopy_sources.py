@@ -72,28 +72,11 @@ def _bind_vessel_motion(env: Any, fluoroscopy: Any, catheter: Any) -> None:
     if not getattr(fluoroscopy.cfg, "vessel_contrast", False) or fluoroscopy.patient_twin is None:
         return
 
-    from .newton_catheter_physics import active_handle
-
-    handle = active_handle()
-    vessel = None if handle is None else handle.vessel
-    if vessel is None:
-        logger.info("fluoroscopy vessel_contrast is on but the scene has no deformable wall; rendering it at rest")
+    if not env.cfg.navigation_rod_spec.wants_vessel:
         return
+    from .numerical_vessel_motion import NumericalVesselMotion
 
-    from .patient_volume import PatientVolume
-    from .vessel_motion import CenterlineVesselMotion, ContrastRun
-
-    try:
-        patient = PatientVolume.load(fluoroscopy.patient_twin, hu_to_mu_preset=fluoroscopy.cfg.hu_to_mu_preset)
-        contrast = ContrastRun(patient, dt_s=_sensor_dt_s(env, fluoroscopy))
-        fluoroscopy.bind_vessel_provider(
-            CenterlineVesselMotion(fluoroscopy.patient_twin, vessel, contrast=contrast, tip_source=catheter)
-        )
-    except ValueError:
-        # A mismatch here means the solver and the renderer are holding different centerlines,
-        # and compositing one onto the other would put the vessel in the wrong place. Rendering
-        # it at rest is wrong too, but visibly and consistently so.
-        logger.warning("could not match the deformable wall to the rendered centerline", exc_info=True)
+    fluoroscopy.bind_vessel_provider(NumericalVesselMotion(env, fluoroscopy, _sensor_dt_s(env, fluoroscopy)))
 
 
 def _sensor_dt_s(env: Any, fluoroscopy: Any) -> float:

@@ -5,7 +5,6 @@ description = "The i4h scenes as IsaacLab-Arena environments, with their policie
 requires-python = ">=3.12, <3.13"
 dependencies = [
     "i4h-common",
-    "catheter-vasculature-solver",
     "i4h-physics[coupled]",
     "i4h-isaaclab",
     "i4h-host",
@@ -94,7 +93,6 @@ isaaclab-arena = { path = "../third_party/IsaacLab-Arena-67f5b19", editable = tr
 gr00t = { git = "https://github.com/NVIDIA/Isaac-GR00T.git", rev = "e8e625f4f21898c506a1d8f7d20a289c97a52acf" }
 # Arena's client includes the inference API used by its native policies.
 openpi-client = { git = "https://github.com/Physical-Intelligence/openpi", rev = "c23745b5ad24e98f66967ea795a07b2588ed6c79", subdirectory = "packages/openpi-client" }
-catheter-vasculature-solver = { path = "../third_party/i4h-physics-simulation/physics_simulation/endoluminal/catheter-vasculature-solver", editable = true }
 xray-simulator = { path = "../third_party/i4h-sensor-simulation/xray-simulator", editable = true }
 torch = { index = "pytorch-cu130" }
 torchvision = { index = "pytorch-cu130" }

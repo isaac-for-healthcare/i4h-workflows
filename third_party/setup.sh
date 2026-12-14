@@ -33,7 +33,7 @@ ISAACSIM_SKILLS_DIR="IsaacSim-74a9356"
 # contract; the twin includes the --allow-disconnected-centerline build opt-out (twin #51,
 # NVBug 7198901). Override *_REF for qualification;
 # release defaults always name an immutable physics commit.
-I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-1675b89f72e9defbad43a787677b41e2710ba5f8}"
+I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-f5e39c1927f882f8dc9a7a9d3df8b0f18ecccd69}"
 I4H_PHYSICS_SIM_DIR="i4h-physics-simulation"
 I4H_SENSOR_SIM_REF="${I4H_SENSOR_SIM_REF:-25ed548696dd1a69b51eba63fe34be8c48ce6635}"
 I4H_SENSOR_SIM_DIR="i4h-sensor-simulation"
@@ -247,50 +247,28 @@ for retired in i4h-physics-simulation-internal i4h-sensor-simulation-internal i4
   fi
 done
 
-# A ref that resolves cleanly can still be the wrong solver. The catheter scenes need a
-# coupled-arm contract that i4h-physics-simulation has carried only since v0.9.0,
-# so an older pin or a bisect ref can land a tree without it, and then setup succeeds and
-# the run fails much later as a missing attribute during solver initialization -- which
-# reads like a scene bug. Fail here instead, while the ref that produced the tree is still
-# in hand and before Isaac Sim or RLinf has started.
-#
-# A presence check on the source rather than a signature check: these are Warp solver methods
-# whose call sites are built at runtime, so there is nothing importable to introspect without
-# standing up the solver, and `proximal_reaction` may be a property rather than a def. A ref
-# that lacks the contract does not mention the names at all, which is the case worth catching.
-if [[ -d "${THIRD_PARTY_DIR}/${I4H_PHYSICS_SIM_DIR}/.git" ]]; then
-  missing_solver_api=()
-  for symbol in register_rod set_root_pose_gpu proximal_reaction; do
-    grep -rqw --include='*.py' "${symbol}" "${THIRD_PARTY_DIR}/${I4H_PHYSICS_SIM_DIR}" \
-      || missing_solver_api+=("${symbol}")
-  done
-  if [[ "${#missing_solver_api[@]}" -gt 0 ]]; then
-    echo "[${LOG_PREFIX}] i4h-physics-simulation @ ${I4H_PHYSICS_SIM_REF} does not carry the" >&2
-    echo "[${LOG_PREFIX}] coupled-arm solver contract: ${missing_solver_api[*]}" >&2
-    echo "[${LOG_PREFIX}] The catheter arm scenes need physics simulation v0.9.0 or later. Unset" >&2
-    echo "[${LOG_PREFIX}] I4H_PHYSICS_SIM_REF to use the release default, or set it to a commit that" >&2
-    echo "[${LOG_PREFIX}] carries the contract." >&2
-    exit 1
-  fi
-  echo "[${LOG_PREFIX}] i4h-physics-simulation carries the coupled-arm solver contract"
+# Reject physics revisions that cannot construct numerical navigation before simulator startup.
+# This versioned capability declaration belongs to the numerical package; no legacy
+# source tree or importable simulator installation is needed for setup.
+physics_checkout="${THIRD_PARTY_DIR}/${I4H_PHYSICS_SIM_DIR}"
+if git -C "${physics_checkout}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  python3 - "${physics_checkout}" <<'PY_CAPABILITIES'
+import json
+import sys
+from pathlib import Path
 
-  # Same reasoning for --patient-twin given once per environment, which needs the solver's
-  # per-env anatomy batch: one vessel tree, route and catheter length per environment.
-  missing_solver_api=()
-  for symbol in from_trees from_envs env_segment_lengths; do
-    grep -rqw --include='*.py' "${symbol}" "${THIRD_PARTY_DIR}/${I4H_PHYSICS_SIM_DIR}" \
-      || missing_solver_api+=("${symbol}")
-  done
-  if [[ "${#missing_solver_api[@]}" -gt 0 ]]; then
-    echo "[${LOG_PREFIX}] i4h-physics-simulation @ ${I4H_PHYSICS_SIM_REF} does not carry the" >&2
-    echo "[${LOG_PREFIX}] per-environment anatomy solver contract: ${missing_solver_api[*]}" >&2
-    echo "[${LOG_PREFIX}] Unset I4H_PHYSICS_SIM_REF to use the pinned default, or set it to a commit" >&2
-    echo "[${LOG_PREFIX}] that carries the contract." >&2
-    exit 1
-  fi
-  echo "[${LOG_PREFIX}] i4h-physics-simulation carries the per-environment anatomy solver contract"
-  # The pinned physics revision reads Model.body_label and accepts E+1 masks;
-  # the previous host-side ModelBuilder lookup patch is no longer needed.
+manifest = Path(sys.argv[1]) / "numerical_sim/endoluminal/src/i4h_endoluminal/navigation_capabilities.json"
+required = {"rod_anatomy_variants", "variant_rest_lengths", "explicit_lumen_padding",
+            "per_environment_mount_offsets", "portable_world_continuation"}
+try:
+    data = json.loads(manifest.read_text())
+    if data.get("schema_version") != 1 or not required <= set(data.get("capabilities", [])):
+        raise ValueError("missing numerical navigation capabilities")
+except (OSError, ValueError, TypeError) as error:
+    raise SystemExit(f"[i4h-workflows third_party setup] incompatible physics revision: {error}. "
+                     "Unset I4H_PHYSICS_SIM_REF to use the pinned numerical navigation release.") from error
+print("[i4h-workflows third_party setup] numerical navigation capabilities verified")
+PY_CAPABILITIES
 fi
 
 if [[ -d "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}/.git" ]]; then

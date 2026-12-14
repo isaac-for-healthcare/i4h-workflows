@@ -1,15 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Scene entity that surfaces catheter state, without owning its physics.
-
-Newton's manager owns the rod solver. This entity holds what a sensor
-legitimately holds: the 3D markers, the proximal insertion and rotation
-bookkeeping that gets recorded as virtual joints, and the read path that turns
-Newton's particle buffers into a catheter polyline.
-
-Control is forwarded to the solver as per-environment device arrays rather than
-scalars, so a batched scene does not serialize on a host copy per step.
-"""
+"""Catheter markers, virtual joints and diagnostics over a solver-owned state."""
 
 from __future__ import annotations
 
@@ -26,14 +17,9 @@ from isaaclab.sensors import SensorBaseCfg
 from isaaclab.sensors.sensor_base import SensorBase
 from isaaclab.utils.configclass import configclass
 
-from i4h_arena.profiling import phase as nvtx_range
 from i4h_common.types import JointState
 
-from .catheter import CatheterState
 from .catheter_diagnostics import InsertionSample, insertion_report
-from .catheter_drive import quat_to_w_first, quat_to_xyzw
-from .newton_catheter_physics import require_active_handle
-from .newton_providers import NewtonRodCatheterStateProvider
 
 # The narrowest lumen on the routes we drive is about 3 mm in radius. A marker
 # wider than that cannot be drawn inside the vessel at all, so it reads as wall
@@ -139,20 +125,14 @@ class CatheterAssetData:
     command: torch.Tensor | None = None
 
 
-class XpbdCatheterAsset(SensorBase):
-    """Catheter markers, virtual joints, and the Newton read path.
+class CatheterAsset(SensorBase):
+    """Solver-independent catheter markers and recordable virtual joints."""
 
-    The rod solver is built and stepped by
-    :class:`~catheter_vasculature_solver.isaaclab_integration.xpbd_rod_manager.NewtonXPBDRodManager`,
-    so nothing here creates a solver or advances time.
-    """
+    cfg: CatheterAssetCfg
 
-    cfg: XpbdCatheterAssetCfg
-
-    def __init__(self, cfg: XpbdCatheterAssetCfg):
+    def __init__(self, cfg: CatheterAssetCfg):
         self._data = CatheterAssetData()
         self._marker: Any = None
-        self._provider: NewtonRodCatheterStateProvider | None = None
         # Last commanded tip shape, for the recorded state. ``None`` until a
         # steer arrives, which reads as an unbent tip.
         self._tip_bend_rad: torch.Tensor | None = None
@@ -169,135 +149,6 @@ class XpbdCatheterAsset(SensorBase):
     def data(self) -> CatheterAssetData:
         self._refresh_positions()
         return self._data
-
-    def advance(self, commands: torch.Tensor, dt: float) -> None:
-        """Forward proximal insertion and rotation rates to the rod solver.
-
-        Newton steps the solver, so this only sets control. Velocities are
-        handed over as device arrays; reading them out with ``.item()`` would
-        synchronize on every environment every substep.
-        """
-        command = commands.detach().to(device=self._device, dtype=torch.float32)
-        if command.shape != (self._num_envs, 2):
-            raise ValueError(f"catheter command must have shape ({self._num_envs}, 2), got {tuple(command.shape)}")
-        with nvtx_range("catheter.control"):
-            # Sample the result of previous physics steps before accounting for
-            # this command, which has not yet been integrated by Newton.
-            self._log_insertion()
-            self._log_probe()
-            rod = require_active_handle().rod
-            rod.apply_proximal_control_gpu(command[:, 0], command[:, 1], float(dt))
-            self._record_spent(command, dt)
-
-    def set_tip_bend(self, angles_rad: torch.Tensor) -> None:
-        """Shape the distal tip to an absolute bend angle per environment.
-
-        The angle is the turn of the tip *polyline*, which is what a projection
-        shows and what a policy is scored against. The solver converts it to the
-        per-edge rest curvature that realizes it, spreading
-        ``sin(angle / (2n - 1))`` over its ``n`` tip edges rather than the
-        ``angle / n`` an even share would suggest -- the polyline follows the
-        midpoints of the frame ladder, so it loses half a hinge at the tip and
-        the naive division over-bends by nearly ``(2n - 1) / n``. See
-        :func:`~i4h_arena.medical.newton_catheter_physics.tip_bend_rest_component`.
-
-        Separate from :meth:`advance` because this is a shape and not a rate:
-        the solver holds it as the tip edges' rest curvature, so re-sending the
-        same angle is a no-op rather than a further bend.
-
-        The tensor is handed over on the device it arrives on, so steering every
-        step does not synchronize.
-        """
-        angles = angles_rad.detach().to(device=self._device, dtype=torch.float32).reshape(-1)
-        if angles.numel() != self._num_envs:
-            raise ValueError(f"tip bend must have {self._num_envs} angles, got {angles.numel()}")
-        rod = require_active_handle().rod
-        steer = getattr(rod, "set_tip_bend", None)
-        if steer is None:
-            raise RuntimeError(f"rod solver {type(rod).__name__} cannot steer its tip")
-        steer(angles)
-        # Kept so the shape is recordable. A policy that commands the bend has
-        # to be able to see it, and the solver holds it as rest curvature
-        # spread over the tip edges rather than as anything readable back.
-        self._tip_bend_rad = angles
-
-    def proximal_frame(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None:
-        """The rod's proximal pose and the direction its first segment runs.
-
-        What a mount needs in order to aim at the wire's entry: where the
-        proximal particle is, how it is twisted, and which way the wire leaves
-        it. ``None`` until Newton has finalized the model, because before that
-        there are no particles and any pose here would be invented.
-
-        Returns:
-            ``(position, quaternion, tangent)`` in the world frame with the
-            quaternion w-first, matching what
-            :meth:`~i4h_arena.medical.catheter_drive.FlangeMountedIntroducer.root_target`
-            consumes. The solver stores xyzw, so it is reordered on the way out.
-        """
-        positions = self.data.positions_world_m
-        if positions is None or positions.shape[1] < 2:
-            return None
-        root_pos = positions[:, 0]
-        # Direction to the neighbour rather than a normalized axis: the caller
-        # normalizes and has its own fallback for a collapsed first segment,
-        # which the containment projection can produce.
-        tangent = positions[:, 1] - positions[:, 0]
-
-        orientations = require_active_handle().rod.orientations
-        if orientations.ndim == 2:  # single env: (num_points, 4)
-            orientations = orientations.unsqueeze(0)
-        root_quat = quat_to_w_first(orientations[:, 0].to(device=self._device, dtype=torch.float32))
-        return root_pos, root_quat, tangent
-
-    def place_proximal(
-        self,
-        position_world_m: torch.Tensor,
-        quat_world: torch.Tensor,
-        commands: torch.Tensor,
-        dt: float,
-    ) -> None:
-        """Hold the wire's proximal end at a pose its mount has chosen.
-
-        The arm-driven counterpart to :meth:`advance`. That method feeds the rod
-        at a rate along its own tangent and lets the root's position accumulate;
-        this one hands the solver the mount's pose directly, so a hand that
-        stalls against a joint limit or is held back by contact stops the wire
-        by exactly as much as it stopped itself.
-
-        ``commands`` is still the feed actually spent, because the recorded
-        virtual joints have to advance the same way in both drives -- the pose
-        says where the root is, not how much wire went in.
-
-        Args:
-            position_world_m: ``(N, 3)`` world position for the proximal particle.
-            quat_world: ``(N, 4)`` world orientation for it, w-first.
-            commands: ``(N, 2)`` insertion and rotation rates actually spent.
-            dt: Control-step duration in seconds.
-        """
-        pos = position_world_m.detach().to(device=self._device, dtype=torch.float32)
-        quat = quat_world.detach().to(device=self._device, dtype=torch.float32)
-        if pos.shape != (self._num_envs, 3):
-            raise ValueError(f"catheter root position must have shape ({self._num_envs}, 3), got {tuple(pos.shape)}")
-        if quat.shape != (self._num_envs, 4):
-            raise ValueError(
-                f"catheter root orientation must have shape ({self._num_envs}, 4), got {tuple(quat.shape)}"
-            )
-        command = commands.detach().to(device=self._device, dtype=torch.float32)
-        if command.shape != (self._num_envs, 2):
-            raise ValueError(f"catheter command must have shape ({self._num_envs}, 2), got {tuple(command.shape)}")
-
-        # Same sampling point as :meth:`advance`, for the same reason: this
-        # reads the result of previous physics steps, before the command below
-        # has been integrated. Both drives report it because a prescribed root
-        # is exactly the case where penetration and proximal bend are the
-        # numbers worth watching -- the wall constraint cannot push back on
-        # that particle, so nothing but the readout will say it went wrong.
-        self._log_insertion()
-        self._log_probe()
-        with nvtx_range("catheter.control"):
-            require_active_handle().rod.set_root_pose_gpu(pos, quat_to_xyzw(quat))
-            self._record_spent(command, dt)
 
     def _log_insertion(self) -> None:
         """Report integrated feed and endpoint progress per simulation second."""
@@ -325,7 +176,7 @@ class XpbdCatheterAsset(SensorBase):
             return
         if sample.simulation_s <= previous.simulation_s:
             return
-        route = require_active_handle().reference_path_world_m
+        route = self.cfg.rod_spec.env_paths_world_m()[0]
         report = insertion_report(previous, sample, route)
         _LOGGER.info(
             "catheter insertion (sim time): commanded=%+.2f mm/s root=%+.2f mm/s "
@@ -353,10 +204,6 @@ class XpbdCatheterAsset(SensorBase):
         self._data.command.copy_(command)
         self._simulation_s += float(dt)
         self._probe_step += 1
-
-    def snapshot(self, num_envs: int) -> CatheterState:
-        """Return the catheter polyline in Isaac world coordinates."""
-        return self._catheter_provider().snapshot(num_envs)
 
     def joint_positions(self) -> torch.Tensor:
         """:meth:`joint_state`'s positions as ``(N, 3)`` float32 on the device, read without a host copy."""
@@ -392,7 +239,6 @@ class XpbdCatheterAsset(SensorBase):
         if not self.is_initialized:
             return
         self._zero_bookkeeping(env_ids)
-        require_active_handle().reset(env_ids)
         self._refresh_positions()
 
     def _initialize_impl(self) -> None:
@@ -429,29 +275,6 @@ class XpbdCatheterAsset(SensorBase):
             # this is the recorded mirror, cleared for the same envs.
             self._tip_bend_rad[env_ids] = 0.0
 
-    def _catheter_provider(self) -> NewtonRodCatheterStateProvider:
-        """Build the Newton read path once the rod's particle range is known."""
-        if self._provider is None:
-            from isaaclab_newton.physics import NewtonManager
-
-            handle = require_active_handle()
-            self._provider = NewtonRodCatheterStateProvider.from_particle_range(
-                NewtonManager.get_state_0,
-                handle.particle_range,
-                radius_m=float(self.cfg.radius_m),
-            )
-        return self._provider
-
-    def _refresh_positions(self) -> None:
-        try:
-            positions = self._catheter_provider().positions_world_m(self._num_envs)
-        except RuntimeError:
-            # Before the model is finalized there are no particles to read.
-            return
-        # Not `snapshot()`: a diverged rod has to reach the terms that mask it
-        # per environment as the non-finite values it is.
-        self._data.positions_world_m = torch.as_tensor(positions, device=self._device, dtype=torch.float32)
-
     def _log_probe(self) -> None:
         """Report containment and chord spread, when the probe is switched on.
 
@@ -466,7 +289,7 @@ class XpbdCatheterAsset(SensorBase):
         if self._data.positions_world_m is None:
             return
         self._last_probe_step = self._probe_step
-        report = require_active_handle().report_containment(
+        report = self.report_containment(
             self._data.positions_world_m.reshape(self._num_envs, -1, 3)[0].detach().cpu().numpy()
         )
         if report is None:
@@ -533,14 +356,14 @@ class XpbdCatheterAsset(SensorBase):
 
 
 @configclass
-class XpbdCatheterAssetCfg(SensorBaseCfg):
+class CatheterAssetCfg(SensorBaseCfg):
     """Configuration for the catheter scene entity.
 
     Rod geometry and material live on
-    :class:`~i4h_arena.medical.newton_catheter_physics.CatheterRodSpec`, since
+    :class:`~i4h_arena.medical.catheter_spec.CatheterRodSpec`, since
     the physics manager owns the solver. What remains here is what this entity
     itself needs: the radius it draws and reports.
     """
 
-    class_type: type[XpbdCatheterAsset] = XpbdCatheterAsset
+    class_type: type[CatheterAsset] = CatheterAsset
     radius_m: float = 0.0005

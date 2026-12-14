@@ -48,8 +48,10 @@ class EndoluminalNavigationScene(Scene):
 
     @classmethod
     def add_cli_args(cls, parser: Any) -> None:
-        from i4h_common.catheter_backend import BACKENDS, DEFAULT_BACKENDS
+        from i4h_common.catheter_backend import BACKENDS, DEFAULT_BACKENDS, backend_argument
 
+        parser.add_argument("--navigation_replay_file", default=None, help="Recorded numerical episode configuration.")
+        parser.add_argument("--navigation_replay_episode", type=int, default=None)
         parser.add_argument("--fluoro_device", choices=("cuda", "vulkan"), default=None)
         parser.add_argument("--vessel_contrast", action="store_true", default=False)
         parser.add_argument(
@@ -69,9 +71,10 @@ class EndoluminalNavigationScene(Scene):
         parser.add_argument(
             "--catheter_backend",
             choices=BACKENDS,
+            type=backend_argument,
             default=None,
             help=f"Catheter and vessel solver (default: {DEFAULT_BACKENDS[cls.name]}; "
-            "numerical arm requires --patient_twin; use legacy for per-environment anatomy).",
+            "one shared patient or a patient per environment).",
         )
         parser.add_argument(
             "--patient_twin",
@@ -124,14 +127,26 @@ class EndoluminalNavigationScene(Scene):
         Overridden by the arm-borne variant, which swaps in a drive carried on a
         robot flange and takes the scene onto the coupled MJWarp + rod solver.
         """
-        from i4h_arena.embodiments.catheter import CatheterEmbodiment
+        from i4h_arena.envcfg.endoluminal_navigation.numerical import NumericalCatheterEmbodiment
 
-        embodiment = CatheterEmbodiment
-        if self._catheter_backend == "numerical":
-            from i4h_arena.envcfg.endoluminal_navigation.numerical import NumericalCatheterEmbodiment
+        embodiment = NumericalCatheterEmbodiment
+        return self._configure_replay_embodiment(
+            embodiment(patient_twin_manifest=getattr(self.args, "patient_twin", None))
+        )
 
-            embodiment = NumericalCatheterEmbodiment
-        return embodiment(patient_twin_manifest=getattr(self.args, "patient_twin", None))
+    def _configure_replay_embodiment(self, embodiment):
+        path = getattr(self.args, "navigation_replay_file", None)
+        if path:
+            import copy
+
+            from i4h_arena.medical.catheter_spec import CatheterRodSpec
+            from i4h_common.navigation_replay import episode_configuration
+
+            values = episode_configuration(path, getattr(self.args, "navigation_replay_episode", None))
+            values.pop("patient_twin_sha256", None)
+            embodiment.rod_spec = CatheterRodSpec(**values)
+            embodiment.scene_config.catheter.rod_spec = copy.deepcopy(embodiment.rod_spec)
+        return embodiment
 
     def _make_task(self, embodiment: Any) -> Any:
         """Bind the navigation goal to the route the embodiment seeded its rod on.
@@ -206,14 +221,9 @@ class EndoluminalNavigationScene(Scene):
             default_physics_backend=PhysicsBackend.NEWTON,
         )
 
-        if self._catheter_backend == "numerical":
-            from i4h_arena.envcfg.endoluminal_navigation.numerical import NumericalNavigationEnv
+        from i4h_arena.envcfg.endoluminal_navigation.numerical import NumericalNavigationEnv
 
-            environment.env_entry_point = NumericalNavigationEnv
-        else:
-            from i4h_arena.envcfg.endoluminal_navigation.legacy import LegacyNavigationEnv
-
-            environment.env_entry_point = LegacyNavigationEnv
+        environment.env_entry_point = NumericalNavigationEnv
         return environment
 
     def configure_env_cfg(self, env_cfg: Any) -> None:

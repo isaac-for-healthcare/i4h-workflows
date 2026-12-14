@@ -68,10 +68,8 @@ simulation:
   fluoro_resolution: 256
   # Collect/evaluate with `--fluoro-hardware-sampling`; see the armless profile.
   fluoro_hardware_sampling: true
-  # Only the legacy rod gives each environment its own patient (a repeated
-  # --patient-twin). Validate a checkpoint on the same solver, with
-  # `run.sh ... --catheter-backend legacy`.
-  catheter_backend: legacy
+  # Train, collect and evaluate on the maintained numerical solver.
+  catheter_backend: numerical
 resources:
   # Separate devices by default, for the reasons the armless profile gives.
   # Headroom is tighter here than armless, since MJWarp allocates beside the

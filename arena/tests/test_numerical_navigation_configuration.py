@@ -15,7 +15,7 @@ def test_native_free_and_mounted_cases_build_with_upstream_apis():
     configure = native_configuration()
     from i4h_host.composition import load_case
 
-    from i4h_arena.medical.newton_catheter_physics import CatheterRodSpec
+    from i4h_arena.medical.catheter_spec import CatheterRodSpec
 
     for mounted in (False, True):
         spec = CatheterRodSpec(device="cpu", num_envs=2, vessel_enabled=False, rigid_bodies_enabled=mounted)
@@ -40,7 +40,7 @@ def test_native_patient_case_preserves_transform_radii_and_pins(write_patient_bu
     configure = native_configuration()
     from i4h_host.composition import load_case
 
-    from i4h_arena.medical.newton_catheter_physics import CatheterRodSpec
+    from i4h_arena.medical.catheter_spec import CatheterRodSpec
 
     points = np.float32([[0, 0, 0], [20, 0, 0], [40, 10, 0], [60, 10, 0]])
     edges = np.int32([[0, 1], [1, 2], [2, 3]])
@@ -78,7 +78,7 @@ def test_a_twin_in_pieces_walls_only_the_route_piece(write_patient_bundle, caplo
     configure = native_configuration()
     from i4h_host.composition import load_case
 
-    from i4h_arena.medical.newton_catheter_physics import CatheterRodSpec
+    from i4h_arena.medical.catheter_spec import CatheterRodSpec
     from i4h_arena.medical.patient_twin import PatientTwin
 
     off_route = [[0, 0, 200], [0, 0, 215], [0, 0, 230]]
@@ -99,7 +99,7 @@ def test_a_twin_in_pieces_walls_only_the_route_piece(write_patient_bundle, caplo
     tree = sim.scene.body("lumen").tree
     world = np.asarray(cfg.assets["lumen"]["points"])
     np.testing.assert_allclose(tree.positions[0], world, atol=1e-7)
-    assert len(world) == 4 and tree.root == 0
+    assert len(world) == 4 and tree.root.tolist() == [0]
     np.testing.assert_allclose(tree.radii[0], np.float32([5, 6, 7, 8]) * 0.001)
     assert np.isfinite(tree.root_arc).all()
     twin = PatientTwin.load(manifest)
@@ -185,6 +185,112 @@ def test_a_connected_centerline_reaches_the_lumen_unchanged():
     np.testing.assert_array_equal(kept_radii, radii)
 
 
+def test_a_repeating_patient_list_loads_each_patient_once():
+    from i4h_arena.envcfg.endoluminal_navigation.numerical import anatomy_period
+
+    assert anatomy_period(["a"] * 4) == 1
+    assert anatomy_period(["a", "b", "a", "b"]) == 2
+    assert anatomy_period(["a", "b", "c", "a", "b", "c"]) == 3
+    assert anatomy_period(["a", "b", "b", "a"]) == 4
+
+
+def test_a_patient_per_environment_reaches_the_numerical_solver(write_patient_bundle, monkeypatch):
+    import numpy as np
+    from i4h_host.composition import load_case
+
+    from i4h_arena.envcfg.endoluminal_navigation.numerical import NumericalCatheterEmbodiment, component_configuration
+
+    straight = np.float32([[0, 0, 0], [0, 0, 100], [0, 0, 200], [0, 0, 300]])
+    bent = np.float32([[0, 0, 0], [0, 0, 80], [0, 0, 160], [20, 0, 240], [40, 0, 330]])
+    shift = np.eye(4)
+    shift[:3, 3] = [0.05, 0.0, 0.0]
+    manifests = [
+        str(
+            write_patient_bundle(
+                np.zeros((3, 3, 3)),
+                np.eye(4),
+                name="straight",
+                centerline_scan=(straight, np.int32([[0, 1], [1, 2], [2, 3]]), np.full(4, 5.0)),
+            )
+        ),
+        str(
+            write_patient_bundle(
+                np.zeros((3, 3, 3)),
+                np.eye(4),
+                name="bent",
+                world_from_scan_m=shift,
+                centerline_scan=(bent, np.int32([[0, 1], [1, 2], [2, 3], [3, 4]]), np.full(5, 6.0)),
+            )
+        ),
+    ]
+    embodiment = NumericalCatheterEmbodiment(patient_twin_manifest=manifests * 2)
+    spec = embodiment.rod_spec
+    spec.device = "cpu"
+    assert len({anatomy.length_m for anatomy in spec.env_anatomies}) == 2
+    cfg = component_configuration(spec)
+    assert len(cfg.assets["catheter"]["variants"]) == 2 and len(cfg.assets["lumen"]["variants"]) == 2
+    sim = load_case(
+        dict(sim=dict(device="cpu", envs=4, **cfg.sim), assets=cfg.assets, systems=cfg.systems),
+        loaders=cfg.loaders,
+        systems=cfg.systems_registry,
+    )
+    catheter, wall = sim.scene.body("catheter"), sim.scene.body("lumen")
+    assert wall.variant_of_env.tolist() == [0, 1, 0, 1] and wall.tree.positions.shape[1] == 6
+    roots = sim.scene.field("q", catheter).numpy()[:, 0]
+    np.testing.assert_allclose(roots, spec.env_origins_world_m(), atol=1e-6)
+    assert not np.allclose(roots[0], roots[1])
+    control = next(item for item in sim.systems if item.id == "catheter_control")
+    assert np.allclose(control.rod.rest_len.numpy(), spec.env_segment_lengths_m()[:2, None])
+    for _ in range(3):
+        sim.step()
+    assert np.isfinite(sim.scene.q.numpy()).all()
+    next(system for system in sim.systems if system.id == "rod").young.assign(np.float32([1e9, 2e9, 1e9, 2e9]))
+    # Reconstruct a selected mixed-patient episode alone, keeping its padded
+    # state layout and identity independent of the other batch patients.
+    from types import SimpleNamespace
+
+    from i4h_arena.medical import navigation_continuation as continuation
+    from i4h_arena.medical.catheter_spec import CatheterRodSpec
+
+    def host(own_spec, own_sim):
+        sensor = SimpleNamespace(cfg=SimpleNamespace(to_dict=lambda: {"backend": "synthetic"}))
+        return SimpleNamespace(
+            num_envs=own_spec.num_envs,
+            i4h=SimpleNamespace(scene=own_sim.scene),
+            scene={"fluoroscopy": sensor},
+            cfg=SimpleNamespace(
+                navigation_rod_spec=own_spec,
+                sim=SimpleNamespace(physics=SimpleNamespace(solver_cfg=SimpleNamespace(mounts=None))),
+            ),
+        )
+
+    monkeypatch.setattr(continuation, "_source_identity", lambda env: np.array([1, 2, 3], np.uint8))
+    mixed_host = host(spec, sim)
+    values = continuation.episode_configuration(mixed_host, 1)
+    values.pop("patient_twin_sha256")
+    selected_spec = CatheterRodSpec(device="cpu", **values)
+    own = component_configuration(selected_spec)
+    selected = load_case(
+        dict(sim=dict(device="cpu", envs=1, **own.sim), assets=own.assets, systems=own.systems),
+        loaders=own.loaders,
+        systems=own.systems_registry,
+    )
+    from i4h_arena.medical.navigation_parameters import restore as restore_parameters
+
+    restore_parameters(selected.scene, selected_spec.model_parameters)
+    np.testing.assert_array_equal(
+        continuation.configuration_identity(mixed_host)[1],
+        continuation.configuration_identity(host(selected_spec, selected))[0],
+    )
+    bundle = sim.solver.continuation.export_worlds([1])
+    selected.solver.continuation.import_worlds(bundle, [0])
+    for name in ("catheter", "lumen"):
+        np.testing.assert_array_equal(
+            selected.scene.field("q", selected.scene.body(name)).numpy()[0],
+            sim.scene.field("q", sim.scene.body(name)).numpy()[1],
+        )
+
+
 def test_free_numerical_default_reaches_the_solver_and_asset(write_patient_bundle, monkeypatch):
     import numpy as np
 
@@ -193,7 +299,7 @@ def test_free_numerical_default_reaches_the_solver_and_asset(write_patient_bundl
         NumericalFrankaCatheterEmbodiment,
         component_configuration,
     )
-    from i4h_arena.medical.newton_catheter_physics import CatheterRodSpec
+    from i4h_arena.medical.catheter_spec import CatheterRodSpec
 
     points = np.float32([[0, 0, 0], [0, 0, 100], [0, 0, 200], [0, 0, 300]])
     manifest = write_patient_bundle(

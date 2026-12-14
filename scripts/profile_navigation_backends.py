@@ -7,6 +7,7 @@ import argparse
 import faulthandler
 import json
 import os
+import sys
 import time
 from contextlib import suppress
 from pathlib import Path
@@ -33,8 +34,8 @@ def main():
     parser = argparse.ArgumentParser(__doc__)
     parser.add_argument("--backend", choices=("numerical", "legacy"), required=True)
     parser.add_argument("--workflow", default="endoluminal_navigation")
-    parser.add_argument("--worlds", type=int, choices=(1, 16, 64), default=1)
-    parser.add_argument("--patient-twin")
+    parser.add_argument("--worlds", type=int, choices=(1, 4, 8, 16, 64), default=1)
+    parser.add_argument("--patient-twin", action="append")
     parser.add_argument(
         "--fluoro-device",
         choices=("auto", "cuda", "vulkan"),
@@ -45,10 +46,26 @@ def main():
         "--fluoro-resolution", type=int, metavar="PIXELS", help="Square detector edge (default: the scene's)"
     )
     parser.add_argument("--visible", action="store_true")
-    parser.add_argument("--steps", type=int, default=30)
+    parser.add_argument("--nsys-range", action="store_true", help="Capture measured steps with NVTX phases.")
+    parser.add_argument("--steps", type=int, default=200)
+    parser.add_argument("--warmup", type=int, default=20)
+    parser.add_argument(
+        "--instrument-phases", action="store_true", help="Diagnostic synchronizing timers; changes overlap."
+    )
+    parser.add_argument("--fluoro-hardware-sampling", action="store_true")
+    parser.add_argument("--no-fluoro-dsa", action="store_true")
+    parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    os.environ["I4H_WORKFLOWS"] = str(Path(__file__).resolve().parents[1])
+    if args.steps < 1 or args.warmup < 0:
+        parser.error("steps must be positive and warmup nonnegative")
+    if args.patient_twin and len(args.patient_twin) not in (1, args.worlds):
+        parser.error("patient-twin must be given once or once per environment")
+    if args.patient_twin and len(args.patient_twin) == 1:
+        args.patient_twin = args.patient_twin[0]
+    os.environ["I4H_WORKFLOWS"] = str(args.repo_root.resolve())
+    sys.path.insert(0, str(args.repo_root.resolve() / "scripts"))
+    started = time.perf_counter()
     from qualify_navigation_native import source_revisions
     from run_workflow import DL_DENOISER_OFF, _needs_dl_denoiser_off
 
@@ -78,11 +95,14 @@ def main():
         fluoro_backend=None,
         fluoro_device=fluoro_device,
         fluoro_resolution=args.fluoro_resolution,
+        fluoro_hardware_sampling=args.fluoro_hardware_sampling,
+        fluoro_dsa=not args.no_fluoro_dsa,
         episode_steps=600,
     )
     if _needs_dl_denoiser_off():
         cli.kit_args = DL_DENOISER_OFF
     app = AppLauncher(cli).app
+    app_startup_s = time.perf_counter() - started
     faulthandler.dump_traceback_later(90, repeat=True)
     import gymnasium as gym
     import torch
@@ -107,10 +127,13 @@ def main():
             bind_fluoroscopy_sources(env)
             sensor = env.scene["fluoroscopy"]
             action = torch.tensor([[0.009, 0.1, 0.1, 0.1]], device=env.device).repeat(args.worlds, 1)
-            print("profile: warming up 5 control steps", flush=True)
-            for _ in range(5):
+            environment_startup_s = time.perf_counter() - started - app_startup_s
+            warmup_started = time.perf_counter()
+            print(f"profile: warming up {args.warmup} control steps", flush=True)
+            for _ in range(args.warmup):
                 env.step(action)
                 _ = sensor.data
+            warmup_s = time.perf_counter() - warmup_started
             keyboard = None
             if args.visible:
                 from i4h_arena.devices.catheter import CatheterKeyboard, CatheterKeyboardCfg
@@ -131,11 +154,19 @@ def main():
 
                 setattr(owner, name, call)
 
-            timed(env.sim, "step", "physics_s")
-            timed(env.sim, "render", "viewport_render_s")
-            timed(sensor, "_update_buffers_impl", "fluoroscopy_render_s")
+            if args.instrument_phases:
+                timed(env.sim, "step", "physics_s")
+                timed(env.sim, "render", "viewport_render_s")
+                timed(sensor, "_update_buffers_impl", "fluoroscopy_render_s")
+            startup_s = time.perf_counter() - started
+            samples = []
+            torch.cuda.reset_peak_memory_stats()
             print("profile: measuring control steps", flush=True)
-            with torch.inference_mode():
+            from i4h_arena.profiling import phase, phases_enabled
+
+            if args.nsys_range:
+                torch.cuda.profiler.start()
+            with torch.inference_mode(), phases_enabled(args.nsys_range):
                 for index in range(args.steps):
                     wp.synchronize()
                     start = time.perf_counter()
@@ -146,16 +177,42 @@ def main():
                         action.clone()
                     totals["input_s"] += time.perf_counter() - input_start
                     counts["input_s"] += 1
-                    env.step(action)
-                    _ = sensor.data
+                    with phase("env.step"):
+                        env.step(action)
+                        _ = sensor.data
                     wp.synchronize()
-                    totals["control_loop_s"] += time.perf_counter() - start
+                    samples.append(time.perf_counter() - start)
+                    totals["control_loop_s"] += samples[-1]
                     counts["control_loop_s"] += 1
                     if (index + 1) % 5 == 0:
                         print(f"profile: {index + 1}/{args.steps} control steps", flush=True)
-            if args.visible:
+            if args.nsys_range:
+                torch.cuda.profiler.stop()
+            if args.visible and args.instrument_phases:
                 assert counts["viewport_render_s"] > 0, "visible profile did not render a viewport"
+            import numpy as np
+
             result = dict(
+                startup_and_warmup_s=startup_s,
+                app_startup_s=app_startup_s,
+                environment_startup_s=environment_startup_s,
+                warmup_s=warmup_s,
+                compilation_timing=(
+                    "Module build/load timings are retained in stdout; "
+                    "shader compilation is included in startup/warmup."
+                ),
+                nsys_range=args.nsys_range,
+                warmup=args.warmup,
+                steps=args.steps,
+                instrumented_phases=args.instrument_phases,
+                median_ms=float(np.median(samples)) * 1000,
+                p95_ms=float(np.percentile(samples, 95)) * 1000,
+                env_steps_per_s=args.worlds * len(samples) / sum(samples),
+                samples_ms=[sample * 1000 for sample in samples],
+                peak_torch_allocated_bytes=torch.cuda.max_memory_allocated(),
+                gpu=torch.cuda.get_device_name(),
+                fluoro_hardware_sampling=args.fluoro_hardware_sampling,
+                fluoro_dsa=not args.no_fluoro_dsa,
                 visible=args.visible,
                 active_visualizers=[type(item).__name__ for item in env.sim.visualizers],
                 backend=args.backend,
@@ -174,7 +231,7 @@ def main():
                 decimation=4,
                 totals=totals,
                 counts=counts,
-                mean_ms={key: 1000 * value / max(counts[key], 1) for key, value in totals.items()},
+                mean_ms={key: 1000 * value / counts[key] for key, value in totals.items() if counts[key]},
                 input_measurement="keyboard polling" if keyboard else "scripted tensor clone",
                 acceptance_threshold=None,
                 **source_revisions(__file__),

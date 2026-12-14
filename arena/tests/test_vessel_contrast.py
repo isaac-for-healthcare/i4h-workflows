@@ -277,7 +277,7 @@ def test_injected_contrast_on_the_device_renders_like_host_contrast(tube_patient
     if not torch.cuda.is_available():
         pytest.skip("the device integrator needs CUDA")
     patient = tube_patient()
-    renderer = _renderer(patient, vessel_contrast=True)
+    renderer = _renderer(patient, vessel_contrast=True, catheter_device="cuda:0")
     nodes = renderer._vessel.rest_state.points_mm.shape[1]
     displacement = np.zeros((1, nodes, 3))
     displacement[..., 1] = 0.0015
@@ -324,3 +324,74 @@ def test_a_vessel_state_for_the_wrong_batch_is_refused(tube_patient) -> None:
     )
     with pytest.raises(ValueError, match="covers 3 environments"):
         renderer.render(_catheter(patient), vessel=three)
+
+
+def test_numerical_wall_contrast_keeps_independent_selected_history(tube_patient):
+    from types import SimpleNamespace
+
+    import torch
+
+    from i4h_arena.medical.catheter_spec import CatheterRodSpec
+    from i4h_arena.medical.numerical_vessel_motion import NumericalVesselMotion
+
+    patient = tube_patient()
+    line = patient.twin.centerline()
+    rest = patient.twin.patient_mm_to_world(line.points_mm).astype(np.float32)
+    body = SimpleNamespace(
+        variant_of_env=np.array([0, 0]), tree=SimpleNamespace(positions=rest[None], edges=line.edges[None])
+    )
+    live = torch.tensor(np.repeat(rest[None], 2, axis=0))
+    tips = rest[[0, -1]][:, None]
+    component = SimpleNamespace(
+        scene=SimpleNamespace(body=lambda name: body), sync_views=lambda: None, positions=lambda name: live
+    )
+    sensor = SimpleNamespace(
+        patient_groups=(), patient_twin=patient.twin, cfg=SimpleNamespace(hu_to_mu_preset=DEFAULT_HU_TO_MU_PRESET)
+    )
+    env = SimpleNamespace(
+        num_envs=2,
+        device="cpu",
+        i4h=component,
+        cfg=SimpleNamespace(navigation_rod_spec=CatheterRodSpec(num_envs=2)),
+        scene={"catheter": SimpleNamespace(snapshot=lambda n: SimpleNamespace(positions_world_m=tips))},
+    )
+    motion = NumericalVesselMotion(env, sensor, 0.1)
+    live[0, :, 1] += 0.002
+    frame = motion.snapshot_selected(2, np.array([True, False]))
+    np.testing.assert_allclose(frame.displacement_world_m[0, :, 1], 0.002, atol=1e-8)
+    np.testing.assert_array_equal(frame.displacement_world_m[1], 0.0)
+    np.testing.assert_allclose(motion.times[:, 0], [0.1, 0.0])
+    np.testing.assert_array_equal(motion.concentration[1], 0.0)
+    motion.snapshot_selected(2, np.array([False, True]))
+    peer_concentration = motion.concentration[1].copy()
+    peer_time = motion.times[1].copy()
+    motion.reset([0])
+    np.testing.assert_array_equal(motion.concentration[0], 0.0)
+    np.testing.assert_array_equal(motion.concentration[1], peer_concentration)
+    np.testing.assert_array_equal(motion.times[1], peer_time)
+
+
+def test_native_ras_metre_bundle_keeps_contrast_on_its_voxel_grid(write_patient_bundle):
+    from i4h_arena.medical.vessel_twin import vessel_contrast
+
+    shape = (8, 10, 12)
+    i, j, k = np.indices(shape)
+    inside = (j - 5) ** 2 + (k - 6) ** 2 <= 4
+    hu = np.where(inside, LUMEN_HU, TISSUE_HU).astype(np.float32)
+    points_m = np.column_stack((np.arange(8), np.full(8, 5), np.full(8, 6))) * 0.001
+    manifest = write_patient_bundle(
+        hu,
+        np.diag([0.001, 0.001, 0.001, 1]),
+        frame="RAS",
+        unit="m",
+        array_axes="ijk",
+        vessel_mask_ijk=inside,
+        centerline_scan=(points_m, np.column_stack((np.arange(7), np.arange(1, 8))), np.full(8, 0.002)),
+        world_from_scan_m=np.eye(4),
+    )
+    patient = PatientVolume.load(PatientTwin.load(manifest))
+    tree = vessel_tree(patient)
+    np.testing.assert_allclose(tree.points_mm[2:-2], patient.twin.centerline().points_mm[2:-2], atol=1e-6)
+    np.testing.assert_allclose(tree.radii_mm, 2.0)
+    np.testing.assert_array_equal(patient.twin.vessel_mask_kji(), inside.transpose(2, 1, 0))
+    assert vessel_contrast(patient).carve.carved_voxels > 0

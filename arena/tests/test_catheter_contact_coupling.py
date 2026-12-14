@@ -6,22 +6,16 @@ import numpy as np
 import pytest
 
 from i4h_arena.medical.catheter_diagnostics import tube_surface_gaps_m
-from i4h_arena.medical.catheter_initialization import initialize_rod_state
-from i4h_arena.medical.newton_catheter_physics import _apply_physical_rotational_inertia, bend_radii_m
+from i4h_arena.medical.catheter_spec import CatheterRodSpec, bend_radii_m
 
 
 @pytest.fixture
-def build_rod(tmp_path, monkeypatch):
-    wp = pytest.importorskip("warp")
-    from catheter_vasculature_solver import CathRodSolver, RodConfig, RodGeometryConfig, RodSolverConfig
-    from catheter_vasculature_solver.vessel_deformation import (
-        CenterlineData,
-        CenterlineDynamicsParams,
-        CenterlineVesselRuntime,
-        build_centerline_tree,
-    )
+def build_rod(write_patient_bundle):
+    from types import SimpleNamespace
 
-    monkeypatch.setattr(wp.config, "kernel_cache_dir", str(tmp_path / "warp"))
+    from i4h_host.composition import load_case
+
+    from i4h_arena.envcfg.endoluminal_navigation.numerical import component_configuration
 
     def build(envs=1, iterations=8, edges=25, pitch=0.005, two_way=False):
         vessel_edges = max(60, edges + 20)
@@ -29,44 +23,77 @@ def build_rod(tmp_path, monkeypatch):
         path = np.column_stack((0.1 * np.sin(angle), 0.1 * (1 - np.cos(angle)), np.zeros_like(angle))).astype(
             np.float32
         )
-        radius = np.full(vessel_edges, 0.008, np.float32)
-        tree = build_centerline_tree(
-            CenterlineData(path[:-1], path[1:], np.zeros(vessel_edges, np.int32), radius, radius, radius, radius)
+        graph = np.column_stack((np.arange(vessel_edges), np.arange(1, vessel_edges + 1))).astype(np.int32)
+        manifest = write_patient_bundle(
+            np.zeros((3, 3, 3)),
+            np.eye(4),
+            name=f"bundle_{envs}_{edges}_{iterations}_{two_way}",
+            centerline_scan=(path * 1000, graph, np.full(len(path), 8.0)),
+            world_from_scan_m=np.eye(4),
         )
-        vessel = CenterlineVesselRuntime.from_tree(
-            tree,
+        direction = path[1] - path[0]
+        spec = CatheterRodSpec(
             device="cpu",
             num_envs=envs,
-            params=CenterlineDynamicsParams(iterations=2),
-            catheter_radius=0.0005,
-            two_way=two_way,
-        )
-        config = RodConfig(
-            geometry=RodGeometryConfig(num_segments=edges, segment_length=pitch, radius=0.0005),
-            solver=RodSolverConfig(num_substeps=1, gravity=(0.0, 0.0, 0.0)),
-            device="cpu",
-        )
-        rod = CathRodSolver(
-            config,
-            num_envs=envs,
-            collision_mesh=None,
-            track_start=path[0],
-            track_dir=path[1] - path[0],
-            track_length=edges * pitch,
-            tip_num_edges=5,
-            particle_radius=0.0005,
-            segment_length=pitch,
-            track_enabled=False,
-            collision_enabled=False,
-            floor_z=None,
-            centerline_runtime=vessel,
+            num_segments=edges,
+            length_m=edges * pitch,
+            patient_twin_manifest=str(manifest),
+            origin_world_m=tuple(path[0]),
+            track_direction_world=tuple(direction),
+            gravity_world=(0.0, 0.0, 0.0),
+            initial_path_world_m=tuple(map(tuple, path[: edges + 1])),
             contact_coupling_iterations=iterations,
-            containment_cleanup_iterations=128,
-            containment_cleanup_rounds=8,
+            vessel_endpoints_locked=False,
+            containment_interior_deadband=1.0,
+            containment_interior_stiffness=0.0,
         )
-        initialize_rod_state(rod, path[: edges + 1])
-        _apply_physical_rotational_inertia(rod, radius_m=0.0005, segment_length_m=pitch)
-        return rod, vessel
+        cfg = component_configuration(spec)
+        next(s for s in cfg.systems if s["type"] == "graph_containment")["two_way"] = two_way
+        sim = load_case(
+            dict(sim=dict(device="cpu", envs=envs, **cfg.sim), assets=cfg.assets, systems=cfg.systems),
+            loaders=cfg.loaders,
+            systems=cfg.systems_registry,
+        )
+        body, wall = sim.scene.body("catheter"), sim.scene.body("lumen")
+        control = next(s for s in sim.systems if s.id == "catheter_control")
+        contact = next(s for s in sim.systems if type(s).__name__ == "GraphContainment")
+
+        class Rod:
+            position_array = SimpleNamespace(numpy=lambda: sim.scene.field("q", body).numpy().reshape(-1, 3))
+            velocity_array = SimpleNamespace(numpy=lambda: sim.scene.field("qd", body).numpy().reshape(-1, 3))
+            _ws = _bws = SimpleNamespace(orientations=control.rod.frame)
+
+            def apply_proximal_control(self, speed, rotation, dt):
+                assert rotation == 0
+                points = sim.scene.field("q", body).numpy()
+                tangent = points[:, 1] - points[:, 0]
+                tangent /= np.linalg.norm(tangent, axis=-1, keepdims=True)
+                frames = control.rod.frame.numpy().reshape(envs, edges + 1, 4)
+                control.write_root_poses(points[:, 0] + tangent * speed * dt, frames[:, 0])
+
+            def step(self, dt):
+                assert dt == sim.dt
+                sim.step()
+
+            def proximal_wrench(self):
+                return SimpleNamespace(
+                    numpy=lambda: -np.column_stack((control.impulse.numpy()[:, 0], control.moment.numpy()[:, 0]))
+                    / sim.dt**2
+                )
+
+        class Vessel:
+            tree = SimpleNamespace(edges=wall.tree.edges[0])
+            radii = SimpleNamespace(numpy=lambda: wall.tree.radii[wall.variant_of_env])
+
+            @property
+            def positions_per_env(self):
+                return sim.scene.field("q", wall).numpy()
+
+            @property
+            def contact_count(self):
+                return int(contact.contact_count.numpy().sum())
+
+        return Rod(), Vessel()
 
     return build
 

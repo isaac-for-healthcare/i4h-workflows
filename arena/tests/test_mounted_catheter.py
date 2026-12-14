@@ -163,11 +163,12 @@ def test_real_numerical_embodiment_and_reset_hook(write_patient_bundle, monkeypa
     assert len(calls) == 1
 
 
-def test_numerical_arm_rejects_procedural_scene_before_loading_assets():
+def test_numerical_arm_supports_procedural_scene():
     from i4h_arena.envcfg.endoluminal_navigation.numerical import NumericalFrankaCatheterEmbodiment
 
-    with pytest.raises(ValueError, match="requires --patient-twin.*legacy"):
-        NumericalFrankaCatheterEmbodiment()
+    embodiment = NumericalFrankaCatheterEmbodiment()
+    assert embodiment.rod_spec.rigid_bodies_enabled
+    assert embodiment.rod_spec.patient_twin_manifest is None
 
 
 @pytest.mark.parametrize("side", [-1, 1])
@@ -201,11 +202,14 @@ def test_reset_uses_real_newton_fk_full_mount_and_preserves_peer(monkeypatch, si
             )
         )
     builder.add_articulation(joints)
+    template, builder = builder, newton.ModelBuilder()
+    for _ in range(2):
+        builder.add_world(template)
     model = builder.finalize(device="cpu")
     state = model.state()
     offset = ((0.03, -0.02, 0.2134), tuple(wp.quat_from_axis_angle(wp.vec3(1.0, 0.0, 0.0), 0.65)))
     target = model.state()
-    target.joint_q.assign(np.float32([0.05, -side * 0.04, 0.07, 0.2, -0.1, 0.15, 0.1]))
+    target.joint_q.assign(np.tile(np.float32([0.05, -side * 0.04, 0.07, 0.2, -0.1, 0.15, 0.1]), 2))
     newton.eval_fk(model, target.joint_q, target.joint_qd, target)
     p = target.body_q.numpy()[-1]
     desired = wp.transform(p[:3], p[3:]) * wp.transform(*offset)
@@ -242,10 +246,12 @@ def test_reset_uses_real_newton_fk_full_mount_and_preserves_peer(monkeypatch, si
     monkeypatch.setattr(franka_catheter, "place_arm_carts", placed)
     control = NS(
         id="catheter_control",
+        rod=NS(body=NS(variant_of_env=np.zeros(2, np.int32))),
         track_start=wp.array([desired[:3]], dtype=wp.vec3, device="cpu"),
         base_orientation=wp.array([desired[3:]], dtype=wp.quat, device="cpu"),
     )
     env = NS(
+        num_envs=2,
         scene={
             "robot": robot,
             "patient_table": NS(cfg=NS(init_state=NS(pos=(0, 0, 0)), spawn=NS(size=(2.0, 1.0, 0.1)))),
@@ -270,7 +276,7 @@ def test_reset_uses_real_newton_fk_full_mount_and_preserves_peer(monkeypatch, si
     assert abs(float(root[1, 1])) >= 0.71 - 1e-6
     assert float(root[1, 2]) == 1.0
     torch.testing.assert_close(root[1, 3:], torch.tensor([0.0, 0.0, 0.0, 1.0]))
-    target.joint_q.assign(positions[1].numpy())
+    target.joint_q.assign(positions.numpy().reshape(-1))
     newton.eval_fk(model, target.joint_q, target.joint_qd, target)
     p = target.body_q.numpy()[-1]
     actual = wp.transform(p[:3], p[3:]) * wp.transform(*offset)
@@ -290,5 +296,5 @@ def test_reset_uses_real_newton_fk_full_mount_and_preserves_peer(monkeypatch, si
 def test_direct_older_dataset_replay_names_legacy_remedy():
     from i4h_arena.envcfg.endoluminal_navigation.numerical import NumericalNavigationEnv
 
-    with pytest.raises(ValueError, match="requested numerical.*--catheter_backend legacy"):
+    with pytest.raises(ValueError, match="requested numerical.*original compatible release"):
         NumericalNavigationEnv.reset_to(object(), {})

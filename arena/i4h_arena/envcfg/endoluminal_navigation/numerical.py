@@ -15,12 +15,12 @@ from isaaclab_arena.environments.isaaclab_arena_manager_based_env import IsaacLa
 
 from i4h_arena.embodiments.catheter import CatheterEmbodiment
 from i4h_arena.embodiments.franka_catheter import ArmDrivenCatheterAction, FrankaCatheterEmbodiment
-from i4h_arena.medical.navigation_settling import SettledNavigationMixin
-from i4h_arena.medical.newton_catheter_physics import (
+from i4h_arena.medical.catheter_spec import (
     numerical_coupling_settings,
     numerical_iteration_settings,
     rod_solver_cfg,
 )
+from i4h_arena.medical.navigation_settling import SettledNavigationMixin
 from i4h_arena.medical.numerical_catheter import NumericalCatheterAssetCfg
 
 _LOGGER = logging.getLogger(__name__)
@@ -39,6 +39,12 @@ def introducer_mount_offset(rod):
     root = wp.transform(wp.vec3(*points[0].tolist()), wp.quat(*rod["startup_frames"][0]))
     offset = wp.transform_inverse(hand) * root
     return tuple(offset.p), tuple(offset.q)
+
+
+def introducer_mount_offsets(rod, envs):
+    variants = rod.get("variants", [rod])
+    offsets = [introducer_mount_offset({**rod, **variants[e % len(variants)]}) for e in range(envs)]
+    return offsets[0] if all(offset == offsets[0] for offset in offsets) else {"per_env": offsets}
 
 
 def route_piece(points_mm, edges, radii):
@@ -126,19 +132,26 @@ def _breadth_first_edges(edges):
     return np.asarray(ordered, dtype=np.int64).reshape(-1, 2)
 
 
-def add_lumen(scene, name, points, edges, radii, endpoints_locked=True):
+def add_lumen(scene, name, points=None, edges=None, radii=None, endpoints_locked=True, variants=None, padding=None):
+    """The vessel wall: one centerline, or ``variants`` of ``points``/``edges``/``radii`` (env ``e`` takes
+    ``e % len(variants)``)."""
     from i4h_endoluminal.loaders.centreline import add_centreline_tree
 
-    points, edges = np.float32(points), np.int32(edges)
-    pinned = np.flatnonzero(np.bincount(edges.ravel(), minlength=len(points)) == 1) if endpoints_locked else [0]
+    def tree(points, edges, radii):
+        points, edges = np.float32(points), np.int32(edges)
+        pinned = np.flatnonzero(np.bincount(edges.ravel(), minlength=len(points)) == 1) if endpoints_locked else [0]
+        return dict(positions=points, edges=edges, radii=np.float32(radii), root=0, pinned_nodes=pinned)
+
+    trees = [tree(**v) for v in (variants or [dict(points=points, edges=edges, radii=radii)])]
     return add_centreline_tree(
         scene,
         name,
-        points,
-        edges,
-        np.float32(radii),
+        None,
+        None,
+        None,
         0,
-        pinned_nodes=pinned,
+        variants=trees,
+        padding=padding,
         pinned_segments=(0,),
         mass=1.0,
         inertia=1.0,
@@ -147,30 +160,27 @@ def add_lumen(scene, name, points, edges, radii, endpoints_locked=True):
     )
 
 
-def component_configuration(spec):
-    """Map the existing patient/rod description to accepted native mechanics."""
-    from i4h_endoluminal.loaders import LOADERS
-    from i4h_endoluminal.systems import SYSTEMS
+def anatomy_period(anatomies):
+    """Smallest ``p`` with ``anatomies[e] == anatomies[e % p]`` for every env: the numerical solver cycles its
+    geometry variants over envs, so a batch that repeats a patient list loads each patient once."""
+    count = len(anatomies)
+    for period in range(1, count + 1):
+        if count % period == 0 and all(anatomies[e] == anatomies[e % period] for e in range(count)):
+            return period
+    return count
 
+
+def catheter_placement(spec, settings, origin, direction, path, length_m=None):
+    """The catheter's startup placement and rest curvature in one patient."""
     from i4h_arena.medical.catheter_initialization import rod_frames_along_polyline
-    from i4h_arena.medical.newton_catheter_physics import rest_curvature_override, seeded_rest_curvature_scale
+    from i4h_arena.medical.catheter_spec import rest_curvature_override, seeded_rest_curvature_scale
     from i4h_common.centerline import sample_polyline
 
-    if spec.env_anatomies is not None:
-        raise ValueError(
-            "Numerical navigation requires one shared patient twin; use the legacy backend for per-environment anatomy"
-        )
-    settings = rod_solver_cfg(spec)
-    iterations = numerical_iteration_settings(spec)
-    length = spec.segment_length_m
-    area = math.pi * spec.radius_m**2
-    inertia = math.pi * spec.radius_m**4 / 4
-    start = np.asarray(spec.origin_world_m)
-    points = start + np.linspace(0, spec.length_m, spec.num_segments + 1)[:, None] * spec.track_direction_world
-    if spec.initial_path_world_m is not None:
-        points = sample_polyline(
-            np.asarray(spec.initial_path_world_m), np.linspace(0, spec.length_m, spec.num_segments + 1)
-        )
+    length_m = spec.length_m if length_m is None else length_m
+    length = length_m / spec.num_segments
+    points = np.asarray(origin) + np.linspace(0, length_m, spec.num_segments + 1)[:, None] * np.asarray(direction)
+    if path is not None:
+        points = sample_polyline(np.asarray(path), np.linspace(0, length_m, spec.num_segments + 1))
     frames = rod_frames_along_polyline(np.float32(points))
     curvature = np.zeros((spec.num_segments, 3), np.float32)
     scale = seeded_rest_curvature_scale(
@@ -178,29 +188,98 @@ def component_configuration(spec):
         spec_scale=spec.rest_curvature_scale,
         override=rest_curvature_override(),
     )
-    if scale is not None and spec.initial_path_world_m is not None:
+    if scale is not None and path is not None:
         # Match the legacy dimensionless Im(conj(q0)*q1), retaining an unseeded tip.
         import torch
 
-        from i4h_arena.medical.newton_catheter_physics import rest_darboux_along_polyline
+        from i4h_arena.medical.catheter_spec import rest_darboux_along_polyline
 
         shaft = spec.num_segments - settings.tip_num_edges
         curvature[:shaft] = (
             rest_darboux_along_polyline(torch.as_tensor(np.float32(points)), length).numpy()[:shaft] * scale
         )
+    return dict(
+        start=list(origin),
+        direction=list(direction),
+        startup_positions=np.asarray(points).tolist(),
+        startup_frames=frames.tolist(),
+        rest_curvature=curvature.tolist(),
+    )
+
+
+def patient_lumen(manifest, spec):
+    """One twin's vessel wall: the centerline piece the route runs through, in world metres."""
+    from i4h_arena.medical.patient_twin import PatientTwin
+    from i4h_arena.medical.vessel_deformation import length_scale_from_affine
+
+    twin = PatientTwin.load(manifest)
+    line = twin.centerline()
+    if line is None or line.radii_mm is None:
+        raise ValueError("numerical deformable vessel requires the patient centerline and radii")
+    points_mm, edges, radii_mm, dropped, gap_mm = route_piece(line.points_mm, line.edges, line.radii_mm)
+    if dropped:
+        _LOGGER.warning(
+            "patient twin %s: the navigation centerline is in pieces; the vessel wall is built from the "
+            "centerline piece the catheter route runs through (%d nodes) and leaves out %d nodes the "
+            "route cannot reach, %.1f mm away at the nearest (the numerical solver does not stitch pieces)",
+            twin.source,
+            len(points_mm),
+            dropped,
+            gap_mm,
+        )
+    radii = np.asarray(radii_mm) * 0.001 * length_scale_from_affine(twin.world_from_patient_m)
+    return dict(
+        points=twin.patient_mm_to_world(points_mm).tolist(),
+        edges=np.asarray(edges).tolist(),
+        radii=radii.tolist(),
+    )
+
+
+def component_configuration(spec):
+    """Map the existing patient/rod description to accepted native mechanics."""
+    from i4h_endoluminal.loaders import LOADERS
+    from i4h_endoluminal.systems import SYSTEMS
+
+    if spec.env_anatomies is None:
+        patients = [
+            (spec.patient_twin_manifest, spec.origin_world_m, spec.track_direction_world, spec.initial_path_world_m)
+        ]
+    else:
+        # One geometry variant per distinct patient in the repeating env pattern.
+        patients = [
+            (a.patient_twin_manifest, a.origin_world_m, a.track_direction_world, a.initial_path_world_m)
+            for a in spec.env_anatomies[: anatomy_period(spec.env_anatomies)]
+        ]
+    settings = rod_solver_cfg(spec)
+    iterations = numerical_iteration_settings(spec)
+    length = spec.segment_length_m
+    area = math.pi * spec.radius_m**2
+    inertia = math.pi * spec.radius_m**4 / 4
+    lengths = (
+        [spec.length_m] if spec.env_anatomies is None else [a.length_m for a in spec.env_anatomies[: len(patients)]]
+    )
+    placements = []
+    for (_, origin, direction, path), total in zip(patients, lengths):
+        placement = catheter_placement(spec, settings, origin, direction, path, total)
+        placement.update(
+            rest_lengths=[total / spec.num_segments] * spec.num_segments,
+            mass=settings.density * area * (total / spec.num_segments),
+        )
+        placements.append(placement)
+    env_lengths = spec.env_segment_lengths_m()
+
+    def per_env_stiffness(factor):
+        values = factor / env_lengths**2
+        return float(values[0]) if np.all(values == values[0]) else {"per_env": values.tolist()}
+
     assets = {
         "catheter": dict(
             type="rod",
-            start=list(spec.origin_world_m),
-            direction=list(spec.track_direction_world),
-            startup_positions=np.asarray(points).tolist(),
-            startup_frames=frames.tolist(),
-            rest_lengths=[length] * spec.num_segments,
-            rest_curvature=curvature.tolist(),
+            **placements[0],
+            **({"variants": placements} if len(placements) > 1 else {}),
             count=spec.num_segments + 1,
             segment_length=length,
             radius=spec.radius_m,
-            mass=settings.density * area * length,
             regions={
                 "schema_version": 1,
                 "default": "shaft",
@@ -218,8 +297,8 @@ def component_configuration(spec):
         body="catheter",
         young=settings.young_modulus,
         torsion=settings.torsion_modulus or settings.young_modulus / 2.6,
-        bend=4 * settings.bend_stiffness * inertia / length**2,
-        twist=8 * settings.twist_stiffness * inertia / length**2,
+        bend=per_env_stiffness(4 * settings.bend_stiffness * inertia),
+        twist=per_env_stiffness(8 * settings.twist_stiffness * inertia),
         angular_damping=settings.angular_damping,
         inertia="physical" if spec.physical_rotational_inertia else "unit",
         solve="cr",
@@ -237,45 +316,28 @@ def component_configuration(spec):
         lower=[-1e9, -1e9, -1.5],
         upper=[1e9, 1e9, 1.5],
     )
-    if spec.track_guidance and spec.initial_path_world_m is not None:
-        free = (
-            min(spec.num_segments, int(spec.track_free_distal_length_m / length))
-            if spec.track_free_distal_length_m is not None
-            else settings.tip_num_edges
-        )
+    paths = [path for _, _, _, path in patients]
+    if spec.track_guidance and all(path is not None for path in paths):
+        counts = spec.distal_free_edges()[: len(patients)].tolist()
+        free = counts[0] if len(set(counts)) == 1 else counts
         control.update(
-            track_path=spec.initial_path_world_m,
+            track_path=paths[0] if len(paths) == 1 else paths,
             distal_free_nodes=free,
             track_stiffness=spec.track_stiffness,
         )
     material = dict(type="rod_direct_material", id="catheter_material", body="catheter")
     systems = [particles, material, rod, control]
     if spec.wants_vessel:
-        from i4h_arena.medical.patient_twin import PatientTwin
-        from i4h_arena.medical.vessel_deformation import length_scale_from_affine
-
-        twin = PatientTwin.load(spec.patient_twin_manifest)
-        line = twin.centerline()
-        if line is None or line.radii_mm is None:
-            raise ValueError("numerical deformable vessel requires the patient centerline and radii")
-        points_mm, edges, radii_mm, dropped, gap_mm = route_piece(line.points_mm, line.edges, line.radii_mm)
-        if dropped:
-            _LOGGER.warning(
-                "patient twin %s: the navigation centerline is in pieces; the vessel wall is built from the "
-                "centerline piece the catheter route runs through (%d nodes) and leaves out %d nodes the "
-                "route cannot reach, %.1f mm away at the nearest (the numerical solver does not stitch pieces)",
-                twin.source,
-                len(points_mm),
-                dropped,
-                gap_mm,
-            )
-        radii = np.asarray(radii_mm) * 0.001 * length_scale_from_affine(twin.world_from_patient_m)
+        walls = {}
+        for manifest, *_ in patients:
+            if manifest not in walls:
+                walls[manifest] = patient_lumen(manifest, spec)
+        lumens = [walls[manifest] for manifest, *_ in patients]
         assets["lumen"] = dict(
             type="navigation_lumen",
-            points=twin.patient_mm_to_world(points_mm).tolist(),
-            edges=np.asarray(edges).tolist(),
-            radii=radii.tolist(),
+            **(lumens[0] if len(lumens) == 1 else {"variants": lumens}),
             endpoints_locked=spec.vessel_endpoints_locked,
+            padding=spec.lumen_padding,
         )
         systems = [
             particles,
@@ -385,8 +447,8 @@ class NumericalNavigationEnv(SettledNavigationMixin, I4hHostMixin, IsaacLabArena
         if "navigation" not in state:
             raise ValueError(
                 "requested numerical replay requires initial_state/navigation, which this recording lacks; "
-                "replay older legacy recordings with --catheter-backend legacy "
-                "(--catheter_backend legacy with direct replay_demos.py); numerical recordings need their matching checkout"
+                "replay legacy and older numerical recordings with their original compatible release; "
+                "schema-2 numerical recordings need their matching checkout"
             )
         bundle = numpy_bundle(state["navigation"])
         validate(self, bundle, env_ids)
@@ -409,7 +471,7 @@ class NumericalNavigationEnv(SettledNavigationMixin, I4hHostMixin, IsaacLabArena
         super()._bind_i4h(component)
         if getattr(self, "scene", None) is not None and "catheter" in self.scene.sensors:
             self.scene["catheter"].bind_component(component)
-            from i4h_arena.medical.newton_catheter_physics import tip_bend_stiffness_profile
+            from i4h_arena.medical.catheter_spec import tip_bend_stiffness_profile
 
             spec = self.cfg.navigation_rod_spec
             tip_edges = rod_solver_cfg(spec).tip_num_edges
@@ -417,6 +479,10 @@ class NumericalNavigationEnv(SettledNavigationMixin, I4hHostMixin, IsaacLabArena
             props = component.scene.body("catheter").region_properties
             for edge in range(spec.num_segments - tip_edges, spec.num_segments):
                 props.edit({"bend_multiplier": float(profile[edge])}, f"tip_{edge}")
+            if spec.model_parameters is not None:
+                from i4h_arena.medical.navigation_parameters import restore as restore_parameters
+
+                restore_parameters(component.scene, spec.model_parameters)
             sensor = self.scene["fluoroscopy"]
             sensor._catheter_provider = None
             sensor._carm_provider = None
@@ -438,6 +504,7 @@ class NumericalCatheterEmbodiment(CatheterEmbodiment):
             update_period=0.0,
             debug_vis=True,
             rod_spec=copy.deepcopy(self.rod_spec),
+            radius_m=self.rod_spec.radius_m,
         )
 
     def get_recorder_term_cfg(self, record_trajectories=False):
@@ -474,7 +541,10 @@ class NumericalCatheterEmbodiment(CatheterEmbodiment):
             component.cfg.mounts = {
                 "catheter": {
                     "body": self.rod_spec.drive_body_name,
-                    "offset": introducer_mount_offset(component.cfg.assets["catheter"]),
+                    "offset": (
+                        self.rod_spec.mount_offset_override
+                        or introducer_mount_offsets(component.cfg.assets["catheter"], self.rod_spec.num_envs)
+                    ),
                 }
             }
             component.cfg.coupling_mode = "two_way"
@@ -483,6 +553,8 @@ class NumericalCatheterEmbodiment(CatheterEmbodiment):
             for name, value in numerical_coupling_settings(self.rod_spec).items():
                 setattr(component.cfg, name, value)
             self._seed_the_arm_pose_on_reset(cfg)
+            if self.per_env_anatomy:
+                self._place_each_arm_at_its_patient(cfg)
         component.configure(cfg.sim, rigid=self.rod_spec.rigid_bodies_enabled)
         cfg.navigation_rod_spec = copy.deepcopy(self.rod_spec)
         cfg.compute_final_obs = True
@@ -500,9 +572,5 @@ class NumericalFrankaCatheterEmbodiment(NumericalCatheterEmbodiment, FrankaCathe
     """The arm controller over Numerical Sim's shared-model mount coupling."""
 
     def __init__(self, **kwargs):
-        if not kwargs.get("patient_twin_manifest"):
-            raise ValueError(
-                "Numerical mounted-arm navigation requires --patient-twin; use --catheter-backend legacy for the procedural scene"
-            )
         super().__init__(**kwargs)
         self.action_config.catheter.class_type = NumericalArmDrivenCatheterAction

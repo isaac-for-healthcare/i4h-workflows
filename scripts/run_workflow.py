@@ -482,18 +482,24 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
                 from i4h_common.catheter_backend import recording_provenance
 
                 provenance = recording_provenance(_caller_path(args.replay))
+                from i4h_common.navigation_replay import episode_configuration
+
+                recorded_episode = episode_configuration(_caller_path(args.replay), args.episode)
+                patient = recorded_episode.get("patient_twin_manifest")
+                recorded_patients = provenance.get("patient_twins", [provenance.get("patient_twin")])
+                recorded_hashes = provenance.get("patient_twin_sha256s", [provenance.get("patient_twin_sha256")])
+                if len(recorded_patients) != len(recorded_hashes):
+                    raise ValueError("replay patient anatomy differs from recording provenance")
+                if patient and patient in recorded_patients:
+                    expected_hash = recorded_hashes[recorded_patients.index(patient)]
+                    if expected_hash and hashlib.sha256(Path(patient).read_bytes()).hexdigest() != expected_hash:
+                        raise ValueError("replay patient anatomy differs from recording provenance")
                 if args.patient_twin is None:
-                    args.patient_twin = (
-                        tuple(provenance["patient_twins"])
-                        if provenance.get("patient_twins")
-                        else provenance.get("patient_twin")
-                    )
-                if args.patient_twin and provenance.get("patient_twin_sha256"):
-                    paths = _patient_paths(args.patient_twin)
-                    actuals = [hashlib.sha256(path.read_bytes()).hexdigest() for path in paths]
-                    expected = provenance.get("patient_twin_sha256s", [provenance["patient_twin_sha256"]])
-                    if actuals != expected:
-                        raise ValueError("replay patient anatomy differs from recording")
+                    args.patient_twin = patient
+                elif [str(path) for path in _patient_paths(args.patient_twin)] != ([patient] if patient else []):
+                    raise ValueError("replay patient anatomy differs from selected episode")
+                if args.num_envs not in (None, 1):
+                    raise ValueError("navigation replay runs one selected episode at a time; use --envs 1")
                 if (
                     catheter_backend == "numerical"
                     and installed_numerical_revision() != provenance["numerical_sim_revision"]
@@ -519,20 +525,6 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
         )
     if len(_patient_paths(args.patient_twin)) > 1 and len(_patient_paths(args.patient_twin)) != (args.num_envs or 1):
         raise UsageError("--patient-twin must be given once or once per environment")
-    if catheter_backend == "numerical" and len(_patient_paths(args.patient_twin)) > 1:
-        raise UsageError(
-            "the numerical catheter solver needs one patient twin shared by every environment; "
-            + (
-                "replay with the recording's original shared --patient-twin; omit extra patient overrides"
-                if mode == "replay"
-                else "pass --catheter-backend legacy for a patient per environment"
-            )
-        )
-    if workflow.scene == "endoluminal_navigation_arm" and catheter_backend == "numerical" and not args.patient_twin:
-        raise UsageError(
-            "Numerical mounted-arm navigation requires --patient-twin; "
-            "use --catheter-backend legacy for the procedural scene"
-        )
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     run_dir = _caller_path(args.run_dir) if args.run_dir else ROOT / "runs" / workflow.name / stamp
     record = None
@@ -594,6 +586,10 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
         environment += ["--episode_steps", str(args.episode_steps)]
     if catheter_backend is not None:
         environment += ["--catheter_backend", catheter_backend]
+    if mode == "replay" and catheter_backend == "numerical":
+        environment += ["--navigation_replay_file", str(_caller_path(args.replay))]
+        if args.episode is not None:
+            environment += ["--navigation_replay_episode", str(args.episode)]
     for twin in _patient_paths(args.patient_twin):
         environment += ["--patient_twin", str(twin)]
     if args.vessel_contrast:
@@ -1208,8 +1204,7 @@ def _write_recording_metadata(plan: Plan) -> None:
                 if key in existing and existing[key] != value:
                     raise UsageError(
                         f"{metadata}: conflicting {key} provenance (recorded {existing[key]!r}, requested {value!r}); "
-                        f"use --catheter-backend {existing.get('catheter_backend', 'legacy')} "
-                        "with the matching checkout, "
+                        "use the recording's compatible older release, "
                         "or choose a new --run-dir and --record file"
                     )
         sampling = {}
@@ -1225,7 +1220,7 @@ def _write_recording_metadata(plan: Plan) -> None:
             if "catheter_backend" not in native and plan.catheter_backend == "numerical":
                 raise UsageError(
                     "recorded solver is legacy (metadata-less recording), requested numerical; "
-                    "append with --catheter-backend legacy or select a new --record file and --run-dir"
+                    "use the recording's compatible older release or select a new --record file and --run-dir"
                 )
             anatomy = {"patient_twin": patient, "patient_twin_sha256": patient_hash}
             if len(twins) > 1:
@@ -1234,8 +1229,7 @@ def _write_recording_metadata(plan: Plan) -> None:
                 if key in native and native[key] != value:
                     raise UsageError(
                         f"{plan.record}: conflicting {key} provenance (recorded {native[key]!r}, requested {value!r}); "
-                        f"use --catheter-backend {native.get('catheter_backend', 'legacy')} "
-                        "with the matching checkout, "
+                        "use the recording's compatible older release, "
                         "or choose a new --record file and --run-dir"
                     )
             if sampling:

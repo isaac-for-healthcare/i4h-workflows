@@ -17,11 +17,11 @@ from isaaclab.utils import configclass
 from i4h_arena.profiling import phase as nvtx_range
 
 from .catheter import CatheterState
+from .catheter_asset import CatheterAsset, CatheterAssetCfg
 from .catheter_drive import _quat_mul, quat_about_axis, quat_to_w_first, quat_to_xyzw
-from .xpbd_catheter import XpbdCatheterAsset, XpbdCatheterAssetCfg
 
 
-class NumericalCatheterAsset(XpbdCatheterAsset):
+class NumericalCatheterAsset(CatheterAsset):
     def __init__(self, cfg):
         self._component = None
         super().__init__(cfg)
@@ -62,11 +62,15 @@ class NumericalCatheterAsset(XpbdCatheterAsset):
             raise RuntimeError("numerical rod not built")
         control = self._control()
         frames = wp.to_torch(control.rod.frame).view(self._num_envs, -1, 4)
-        return points[:, 0], quat_to_w_first(frames[:, 0]), points[:, 1] - points[:, 0]
+        return points[:, 0], quat_to_w_first(frames[:, 0]), self._feed_tangent(points)
+
+    def _feed_tangent(self, points):
+        spans = torch.as_tensor(self.cfg.rod_spec.proximal_feed_nodes(), device=points.device)
+        return points[torch.arange(self._num_envs, device=points.device), spans] - points[:, 0]
 
     def advance(self, commands, dt):
         points = self.data.positions_world_m
-        tangent = points[:, 1] - points[:, 0]
+        tangent = self._feed_tangent(points)
         tangent = tangent / torch.linalg.vector_norm(tangent, dim=-1, keepdim=True).clamp_min(1e-12)
         _, quat, _ = self.proximal_frame()
         position = points[:, 0] + tangent * commands[:, :1] * dt
@@ -75,6 +79,8 @@ class NumericalCatheterAsset(XpbdCatheterAsset):
 
     def place_proximal(self, positions, orientations, commands, dt):
         with nvtx_range("catheter.control"):
+            self._log_insertion()
+            self._log_probe()
             control = self._control()
             self._record_spent(commands, dt)
             if control.root_mode == "external_pose":
@@ -94,28 +100,31 @@ class NumericalCatheterAsset(XpbdCatheterAsset):
 
     def report_containment(self, points, env_index=0):
         from .catheter_diagnostics import tube_surface_gaps_m
-        from .newton_catheter_physics import containment_report
+        from .catheter_spec import containment_report
 
         spec = self.cfg.rod_spec
-        if spec.initial_path_world_m is None or spec.lumen_radii_m is None:
+        path, radii = spec.env_paths_world_m()[env_index], spec.env_lumen_radii_m()[env_index]
+        if path is None or radii is None:
             return {}
         report = containment_report(
             points,
-            path_world_m=np.asarray(spec.initial_path_world_m),
-            lumen_radii_m=np.asarray(spec.lumen_radii_m),
+            path_world_m=np.asarray(path),
+            lumen_radii_m=np.asarray(radii),
             segment_length_m=spec.segment_length_m,
         )
         if spec.wants_vessel:
             body = self._component.scene.body("lumen")
+            tree, v = body.tree, int(body.variant_of_env[env_index])
             wall = self._component.positions("lumen").view(self._num_envs, -1, 3)[env_index].cpu().numpy()
+            edges = tree.edges[v][tree.edges[v, :, 0] != tree.edges[v, :, 1]]  # padded variants: drop spare self-loops
             gaps = tube_surface_gaps_m(
                 points,
                 wall,
-                body.tree.edges[0],
-                body.tree.radii[0],
+                edges,
+                tree.radii[v],
                 spec.radius_m,
-                open_root=body.tree.root,
-                open_root_neighbor=body.tree.root_neighbor,
+                open_root=int(tree.root[v]),
+                open_root_neighbor=int(tree.root_neighbor[v]),
             )
             report.update(
                 live_worst_penetration_mm=float(gaps.max()) * 1000 if gaps.size else 0.0,
@@ -131,6 +140,6 @@ class NumericalCatheterAsset(XpbdCatheterAsset):
 
 
 @configclass
-class NumericalCatheterAssetCfg(XpbdCatheterAssetCfg):
+class NumericalCatheterAssetCfg(CatheterAssetCfg):
     class_type: type = NumericalCatheterAsset
     rod_spec: object = None
