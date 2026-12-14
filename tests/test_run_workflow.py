@@ -27,6 +27,13 @@ SPEC.loader.exec_module(run_workflow)
 WORKFLOWS = run_workflow.load_workflows()
 
 
+@pytest.fixture(autouse=True)
+def isolated_numerical_identity(monkeypatch):
+    # Command/provenance unit tests run in CPU CI without an Arena installation.
+    # Tests of lookup failures and revision mismatches override this collaborator.
+    monkeypatch.setattr(run_workflow, "installed_numerical_revision", lambda: "unit-test-numerical-revision")
+
+
 def _plan(*argv: str):
     return run_workflow.plan(list(argv))
 
@@ -2081,3 +2088,15 @@ def test_replay_rejects_explicit_sensor_configuration_mismatches(tmp_path, optio
     _schema2_recording(path, {"backend": "synthetic", "vessel_contrast": False, "hu_to_mu_preset": "interventional"})
     with pytest.raises(run_workflow.UsageError, match="recorded fluoroscopy configuration"):
         _plan("endoluminal_navigation", "--replay", str(path), "--episode", "0", *options)
+
+
+def test_replay_fixture_needs_no_installed_simulator(tmp_path, monkeypatch):
+    import h5py
+
+    monkeypatch.setattr(run_workflow, "ARENA_PYTHON", tmp_path / "absent-arena/bin/python")
+    path = tmp_path / "demos.hdf5"
+    with h5py.File(path, "w") as handle:
+        handle.create_group("data").attrs["env_args"] = json.dumps({"catheter_backend": "numerical"})
+    _schema2_recording(path)
+    plan = _plan("endoluminal_navigation", "--replay", str(path), "--episode", "0")
+    assert plan.catheter_backend == "numerical"
