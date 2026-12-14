@@ -9,13 +9,7 @@
 
 import { readFileSync } from "node:fs";
 
-function toolPaths(args) {
-  const paths = [args.filePath, args.path, args.file_path];
-  for (const edit of args.edits ?? []) paths.push(edit.filePath, edit.path, edit.file_path);
-  for (const match of String(args.patchText ?? args.patch ?? "").matchAll(/^\*\*\* (?:Update File|Add File|Delete File): (.+)$/gm)) paths.push(match[1]);
-  return paths.filter((path) => typeof path === "string");
-}
-
+import { executionPolicy, toolPaths } from "./execution-policy.js";
 
 // Tools that read, change or run something in the checkout, or start a subagent.
 const GATED_TOOLS = new Set([
@@ -95,7 +89,8 @@ export const I4hSkillGate = async ({ client } = {}) => {
     if (!history.has(id)) history.set(id, Promise.resolve(client?.session?.messages?.(args)));
     return history.get(id);
   };
-  if ((process.env.I4H_AGENT_SKILL_GATE ?? "1") === "0") return {};
+  const safety = await executionPolicy({ client: { session: { messages } } });
+  if ((process.env.I4H_AGENT_SKILL_GATE ?? "1") === "0") return safety;
   const table = routingTable();
   const repoSkills = new Set(table.map(([, skill]) => skill));
   const isRepoSkill = (name) =>
@@ -157,7 +152,9 @@ export const I4hSkillGate = async ({ client } = {}) => {
   }
 
   return {
+    ...safety,
     "chat.message": async (input, output) => {
+      await safety["chat.message"](input, output);
       const text = (output?.parts ?? [])
         .filter((part) => part?.type === "text" && !part.synthetic)
         .map((part) => part.text ?? "")
@@ -182,10 +179,12 @@ export const I4hSkillGate = async ({ client } = {}) => {
       if (!skills.size && !stopAll.has(id)) {
         throw new Error(refusal(input.tool, table, otherSkill.get(id)));
       }
+      await safety["tool.execute.before"](input, output);
     },
     // Only a repository skill call that ran counts: an unknown skill name or a denied permission throws
     // first, and a skill of the user's own OpenCode setup says nothing about this repository.
     "tool.execute.after": async (input, output) => {
+      await safety["tool.execute.after"](input, output);
       if (input.tool !== "skill") {
         return;
       }

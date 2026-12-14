@@ -95,6 +95,19 @@ while (($#)); do
   esac
 done
 
+# The Local Agent may only pass skips granted by a user message. The plugin
+# supplies these per invocation; a direct human CLI invocation is itself explicit.
+SELECTED_SKIPS=()
+for selection in "mimic:$SKIP_MIMIC" "annotate:$SKIP_ANNOTATE" "replay:$SKIP_REPLAY" "visualize:$SKIP_VIZ"; do
+  if [[ "${selection#*:}" == 1 ]]; then
+    selected="${selection%:*}"
+    if [[ "${I4H_LOCAL_AGENT:-}" == 1 && " ${I4H_E2E_AUTHORIZED_SKIPS:-} " != *" $selected "* ]]; then
+      fail "skip $selected requires explicit user authorization; no stages ran"
+    fi
+    SELECTED_SKIPS+=("$selected")
+  fi
+done
+
 # Each workflow's scene and the policy task its policy mode serves
 # (workflows/<specialty>/<workflow>.yaml).
 case "$ENV_ID" in
@@ -177,7 +190,15 @@ VLLM_OWNED=0
 VIZ_STARTED=0
 VIZ_HINTED=0
 
-stage() { printf '\n========== %s ==========\n' "$1"; }
+FACTS=""
+CURRENT_STAGE=""
+stage() {
+  CURRENT_STAGE="$1"
+  printf '\n========== %s ==========\n' "$1"
+  if [[ -n "$FACTS" && "$1" != summary ]]; then
+    python3 scripts/e2e/execution.py "$FACTS" stage "$1"
+  fi
+}
 run() {
   printf '+'
   printf ' %q' "$@"
@@ -189,16 +210,7 @@ run() {
 require_success() {
   printf '+ require a successful episode under %q\n' "$1"
   [ "$DRY_RUN" -eq 1 ] && return
-  python3 - "$1" <<'PY'
-import json
-import sys
-from pathlib import Path
-
-results = [json.loads(line) for path in Path(sys.argv[1]).glob("outputs/*/episode_results_rank0.jsonl") for line in path.read_text().splitlines() if line.strip()]
-successes = sum(bool(result.get("success")) for result in results)
-print(f"[e2e] {successes}/{len(results)} validation episodes succeeded")
-raise SystemExit(0 if successes else 1)
-PY
+  python3 scripts/e2e/execution.py "$FACTS" validate "$VALIDATE_EPISODES"
 }
 # The visualizer stays up after the run, for the user to browse the dataset; say how to stop it.
 viz_hint() {
@@ -220,14 +232,26 @@ viz_hint() {
   done
 }
 cleanup() {
+  local exit_code=$?
+  trap - EXIT INT TERM
+  if [[ -n "$FACTS" ]]; then
+    # Collect episode counts even when run.sh itself failed before require_success.
+    if [[ "$CURRENT_STAGE" == validate ]]; then
+      python3 scripts/e2e/execution.py "$FACTS" validate "$VALIDATE_EPISODES" || true
+    fi
+    python3 scripts/e2e/execution.py "$FACTS" finish "$exit_code" || exit_code=1
+  fi
   if [ "$VLLM_OWNED" -eq 1 ]; then
     tools/annotator/scripts/vllm.sh stop >/dev/null 2>&1 || true
   fi
   if [ "$VIZ_STARTED" -eq 1 ]; then
     viz_hint
   fi
+  exit "$exit_code"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 cat <<EOF
 [e2e] env=$ENV_ID scene=$SCENE stack=$STACK task=$TASK_ID robot=$ROBOT trainable=$TRAINABLE
@@ -236,7 +260,16 @@ cat <<EOF
 EOF
 
 if [ "$DRY_RUN" -eq 0 ]; then
+  # A retry gets a new directory. Never append to, truncate or replace failed evidence.
+  mkdir -p "$(dirname "$RUN_DIR")"
+  if ! mkdir "$RUN_DIR"; then
+    echo "[e2e] existing run directory preserved: $RUN_DIR; choose a fresh --run-dir" >&2
+    exit 2
+  fi
   mkdir -p "$DATA_DIR" "$LOG_DIR"
+  FACTS="$RUN_DIR/execution.json"
+  if [[ "$TRAINABLE" == 0 ]]; then SELECTED_SKIPS+=(finetune validate); fi
+  python3 scripts/e2e/execution.py "$FACTS" init --skips "${SELECTED_SKIPS[*]}"
   exec > >(tee -a "$LOG_DIR/workflow.log") 2>&1
   echo "[e2e] log=$LOG_DIR/workflow.log"
 fi
@@ -293,6 +326,7 @@ fi
 stage finetune
 if [ "$TRAINABLE" -eq 0 ]; then
   echo "[e2e] $TASK_ID is inference-only; skipping finetune and checkpoint validation"
+  stage validate
 else
   run uv run --project "tasks/$STACK" "i4h-tasks-${STACK//_/-}-train" \
     --task "$TASK_ID" --dataset "$DATASET" --output-dir "$CHECKPOINTS" \

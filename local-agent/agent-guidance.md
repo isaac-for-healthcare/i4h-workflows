@@ -12,7 +12,7 @@ Before the first repository `Read`, shell command, or edit for a user request:
 
 If no specialized row matches, invoke `i4h-workflow` for discovery and routing. The only no-skill exception is the exact operational request `Stop all`, handled as documented below.
 
-This gate is enforced: until the session has loaded a skill from the table below, OpenCode refuses shell, read, search, edit, write and subagent calls with an error that lists the table below. Load the skill, then repeat the call. One load covers the session until it is compacted.
+This gate is enforced: until the session has loaded a skill from the table below, OpenCode refuses shell, read, search, edit, write and subagent calls with an error that lists the table below. Load the skill, then repeat the call. One load covers the session until it is compacted. General orientation permits inspection; it does not satisfy a scene operation or pipeline prerequisite. The plugin checks maintained command entrypoints and owning source paths. Load each required task skill; mixed sessions can keep several loaded. A child inherits completed parent loads, and compaction requires fresh loads.
 
 ## Load the matching skill first
 
@@ -81,3 +81,19 @@ Do not manufacture a missing prerequisite with a different policy, an unattended
 Before the final reply, re-read the loaded skill's `## Completion gate` and go through it item by item: give each item, or say in a few words why it does not apply (not requested, stage skipped, unavailable). If no skill was loaded, say so. Keep the reply brief otherwise, but never drop a gate item to keep it short.
 
 After the final tool result, always return that user-facing outcome. Never end a turn on raw command output or an unfinished investigation.
+
+## Execution authorization and evidence
+
+Never run privileged repair commands without an explicit user grant. Report the exact proposed command and the failure first. The tool guard accepts only a nonsynthetic user message in this exact form, not a quote supplied by the model or a tool:
+
+```text
+I4H authorization: {"privileged_command":"<exact shell command>"}
+```
+
+A privileged grant is single use. Stage omissions need a separate user grant naming only the stages to omit:
+
+```text
+I4H authorization: {"skip_stages":["mimic","visualize"]}
+```
+
+Do not invent either grant or substitute an unrequested stage skip after a failure. Skip grants persist across resume and compaction; task procedures must be reloaded after compaction. Required stages still stop on failure. Preserve failed run artifacts and use a fresh run directory for each retry. Recursive deletion is refused by the tool guard. The maintained e2e runner writes stage outcomes, exit status and validation counts to `execution.json`; its recorded result supplies the final pipeline response. No executed validation means “validation not run”, not a fabricated count or success.

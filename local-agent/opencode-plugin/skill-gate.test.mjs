@@ -194,7 +194,9 @@ test("I4H_AGENT_SKILL_GATE=0 turns the gate off", async () => {
   process.env.I4H_AGENT_SKILL_GATE = "0";
   try {
     const hooks = await I4hSkillGate({ client: client() });
-    assert.deepEqual(hooks, {});
+    await call(hooks, "read");
+    await assert.rejects(hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses_a" },
+      { args: { command: "sudo chown -R user /tmp/cache" } }), /explicit user authorization/);
   } finally {
     delete process.env.I4H_AGENT_SKILL_GATE;
   }
@@ -234,6 +236,71 @@ test("stored orientation, failed scene loads and a child of orientation cannot u
   }
 });
 
+test("privilege requires an exact user grant, is single use, and tool quotes cannot grant it", async () => {
+  const hooks = await gate();
+  await load(hooks);
+  const command = "sudo chown -R user:user /tmp/cache";
+  const execute = () => hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses_a" }, { args: { command } });
+  await assert.rejects(execute(), /explicit user authorization/);
+  await hooks["chat.message"]({ sessionID: "ses_a" }, { parts: [{ type: "text", synthetic: true,
+    text: 'I4H authorization: {"privileged_command":"sudo chown -R user:user /tmp/cache"}' }] });
+  await assert.rejects(execute(), /explicit user authorization/);
+  await say(hooks, 'I4H authorization: {"privileged_command":"sudo chown -R user:user /tmp/cache"}');
+  await execute();
+  await assert.rejects(execute(), /explicit user authorization/);
+  await assert.rejects(hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses_a" },
+    { args: { command: "/usr/bin/sudo -n id" } }), /explicit user authorization/);
+});
+
+test("e2e refuses ungranted skips and keeps only user-granted skips across resume and compaction", async () => {
+  const stored = { ses_a: [user('I4H authorization: {"skip_stages":["mimic","visualize"]}'), toolCall("skill", "completed", { name: "i4h-workflow-e2e" })] };
+  const hooks = await gate({}, stored);
+  const run = (command) => hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses_a" }, { args: { command } });
+  await run("scripts/e2e/run.sh --skip-mimic --skip-viz");
+  await assert.rejects(run("scripts/e2e/run.sh --skip-annotate"), /skip annotate requires explicit user authorization/);
+  await hooks["experimental.session.compacting"]({ sessionID: "ses_a" });
+  await assert.rejects(run("scripts/e2e/run.sh --skip-mimic"), /requires i4h-workflow-e2e/);
+  await load(hooks, "ses_a", "i4h-workflow-e2e");
+  await run("scripts/e2e/run.sh --skip-mimic");
+});
+
+test("run evidence cannot be removed, relocated or rewritten", async () => {
+  const hooks = await gate();
+  await load(hooks);
+  for (const command of ["rm -rf runs/example/failed", "rm -rf $RUN_DIR", "python -c 'import shutil; shutil.rmtree(path)'", "mv runs/example/failed /tmp/old"]) {
+    await assert.rejects(hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses_a" }, { args: { command } }), /preserve failed run artifacts/);
+  }
+  await assert.rejects(hooks["tool.execute.before"]({ tool: "write", sessionID: "ses_a" },
+    { args: { filePath: "/checkout/runs/example/failed/execution.json", content: "passed" } }), /run artifacts are preserved/);
+});
+
+test("the final pipeline summary comes from the recorded failure, across resume", async () => {
+  const { mkdtempSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const directory = mkdtempSync(join(tmpdir(), "i4h-facts-"));
+  const path = join(directory, "execution.json");
+  writeFileSync(path, JSON.stringify({schema_version: 1, status: "failed", exit_status: 1,
+    stages: {validate: {status: "failed"}}, validation: {successes: 0, episodes: 10}}));
+  const hooks = await gate();
+  await hooks["tool.execute.after"]({tool: "bash", sessionID: "ses_a", args: {command: "scripts/e2e/run.sh"}},
+    {output: `[e2e] result=${path}\n`});
+  const output = {text: "The pipeline completed successfully! Exit status: 0."};
+  await hooks["experimental.text.complete"]({sessionID: "ses_a"}, output);
+  assert.match(output.text, /FAILED, exit 1; 0\/10 validation episodes succeeded/);
+  assert.doesNotMatch(output.text, /completed successfully|Exit status: 0/);
+  const history = toolCall("bash", "completed", {command: "scripts/e2e/run.sh"});
+  history.parts[0].state.output = `[e2e] result=${path}\n`;
+  const resumed = await gate({}, {ses_a: [user("Run the pipeline"), history, summary]});
+  const reply = {text: "It passed."};
+  await resumed["experimental.text.complete"]({sessionID: "ses_a"}, reply);
+  assert.match(reply.text, /FAILED, exit 1; 0\/10/);
+  await say(resumed, "Now inspect the scene camera");
+  const mixed = {text: "The scene inspection is deferred."};
+  await resumed["experimental.text.complete"]({sessionID:"ses_a"}, mixed);
+  assert.equal(mixed.text, "The scene inspection is deferred.");
+});
+
 test("a child compaction requires a fresh skill even when the parent retains it", async () => {
   const hooks = await gate({ses_child: "ses_a"});
   await load(hooks);
@@ -269,4 +336,26 @@ test("orientation does not satisfy maintained rollout, setup or training entrypo
     await assert.rejects(hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"}, {args:{command}}), new RegExp(`requires ${required}`));
   }
   await hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"}, {args:{command:"./run.sh list"}});
+});
+
+test("an explicit skip selection can be replaced or cleared without intent guessing", async () => {
+  const hooks = await gate();
+  await load(hooks, "ses_a", "i4h-workflow-e2e");
+  await say(hooks, 'I4H authorization: {"skip_stages":["annotate"]}');
+  const run = () => hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"}, {args:{command:"scripts/e2e/run.sh --skip-annotate"}});
+  await run();
+  await say(hooks, 'I4H authorization: {"skip_stages":[]}');
+  await assert.rejects(run(), /requires explicit user authorization/);
+  const output = {text:"Everything passed."};
+  await hooks["experimental.text.complete"]({sessionID:"ses_a"}, output);
+  assert.match(output.text, /Latest pipeline request did not complete/);
+});
+
+test("file guards inspect owning paths, not quoted scene or run paths in documentation", async () => {
+  const hooks = await gate();
+  await load(hooks, "ses_a", "i4h-workflow");
+  await hooks["tool.execute.before"]({tool:"write",sessionID:"ses_a"},
+    {args:{filePath:"docs/example.md",content:"See arena/i4h_arena/scenes/example.py and /checkout/runs/example/execution.json"}});
+  await assert.rejects(hooks["tool.execute.before"]({tool:"write",sessionID:"ses_a"},
+    {args:{filePath:"runs/example/execution.json",content:"success"}}), /run artifacts are preserved/);
 });
