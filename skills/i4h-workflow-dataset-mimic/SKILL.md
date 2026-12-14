@@ -59,7 +59,7 @@ Honor an explicit `I4H_WORKFLOWS`; never fall back if it is invalid. Otherwise t
 
 Use the explicit or current-chain recording; otherwise select the newest plausible HDF5 and state that choice. Require at least one episode marked `ok` (its `success` attribute): the policy runner records every episode with its flag, and `record_demos.py` writes only successful ones.
 
-Node-scoped jitter needs per-node `segments`, which only recordings from the removed `run.sh` launcher carry; Isaac Lab recordings have none. If the user asks for it, check with `i4h-dataset inspect "$HDF5_PATH" --segments` and report that it is unavailable when no segment is listed.
+Node-scoped jitter needs per-node `segments`, which only recordings from the earlier `run.sh` launcher carry; Isaac Lab recordings have none. If the user asks for it, check with `uv run --project tools/dataset i4h-dataset inspect "$HDF5_PATH" --segments` and report that it is unavailable when no segment is listed.
 
 ## Expand
 
