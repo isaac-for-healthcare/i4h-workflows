@@ -528,9 +528,9 @@ def test_local_agent_export_needs_a_visual_check_in_the_run_directory(tmp_path, 
     assert sent == []
 
     (run_dir / "captures").mkdir()
-    (run_dir / "captures" / "room.png.vlcheck.json").write_text('{"status": "deferred"}\n')
+    _check_capture(module, run_dir / "captures" / "room.png")
     assert module.main(_export_argv(run_dir)) == 0
-    assert len(sent) == 1
+    assert len(sent) == 2
 
 
 def _check_capture(module: ModuleType, image: Path) -> None:
@@ -986,13 +986,14 @@ def test_verify_bake_check_judges_each_reopened_camera_beside_its_live_capture(t
     run_dir, sent = _bake_run(tmp_path, module, monkeypatch, "Is the blue cube on the table?")
     argv = ["verify-bake", "--workflow", "my_workflow", "--snapshot", str(run_dir / "live_scene.json")]
 
-    assert module.main([*argv, "--check", "Is the blue cube on the table?"]) == 0
+    assert module.main([*argv, "--check", "Is the blue cube on the table?"]) == 1
 
     # One export of the reopened stage, then one capture per camera that has a live capture to compare with.
     assert len(sent) == 3
     assert f"path = '{ROOT}/RoomCamera'" in sent[1] and f"path = {BAKED_HEAD!r}" in sent[2]
     report = json.loads((run_dir / "verify_bake.json").read_text())
-    assert report["passed"] is True
+    assert report["passed"] is False
+    assert report["bounds_passed"] is True
     checks = {check["camera"]: check for check in report["visual_checks"]}
     assert set(checks) == {"RoomCamera", "WristCamera", "Robot:head"}
     head = checks["Robot:head"]
@@ -1011,7 +1012,7 @@ def test_verify_bake_check_records_a_deferred_comparison(tmp_path, monkeypatch, 
     run_dir, _ = _bake_run(tmp_path, module, monkeypatch, "unavailable")
     argv = ["verify-bake", "--workflow", "my_workflow", "--snapshot", str(run_dir / "live_scene.json")]
 
-    assert module.main([*argv, "--check", "unavailable"]) == 0
+    assert module.main([*argv, "--check", "unavailable"]) == 1
 
     checks = json.loads((run_dir / "verify_bake.json").read_text())["visual_checks"]
     assert {check["status"] for check in checks} == {"deferred", "no live capture"}
@@ -1034,10 +1035,11 @@ def test_verify_bake_keeps_its_report_when_a_capture_fails(tmp_path, monkeypatch
     monkeypatch.setattr(module, "_send", head_capture_fails)
     argv = ["verify-bake", "--workflow", "my_workflow", "--snapshot", str(run_dir / "live_scene.json")]
 
-    assert module.main([*argv, "--check", "Is the blue cube on the table?"]) == 0
+    assert module.main([*argv, "--check", "Is the blue cube on the table?"]) == 1
 
     report = json.loads((run_dir / "verify_bake.json").read_text())
-    assert report["passed"] is True
+    assert report["passed"] is False
+    assert report["bounds_passed"] is True
     checks = {check["camera"]: check for check in report["visual_checks"]}
     assert checks["Robot:head"]["status"] == "capture failed"
     assert checks["Robot:head"]["error"] == "Kit capture exited 1"
@@ -1062,7 +1064,7 @@ def test_verify_bake_flags_a_live_capture_older_than_the_last_edit(tmp_path, mon
     os.utime(run_dir / "captures" / "room-after-move.png.vlcheck.json", ns=(edit + 1_000_000,) * 2)
     argv = ["verify-bake", "--workflow", "my_workflow", "--snapshot", str(run_dir / "live_scene.json")]
 
-    assert module.main([*argv, "--check", "Is the blue cube on the table?"]) == 0
+    assert module.main([*argv, "--check", "Is the blue cube on the table?"]) == 1
 
     checks = {
         check["camera"]: check for check in json.loads((run_dir / "verify_bake.json").read_text())["visual_checks"]
@@ -1089,7 +1091,7 @@ def test_verify_bake_judges_staleness_by_the_edit_the_snapshot_recorded(tmp_path
     os.utime(stamp, ns=(edit + 5_000_000_000,) * 2)
     argv = ["verify-bake", "--workflow", "my_workflow", "--snapshot", str(snapshot)]
 
-    assert module.main([*argv, "--check", "Is the blue cube on the table?"]) == 0
+    assert module.main([*argv, "--check", "Is the blue cube on the table?"]) == 1
 
     checks = json.loads((run_dir / "verify_bake.json").read_text())["visual_checks"]
     assert [check["camera"] for check in checks if check["status"] == "verdict"]
@@ -1135,3 +1137,56 @@ def test_the_missing_camera_refusal_names_the_manifest_for_an_embodiment(tmp_pat
 
     with pytest.raises(SystemExit, match="(?s)add-known-asset.*arena/i4h_arena/scenes/manifest/my_workflow.yaml"):
         module.main(_export_argv(tmp_path))
+
+
+@pytest.mark.parametrize("command", ["capture-viewport", "verify-bake"])
+def test_local_agent_requires_visual_rubric_before_any_kit_operation(tmp_path, monkeypatch, command):
+    module = _load_script()
+    sent = _fake_checkout(tmp_path, module, monkeypatch)
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    args = (
+        [command, "--output-path", str(tmp_path / "image.png")]
+        if command == "capture-viewport"
+        else [command, "--workflow", "my_workflow", "--snapshot", str(tmp_path / "live_scene.json")]
+    )
+    with pytest.raises(SystemExit, match="requires --check"):
+        module.main(args)
+    assert not sent
+
+
+def test_local_agent_rejects_malformed_visual_records_before_export(tmp_path, monkeypatch):
+    module = _load_script()
+    sent = _fake_checkout(tmp_path, module, monkeypatch)
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    (tmp_path / "fake.png.vlcheck.json").write_text('{"status":"deferred"}')
+    with pytest.raises(SystemExit, match="Capture the live scene"):
+        module.main(_export_argv(tmp_path))
+    assert not sent
+
+
+@pytest.mark.parametrize(
+    "verdict,status,expected", [("MATCH", "verdict", 0), ("MISMATCH", "verdict", 1), ("", "deferred", 1)]
+)
+def test_bake_success_requires_a_fresh_match_for_every_camera(tmp_path, monkeypatch, verdict, status, expected):
+    module = _load_script()
+    run_dir, _ = _bake_run(tmp_path, module, monkeypatch, "Is the blue cube on the table?")
+    monkeypatch.setattr(
+        module,
+        "_compare_captures",
+        lambda *args: [{"camera": "room", "status": status, "verdict": verdict, "error": ""}],
+    )
+    assert (
+        module.main(
+            [
+                "verify-bake",
+                "--workflow",
+                "my_workflow",
+                "--snapshot",
+                str(run_dir / "live_scene.json"),
+                "--check",
+                "Same objects?",
+            ]
+        )
+        == expected
+    )
+    assert json.loads((run_dir / "verify_bake.json").read_text())["verified"] is (expected == 0)

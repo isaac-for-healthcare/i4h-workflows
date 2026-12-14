@@ -199,3 +199,74 @@ test("I4H_AGENT_SKILL_GATE=0 turns the gate off", async () => {
     delete process.env.I4H_AGENT_SKILL_GATE;
   }
 });
+
+test("orientation permits inspection but not scene operations or source changes", async () => {
+  const hooks = await gate();
+  await load(hooks, "ses_a", "i4h-workflow");
+  await call(hooks, "read");
+  for (const [tool, args] of [
+    ["bash", { command: "./local-agent/bridge.sh start soarm_scissors" }],
+    ["bash", { command: "python scripts/live_scene_edit.py set-transform --prim-path /World/Cube" }],
+    ["edit", { filePath: "/checkout/arena/i4h_arena/scenes/example.py" }],
+    ["apply_patch", { patchText: "*** Update File: workflows/general/example.yaml" }],
+  ]) {
+    await assert.rejects(hooks["tool.execute.before"]({ tool, sessionID: "ses_a" }, { args }), /requires i4h-workflow-scene-edit/);
+  }
+  await load(hooks);
+  await hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses_a" }, { args: { command: "./local-agent/bridge.sh start soarm_scissors" } });
+});
+
+test("mixed task sessions retain each prerequisite; e2e does not substitute for scene-edit", async () => {
+  const hooks = await gate();
+  const e2e = () => hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses_a" }, { args: { command: "scripts/e2e/run.sh --dry-run" } });
+  await load(hooks);
+  await assert.rejects(e2e(), /requires i4h-workflow-e2e/);
+  await load(hooks, "ses_a", "i4h-workflow-e2e");
+  await e2e();
+  await hooks["tool.execute.before"]({ tool: "edit", sessionID: "ses_a" }, { args: { filePath: "arena/i4h_arena/scenes/example.py" } });
+});
+
+test("stored orientation, failed scene loads and a child of orientation cannot unlock scene-edit", async () => {
+  const stored = { ses_a: [toolCall("skill", "completed", { name: "i4h-workflow" }), toolCall("skill", "error")] };
+  const hooks = await gate({ ses_child: "ses_a" }, stored);
+  for (const sessionID of ["ses_a", "ses_child"]) {
+    await assert.rejects(hooks["tool.execute.before"]({ tool: "bash", sessionID }, { args: { command: "python scripts/live_scene_edit.py export-scene" } }), /requires i4h-workflow-scene-edit/);
+  }
+});
+
+test("a child compaction requires a fresh skill even when the parent retains it", async () => {
+  const hooks = await gate({ses_child: "ses_a"});
+  await load(hooks);
+  await call(hooks, "read", "ses_child");
+  await hooks["experimental.session.compacting"]({sessionID: "ses_child"});
+  await assert.rejects(call(hooks, "read", "ses_child"), /did not run/);
+  await load(hooks, "ses_child");
+  await call(hooks, "read", "ses_child");
+});
+
+test("combined scene and e2e operations require both skills", async () => {
+  const hooks = await gate();
+  await load(hooks, "ses_a", "i4h-workflow-e2e");
+  await assert.rejects(hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"},
+    {args:{command:"scripts/e2e/run.sh --dry-run; python scripts/live_scene_edit.py inspect"}}), /requires i4h-workflow-scene-edit/);
+});
+
+test("Stop all can stop a managed bridge without granting scene-edit", async () => {
+  const hooks = await gate();
+  await say(hooks, "Stop all");
+  await hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"}, {args:{command:"./local-agent/bridge.sh stop soarm_scissors"}});
+  await assert.rejects(hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"}, {args:{command:"./local-agent/bridge.sh start soarm_scissors"}}), /requires i4h-workflow-scene-edit/);
+});
+
+test("orientation does not satisfy maintained rollout, setup or training entrypoints", async () => {
+  const hooks = await gate();
+  await load(hooks, "ses_a", "i4h-workflow");
+  for (const [command, required] of [
+    ["./run.sh surgical_reach_psm --rule-based --episodes 2", "i4h-workflow-validate"],
+    ["./run.sh soarm_scissors --replay /tmp/demo.hdf5", "i4h-workflow-dataset-replay"],
+    ["./setup.sh", "i4h-workflow-setup"], ["./train.sh rl liver", "i4h-workflow-train-rl"],
+  ]) {
+    await assert.rejects(hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"}, {args:{command}}), new RegExp(`requires ${required}`));
+  }
+  await hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"}, {args:{command:"./run.sh list"}});
+});

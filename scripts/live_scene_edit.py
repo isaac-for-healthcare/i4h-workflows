@@ -694,7 +694,24 @@ def _require_visual_check(args: argparse.Namespace) -> None:
     run_dir = _visual_check_dir(args)
     records = _vlcheck_records(run_dir)
     last_edit = _last_live_edit()
-    if not any(record.stat().st_mtime_ns >= last_edit for record in records):
+
+    def usable(record: Path) -> bool:
+        try:
+            data = json.loads(record.read_text(encoding="utf-8"))
+            image = Path(data["image"])
+            return (
+                record.stat().st_mtime_ns >= last_edit
+                and image.is_file()
+                and image.stat().st_mtime_ns >= last_edit
+                and bool(data.get("rubric"))
+                and (
+                    data.get("status") == "deferred" or (data.get("status") == "verdict" and bool(data.get("verdict")))
+                )
+            )
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+
+    if not any(usable(record) for record in records):
         found = "only checks older than the last live edit" if records else "no visual check"
         raise SystemExit(
             f"export-scene: {found} in {run_dir}. Capture the live scene into this run directory with "
@@ -998,7 +1015,8 @@ def _verify_bake(args: argparse.Namespace) -> int:
         "reopened": str(reopened),
         "items_checked": len(expected.get("items", [])),
         "mismatches": mismatches,
-        "passed": not mismatches,
+        "bounds_passed": not mismatches,
+        "passed": not mismatches and not args.check,
     }
     if args.check:
         result["rubric"] = args.check
@@ -1007,6 +1025,18 @@ def _verify_bake(args: argparse.Namespace) -> int:
     report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     if args.check:
         result["visual_checks"] = _compare_captures(args, expected, actual)
+        result["verified"] = (
+            not mismatches
+            and bool(result["visual_checks"])
+            and all(
+                check.get("status") == "verdict"
+                and not check.get("live_capture_stale")
+                and re.search(r"\bMATCH\b", check.get("verdict", ""))
+                and not re.search(r"\bMISMATCH\b", check.get("verdict", ""))
+                for check in result["visual_checks"]
+            )
+        )
+        result["passed"] = result["verified"]
         report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     for line in mismatches:
         print("bake_mismatch " + line)
@@ -1018,10 +1048,10 @@ def _verify_bake(args: argparse.Namespace) -> int:
         else:
             print(f"bake_visual {check['camera']} {check['status']}: {check['error']}; report it as unverified")
     print(
-        f"verify_bake {'passed' if not mismatches else 'FAILED'} items={result['items_checked']} "
+        f"verify_bake {'passed' if result['passed'] else 'FAILED'} items={result['items_checked']} "
         f"mismatches={len(mismatches)} report={report}"
     )
-    return 0 if not mismatches else 1
+    return 0 if result["passed"] else 1
 
 
 def _activate_camera_code(args: argparse.Namespace) -> str:
@@ -1303,6 +1333,12 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if getattr(args, "size_xyz", None) is not None and any(value <= 0.0 for value in args.size_xyz):
         raise SystemExit("--size-xyz requires three positive values")
+    if (
+        os.environ.get("I4H_LOCAL_AGENT") == "1"
+        and args.command in {"capture-camera", "capture-viewport", "verify-bake"}
+        and not args.check
+    ):
+        raise SystemExit(f"{args.command}: Local Agent requires --check '<bounded rubric>'; no operation ran")
     before = getattr(args, "before", None)
     if before is not None:
         before(args)
