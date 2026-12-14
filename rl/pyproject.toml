@@ -38,6 +38,11 @@ line-length = 120
 [tool.ruff.lint]
 select = ["E", "F", "W", "UP", "B", "SIM"]
 
+[tool.uv]
+# orjson has unpatched critical CVEs (NVBug 7232792); tensordict, its only
+# requester here, falls back to the standard library json module without it.
+exclude-dependencies = ["orjson"]
+
 [tool.uv.sources]
 i4h-common = { path = "../common", editable = true }
 torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" }]

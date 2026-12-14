@@ -723,10 +723,10 @@ def test_the_agent_config_loads_the_skill_gate_plugin(tmp_path) -> None:
     assert SKILL_GATE.is_file()
 
 
-def test_skill_gate_zero_leaves_the_plugin_out(tmp_path) -> None:
+def test_skill_gate_zero_keeps_execution_authorization_enforcement(tmp_path) -> None:
     done, root = _write_agent_config(tmp_path, I4H_AGENT_SKILL_GATE="0")
     assert done.returncode == 0, done.stderr
-    assert _agent_config(root)["plugin"] == []
+    assert _agent_config(root)["plugin"] == [SKILL_GATE.as_uri()]
 
 
 def test_an_invalid_skill_gate_setting_stops_the_agent(tmp_path) -> None:
