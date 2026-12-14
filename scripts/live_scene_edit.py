@@ -548,6 +548,9 @@ payload = {
     "last_live_edit_ns": """
         + repr(_last_live_edit())
         + """,
+    "last_content_edit_ns": """
+        + repr(_last_content_edit())
+        + """,
 }
 if "world" in baseline:
     payload["world"] = baseline["world"]
@@ -639,12 +642,50 @@ def _live_edit_stamp() -> Path:
     return _bridge_state() / "live_edit.stamp"
 
 
-def _mark_live_edit(args: argparse.Namespace) -> None:
+def _content_edit_stamp() -> Path:
+    """Touched by every live edit that can change what a camera shows: assets, primitives, transforms, scale and
+    removals. A new camera from the viewport is a live edit but leaves every other camera's image as it was."""
+    return _bridge_state() / "live_content_edit.stamp"
+
+
+def _touch(*stamps: Path) -> None:
     if os.environ.get("I4H_LOCAL_AGENT") != "1":
         return
-    stamp = _live_edit_stamp()
-    stamp.parent.mkdir(parents=True, exist_ok=True)
-    stamp.touch()
+    for stamp in stamps:
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        stamp.touch()
+
+
+def _mark_live_edit(args: argparse.Namespace) -> None:
+    _touch(_live_edit_stamp(), _content_edit_stamp())
+
+
+ENVIRONMENT_PRIM = re.compile(r"^/World/envs/env_\d+/[^/]")
+
+
+def _require_environment_prim(args: argparse.Namespace) -> None:
+    """Under the Local Agent, add prims only under an environment root: export-scene, and so the bake, reads only
+    that root, and a prim beside it is lost at bake without a word (NVBug 7184853)."""
+    if os.environ.get("I4H_LOCAL_AGENT") != "1" or ENVIRONMENT_PRIM.match(args.prim_path):
+        return
+    name = args.prim_path.rstrip("/").rsplit("/", 1)[-1] or "<Name>"
+    raise SystemExit(
+        f"{args.command}: {args.prim_path} is outside the environment root /World/envs/env_0, which is all "
+        "export-scene bakes, so it would be lost at bake. Nothing was added. Use "
+        f"--prim-path /World/envs/env_0/{name}."
+    )
+
+
+def _mark_prim_added(args: argparse.Namespace) -> None:
+    _require_environment_prim(args)
+    _mark_live_edit(args)
+
+
+def _mark_camera_added(args: argparse.Namespace) -> None:
+    """A camera added from the viewport needs a visual check of its own, but does not void earlier checks of
+    other cameras: it changes no geometry they see (NVBug 7184853)."""
+    _require_environment_prim(args)
+    _touch(_live_edit_stamp())
 
 
 def _visual_check_dir(args: argparse.Namespace) -> Path:
@@ -668,6 +709,14 @@ def _last_live_edit() -> int:
     """When the Local Agent last edited the live stage (ns), or 0 when no edit was stamped."""
     try:
         return _live_edit_stamp().stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
+def _last_content_edit() -> int:
+    """When the Local Agent last changed what a camera shows in the live stage (ns), or 0 when no such edit."""
+    try:
+        return _content_edit_stamp().stat().st_mtime_ns
     except OSError:
         return 0
 
@@ -813,7 +862,8 @@ def _require_attached_cameras(args: argparse.Namespace) -> int:
             "After the fix, check the camera with `capture-camera --check` and export again."
         )
     if os.environ.get("I4H_LOCAL_AGENT") == "1":
-        last_edit = _last_live_edit()
+        # An attached camera's check stays valid until an edit changes what it shows; a new room camera does not.
+        last_edit = _last_content_edit()
         checked = {camera for mtime, camera, _ in _camera_checks(_visual_check_dir(args)) if mtime >= last_edit}
         unchecked = [
             f"{item['relative_prim_path']}:{camera['alias']} ({camera['prim_path']})"
@@ -968,9 +1018,11 @@ def _compare_captures(args: argparse.Namespace, expected: dict, actual: dict) ->
     captures = run_dir / "verify_bake"
     # The last live edit before the export, as the snapshot recorded it: the shared stamp has moved on if the
     # reopened session or another scene was edited since. Edits are stamped only under the Local Agent.
-    last_edit = expected.get("last_live_edit_ns")
+    # A camera's capture is stale only after an edit that changes what it shows (last_content_edit_ns); older
+    # snapshots recorded only the last live edit of any kind.
+    last_edit = expected.get("last_content_edit_ns", expected.get("last_live_edit_ns"))
     if not isinstance(last_edit, int):
-        last_edit = _last_live_edit()
+        last_edit = _last_content_edit()
     checks = []
     for camera in declared_cameras(expected, actual):
         check = {"camera": camera["name"], "live_prim": camera["live"], "reopened_prim": camera["reopened"]}
@@ -1214,7 +1266,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_usd.add_argument("--name")
     add_usd.add_argument("--physics", choices=("static", "rigid"), default="static")
     add_usd.add_argument("--mass", type=_positive_float)
-    add_usd.set_defaults(code_builder=_add_usd_code, before=_mark_live_edit)
+    add_usd.set_defaults(code_builder=_add_usd_code, before=_mark_prim_added)
 
     known = subparsers.add_parser("add-known-asset", help="add one asset with its canonical scale")
     known.add_argument("--asset", choices=sorted(AUTHORING_ASSETS), required=True)
@@ -1222,7 +1274,7 @@ def build_parser() -> argparse.ArgumentParser:
     known.add_argument("--position", type=_vec3, default=(0.0, 0.0, 0.0))
     known.add_argument("--rotation", type=_vec3)
     known.add_argument("--name")
-    known.set_defaults(code_builder=_add_known_asset_code, before=_mark_live_edit)
+    known.set_defaults(code_builder=_add_known_asset_code, before=_mark_prim_added)
 
     transform = subparsers.add_parser("set-transform", help="change one live prim transform")
     transform.add_argument("--prim-path", required=True)
@@ -1249,7 +1301,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_cube.add_argument("--name")
     add_cube.add_argument("--physics", choices=("static", "rigid"), default="static")
     add_cube.add_argument("--mass", type=_positive_float)
-    add_cube.set_defaults(code_builder=_add_cube_code, before=_mark_live_edit)
+    add_cube.set_defaults(code_builder=_add_cube_code, before=_mark_prim_added)
 
     set_view = subparsers.add_parser("set-view", help="move and activate the perspective camera")
     set_view.add_argument("--eye", type=_vec3, required=True)
@@ -1266,7 +1318,7 @@ def build_parser() -> argparse.ArgumentParser:
     camera.add_argument("--alias")
     camera.add_argument("--width", type=int, default=640)
     camera.add_argument("--height", type=int, default=480)
-    camera.set_defaults(code_builder=_camera_from_view_code, before=_mark_live_edit)
+    camera.set_defaults(code_builder=_camera_from_view_code, before=_mark_camera_added)
 
     export_scene = subparsers.add_parser(
         "export-scene",
