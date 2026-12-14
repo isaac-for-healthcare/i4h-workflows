@@ -17,6 +17,7 @@ in the open viewport before the next change starts.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import inspect
 import json
 import math
@@ -647,6 +648,27 @@ def _vlcheck_record(image: Path) -> Path:
     return image.with_name(image.name + VLCHECK_SUFFIX)
 
 
+def _viewport_framing(image: Path, *, checked: bool = True) -> dict | None:
+    """Framing tied to these image bytes, from a checked record or Kit's fresh capture sidecar."""
+    path = _vlcheck_record(image) if checked else image.with_name(image.name + ".viewport.json")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        framing = data.get("viewport") if checked else data
+        if (
+            not isinstance(framing, dict)
+            or not isinstance(framing.get("camera"), str)
+            or not framing["camera"]
+            or not isinstance(framing.get("resolution"), list)
+            or len(framing["resolution"]) != 2
+            or any(type(value) is not int or value <= 0 for value in framing["resolution"])
+            or framing.get("image_sha256") != hashlib.sha256(image.read_bytes()).hexdigest()
+        ):
+            return None
+        return framing
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 def _vlcheck(images: list[Path], prompt: str) -> dict[str, str]:
     """The vision model's verdict on the images, or why there is none (status "deferred")."""
     result = subprocess.run(
@@ -686,6 +708,8 @@ def _visual_check(args: argparse.Namespace) -> int:
         "rubric": args.check,
         **_vlcheck([image], args.check),
     }
+    if args.command == "capture-viewport":
+        record["viewport"] = _viewport_framing(image, checked=False)
     _vlcheck_record(image).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     if record["status"] == "deferred":
         print(f"visual validation deferred: {record['error']}; report it as deferred, never as verified")
@@ -1104,6 +1128,7 @@ def _compare_captures(args: argparse.Namespace, expected: dict, actual: dict) ->
     for camera in cameras:
         check = {"camera": camera["name"], "live_prim": camera["live"], "reopened_prim": camera["reopened"]}
         live_image, stale = _live_capture(run_dir, None if viewport else camera["live"] or "", last_edit)
+        framing = _viewport_framing(live_image) if viewport and live_image else None
         check["live_image"] = str(live_image or "")
         if stale:
             check["live_capture_stale"] = True
@@ -1117,10 +1142,18 @@ def _compare_captures(args: argparse.Namespace, expected: dict, actual: dict) ->
             )
         elif not viewport and not camera["reopened"]:
             check.update(status="no reopened camera", verdict="", error="missing from the reopened scene")
+        elif viewport and framing is None:
+            check.update(
+                status="no viewport framing",
+                verdict="",
+                error="recapture the live viewport with capture-viewport --check to record its framing",
+            )
         else:
             image = captures / (re.sub(r"[^A-Za-z0-9_.-]+", "_", camera["name"]) + ".png")
             check["reopened_image"] = str(image)
-            capture = argparse.Namespace(prim_path=camera["reopened"], output_path=str(image), steps=args.steps)
+            capture = argparse.Namespace(
+                prim_path=camera["reopened"], output_path=str(image), steps=args.steps, framing=framing
+            )
             try:
                 code = _capture_viewport_code(capture) if viewport else _capture_camera_code(capture)
                 _send(code, args.timeout)
@@ -1244,17 +1277,46 @@ print(
 
 def _capture_viewport_code(args: argparse.Namespace) -> str:
     return f"""
+import hashlib
+import json
 import os
+import omni.usd
 from isaacsim.core.experimental.utils import app as app_utils
 from omni.kit.viewport.utility import get_active_viewport
 from omni.kit.widget.viewport.capture import FileCapture
+from pxr import Usd, UsdGeom
 output_path = {args.output_path!r}
 parent = os.path.dirname(output_path)
 if parent:
     os.makedirs(parent, exist_ok=True)
 previous_mtime = os.stat(output_path).st_mtime_ns if os.path.exists(output_path) else None
 viewport = get_active_viewport()
+stage = omni.usd.get_context().get_stage()
+framing = {getattr(args, 'framing', None)!r}
+if framing is not None:
+    saved = Usd.Stage.CreateInMemory()
+    if not saved.GetRootLayer().ImportFromString(framing["camera"]):
+        raise RuntimeError("invalid saved viewport camera")
+    source = UsdGeom.Camera(saved.GetPrimAtPath("/Camera"))
+    if not source:
+        raise RuntimeError("saved viewport framing has no camera")
+    # A session-layer UI camera does not alter a baked asset or require a saved scene camera.
+    with Usd.EditContext(stage, stage.GetSessionLayer()):
+        camera = UsdGeom.Camera.Define(stage, "/OmniverseKit_Persp")
+        camera.SetFromCamera(source.GetCamera(Usd.TimeCode.Default()), Usd.TimeCode.Default())
+    viewport.camera_path = "/OmniverseKit_Persp"
+    viewport.fill_frame = False
+    viewport.resolution = tuple(framing["resolution"])
 app_utils.update_app(steps={args.steps})
+source = UsdGeom.Camera(stage.GetPrimAtPath(viewport.camera_path))
+if not source:
+    raise RuntimeError("active viewport has no camera")
+# GetCamera records the world transform, including the live camera's parent transforms.
+saved = Usd.Stage.CreateInMemory()
+UsdGeom.Camera.Define(saved, "/Camera").SetFromCamera(
+    source.GetCamera(Usd.TimeCode.Default()), Usd.TimeCode.Default()
+)
+framing = {{"camera": saved.GetRootLayer().ExportToString(), "resolution": [int(v) for v in viewport.resolution]}}
 viewport.schedule_capture(FileCapture(output_path))
 app_utils.update_app(steps={args.steps})
 if not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
@@ -1262,6 +1324,10 @@ if not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
 current_mtime = os.stat(output_path).st_mtime_ns
 if previous_mtime is not None and current_mtime == previous_mtime:
     raise RuntimeError("viewport capture did not update the existing file: " + output_path)
+with open(output_path, "rb") as stream:
+    framing["image_sha256"] = hashlib.sha256(stream.read()).hexdigest()
+with open(output_path + ".viewport.json", "w", encoding="utf-8") as stream:
+    json.dump(framing, stream)
 print(
     "live_edit_complete captured_viewport="
     + str(viewport.camera_path)

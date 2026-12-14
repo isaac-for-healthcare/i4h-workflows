@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import importlib.util
 import json
 import math
@@ -1286,6 +1287,14 @@ def _camera_free_bake(tmp_path, module, monkeypatch):
     run_dir = tmp_path / "run"
     sent = _fake_checkout(tmp_path, module, monkeypatch, snapshot=_snapshot(_item("BlueCube")))
     monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    image = run_dir / "captures" / "viewport.png"
+    image.parent.mkdir(parents=True)
+    framing = {
+        "camera": '#usda 1.0\ndef Camera "Camera" {\n float focalLength = 28\n}\n',
+        "resolution": [800, 600],
+        "image_sha256": hashlib.sha256(b"png").hexdigest(),
+    }
+    image.with_name(image.name + ".viewport.json").write_text(json.dumps(framing))
     _check_capture(module, run_dir / "captures" / "viewport.png")
     assert module.main(_export_argv(run_dir)) == 0
     kit = module._send
@@ -1334,12 +1343,26 @@ def test_camera_free_bake_compares_viewports(tmp_path, monkeypatch, verdict, sta
     assert report["passed"] is (exit_code == 0)
     assert report["visual_checks"][0]["camera"] == "viewport"
     assert judged == [[run_dir / "captures" / "viewport.png", run_dir / "verify_bake" / "viewport.png"]]
-    assert len(sent) == 2  # Reopened snapshot and a fresh viewport capture; no camera is created.
+    assert len(sent) == 2  # Reopened snapshot and a fresh viewport capture; no camera needs baking.
     assert "captured_viewport=" in sent[1]
+    framing = json.loads((run_dir / "captures" / "viewport.png.vlcheck.json").read_text())["viewport"]
+    restored = ast.literal_eval(re.search(r"^framing = (.+)$", sent[1], re.M).group(1))
+    assert restored == framing
 
 
 @pytest.mark.parametrize(
-    "failure", ["missing", "camera-only", "stale-record", "stale-image", "capture-failed", "empty-image"]
+    "failure",
+    [
+        "missing",
+        "camera-only",
+        "stale-record",
+        "stale-image",
+        "capture-failed",
+        "empty-image",
+        "no-framing",
+        "changed-image",
+        "bad-resolution",
+    ],
 )
 def test_camera_free_bake_requires_fresh_viewport_evidence(tmp_path, monkeypatch, failure):
     module = _load_script()
@@ -1359,6 +1382,15 @@ def test_camera_free_bake_requires_fresh_viewport_evidence(tmp_path, monkeypatch
     elif failure.startswith("stale-"):
         old = live["last_content_edit_ns"] - 1_000
         os.utime(record if failure == "stale-record" else image, ns=(old, old))
+    elif failure == "changed-image":
+        image.write_bytes(b"a different unchecked frame")
+    elif failure in {"no-framing", "bad-resolution"}:
+        data = json.loads(record.read_text())
+        if failure == "no-framing":
+            data.pop("viewport")
+        else:
+            data["viewport"]["resolution"] = [0, 600]
+        record.write_text(json.dumps(data))
     else:
         kit = module._send
 
@@ -1393,6 +1425,8 @@ def test_camera_free_bake_requires_fresh_viewport_evidence(tmp_path, monkeypatch
     check = report["visual_checks"][0]
     if failure.startswith("stale-"):
         assert check["live_capture_stale"] is True
+    elif failure in {"no-framing", "changed-image", "bad-resolution"}:
+        assert check["status"] == "no viewport framing"
     else:
         assert check["status"] == ("no live capture" if failure in {"missing", "camera-only"} else "capture failed")
 
