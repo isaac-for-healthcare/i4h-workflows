@@ -2036,3 +2036,34 @@ def test_the_g1_controller_onnx_threads_are_capped_only_on_aarch64(monkeypatch, 
 def test_setup_applies_the_onnx_thread_patch() -> None:
     setup = (ROOT / "third_party" / "setup.sh").read_text()
     assert '"${THIRD_PARTY_DIR}/isaaclab_arena_wbc_onnx_threads.patch"' in setup
+
+
+def test_navigation_replay_arguments_do_not_leak_shared_values_to_hydra(tmp_path):
+    import argparse
+
+    import h5py
+
+    path = tmp_path / "demos.hdf5"
+    with h5py.File(path, "w") as handle:
+        handle.create_group("data").attrs["env_args"] = json.dumps({"catheter_backend": "numerical"})
+    _schema2_recording(path)
+    command = _plan("endoluminal_navigation", "--replay", str(path), "--episode", "0").command
+    # Lab and Arena parse the same argv independently, then intersect unknown
+    # tokens by value. Duplicate dataset paths and episode numbers must not
+    # survive as spurious Hydra overrides after both parsers consume them.
+    relevant = []
+    names = {"--dataset_file", "--select_episodes", "--navigation_replay_file", "--navigation_replay_episode"}
+    for index, token in enumerate(command):
+        if token.split("=", 1)[0] in names:
+            relevant.append(token)
+            if "=" not in token:
+                relevant.append(command[index + 1])
+    lab = argparse.ArgumentParser()
+    lab.add_argument("--dataset_file")
+    lab.add_argument("--select_episodes", nargs="+", type=int)
+    arena = argparse.ArgumentParser()
+    arena.add_argument("--navigation_replay_file")
+    arena.add_argument("--navigation_replay_episode", type=int)
+    _, unknown_lab = lab.parse_known_args(relevant)
+    _, unknown_arena = arena.parse_known_args(relevant)
+    assert [value for value in unknown_lab if value in unknown_arena] == []

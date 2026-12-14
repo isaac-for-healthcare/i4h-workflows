@@ -587,9 +587,12 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
     if catheter_backend is not None:
         environment += ["--catheter_backend", catheter_backend]
     if mode == "replay" and catheter_backend == "numerical":
-        environment += ["--navigation_replay_file", str(_caller_path(args.replay))]
+        # Lab and Arena intersect leftover argv tokens by value. Keep these
+        # values attached so the identical dataset path / selected index in
+        # Lab's own arguments cannot leak back out as Hydra overrides.
+        environment += ["--navigation_replay_file=" + str(_caller_path(args.replay))]
         if args.episode is not None:
-            environment += ["--navigation_replay_episode", str(args.episode)]
+            environment += ["--navigation_replay_episode=" + str(args.episode)]
     for twin in _patient_paths(args.patient_twin):
         environment += ["--patient_twin", str(twin)]
     if args.vessel_contrast:
