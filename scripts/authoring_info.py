@@ -47,6 +47,44 @@ def _require_export_after_last_live_edit(path: Path) -> None:
         )
 
 
+def _scenes_with_embodiment(manifest_name: str) -> list[str]:
+    """Maintained scene sources whose manifest declares this embodiment: the pattern a bake copies."""
+    sources: list[str] = []
+    for manifest in sorted((WORKFLOWS_ROOT / "arena" / "i4h_arena" / "scenes" / "manifest").glob("*.yaml")):
+        lines = manifest.read_text(encoding="utf-8").splitlines()
+        if f"embodiment: {manifest_name}" not in lines:
+            continue
+        impl = next((line.split(":", 1)[1].strip() for line in lines if line.startswith("impl:")), "")
+        module = impl.split(":", 1)[0]
+        if module:
+            sources.append("arena/" + module.replace(".", "/") + ".py")
+    return sources
+
+
+def _robot_bake_plan(item: dict[str, Any], environment_root: str) -> dict[str, Any]:
+    """How a robot of the live snapshot is baked: as its registered embodiment, never as a USD asset (NVBug 7184853)."""
+    embodiment = item["catalog"]["embodiment"]
+    return {
+        "prim": item.get("prim_path") or f"{environment_root}/{item['relative_prim_path']}",
+        "embodiment_module": embodiment["module"],
+        "embodiment_registry_name": embodiment["registry_name"],
+        "initial_pose": {"position_xyz": item["position_m"], "rotation_xyzw": item["rotation_xyzw"]},
+        "manifest": {
+            "embodiment": embodiment["manifest_name"],
+            "cameras": [alias for alias, _ in embodiment["camera_aliases"]],
+            "robots": [embodiment["robot_name"]],
+        },
+        "pattern": _scenes_with_embodiment(embodiment["manifest_name"]),
+        "how": (
+            f"In the scene class, import {embodiment['module']} in register_assets, build the embodiment with "
+            f"registry.get_asset_by_name({embodiment['registry_name']!r})(...), call set_initial_pose(ArenaPose("
+            "position_xyz=initial_pose.position_xyz, rotation_xyzw=initial_pose.rotation_xyzw)) and pass it as "
+            "the Arena environment's embodiment, as the pattern scenes do. Declare the manifest values in the "
+            "scene manifest. Do not add the robot's USD to the asset source: the embodiment spawns it."
+        ),
+    }
+
+
 def _resolved_snapshot(path: Path, workflow: str) -> dict[str, Any]:
     _require_export_after_last_live_edit(path)
     snapshot = load_snapshot(path, workflow)
@@ -56,9 +94,11 @@ def _resolved_snapshot(path: Path, workflow: str) -> dict[str, Any]:
         if item["kind"] == "known_asset":
             item["catalog"] = asdict(authoring_asset(item["preset"]))
         items.append(item)
+    robots = [item for item in items if item.get("catalog", {}).get("embodiment")]
     return {
         "snapshot": {**snapshot, "items": items},
         "manifest_capabilities": manifest_capabilities(snapshot),
+        "bake_plan": {"robots": [_robot_bake_plan(item, snapshot["environment_root"]) for item in robots]},
     }
 
 

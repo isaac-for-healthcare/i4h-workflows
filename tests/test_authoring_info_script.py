@@ -83,6 +83,38 @@ def test_snapshot_info_resolves_catalog_and_manifest_facts(tmp_path: Path, capsy
     }
 
 
+def test_snapshot_plans_each_robot_as_its_registered_embodiment(tmp_path: Path, capsys) -> None:
+    # NVBug 7184853: the Local Agent baked a live G1 as a USD asset with embodiment="g1", which no scene can
+    # build. The snapshot names the registered embodiment, its pose, the manifest names and the scenes to copy.
+    module = _load_script("authoring_info.py")
+    snapshot = tmp_path / "snapshot.json"
+    snapshot.write_text(json.dumps(_snapshot()), encoding="utf-8")
+
+    assert module.main(["snapshot", "fast_room", str(snapshot)]) == 0
+
+    (robot,) = json.loads(capsys.readouterr().out)["bake_plan"]["robots"]
+    assert robot["prim"] == "/World/CustomEnv/Robot"
+    assert robot["embodiment_module"] == "i4h_arena.embodiments.g1"
+    assert robot["embodiment_registry_name"] == "g1_locomanip_wbc_joint"
+    assert robot["initial_pose"] == {"position_xyz": [-2.64008, 0.0, 0.792273], "rotation_xyzw": [0.0, 0.0, 0.0, 1.0]}
+    assert robot["manifest"] == {"embodiment": "g1", "cameras": ["head"], "robots": ["robot"]}
+    assert "arena/i4h_arena/scenes/g1_cart.py" in robot["pattern"]
+    root = Path(__file__).parents[1]
+    assert all((root / source).is_file() for source in robot["pattern"])
+    assert "Do not add the robot's USD to the asset source" in robot["how"]
+
+
+def test_a_snapshot_without_a_robot_plans_none(tmp_path: Path, capsys) -> None:
+    module = _load_script("authoring_info.py")
+    data = _snapshot()
+    data["items"] = [item for item in data["items"] if item["name"] != "robot"]
+    snapshot = tmp_path / "snapshot.json"
+    snapshot.write_text(json.dumps(data), encoding="utf-8")
+
+    assert module.main(["snapshot", "fast_room", str(snapshot)]) == 0
+    assert json.loads(capsys.readouterr().out)["bake_plan"] == {"robots": []}
+
+
 def test_local_agent_snapshot_refuses_an_export_older_than_the_last_live_edit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:

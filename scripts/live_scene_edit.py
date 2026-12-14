@@ -17,18 +17,25 @@ in the open viewport before the next change starts.
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import math
 import os
 import re
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 
 WORKFLOWS_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORKFLOWS_ROOT / "arena"))
 
-from i4h_arena.assets.authoring_catalog import AUTHORING_ASSETS, authoring_asset
+from i4h_arena.assets.authoring_catalog import (
+    AUTHORING_ASSETS,
+    authoring_asset,
+    nearest_rectangle_side,
+    spawn_pose_facing_rectangle,
+)
 
 
 def _rotation_matrix_xyz(rotation_deg: tuple[float, float, float]) -> tuple[tuple[float, ...], ...]:
@@ -282,6 +289,61 @@ if not prim or not prim.IsValid():
     raise RuntimeError("missing prim: " + path)
 xform = UsdGeom.XformCommonAPI(prim)
 {chr(10).join(assignments)}
+""" + _visible_tail(args.prim_path, steps=args.steps)
+
+
+def _place_facing_code(args: argparse.Namespace) -> str:
+    """Move a +X-forward robot to a set distance from the nearest edge of a target's live bounds, facing its centre.
+
+    The pose math is the catalog's own (``spawn_pose_facing_rectangle``, ``nearest_rectangle_side``), sent to
+    Kit as source so that the live edit and the code that bakes it agree. The robot keeps its base height and
+    stays upright: only its translation and yaw change.
+    """
+    helpers = "\n\n".join(
+        textwrap.dedent(inspect.getsource(function))
+        for function in (nearest_rectangle_side, spawn_pose_facing_rectangle)
+    )
+    return f"""
+import math
+import omni.usd
+from isaacsim.core.experimental.utils import app as app_utils
+from pxr import Gf, Usd, UsdGeom
+
+{helpers}
+
+stage = omni.usd.get_context().get_stage()
+path = {args.prim_path!r}
+target_path = {args.target!r}
+robot = stage.GetPrimAtPath(path)
+target = stage.GetPrimAtPath(target_path)
+for name, prim in ((path, robot), (target_path, target)):
+    if not prim or not prim.IsValid():
+        raise RuntimeError("missing prim: " + name)
+now = Usd.TimeCode.Default()
+bounds = UsdGeom.BBoxCache(now, [UsdGeom.Tokens.default_, UsdGeom.Tokens.render], useExtentsHint=True)
+box = bounds.ComputeWorldBound(target).ComputeAlignedRange()
+low, high = box.GetMin(), box.GetMax()
+center = ((low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0)
+half = ((high[0] - low[0]) / 2.0, (high[1] - low[1]) / 2.0)
+parent_to_world = UsdGeom.Xformable(robot.GetParent()).ComputeLocalToWorldTransform(now)
+if abs(parent_to_world.ExtractRotationQuat().GetReal()) < 0.999999:
+    raise RuntimeError("place-facing needs an unrotated parent for " + path)
+base = UsdGeom.Xformable(robot).ComputeLocalToWorldTransform(now).ExtractTranslation()
+side = {args.side!r} or nearest_rectangle_side(center_xy=center, half_extents_xy=half, point_xy=(base[0], base[1]))
+position, rotation = spawn_pose_facing_rectangle(
+    center_xy=center,
+    half_extents_xy=half,
+    edge_distance_m={args.edge_distance!r},
+    base_z_m=float(base[2]),
+    side=side,
+)
+yaw_deg = math.degrees(2.0 * math.atan2(rotation[2], rotation[3]))
+xform = UsdGeom.XformCommonAPI(robot)
+xform.SetTranslate(parent_to_world.GetInverse().Transform(Gf.Vec3d(*position)))
+xform.SetRotate(Gf.Vec3f(0.0, 0.0, yaw_deg), UsdGeom.XformCommonAPI.RotationOrderXYZ)
+print("place_facing side=" + side + " edge_distance_m={args.edge_distance!r} yaw_deg=" + str(round(yaw_deg, 3)))
+print("place_facing base_world=" + str(tuple(round(v, 4) for v in position)) + " rotation_xyzw=" + str(rotation))
+print("place_facing target_center_xy=" + str(center) + " target_half_extents_xy=" + str(half))
 """ + _visible_tail(args.prim_path, steps=args.steps)
 
 
@@ -548,6 +610,9 @@ payload = {
     "last_live_edit_ns": """
         + repr(_last_live_edit())
         + """,
+    "last_content_edit_ns": """
+        + repr(_last_content_edit())
+        + """,
 }
 if "world" in baseline:
     payload["world"] = baseline["world"]
@@ -639,12 +704,50 @@ def _live_edit_stamp() -> Path:
     return _bridge_state() / "live_edit.stamp"
 
 
-def _mark_live_edit(args: argparse.Namespace) -> None:
+def _content_edit_stamp() -> Path:
+    """Touched by every live edit that can change what a camera shows: assets, primitives, transforms, scale and
+    removals. A new camera from the viewport is a live edit but leaves every other camera's image as it was."""
+    return _bridge_state() / "live_content_edit.stamp"
+
+
+def _touch(*stamps: Path) -> None:
     if os.environ.get("I4H_LOCAL_AGENT") != "1":
         return
-    stamp = _live_edit_stamp()
-    stamp.parent.mkdir(parents=True, exist_ok=True)
-    stamp.touch()
+    for stamp in stamps:
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        stamp.touch()
+
+
+def _mark_live_edit(args: argparse.Namespace) -> None:
+    _touch(_live_edit_stamp(), _content_edit_stamp())
+
+
+ENVIRONMENT_PRIM = re.compile(r"^/World/envs/env_\d+/[^/]")
+
+
+def _require_environment_prim(args: argparse.Namespace) -> None:
+    """Under the Local Agent, add prims only under an environment root: export-scene, and so the bake, reads only
+    that root, and a prim beside it is lost at bake without a word (NVBug 7184853)."""
+    if os.environ.get("I4H_LOCAL_AGENT") != "1" or ENVIRONMENT_PRIM.match(args.prim_path):
+        return
+    name = args.prim_path.rstrip("/").rsplit("/", 1)[-1] or "<Name>"
+    raise SystemExit(
+        f"{args.command}: {args.prim_path} is outside the environment root /World/envs/env_0, which is all "
+        "export-scene bakes, so it would be lost at bake. Nothing was added. Use "
+        f"--prim-path /World/envs/env_0/{name}."
+    )
+
+
+def _mark_prim_added(args: argparse.Namespace) -> None:
+    _require_environment_prim(args)
+    _mark_live_edit(args)
+
+
+def _mark_camera_added(args: argparse.Namespace) -> None:
+    """A camera added from the viewport needs a visual check of its own, but does not void earlier checks of
+    other cameras: it changes no geometry they see (NVBug 7184853)."""
+    _require_environment_prim(args)
+    _touch(_live_edit_stamp())
 
 
 def _visual_check_dir(args: argparse.Namespace) -> Path:
@@ -668,6 +771,14 @@ def _last_live_edit() -> int:
     """When the Local Agent last edited the live stage (ns), or 0 when no edit was stamped."""
     try:
         return _live_edit_stamp().stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
+def _last_content_edit() -> int:
+    """When the Local Agent last changed what a camera shows in the live stage (ns), or 0 when no such edit."""
+    try:
+        return _content_edit_stamp().stat().st_mtime_ns
     except OSError:
         return 0
 
@@ -813,7 +924,8 @@ def _require_attached_cameras(args: argparse.Namespace) -> int:
             "After the fix, check the camera with `capture-camera --check` and export again."
         )
     if os.environ.get("I4H_LOCAL_AGENT") == "1":
-        last_edit = _last_live_edit()
+        # An attached camera's check stays valid until an edit changes what it shows; a new room camera does not.
+        last_edit = _last_content_edit()
         checked = {camera for mtime, camera, _ in _camera_checks(_visual_check_dir(args)) if mtime >= last_edit}
         unchecked = [
             f"{item['relative_prim_path']}:{camera['alias']} ({camera['prim_path']})"
@@ -968,9 +1080,11 @@ def _compare_captures(args: argparse.Namespace, expected: dict, actual: dict) ->
     captures = run_dir / "verify_bake"
     # The last live edit before the export, as the snapshot recorded it: the shared stamp has moved on if the
     # reopened session or another scene was edited since. Edits are stamped only under the Local Agent.
-    last_edit = expected.get("last_live_edit_ns")
+    # A camera's capture is stale only after an edit that changes what it shows (last_content_edit_ns); older
+    # snapshots recorded only the last live edit of any kind.
+    last_edit = expected.get("last_content_edit_ns", expected.get("last_live_edit_ns"))
     if not isinstance(last_edit, int):
-        last_edit = _last_live_edit()
+        last_edit = _last_content_edit()
     checks = []
     for camera in declared_cameras(expected, actual):
         check = {"camera": camera["name"], "live_prim": camera["live"], "reopened_prim": camera["reopened"]}
@@ -1214,7 +1328,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_usd.add_argument("--name")
     add_usd.add_argument("--physics", choices=("static", "rigid"), default="static")
     add_usd.add_argument("--mass", type=_positive_float)
-    add_usd.set_defaults(code_builder=_add_usd_code, before=_mark_live_edit)
+    add_usd.set_defaults(code_builder=_add_usd_code, before=_mark_prim_added)
 
     known = subparsers.add_parser("add-known-asset", help="add one asset with its canonical scale")
     known.add_argument("--asset", choices=sorted(AUTHORING_ASSETS), required=True)
@@ -1222,7 +1336,7 @@ def build_parser() -> argparse.ArgumentParser:
     known.add_argument("--position", type=_vec3, default=(0.0, 0.0, 0.0))
     known.add_argument("--rotation", type=_vec3)
     known.add_argument("--name")
-    known.set_defaults(code_builder=_add_known_asset_code, before=_mark_live_edit)
+    known.set_defaults(code_builder=_add_known_asset_code, before=_mark_prim_added)
 
     transform = subparsers.add_parser("set-transform", help="change one live prim transform")
     transform.add_argument("--prim-path", required=True)
@@ -1230,6 +1344,22 @@ def build_parser() -> argparse.ArgumentParser:
     transform.add_argument("--rotation", type=_vec3)
     transform.add_argument("--scale", type=_vec3)
     transform.set_defaults(code_builder=_transform_code, before=_mark_live_edit)
+
+    facing = subparsers.add_parser(
+        "place-facing",
+        help="move a robot to a set distance from the nearest edge of a target's bounds, upright and facing its centre",
+    )
+    facing.add_argument("--prim-path", required=True, help="the robot, e.g. /World/envs/env_0/Robot")
+    facing.add_argument("--target", required=True, help="the prim to face, e.g. /World/envs/env_0/SurgicalTable")
+    facing.add_argument(
+        "--edge-distance", type=float, required=True, help="metres from the target's nearest edge to the robot base"
+    )
+    facing.add_argument(
+        "--side",
+        choices=("-x", "+x", "-y", "+y"),
+        help="the target edge to stand at; default: the edge nearest the robot now",
+    )
+    facing.set_defaults(code_builder=_place_facing_code, before=_mark_live_edit)
 
     scale_by = subparsers.add_parser("scale-by", help="multiply one live prim's current scale")
     scale_by.add_argument("--prim-path", required=True)
@@ -1249,7 +1379,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_cube.add_argument("--name")
     add_cube.add_argument("--physics", choices=("static", "rigid"), default="static")
     add_cube.add_argument("--mass", type=_positive_float)
-    add_cube.set_defaults(code_builder=_add_cube_code, before=_mark_live_edit)
+    add_cube.set_defaults(code_builder=_add_cube_code, before=_mark_prim_added)
 
     set_view = subparsers.add_parser("set-view", help="move and activate the perspective camera")
     set_view.add_argument("--eye", type=_vec3, required=True)
@@ -1266,7 +1396,7 @@ def build_parser() -> argparse.ArgumentParser:
     camera.add_argument("--alias")
     camera.add_argument("--width", type=int, default=640)
     camera.add_argument("--height", type=int, default=480)
-    camera.set_defaults(code_builder=_camera_from_view_code, before=_mark_live_edit)
+    camera.set_defaults(code_builder=_camera_from_view_code, before=_mark_camera_added)
 
     export_scene = subparsers.add_parser(
         "export-scene",
