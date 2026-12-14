@@ -794,7 +794,14 @@ HEAD_OPTICS = {
 
 def _g1(head: str | None, **optics: object) -> dict:
     camera = {"alias": "head", "prim_path": head, **({**HEAD_OPTICS, **optics} if head else {"expected": LIVE_HEAD})}
-    return _item("Robot", kind="known_asset", preset="g1", prim_path=f"{ROOT}/Robot", attached_cameras=[camera])
+    return _item(
+        "Robot",
+        kind="known_asset",
+        preset="g1",
+        prim_path=f"{ROOT}/Robot",
+        attached_cameras=[camera],
+        joint_positions={"joint": 0.0},
+    )
 
 
 def test_export_scene_looks_up_each_attached_camera_live_and_baked() -> None:
@@ -877,8 +884,10 @@ def test_compare_snapshots_checks_the_baked_embodiment_camera() -> None:
     ]
     # A G1 baked as a plain USD, or a scene manifest without the head camera, spawns no RobotHeadCam.
     for reopened in (_g1(None), _item("Robot")):
-        (mismatch,) = module.compare_snapshots(live, _snapshot(reopened))
-        assert mismatch.startswith("Robot: attached head camera missing from the reopened scene")
+        mismatches = module.compare_snapshots(live, _snapshot(reopened))
+        assert any(
+            item.startswith("Robot: attached head camera missing from the reopened scene") for item in mismatches
+        )
 
 
 class _Prim:
@@ -930,6 +939,9 @@ def _run_export_code(code: str, prims: list[_Prim], monkeypatch: pytest.MonkeyPa
     monkeypatch.setitem(sys.modules, "pxr", pxr)
     monkeypatch.setitem(sys.modules, "omni", omni)
     monkeypatch.setitem(sys.modules, "omni.usd", omni.usd)
+    joints = ModuleType("i4h_arena.authoring_joints")
+    joints.robot_joint_positions = lambda prim, name: {"joint": 0.0}
+    monkeypatch.setitem(sys.modules, joints.__name__, joints)
     exec(compile(code, "export_remote.py", "exec"), {})  # noqa: S102 - the generated Kit script
 
 
@@ -1568,3 +1580,47 @@ def test_place_facing_works_in_the_parent_frame_and_honours_a_chosen_side() -> N
 
     assert applied["translate"] == pytest.approx((0.0, -1.9, 0.8))
     assert applied["rotate"] == pytest.approx((0.0, 0.0, 90.0))
+
+
+def test_robot_export_rereads_joint_pose_instead_of_its_saved_marker(tmp_path, monkeypatch):
+    module = _load_script()
+    prims = _g1_stage(BAKED_HEAD)
+    prims[1].marker["joint_positions"] = {"joint": 1.8}
+    args = module.build_parser().parse_args(_export_argv(tmp_path))
+    _run_export_code(args.code_builder(args), prims, monkeypatch)
+    (robot,) = json.loads((tmp_path / "live_scene.json").read_text())["items"]
+    assert robot["joint_positions"] == {"joint": 0.0}
+
+
+@pytest.mark.parametrize(
+    "joints, message",
+    [
+        ({"joint": 0.4}, "joint joint position"),
+        ({"wrong_joint": 0.0}, "joint joint missing"),
+        ({}, "reopened robot lacks joint_positions"),
+        ({"joint": float("nan")}, "joint joint position"),
+    ],
+)
+def test_robot_pose_difference_fails_even_with_identical_root_transforms(joints, message):
+    module = _load_script()
+    live, reopened = _g1(BAKED_HEAD), _g1(BAKED_HEAD)
+    reopened["joint_positions"] = joints
+    assert any(message in item for item in module.compare_snapshots(_snapshot(live), _snapshot(reopened)))
+
+
+def test_robot_joint_tolerance_is_absolute_near_zero():
+    module = _load_script()
+    live, reopened = _g1(BAKED_HEAD), _g1(BAKED_HEAD)
+    reopened["joint_positions"] = {"joint": 0.0005}
+    assert module.compare_snapshots(_snapshot(live), _snapshot(reopened)) == []
+    assert module.compare_snapshots(_snapshot(live), _snapshot(reopened), joint_position=0.0001)
+
+
+def test_old_robot_snapshot_requires_a_fresh_joint_capture():
+    module = _load_script()
+    live = _g1(BAKED_HEAD)
+    del live["joint_positions"]
+    assert any(
+        "export a fresh snapshot" in item
+        for item in module.compare_snapshots(_snapshot(live), _snapshot(_g1(BAKED_HEAD)))
+    )

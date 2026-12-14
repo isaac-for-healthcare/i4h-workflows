@@ -43,7 +43,9 @@ def runtime(monkeypatch):
 
     class Robot:
         def __init__(self, **kwargs):
-            self.scene_config = SimpleNamespace(robot=SimpleNamespace(spawn=Cfg()))
+            self.scene_config = SimpleNamespace(
+                robot=SimpleNamespace(spawn=Cfg(), init_state=SimpleNamespace(joint_pos={"joint.*": 1.2}))
+            )
             self.observation_config = SimpleNamespace(
                 policy=SimpleNamespace(object_position=object(), joint_pos=object())
             )
@@ -161,3 +163,21 @@ def test_authored_franka_does_not_observe_a_missing_phantom(runtime, enable_came
     assert robot.observation_config.policy.object_position is None
     assert robot.observation_config.policy.joint_pos is not None
     assert Robot().observation_config.policy.object_position is not None
+
+
+def test_saved_joint_pose_replaces_ready_pose_and_regex_defaults(runtime):
+    module, _, Robot = runtime
+    saved = {"panda_joint1": 0.15, "panda_joint2": -0.75}
+    _, robot = module.build_authored_content(
+        (item("known_asset", "robot", preset="franka_ultrasound", joint_positions=saved),), enable_cameras=True
+    )
+    assert robot.scene_config.robot.init_state.joint_pos == saved
+    assert Robot().scene_config.robot.init_state.joint_pos == {"joint.*": 1.2}
+
+
+def test_old_source_without_joint_positions_keeps_its_initial_pose(runtime):
+    module, _, _ = runtime
+    _, robot = module.build_authored_content(
+        (item("known_asset", "robot", preset="franka_ultrasound"),), enable_cameras=False
+    )
+    assert robot.scene_config.robot.init_state.joint_pos == {"joint.*": 1.2}

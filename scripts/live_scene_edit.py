@@ -261,9 +261,15 @@ def _add_known_asset_code(args: argparse.Namespace) -> str:
     )
     args.physics = preset.physics
     args.mass = preset.mass_kg
-    asset_code = _add_usd_code(args, finish=not preset.attached_cameras)
+    robot_pose = ""
+    if preset.embodiment is not None:
+        robot_pose = f"""
+from i4h_arena.authoring_joints import initialize_robot_preview
+initialize_robot_preview(stage.GetPrimAtPath(path), {args.asset!r})
+"""
+    asset_code = _add_usd_code(args, finish=not (preset.attached_cameras or robot_pose)) + robot_pose
     if not preset.attached_cameras:
-        return asset_code
+        return asset_code + (_visible_tail(args.prim_path, steps=args.steps) if robot_pose else "")
     return asset_code + _attached_cameras_code(args, preset) + _visible_tail(args.prim_path, steps=args.steps)
 
 
@@ -521,6 +527,9 @@ attached_by_preset = """
 attached_keys = """
         + repr(attached_keys)
         + """
+robot_names = """
+        + repr({name: preset.embodiment.robot_name for name, preset in AUTHORING_ASSETS.items() if preset.embodiment})
+        + """
 
 
 def camera_optics(camera):
@@ -584,6 +593,9 @@ for relative_path, marker in sorted(seed_by_path.items()):
         float(quat.GetReal()),
     ]
     item["scale"] = [float(value) for value in transform.GetScale()]
+    if marker["kind"] == "known_asset" and marker.get("preset") in robot_names:
+        from i4h_arena.authoring_joints import robot_joint_positions
+        item["joint_positions"] = robot_joint_positions(prim, robot_names[marker["preset"]])
     if marker["kind"] == "camera":
         item.update(camera_optics(UsdGeom.Camera(prim)))
     attached = []
@@ -1000,7 +1012,13 @@ def _differs(live: float | list[float], baked: float | list[float] | None, relat
 
 
 def compare_snapshots(
-    expected: dict, actual: dict, *, position_m: float = 0.005, rotation_deg: float = 1.0, relative: float = 0.01
+    expected: dict,
+    actual: dict,
+    *,
+    position_m: float = 0.005,
+    rotation_deg: float = 1.0,
+    relative: float = 0.01,
+    joint_position: float = 0.001,
 ) -> list[str]:
     """Differences between the exported live scene and the reopened, baked one, one line each."""
     reopened = {item["relative_prim_path"]: item for item in actual.get("items", [])}
@@ -1018,6 +1036,22 @@ def compare_snapshots(
         angle = _quaternion_angle_deg(item["rotation_xyzw"], other["rotation_xyzw"])
         if angle > rotation_deg:
             mismatches.append(f"{path}: rotation differs by {angle:.1f} deg (xyzw {other['rotation_xyzw']})")
+        preset = AUTHORING_ASSETS.get(item.get("preset")) if item["kind"] == "known_asset" else None
+        if preset is not None and preset.embodiment is not None:
+            live_joints, baked_joints = item.get("joint_positions"), other.get("joint_positions")
+            if not live_joints:
+                mismatches.append(f"{path}: live snapshot lacks joint_positions; export a fresh snapshot")
+            elif not baked_joints:
+                mismatches.append(f"{path}: reopened robot lacks joint_positions")
+            else:
+                for name in sorted(live_joints.keys() - baked_joints.keys()):
+                    mismatches.append(f"{path}: joint {name} missing from the reopened robot")
+                for name in sorted(baked_joints.keys() - live_joints.keys()):
+                    mismatches.append(f"{path}: unexpected joint {name} in the reopened robot")
+                for name in sorted(live_joints.keys() & baked_joints.keys()):
+                    live, baked = live_joints[name], baked_joints[name]
+                    if not math.isfinite(live) or not math.isfinite(baked) or abs(live - baked) > joint_position:
+                        mismatches.append(f"{path}: joint {name} position {baked}, live {live} (radians/metres)")
         for key in ("scale", *CAMERA_OPTICS):
             if key in item and _differs(item[key], other.get(key), relative):
                 mismatches.append(f"{path}: {key} {other.get(key)}, live {item[key]}")
@@ -1176,7 +1210,9 @@ def _verify_bake(args: argparse.Namespace) -> int:
     reopened, report = _verify_bake_paths(args)
     expected = json.loads(Path(args.snapshot).read_text(encoding="utf-8"))
     actual = json.loads(reopened.read_text(encoding="utf-8"))
-    mismatches = compare_snapshots(expected, actual, position_m=args.position_tolerance)
+    mismatches = compare_snapshots(
+        expected, actual, position_m=args.position_tolerance, joint_position=args.joint_position_tolerance
+    )
     result = {
         "snapshot": str(Path(args.snapshot).resolve()),
         "reopened": str(reopened),
@@ -1506,6 +1542,12 @@ def build_parser() -> argparse.ArgumentParser:
     verify.add_argument("--workflow", required=True)
     verify.add_argument("--snapshot", required=True, help="the live_scene.json that export-scene wrote at bake time")
     verify.add_argument("--position-tolerance", type=_positive_float, default=0.005, help="metres")
+    verify.add_argument(
+        "--joint-position-tolerance",
+        type=_positive_float,
+        default=0.001,
+        help="absolute joint error, radians for revolute joints and metres for prismatic joints",
+    )
     verify.add_argument(
         "--check",
         metavar="RUBRIC",
