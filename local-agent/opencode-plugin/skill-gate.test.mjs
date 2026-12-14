@@ -712,3 +712,126 @@ test("supported --mode spellings require the same skills as their shortcut flags
     }
   }
 });
+
+test("recursive cleanup and relocation cannot remove a protected campaign through its parent", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, readFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const parent = mkdtempSync(join(tmpdir(), "i4h-parent-evidence-"));
+  const campaign = join(parent,"campaign"), ledger = join(campaign,"execution.json");
+  mkdirSync(campaign);
+  writeFileSync(ledger,'{"status":"failed"}');
+  const hooks = await gate();
+  await load(hooks,"ses_a","i4h-workflow-e2e");
+  await hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"},
+    {args:{command:`scripts/e2e/run.sh --run-dir "${campaign}"`}});
+  for (const command of [`rm -rf "${parent}"`, `rm --recursive --force "${parent}"`,
+    `mv "${parent}" "${parent}-archive"`,
+    `python3 -c 'import shutil; shutil.rmtree("${parent}")'`]) {
+    await assert.rejects(hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"},{args:{command}}),
+      /preserve failed run artifacts/);
+  }
+  await hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"},
+    {args:{command:`rm -rf "${parent}/unrelated-cache"`}});
+  assert.equal(readFileSync(ledger,"utf8"),'{"status":"failed"}');
+});
+
+test("subshell, substitution and pipeline directories do not replace the persistent shell directory", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, readFileSync } = await import("node:fs");
+  const { spawnSync } = await import("node:child_process");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { RunEvidence } = await import("./run-evidence.js");
+  const parent = mkdtempSync(join(tmpdir(), "i4h-scope-evidence-"));
+  const campaign = join(parent,"campaign"), outside = join(parent,"outside");
+  mkdirSync(join(campaign,"logs"),{recursive:true});
+  mkdirSync(outside);
+  const ledger = join(campaign,"logs","failure.log");
+  writeFileSync(ledger,"failed campaign");
+  for (const command of ['(cd /)', '(cd /; (cd /tmp))', 'value="$(cd /; pwd)"',
+    'value=`cd /; pwd`', "bash -c 'cd /'", "sh -c 'cd /'", 'cd / | cat', 'cd / |& cat', 'printf x | (cd /)',
+    'cd / & wait', 'cat <<DOC | (cd /)\ntext\nDOC\n']) {
+    const evidence = new RunEvidence();
+    evidence.record(`[e2e] run_dir=${campaign}`);
+    assert.equal(evidence.inspect(`cd "${campaign}"`),false);
+    assert.equal(evidence.inspect(command),false);
+    const actual = spawnSync("bash",["--noprofile","--norc","-c",`${command}\npwd`],{cwd:campaign,encoding:"utf8"});
+    assert.equal(actual.status,0,actual.stderr);
+    assert.equal(evidence.cwd,actual.stdout.trim().split("\n").at(-1),command);
+    assert.equal(evidence.inspect("rm -rf logs"),true,command);
+    assert.equal(evidence.inspect(`cd "${outside}"`),false);
+    assert.equal(evidence.inspect("rm -rf logs"),false,"a real top-level cd must still take effect");
+  }
+  // The nested command must be checked at its invocation's directory, before
+  // a later parent command changes that directory.
+  const evidence = new RunEvidence();
+  evidence.record(`[e2e] run_dir=${campaign}`);
+  assert.equal(evidence.inspect(`cd "${campaign}"; bash -c 'rm -rf logs'; cd "${outside}"`),true);
+  for (const suffix of ["2>/dev/null", "&>/dev/null", "2>&1", ">|/dev/null"]) {
+    const evidence = new RunEvidence();
+    evidence.record(`[e2e] run_dir=${campaign}`);
+    evidence.inspect(`cd "${campaign}"`);
+    const command = `cd "${outside}" ${suffix}`;
+    assert.equal(evidence.inspect(command),false);
+    const actual = spawnSync("bash",["--noprofile","--norc","-c",`${command}\npwd`],{cwd:campaign,encoding:"utf8"});
+    assert.equal(actual.status,0,actual.stderr);
+    assert.equal(evidence.cwd,actual.stdout.trim(),command);
+    assert.equal(evidence.inspect("rm -rf logs"),false,command);
+  }
+  assert.equal(readFileSync(ledger,"utf8"),"failed campaign");
+});
+
+test("cleanup globs protect campaigns while literal wildcards and unrelated patterns stay usable", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, readFileSync } = await import("node:fs");
+  const { spawnSync } = await import("node:child_process");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const parent = mkdtempSync(join(tmpdir(), "i4h-glob-evidence-"));
+  const campaign = join(parent,"campaign"), ledger = join(campaign,"execution.json");
+  mkdirSync(campaign);
+  writeFileSync(ledger,'{"status":"failed"}');
+  const hooks = await gate();
+  await load(hooks,"ses_a","i4h-workflow-e2e");
+  await hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"},
+    {args:{command:`scripts/e2e/run.sh --run-dir="${campaign}"`}});
+  for (const pattern of ["camp*","cam?aign","[cp]ampaign","[!x]ampaign","{campaign,cache}","**/campaign",
+    "[[:alpha:]]*", "campaig{m..o}"]) {
+    const expanded = spawnSync("bash",["--noprofile","--norc","-c",`shopt -s globstar; printf '%s\\n' ${pattern}`],
+      {cwd:parent,encoding:"utf8"});
+    assert.equal(expanded.status,0,expanded.stderr);
+    assert.ok(expanded.stdout.split("\n").includes("campaign"),pattern);
+    await assert.rejects(hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"},
+      {args:{command:`rm -rf ${parent}/${pattern}`}}), /preserve failed run artifacts/);
+  }
+  for (const command of [`rm -rf ${parent}/cache*`, `rm -rf ${parent}/[xy]ampaign`,
+    `rm -rf "${parent}/camp*"`, `rm -rf ${parent}/camp\\*`]) {
+    await hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"},{args:{command}});
+  }
+  const defaultRuns = join(parent,"default","runs");
+  mkdirSync(defaultRuns,{recursive:true});
+  writeFileSync(join(defaultRuns,"failure.log"),"failed");
+  await assert.rejects(hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"},
+    {args:{command:`rm -rf ${defaultRuns.slice(0,-2)}*`}}), /preserve failed run artifacts/);
+  assert.equal(readFileSync(ledger,"utf8"),'{"status":"failed"}');
+});
+
+test("glob inspection treats substitutions as data and ignores Bash startup hooks", async () => {
+  const { mkdtempSync, writeFileSync, existsSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { RunEvidence } = await import("./run-evidence.js");
+  const parent = mkdtempSync(join(tmpdir(),"i4h-glob-data-"));
+  const probe = join(parent,"must-not-exist"), startup = join(parent,"startup.sh");
+  writeFileSync(startup,`touch '${probe}'\n`);
+  const prior = process.env.BASH_ENV;
+  process.env.BASH_ENV = startup;
+  try {
+    const evidence = new RunEvidence();
+    evidence.variables.set("TARGET",`${parent}/$(touch ${probe})camp*`);
+    assert.equal(evidence.inspect("rm -rf $TARGET"),false);
+    assert.equal(existsSync(probe),false);
+  } finally {
+    if (prior === undefined) delete process.env.BASH_ENV;
+    else process.env.BASH_ENV = prior;
+  }
+});
