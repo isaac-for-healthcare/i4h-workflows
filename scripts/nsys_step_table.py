@@ -13,6 +13,11 @@ step) is reported per step, not per instance. Writes ``nsys/step_table.json`` an
     python3 scripts/nsys_step_table.py <run-dir> [--compare <other-run-dir>]
 
 With ``--compare`` the first run directory is the baseline and the second the change.
+
+With ``--budget scripts/navigation_step_budget.json`` each phase of the (last) capture is checked against the
+step-time budget of this GPU (NVBug 7203811): a phase over its budget exits 4 and names the phase. The GPU is
+the host's GPU model from ``nvidia-smi`` unless ``--gpu`` names one (a host with several GPU models needs ``--gpu``);
+a GPU the budget has no entry for is reported and not judged, and a malformed budget exits 2.
 """
 
 from __future__ import annotations
@@ -21,6 +26,7 @@ import argparse
 import contextlib
 import csv
 import json
+import math
 import shutil
 import subprocess
 import sys
@@ -261,11 +267,90 @@ def _write(table: dict, extra: dict | None = None) -> Path:
     return path
 
 
+def _gpu_names() -> list[str]:
+    """Every GPU name nvidia-smi lists, in order; empty when nvidia-smi is unavailable or fails."""
+    if shutil.which("nvidia-smi") is None:
+        return []
+    done = subprocess.run(
+        ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True, check=False
+    )
+    if done.returncode != 0:
+        return []
+    return [line.strip() for line in done.stdout.splitlines() if line.strip()]
+
+
+def host_gpu() -> str:
+    """The GPU a budget is chosen for when ``--gpu`` is not given: the host's only GPU model.
+
+    A host with several GPU models cannot tell which one a capture used (``--device cuda:N`` or a visibility mask picks
+    it), so it is refused rather than judged against the wrong budget; pass ``--gpu`` there.
+    """
+    models = sorted(set(_gpu_names()))
+    if len(models) > 1:
+        raise StepTableError(
+            "this host has several GPU models (" + ", ".join(models) + "): pass --gpu with the one the capture used"
+        )
+    return models[0] if models else ""
+
+
+def load_budget(budget_path: Path) -> dict[str, dict[str, float]]:
+    """``{"gpus": {"<name part>": {"phases": {"<phase>": <max ms per step>, ...}}}}`` as {name part: {phase: limit}}.
+
+    Every entry needs a ``phases`` object of finite limits above zero; anything else is refused.
+    """
+    try:
+        gpus = json.loads(budget_path.read_text(encoding="utf-8"))["gpus"]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise StepTableError(f"{budget_path} is not a step-time budget: {error!r}") from None
+    if not isinstance(gpus, dict) or not gpus:
+        raise StepTableError(f"{budget_path} is not a step-time budget: 'gpus' must be a non-empty object")
+    budget: dict[str, dict[str, float]] = {}
+    for name, entry in gpus.items():
+        phases = entry.get("phases") if isinstance(entry, dict) else None
+        if not isinstance(phases, dict) or not phases:
+            raise StepTableError(f"{budget_path} is not a step-time budget: {name} has no 'phases' object")
+        budget[name] = {}
+        for phase, limit in phases.items():
+            if isinstance(limit, bool) or not isinstance(limit, int | float) or not math.isfinite(limit) or limit <= 0:
+                raise StepTableError(
+                    f"{budget_path} is not a step-time budget: "
+                    f"{name} {phase} limit {limit!r} is not a number above zero"
+                )
+            budget[name][phase] = float(limit)
+    return budget
+
+
+def check_budget(table: dict, budget_path: Path, gpu: str) -> tuple[str | None, list[dict]]:
+    """The budget entry this GPU matches and the phases of ``table`` over their budget.
+
+    An entry matches when its key is part of ``gpu`` (case-insensitive). A budgeted phase the capture has no range for
+    is a violation too: the phase cannot be shown to be within its budget.
+    """
+    budget = load_budget(budget_path)
+    key = next((name for name in budget if name.lower() in gpu.lower()), None) if gpu else None
+    if key is None:
+        return None, []
+    measured = {phase["phase"]: phase["ms_per_step"] for phase in table["phases"] + table["other_ranges"]}
+    over = []
+    for phase, limit in budget[key].items():
+        ms = measured.get(phase)
+        if ms is None or ms > limit:
+            over.append({"phase": phase, "ms_per_step": ms, "budget_ms": limit})
+    return key, over
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("run_dir", type=Path, help="the profiled run directory (profile.nsys-rep, nsys/)")
     parser.add_argument("--compare", type=Path, metavar="RUN_DIR", help="a second capture of the changed code")
     parser.add_argument("--min-steps", type=int, default=20, help="fewest captured steps to trust (default 20)")
+    parser.add_argument(
+        "--budget",
+        type=Path,
+        metavar="JSON",
+        help="step-time budget to check, e.g. " "scripts/navigation_step_budget.json; a phase over its budget exits 4",
+    )
+    parser.add_argument("--gpu", default=None, help="GPU name to pick the budget entry (default: nvidia-smi's)")
     args = parser.parse_args(argv)
     try:
         tables = [step_table(args.run_dir)]
@@ -292,7 +377,26 @@ def main(argv: list[str] | None = None) -> int:
             f"insufficient capture: {table['captured_steps']} captured steps in {table['run_dir']}, fewer than "
             f"{args.min_steps}; recapture in a fresh run directory with more --episodes or a lower --nsys-warmup"
         )
-    return 3 if short else 0
+    if short:
+        return 3
+    if args.budget is not None:
+        try:
+            gpu = args.gpu if args.gpu is not None else host_gpu()
+            key, over = check_budget(tables[-1], args.budget, gpu)
+        except StepTableError as error:
+            print(f"nsys_step_table: {error}", file=sys.stderr)
+            return 2
+        if key is None:
+            print(f"\nbudget: {args.budget} has no entry for GPU {gpu or 'unknown'}; not judged")
+            return 0
+        print(f"\nbudget ({args.budget}, {key}):")
+        for row in over:
+            measured = "no such range" if row["ms_per_step"] is None else f"{row['ms_per_step']:.3f} ms"
+            print(f"  over budget: {row['phase']} {measured} > {row['budget_ms']:.3f} ms per step")
+        if over:
+            return 4
+        print("  every budgeted phase is within its budget")
+    return 0
 
 
 if __name__ == "__main__":

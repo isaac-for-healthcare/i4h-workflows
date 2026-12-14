@@ -261,3 +261,104 @@ def test_library_domain_ranges_are_left_out_and_long_names_keep_columns_aligned(
     row = next(line for line in lines if line.startswith("a_very_long"))
     assert row.index(" ", len("a_very_long_phase_name_over_24_chars")) == len("a_very_long_phase_name_over_24_chars")
     assert header.index("ms/step") > len("a_very_long_phase_name_over_24_chars")
+
+
+def _budget(path: Path, phases: dict[str, float], gpu: str = "GB300") -> Path:
+    path.write_text(json.dumps({"gpus": {gpu: {"phases": phases}}}))
+    return path
+
+
+def _steady(run_dir: Path) -> Path:
+    """25 captured steps: env.step 100 ms, tick 2 ms, fluoroscopy.drr 4 ms per step."""
+    return _capture(
+        run_dir,
+        {
+            "env.step": (2_500_000_000, 25, 1_000_000),
+            "tick": (50_000_000, 25, 0),
+            "fluoroscopy.drr": (100_000_000, 25, 0),
+        },
+    )
+
+
+def test_a_capture_within_its_budget_passes(tmp_path, capsys) -> None:
+    module = _load()
+    run_dir = _steady(tmp_path / "run")
+    budget = _budget(tmp_path / "budget.json", {"env.step": 120.0, "fluoroscopy.drr": 5.0})
+    assert module.main([str(run_dir), "--budget", str(budget), "--gpu", "NVIDIA GB300"]) == 0
+    out = capsys.readouterr().out
+    assert "budget (" in out and "every budgeted phase is within its budget" in out
+
+
+def test_a_phase_over_its_budget_exits_4_and_is_named(tmp_path, capsys) -> None:
+    """NVBug 7203811: a change that brings a fixed bottleneck back fails the guard."""
+    module = _load()
+    run_dir = _steady(tmp_path / "run")
+    budget = _budget(tmp_path / "budget.json", {"env.step": 80.0, "fluoroscopy.drr": 5.0})
+    assert module.main([str(run_dir), "--budget", str(budget), "--gpu", "NVIDIA GB300"]) == 4
+    out = capsys.readouterr().out
+    assert "over budget: env.step 100.000 ms > 80.000 ms per step" in out
+    assert "fluoroscopy.drr" not in out.split("budget (")[1]
+
+
+def test_a_budgeted_phase_missing_from_the_capture_is_over_budget(tmp_path, capsys) -> None:
+    module = _load()
+    run_dir = _steady(tmp_path / "run")
+    budget = _budget(tmp_path / "budget.json", {"catheter.control": 10.0})
+    assert module.main([str(run_dir), "--budget", str(budget), "--gpu", "NVIDIA GB300"]) == 4
+    assert "over budget: catheter.control no such range" in capsys.readouterr().out
+
+
+def test_a_gpu_without_a_budget_entry_is_reported_and_not_judged(tmp_path, capsys) -> None:
+    module = _load()
+    run_dir = _steady(tmp_path / "run")
+    budget = _budget(tmp_path / "budget.json", {"env.step": 1.0})
+    assert module.main([str(run_dir), "--budget", str(budget), "--gpu", "NVIDIA A100"]) == 0
+    assert "has no entry for GPU NVIDIA A100; not judged" in capsys.readouterr().out
+
+
+def test_a_malformed_budget_is_refused(tmp_path, capsys) -> None:
+    module = _load()
+    run_dir = _steady(tmp_path / "run")
+    bad = tmp_path / "budget.json"
+    bad.write_text('{"phases": {}}')
+    assert module.main([str(run_dir), "--budget", str(bad), "--gpu", "NVIDIA GB300"]) == 2
+    assert "is not a step-time budget" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("gpus", "message"),
+    [
+        ({"GB300": {}}, "GB300 has no 'phases' object"),
+        ({"GB300": {"phases": {"env.step": "fast"}}}, "env.step limit 'fast' is not a number above zero"),
+        ({"GB300": {"phases": {"env.step": 0}}}, "env.step limit 0 is not a number above zero"),
+        ({}, "'gpus' must be a non-empty object"),
+    ],
+)
+def test_an_invalid_budget_entry_is_refused_with_exit_2(tmp_path, capsys, gpus, message) -> None:
+    """A budget the check cannot apply is refused, never a crash or a silent pass."""
+    module = _load()
+    run_dir = _steady(tmp_path / "run")
+    bad = tmp_path / "budget.json"
+    bad.write_text(json.dumps({"gpus": gpus}))
+    assert module.main([str(run_dir), "--budget", str(bad), "--gpu", "NVIDIA GB300"]) == 2
+    assert message in capsys.readouterr().err
+
+
+def test_a_host_with_several_gpu_models_needs_gpu(tmp_path, monkeypatch, capsys) -> None:
+    """The capture may have used either card: without --gpu the budget is not guessed from the first one."""
+    module = _load()
+    monkeypatch.setattr(module, "_gpu_names", lambda: ["NVIDIA A40", "NVIDIA GB300"])
+    run_dir = _steady(tmp_path / "run")
+    budget = _budget(tmp_path / "budget.json", {"env.step": 120.0})
+    assert module.main([str(run_dir), "--budget", str(budget)]) == 2
+    assert "several GPU models (NVIDIA A40, NVIDIA GB300): pass --gpu" in capsys.readouterr().err
+    assert module.main([str(run_dir), "--budget", str(budget), "--gpu", "NVIDIA GB300"]) == 0
+
+
+def test_a_host_with_one_gpu_model_is_judged_without_gpu(tmp_path, monkeypatch, capsys) -> None:
+    module = _load()
+    monkeypatch.setattr(module, "_gpu_names", lambda: ["NVIDIA GB300", "NVIDIA GB300"])
+    run_dir = _steady(tmp_path / "run")
+    budget = _budget(tmp_path / "budget.json", {"env.step": 80.0})
+    assert module.main([str(run_dir), "--budget", str(budget)]) == 4
+    assert "budget (" in capsys.readouterr().out
