@@ -1,6 +1,6 @@
 # Profiling Catheter Navigation with Nsight Systems
 
-Use the shared `--nsys-range` profiler for numerical navigation. See [Endoluminal Robotics](endoluminal-robotics.md) for workflow setup and [the profiling skill](../../skills/i4h-workflow-profile/SKILL.md) for report analysis.
+Use the shared `--nsys-range` profiler for numerical navigation. See [Endoluminal Robotics](endoluminal-robotics.md) for workflow setup and [the profiling skill](../../skills/i4h-workflow-profile/SKILL.md) for report analysis. See [performance qualification](performance-qualification.md) for the navigation phase budget.
 
 For the fluoroscopy frame time alone, no profiler is needed: every patient-CT run, which renders with Slang, prints a `[fluoroscopy] frame time on <device>` line; procedural runs without a twin print none ([Fluoroscopy device](endoluminal-robotics.md#fluoroscopy-device)).
 
@@ -11,7 +11,7 @@ RUN_DIR=runs/endoluminal_navigation/$(date +%Y%m%d_%H%M%S)
 mkdir -p "$RUN_DIR"
 nsys profile --trace=cuda,nvtx,osrt \
   --capture-range=cudaProfilerApi --capture-range-end=stop \
-  --output="$RUN_DIR/navigation" \
+  --output="$RUN_DIR/profile" \
   ./run.sh endoluminal_navigation --mode demo --headless \
     --patient-twin /absolute/path/to/patient_twin.yaml \
     --fluoro-backend slang --fluoro-device cuda \
@@ -20,7 +20,7 @@ nsys profile --trace=cuda,nvtx,osrt \
 
 The capture opens after 20 completed control steps, excluding startup and first-use compilation, and closes when the rollout finishes. Increase warmup if compilation remains in the capture. `--capture-range-end=stop` stops collection while allowing the workflow to finish and write its results. Teleoperation and replay use different runners and do not support `--nsys-range`.
 
-Add `--record` to include observation/frame export overhead, including the rod diagnostics: like the other observation recorder terms, they run only when a dataset is requested, so compare captures made with and without `--record` only phase by phase. Add `--envs 16` for a matched scaling comparison; numerical shares one twin across the batch. Add `--catheter-backend legacy` for the older solver. The mounted-arm workflow defaults to legacy; numerical requires both `--catheter-backend numerical` and `--patient-twin`.
+Add `--record` to include observation/frame export overhead, including the rod diagnostics: like the other observation recorder terms, they run only when a dataset is requested, so compare captures made with and without `--record` only phase by phase. Add `--envs 16` for a matched scaling comparison. One `--patient-twin` shares a patient across the batch; multiple values must match the environment count and preserve order. Both free and mounted navigation use numerical by default, including mounted procedural demonstrations without a twin. `--catheter-backend numerical` remains a compatibility alias. Legacy comparisons and legacy recordings require their compatible older checkout.
 
 ## Shared phase ranges
 
@@ -31,7 +31,7 @@ Ranges are opt-in through `--nsys-range`, including the domain phases below. Ord
 | `tick` | Policy action calculation |
 | `env.step` | Environment step, including physics and observations |
 | `record` | Recorder hooks inside stepping and resets |
-| `catheter.control` | Actual routed or mounted rod drive writes, on either solver |
+| `catheter.control` | Actual routed or mounted rod drive writes, through the numerical component |
 | `fluoroscopy.update` | Selected environments' fluoroscopy update |
 | `fluoroscopy.inputs` | Catheter, C-arm and vessel input preparation |
 | `fluoroscopy.drr` | Slang patient projection |
@@ -55,8 +55,7 @@ Slang's own calls are not covered by the torch checks, but a `torch.profiler` (C
 Diagnostics use one batched position copy per measurement and additional containment reads. None of this means the entire step has only one host round trip. A long host range may include both its own work and waiting for earlier kernels.
 
 ```bash
-nsys stats --report nvtx_sum,nvtx_gpu_proj_sum,cuda_gpu_kern_sum:nvtx-name \
-  --format csv --output "$RUN_DIR/navigation" "$RUN_DIR/navigation.nsys-rep"
+python3 scripts/nsys_step_table.py "$RUN_DIR"
 ```
 
-Divide phase totals by completed captured `env.step` instances for per-control-step costs. Rendering need not happen every step. Compare matched solver, patient, environment count, warmup, recording, and rendering settings. Keep reports in the run directory.
+The helper exports `profile.nsys-rep` into `nsys/stats_*.csv` and writes `nsys/step_table.json`, dividing phase totals by completed captured `env.step` instances for per-control-step costs. Rendering need not happen every step. Compare matched solver, patient, environment count, warmup, recording, and rendering settings. Keep reports in the run directory.

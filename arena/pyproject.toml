@@ -118,7 +118,9 @@ environments = [
     'sys_platform == "linux" and platform_machine == "aarch64"',
 ]
 # MuJoCo Core supplies the mujoco module; the legacy distribution overwrites its files.
-exclude-dependencies = ["argparse", "mujoco"]
+# orjson has unpatched critical CVEs (NVBug 7232792); tensordict, its only
+# requester here, falls back to the standard library json module without it.
+exclude-dependencies = ["argparse", "mujoco", "orjson"]
 index-strategy = "unsafe-best-match"
 prerelease = "allow"
 python-preference = "only-managed"

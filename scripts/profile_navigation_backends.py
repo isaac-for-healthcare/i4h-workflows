@@ -4,7 +4,6 @@
 """Measure matched navigation phases without imposing a new performance gate."""
 
 import argparse
-import faulthandler
 import json
 import os
 import sys
@@ -104,7 +103,6 @@ def main():
         cli.kit_args = DL_DENOISER_OFF
     app = AppLauncher(cli).app
     app_startup_s = time.perf_counter() - started
-    faulthandler.dump_traceback_later(90, repeat=True)
     import gymnasium as gym
     import torch
     import warp as wp
@@ -120,6 +118,7 @@ def main():
         cfg.recorders = None
         return cfg
 
+    completed = False
     try:
         gym_id, cfg = scene.gym_spec(config_transform=configure)
         env = gym.make(gym_id, cfg=cfg).unwrapped
@@ -292,6 +291,7 @@ def main():
                 **source_revisions(__file__),
             )
             args.output.write_text(json.dumps(result, indent=2) + "\n")
+            completed = True
             del keyboard
         finally:
             env.close()
@@ -305,9 +305,8 @@ def main():
         sys.stderr.flush()
         raise
     finally:
-        faulthandler.cancel_dump_traceback_later()
         with suppress(SystemExit):
-            app.close()
+            app.close(exit_code=0 if completed else 1)
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LETS_THE_RUN_FINISH = re.compile(r"--capture-range-end[= ]stop(?![-\w])")
 DOCUMENTS = (
     "README.md",
+    "docs/workflows/endoluminal-profiling.md",
     "arena/i4h_arena/profiling.py",
     "skills/i4h-workflow-profile/SKILL.md",
     "skills/i4h-workflow-profile/evals/evals.json",
