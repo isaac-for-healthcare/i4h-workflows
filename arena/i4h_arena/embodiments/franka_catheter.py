@@ -286,9 +286,12 @@ def introducer_hand_pose(root, tangent, fallback=None):
         wire = torch.where(wire.norm(dim=-1, keepdim=True) > 0.5, wire, fallback)
     up = torch.tensor([0.0, 0.0, 1.0], device=wire.device, dtype=wire.dtype).expand_as(wire)
     right = torch.tensor([1.0, 0.0, 0.0], device=wire.device, dtype=wire.dtype).expand_as(wire)
-    feed = torch.nn.functional.normalize(
-        wire * math.cos(_INTRODUCER_TILT_RAD) - up * math.sin(_INTRODUCER_TILT_RAD), dim=-1, eps=1e-9
-    )
+    feed = wire * math.cos(_INTRODUCER_TILT_RAD) - up * math.sin(_INTRODUCER_TILT_RAD)
+    # A vertical access tangent cancels the 45-degree up reference exactly.
+    # Choose the transverse reference only for that degenerate direction.
+    transverse = wire * math.cos(_INTRODUCER_TILT_RAD) - right * math.sin(_INTRODUCER_TILT_RAD)
+    feed = torch.where(feed.norm(dim=-1, keepdim=True) > 1e-6, feed, transverse)
+    feed = torch.nn.functional.normalize(feed, dim=-1, eps=1e-9)
     across = torch.linalg.cross(up, feed)
     across = torch.where(across.norm(dim=-1, keepdim=True) > 1e-6, across, torch.linalg.cross(right, feed))
     across = torch.nn.functional.normalize(across, dim=-1, eps=1e-9)

@@ -298,3 +298,21 @@ def test_direct_older_dataset_replay_names_legacy_remedy():
 
     with pytest.raises(ValueError, match="requested numerical.*original compatible release"):
         NumericalNavigationEnv.reset_to(object(), {})
+
+
+def test_vertical_access_has_a_valid_introducer_mount():
+    import torch
+    import warp as wp
+
+    from i4h_arena.embodiments.franka_catheter import introducer_hand_pose
+    from i4h_arena.envcfg.endoluminal_navigation.numerical import introducer_mount_offset
+
+    points = torch.tensor([[0.0, 0.0, 0.7], [0.0, 0.0, 0.8]])
+    position, quaternion = introducer_hand_pose(points[:1], points[1:] - points[:1])
+    torch.testing.assert_close(quaternion.norm(dim=-1), torch.ones(1))
+    assert torch.isfinite(position).all() and torch.isfinite(quaternion).all()
+    rod = {"startup_positions": points.tolist(), "startup_frames": [[0.0, 0.0, 0.0, 1.0]] * 2}
+    offset = introducer_mount_offset(rod)
+    mounted = wp.transform(wp.vec3(*position[0].tolist()), wp.quat(*quaternion[0].tolist())) * wp.transform(*offset)
+    np.testing.assert_allclose(mounted.p, points[0], atol=1e-6)
+    np.testing.assert_allclose(np.abs(np.dot(mounted.q, rod["startup_frames"][0])), 1.0, atol=1e-6)
