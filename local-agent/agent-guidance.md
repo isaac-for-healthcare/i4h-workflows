@@ -12,7 +12,7 @@ Before the first repository `Read`, shell command, or edit for a user request:
 
 If no specialized row matches, invoke `i4h-workflow` for discovery and routing. The only no-skill exception is the exact operational request `Stop all`, handled as documented below.
 
-This gate is enforced: until the session has loaded a skill from the table below, OpenCode refuses shell, read, search, edit, write and subagent calls with an error that lists the table below. Load the skill, then repeat the call. One load covers the session until it is compacted.
+This gate is enforced for every user request: until a skill from the table below is loaded for the current request, OpenCode refuses shell, read, search, edit, write and subagent calls with an error that names the skill to load. Load it, then repeat the call. A skill already loaded earlier in the session is confirmed in one line instead of being sent again. `i4h-workflow` is read-only: it opens reads and searches, and a shell, edit, write or subagent call needs the stage skill that matches the request. A command in [Commands that need their skill](#commands-that-need-their-skill) needs its skill loaded for the request, whatever else is loaded.
 
 ## Load the matching skill first
 
@@ -35,6 +35,18 @@ This gate is enforced: until the session has loaded a skill from the table below
 | Inspect a converted LeRobot dataset | `i4h-lerobot-viz` |
 
 For `Stop all`, do not load a stage skill. Stop each workflow you started with `./stop.sh <workflow>`, a background trainer with `./stop.sh rl-<workflow>` (`stop.sh` stops only processes still recorded by this checkout), any live session with `./local-agent/bridge.sh stop <scene>`, and anything else you started by the process ID you recorded, and report what stopped. Never stop processes by tool or module name: other sessions run the same tools.
+
+## Commands that need their skill
+
+These tools carry a skill's checks (the live bridge and the bake helpers carry the scene-edit verification, Nsight Systems the profile skill's per-step table), so a shell command that runs one is refused until its skill is loaded for the current request.
+
+| Command | Skill |
+| --- | --- |
+| `local-agent/bridge.sh` | `i4h-workflow-scene-edit` |
+| `scripts/live_scene_edit.py` | `i4h-workflow-scene-edit` |
+| `scripts/authoring_info.py` | `i4h-workflow-scene-edit` |
+| `nsys` | `i4h-workflow-profile` |
+| `scripts/nsys_step_table.py` | `i4h-workflow-profile` |
 
 ## Root layout and commands
 
