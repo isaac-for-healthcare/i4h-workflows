@@ -2,8 +2,30 @@
 # SPDX-License-Identifier: Apache-2.0
 """Gather/scatter patient-local renderer histories as independent episode rows."""
 
+import copy
+import json
+
 import numpy as np
 import torch
+
+# Runtime wiring is reconstructed from the selected patient and checked source.
+# Only sensor data settings can come from an episode, never a class/import path.
+_CONFIGURATION_WIRING = {"class_type", "prim_path", "patient_twin_manifest", "slang_device_type"}
+
+
+def configuration(cfg):
+    values = {key: value for key, value in cfg.to_dict().items() if key not in _CONFIGURATION_WIRING}
+    return json.loads(json.dumps(values, allow_nan=False))
+
+
+def restore_configuration(cfg, values):
+    if not isinstance(values, dict) or set(values) != set(configuration(cfg)):
+        raise ValueError("recorded fluoroscopy settings differ from the supported configuration fields")
+    json.dumps(values, allow_nan=False)
+    candidate = copy.deepcopy(cfg)
+    candidate.from_dict(values)
+    for key in values:
+        setattr(cfg, key, getattr(candidate, key))
 
 
 def destinations(sensor, envs):

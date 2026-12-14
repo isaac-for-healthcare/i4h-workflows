@@ -184,18 +184,30 @@ class EndoluminalNavigationScene(Scene):
             getattr(self.args, "patient_twin", None), getattr(self.args, "num_envs", 1)
         )
         self._embodiment = self._make_embodiment()
+        recorded_sensor = self._embodiment.rod_spec.fluoroscopy_settings or {}
         assets = make_assets(
-            fluoro_backend=resolve_fluoroscopy_backend(
+            fluoro_backend=recorded_sensor.get("backend")
+            or resolve_fluoroscopy_backend(
                 getattr(self.args, "fluoro_backend", None), getattr(self.args, "patient_twin", None)
             ),
             fluoro_device=getattr(self.args, "fluoro_device", None) or "vulkan",
             fluoro_resolution=getattr(self.args, "fluoro_resolution", None),
             patient_twin_manifest=getattr(self.args, "patient_twin", None),
-            hu_to_mu_preset=getattr(self.args, "hu_to_mu", None),
-            vessel_contrast=getattr(self.args, "vessel_contrast", None),
-            fluoro_hardware_sampling=bool(getattr(self.args, "fluoro_hardware_sampling", False)),
-            fluoro_dsa=bool(getattr(self.args, "fluoro_dsa", True)),
+            hu_to_mu_preset=recorded_sensor.get("hu_to_mu_preset", getattr(self.args, "hu_to_mu", None)),
+            vessel_contrast=recorded_sensor.get("vessel_contrast", getattr(self.args, "vessel_contrast", None)),
+            fluoro_hardware_sampling=recorded_sensor.get(
+                "hardware_sampling", bool(getattr(self.args, "fluoro_hardware_sampling", False))
+            ),
+            fluoro_dsa=recorded_sensor.get("dsa", bool(getattr(self.args, "fluoro_dsa", True))),
         )
+        if recorded_sensor:
+            from i4h_arena.medical.fluoroscopy_continuation import restore_configuration
+
+            for asset in assets:
+                name, cfg = asset.get_object_cfg()
+                if name == "fluoroscopy":
+                    restore_configuration(cfg, recorded_sensor)
+                    break
         if self._catheter_backend == "numerical":
             import copy
 

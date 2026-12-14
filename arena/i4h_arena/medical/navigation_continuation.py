@@ -119,6 +119,9 @@ def episode_configuration(env, world):
     from .navigation_parameters import capture as capture_parameters
 
     values["model_parameters"] = capture_parameters(env.i4h.scene, world)
+    from .fluoroscopy_continuation import configuration as sensor_configuration
+
+    values["fluoroscopy_settings"] = sensor_configuration(env.scene["fluoroscopy"].cfg)
     return values
 
 

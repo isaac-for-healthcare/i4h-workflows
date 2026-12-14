@@ -929,6 +929,7 @@ class CatheterRodSpec:
     lumen_padding: tuple[int, int, int] | None = None
     mount_offset_override: Any = None
     model_parameters: dict[str, Any] | None = None
+    fluoroscopy_settings: dict[str, Any] | None = None
     coupling_solver: str = "sequential"
     coupling_iterations: int = 2
     coupling_relaxation: str = "fixed"

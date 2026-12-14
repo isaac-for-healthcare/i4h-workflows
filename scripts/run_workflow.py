@@ -485,6 +485,14 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
                 from i4h_common.navigation_replay import episode_configuration
 
                 recorded_episode = episode_configuration(_caller_path(args.replay), args.episode)
+                sensor_settings = recorded_episode.get("fluoroscopy_settings") or {}
+                for requested, field in ((args.fluoro_backend, "backend"), (args.hu_to_mu, "hu_to_mu_preset")):
+                    if requested is not None and sensor_settings and requested != sensor_settings.get(field):
+                        raise ValueError(f"replay {field} differs from the recorded fluoroscopy configuration")
+                if args.vessel_contrast and sensor_settings and not sensor_settings.get("vessel_contrast"):
+                    raise ValueError("replay vessel contrast differs from the recorded fluoroscopy configuration")
+                if "--no_fluoro_dsa" in extra and sensor_settings.get("dsa"):
+                    raise ValueError("replay DSA differs from the recorded fluoroscopy configuration")
                 patient = recorded_episode.get("patient_twin_manifest")
                 recorded_patients = provenance.get("patient_twins", [provenance.get("patient_twin")])
                 recorded_hashes = provenance.get("patient_twin_sha256s", [provenance.get("patient_twin_sha256")])

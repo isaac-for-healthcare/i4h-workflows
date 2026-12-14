@@ -31,7 +31,7 @@ def _plan(*argv: str):
     return run_workflow.plan(list(argv))
 
 
-def _schema2_recording(path):
+def _schema2_recording(path, sensor_settings=None):
     """Minimal complete launch metadata for tests of supported replay options."""
     import hashlib
 
@@ -57,6 +57,8 @@ def _schema2_recording(path):
             if patient
             else None,
         )
+        if sensor_settings is not None:
+            config["fluoroscopy_settings"] = sensor_settings
         key = "demo_0/initial_state/navigation/host/episode_configuration"
         if key in group:
             del group[key]
@@ -2067,3 +2069,15 @@ def test_navigation_replay_arguments_do_not_leak_shared_values_to_hydra(tmp_path
     _, unknown_lab = lab.parse_known_args(relevant)
     _, unknown_arena = arena.parse_known_args(relevant)
     assert [value for value in unknown_lab if value in unknown_arena] == []
+
+
+@pytest.mark.parametrize("options", [["--fluoro-backend", "slang"], ["--vessel-contrast"], ["--hu-to-mu", "linear"]])
+def test_replay_rejects_explicit_sensor_configuration_mismatches(tmp_path, options):
+    import h5py
+
+    path = tmp_path / "demos.hdf5"
+    with h5py.File(path, "w") as handle:
+        handle.create_group("data").attrs["env_args"] = json.dumps({"catheter_backend": "numerical"})
+    _schema2_recording(path, {"backend": "synthetic", "vessel_contrast": False, "hu_to_mu_preset": "interventional"})
+    with pytest.raises(run_workflow.UsageError, match="recorded fluoroscopy configuration"):
+        _plan("endoluminal_navigation", "--replay", str(path), "--episode", "0", *options)

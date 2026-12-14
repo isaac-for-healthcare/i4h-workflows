@@ -46,3 +46,39 @@ def test_selected_patient_restores_cine_rng_and_pan_without_touching_peers():
         np.testing.assert_array_equal(after[name][[0, 2]], before[name][[0, 2]])
     assert members[1]._pan_m[1] == 0.5
     torch.testing.assert_close(renderers[1].cine(frames[1], key="drr"), expected, rtol=0, atol=0)
+
+
+def test_sensor_configuration_restores_render_settings_and_preserves_wiring():
+    from i4h_arena.medical.fluoroscopy_continuation import configuration, restore_configuration
+    from i4h_arena.sensors.fluoroscopy import FluoroscopySensorCfg
+
+    recorded = FluoroscopySensorCfg(
+        prim_path="/recorded/Fluoroscopy",
+        backend="slang",
+        vessel_contrast=True,
+        dsa=False,
+        dsa_gamma=1.4,
+        width=96,
+        height=64,
+        hardware_sampling=True,
+        patient_twin_manifest=["a", "b"],
+        slang_device_type="cuda",
+    )
+    saved = configuration(recorded)
+    reconstructed = FluoroscopySensorCfg(
+        prim_path="/solo/Fluoroscopy", patient_twin_manifest="a", slang_device_type="vulkan"
+    )
+    restore_configuration(reconstructed, saved)
+    assert configuration(reconstructed) == saved
+    assert reconstructed.prim_path == "/solo/Fluoroscopy"
+    assert reconstructed.patient_twin_manifest == "a"
+    assert reconstructed.slang_device_type == "vulkan"
+    before = configuration(reconstructed)
+    import pytest
+
+    with pytest.raises(ValueError, match="supported configuration fields"):
+        restore_configuration(reconstructed, {**saved, "class_type": "untrusted.import"})
+    assert configuration(reconstructed) == before
+    with pytest.raises((TypeError, ValueError)):
+        restore_configuration(reconstructed, {**saved, "width": "bad width"})
+    assert configuration(reconstructed) == before
