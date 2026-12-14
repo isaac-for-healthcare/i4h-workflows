@@ -139,12 +139,14 @@ class EndoluminalNavigationScene(Scene):
         if path:
             import copy
 
-            from i4h_arena.medical.catheter_spec import CatheterRodSpec
+            from i4h_arena.medical.catheter_spec import CatheterRodSpec, validate_replay_iterations
             from i4h_common.navigation_replay import episode_configuration
 
             values = episode_configuration(path, getattr(self.args, "navigation_replay_episode", None))
             values.pop("patient_twin_sha256", None)
-            embodiment.rod_spec = CatheterRodSpec(**values)
+            recorded_spec = CatheterRodSpec(**values)
+            validate_replay_iterations(recorded_spec)
+            embodiment.rod_spec = recorded_spec
             embodiment.scene_config.catheter.rod_spec = copy.deepcopy(embodiment.rod_spec)
         return embodiment
 

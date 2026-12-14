@@ -103,14 +103,18 @@ class NumericalCatheterAsset(CatheterAsset):
         from .catheter_spec import containment_report
 
         spec = self.cfg.rod_spec
-        path, radii = spec.env_paths_world_m()[env_index], spec.env_lumen_radii_m()[env_index]
+        if spec.env_anatomies is None:
+            path, radii, length = spec.initial_path_world_m, spec.lumen_radii_m, spec.segment_length_m
+        else:
+            path, radii = spec.env_paths_world_m()[env_index], spec.env_lumen_radii_m()[env_index]
+            length = spec.env_segment_lengths_m()[env_index]
         if path is None or radii is None:
             return {}
         report = containment_report(
             points,
             path_world_m=np.asarray(path),
             lumen_radii_m=np.asarray(radii),
-            segment_length_m=spec.segment_length_m,
+            segment_length_m=length,
         )
         if spec.wants_vessel:
             body = self._component.scene.body("lumen")
