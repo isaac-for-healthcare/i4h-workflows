@@ -1,0 +1,113 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""Build scene content from the authoring snapshot values saved in scene source."""
+
+from __future__ import annotations
+
+from importlib import import_module
+from typing import Any
+
+import isaaclab.sim as sim_utils
+from isaaclab.assets import AssetBaseCfg, RigidObjectCfg
+from isaaclab.sensors import CameraCfg
+from isaaclab.utils import configclass
+from isaaclab_arena.assets.registries import AssetRegistry
+from isaaclab_arena.utils.pose import Pose
+from pxr import Gf, Usd
+
+from i4h_arena.assets.authoring_catalog import AuthoringAssetPreset, authoring_asset
+from i4h_arena.assets.config_asset import ConfigAsset
+
+
+@sim_utils.clone
+def _spawn_authored_cube(
+    prim_path: str, cfg: _AuthoredCubeCfg, translation=None, orientation=None, **kwargs
+) -> Usd.Prim:
+    # Live editing sizes a unit cube through its prim transform. Preserve that
+    # transform so a baked cube has the same geometry and snapshot scale.
+    prim = sim_utils.spawn_cuboid(prim_path, cfg, translation, orientation, **kwargs)
+    prim.GetAttribute("xformOp:scale").Set(Gf.Vec3d(*cfg.root_scale))
+    return prim
+
+
+@configclass
+class _AuthoredCubeCfg(sim_utils.CuboidCfg):
+    func = _spawn_authored_cube
+    root_scale: tuple[float, float, float] = (1.0, 1.0, 1.0)
+
+
+def _camera(item: dict[str, Any], prim_path: str) -> CameraCfg:
+    width, height = item["resolution"]
+    return CameraCfg(
+        prim_path=prim_path,
+        width=width,
+        height=height,
+        data_types=["rgb"],
+        spawn=sim_utils.PinholeCameraCfg(
+            focal_length=item["focal_length"],
+            focus_distance=item["focus_distance"],
+            horizontal_aperture=item["horizontal_aperture"],
+            vertical_aperture=item["vertical_aperture"],
+            clipping_range=tuple(item["clipping_range_m"]),
+        ),
+        offset=CameraCfg.OffsetCfg(
+            pos=tuple(item["position_m"]), rot=tuple(item["rotation_xyzw"]), convention="opengl"
+        ),
+    )
+
+
+def _prop(item: dict[str, Any], prim_path: str, preset: AuthoringAssetPreset | None) -> AssetBaseCfg:
+    physics = preset.physics if preset else item["physics"]
+    mass = item.get("mass_kg", preset.mass_kg if preset else None)
+    rigid = physics == "rigid"
+    physics_options = {
+        "rigid_props": sim_utils.RigidBodyPropertiesCfg() if rigid else None,
+        "mass_props": sim_utils.MassPropertiesCfg(mass=mass) if rigid and mass is not None else None,
+    }
+    scale = tuple(item["scale"])
+    if item["kind"] == "cube":
+        spawn = _AuthoredCubeCfg(
+            size=(1.0, 1.0, 1.0),
+            root_scale=scale,
+            collision_props=sim_utils.CollisionPropertiesCfg(),
+            visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=tuple(item["color"]), roughness=0.45),
+            **physics_options,
+        )
+    else:
+        spawn = sim_utils.UsdFileCfg(
+            usd_path=preset.usd_path if preset else item["usd_path"], scale=scale, **physics_options
+        )
+    config_type = RigidObjectCfg if rigid else AssetBaseCfg
+    return config_type(
+        prim_path=prim_path,
+        init_state=config_type.InitialStateCfg(pos=tuple(item["position_m"]), rot=tuple(item["rotation_xyzw"])),
+        spawn=spawn,
+    )
+
+
+def build_authored_content(items: tuple[dict[str, Any], ...], *, enable_cameras: bool) -> tuple[list[ConfigAsset], Any]:
+    """Build the props and cameras and instantiate the registered robot, if declared.
+
+    The scene owns these normalized values. Building it never reads a run directory.
+    """
+    assets: list[ConfigAsset] = []
+    embodiment = None
+    for item in items:
+        preset = authoring_asset(item["preset"]) if item["kind"] == "known_asset" else None
+        if preset and preset.embodiment:
+            metadata = preset.embodiment
+            import_module(metadata.module)
+            robot = AssetRegistry().get_asset_by_name(metadata.registry_name)
+            embodiment = robot(enable_cameras=enable_cameras)
+            embodiment.set_initial_pose(
+                Pose(position_xyz=tuple(item["position_m"]), rotation_xyzw=tuple(item["rotation_xyzw"]))
+            )
+            continue
+
+        prim_path = "{ENV_REGEX_NS}/" + item["relative_prim_path"]
+        if item["kind"] == "camera":
+            if enable_cameras:
+                assets.append(ConfigAsset(item["alias"], _camera(item, prim_path)))
+        else:
+            assets.append(ConfigAsset(item["name"], _prop(item, prim_path, preset)))
+    return assets, embodiment
