@@ -64,7 +64,7 @@ function readHeredoc(text, start, doc) {
 
 // A heredoc body is shell data. Only an unquoted delimiter enables command
 // substitutions; quotes *inside* that body do not disable its expansions.
-function bodyCommands(body, depth) {
+function bodyCommands(body, depth, scope) {
   const commands = [];
   for (let i = 0; i < body.length; i++) {
     if (body[i] === "\\") { i++; continue; }
@@ -72,27 +72,37 @@ function bodyCommands(body, depth) {
       const backtick = body[i] === "`";
       const start = i + (backtick ? 1 : 2);
       const end = substitutionEnd(body, start, backtick);
-      commands.push(...shellCommands(body.slice(start, end), depth + 1));
+      commands.push(...shellCommands(body.slice(start, end), depth + 1, {parent:scope}));
       i = end;
     }
   }
   return commands;
 }
 
-export function shellCommands(command, depth = 0) {
+export function shellCommands(command, depth = 0, rootScope = {parent:null}) {
   if (depth > 32) throw new Error("i4h execution guard: shell nesting is too deep; simplify the command and retry.");
   const commands = [];
   const heredocs = [];
-  let words = [], word = "", quote = "", started = false;
+  const scopes = [];
+  let scope = rootScope, pipelineParent = null;
+  let words = [], globs = [], word = "", quote = "", started = false, glob = false;
   const endWord = () => {
-    if (started) words.push(word);
+    if (started) { words.push(word); globs.push(glob); }
     word = "";
     started = false;
+    glob = false;
   };
   const endCommand = () => {
     endWord();
-    if (words.length) commands.push(words);
+    const finished = words;
+    if (words.length) {
+      // Non-enumerable metadata leaves ordinary entrypoint consumers unchanged.
+      Object.defineProperties(words, {scope:{value:scope,writable:true},globs:{value:globs}});
+      commands.push(words);
+    }
     words = [];
+    globs = [];
+    return finished;
   };
   const text = String(command ?? "").replace(/\\\n/g, "");
   for (let i = 0; i < text.length; i++) {
@@ -123,15 +133,16 @@ export function shellCommands(command, depth = 0) {
         // Preserve source-path ownership checks on embedded Python/code,
         // while keeping the data opaque to entrypoint recognition.
         doc.owner.push(`heredoc data:\n${body}\n<heredoc-data>`);
-        if (!doc.quoted) commands.push(...bodyCommands(body, depth));
+        if (!doc.quoted) commands.push(...bodyCommands(body, depth, scope));
         cursor = end;
       }
+      if (pipelineParent) { scope = pipelineParent; pipelineParent = null; }
       i = cursor - 1;
     } else if ((ch === "$" && text[i + 1] === "(" || ch === "`") && quote !== "'") {
       const backtick = ch === "`";
       const start = i + (backtick ? 1 : 2);
       const end = substitutionEnd(text, start, backtick);
-      commands.push(...shellCommands(text.slice(start, end), depth + 1));
+      commands.push(...shellCommands(text.slice(start, end), depth + 1, {parent:scope}));
       word += backtick ? "``" : "$()";
       started = true;
       i = end;
@@ -141,25 +152,57 @@ export function shellCommands(command, depth = 0) {
     } else if (ch === '"' || ch === "'") {
       quote = ch;
       started = true;
-    } else if (/[;&|()\n]/.test(ch)) endCommand();
+    } else if (ch === "&" && text[i + 1] === ">" || ch === "&" && /[<>]/.test(text[i - 1] ?? "") ||
+        ch === "|" && text[i - 1] === ">") {
+      // Redirection operators do not fork or end a command (2>&1, &>, >|).
+      word += ch;
+      started = true;
+    } else if (ch === "(") {
+      endCommand();
+      scopes.push({scope,pipelineParent});
+      scope = {parent:scope};
+      pipelineParent = null;
+    } else if (ch === ")") {
+      endCommand();
+      const parent = scopes.pop();
+      scope = parent?.scope ?? rootScope;
+      pipelineParent = parent?.pipelineParent ?? null;
+    } else if (/[;&|\n]/.test(ch)) {
+      const finished = endCommand();
+      if (ch === "|" && text[i + 1] !== "|") {
+        pipelineParent ??= scope;
+        if (finished.length) finished.scope = {parent:pipelineParent};
+        scope = {parent:pipelineParent};
+        if (text[i + 1] === "&") i++;
+      } else {
+        if (ch === "&" && text[i + 1] !== "&" && finished.length) finished.scope = {parent:scope};
+        if (pipelineParent) { scope = pipelineParent; pipelineParent = null; }
+        if ((ch === "&" || ch === "|") && text[i + 1] === ch) i++;
+      }
+    }
     else if (/\s/.test(ch)) endWord();
     else {
       word += ch;
       started = true;
+      if ("*?[{$".includes(ch)) glob = true;
     }
   }
   endCommand();
-  for (const words of [...commands]) {
+  const expanded = [];
+  for (const words of commands) {
+      expanded.push(words);
       const shell = words.findIndex((word) => /(?:^|\/)(?:bash|sh|zsh)$/.test(word));
       if (shell < 0) continue;
       const flag = words.findIndex((word, index) => index > shell && /^-[a-z]*c[a-z]*$/.test(word));
-      if (flag >= 0 && words[flag + 1]) commands.push(...shellCommands(words[flag + 1], depth + 1));
+      if (flag >= 0 && words[flag + 1]) expanded.push(...shellCommands(words[flag + 1], depth + 1, {parent:words.scope}));
   }
-  return commands;
+  return expanded;
 }
 
-export const isPipeline = (command) => shellCommands(command).some((words) =>
-  !isInspection(words) && words.some((word) => /(?:^|\/)scripts\/e2e\/run\.sh$/.test(word)));
+export const isPipelineCommand = (words) =>
+  !isInspection(words) && words.some((word) => /(?:^|\/)scripts\/e2e\/run\.sh$/.test(word));
+
+export const isPipeline = (command) => shellCommands(command).some(isPipelineCommand);
 
 // Only explicit readers are exempt from the source-mutation prerequisite.
 // Redirections/substitutions remain conservative; inspect every compound part.

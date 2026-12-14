@@ -75,9 +75,11 @@ function operationSkills(tool, args) {
         if (name === "setup.sh") required.push("i4h-workflow-setup");
         if (name === "train.sh") required.push(args[0] === "rl" ? "i4h-workflow-train-rl" : "i4h-workflow-finetune");
         if (name === "run.sh" && !["list", "show", "--help", "-h"].includes(args[0])) {
-          required.push(args.some((arg) => /^--replay(?:=|$)/.test(arg)) ? "i4h-workflow-dataset-replay" :
-            args.some((arg) => /^--teleop(?:=|$)/.test(arg)) ? "i4h-workflow-dataset-teleop" :
-            args.some((arg) => /^--(?:policy|rule-based|episodes)(?:=|$)/.test(arg)) ?
+          const modeIndex = args.indexOf("--mode");
+          const mode = args.find((arg) => arg.startsWith("--mode="))?.slice(7) ?? (modeIndex >= 0 ? args[modeIndex + 1] : undefined);
+          required.push(mode === "replay" || args.some((arg) => /^--replay(?:=|$)/.test(arg)) ? "i4h-workflow-dataset-replay" :
+            mode === "teleop" || args.some((arg) => /^--teleop(?:=|$)/.test(arg)) ? "i4h-workflow-dataset-teleop" :
+            ["policy", "rule-based", "demo"].includes(mode) || args.some((arg) => /^--(?:policy|rule-based|episodes)(?:=|$)/.test(arg)) ?
               "i4h-workflow-validate" : "i4h-workflow-scene-edit");
         }
         if (name === "create_blank_environment.py") required.push("i4h-workflow-create");

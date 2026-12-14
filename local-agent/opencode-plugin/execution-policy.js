@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // User grants come only from nonsynthetic user messages. This is an omission
 // guard, not an OS sandbox against arbitrary code with the user's permissions.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { basename, resolve } from "node:path";
 
-import { isPipeline } from "./shell-commands.js";
+import { isPipeline, isPipelineCommand, shellCommands } from "./shell-commands.js";
+import { RunEvidence } from "./run-evidence.js";
 
 const STAGES = new Set(["mimic", "annotate", "replay", "visualize"]);
 const PRIVILEGED = /(?:^|[\s;&|(`"'])\\?(?:[^\s;&|()"']*\/)?(?:sudo|doas|pkexec|su)(?=[\s;&|)"']|$)/;
-const ERASE = /\b(?:rm\s+[^;\n]*-[^\s]*[rR][^\s]*|rmdir|unlink|shutil\.rmtree)\b|\bmv\s+[^;\n]*\bruns\//;
-const RUN_ARTIFACT = /(?:^|\/)runs\//;
 
 function withGrants(command, skips) {
   return `__i4h_execute_with_grants() {\nunset -f __i4h_execute_with_grants\n` +
@@ -19,28 +19,46 @@ function withGrants(command, skips) {
 export function toolPaths(args) {
   const paths = [args.filePath, args.path, args.file_path];
   for (const edit of args.edits ?? []) paths.push(edit.filePath, edit.path, edit.file_path);
-  for (const match of String(args.patchText ?? args.patch ?? "").matchAll(/^\*\*\* (?:Update File|Add File|Delete File): (.+)$/gm)) paths.push(match[1]);
+  for (const match of String(args.patchText ?? args.patch ?? "").matchAll(/^\*\*\* (?:Update File|Add File|Delete File|Move to): (.+)$/gm)) paths.push(match[1]);
   return paths.filter((path) => typeof path === "string");
 }
 
 function grant(text, state) {
   // Exact user directives avoid guessing intent from keywords, negatives,
   // pasted examples or the task mixture. Tool/model quotes cannot grant rights.
-  const match = text.trim().match(/^I4H authorization: (\{[^\n]+\})$/);
-  if (!match) return;
-  try {
-    const value = JSON.parse(match[1]);
-    if (typeof value.privileged_command === "string") state.privileged.add(value.privileged_command);
-    if (Array.isArray(value.skip_stages)) {
-      state.skips = new Set(value.skip_stages.filter((stage) => STAGES.has(stage)));
+  let fence = "";
+  for (const line of text.trim().split("\n")) {
+    const marker = line.match(/^\s*(`{3,}|~{3,})/);
+    if (marker) {
+      if (!fence) fence = marker[1];
+      else if (marker[1][0] === fence[0] && marker[1].length >= fence.length) fence = "";
+      continue;
     }
-  } catch { /* malformed grants grant nothing */ }
+    const match = !fence && line.match(/^I4H authorization: (\{[^\n]+\})$/);
+    if (!match) continue;
+    try {
+      const value = JSON.parse(match[1]);
+      if (typeof value.privileged_command === "string") state.privileged.add(value.privileged_command);
+      if (Array.isArray(value.skip_stages)) {
+        state.skips = new Set(value.skip_stages.filter((stage) => STAGES.has(stage)));
+      }
+    } catch { /* malformed grants grant nothing */ }
+  }
+}
+
+function resetTurn(state) {
+  state.results.clear();
+  state.pipelineTurn = false;
+  state.pendingAttempt = false;
+  state.dryRun = false;
+  state.dryRunDetails = "";
 }
 
 function collect(output, state) {
   state.pipelineTurn = true;
   const matches = [...String(output ?? "").matchAll(/^\[e2e\] result=(.+)$/gm)];
   for (const match of matches) state.results.add(match[1]);
+  state.evidence.record(output);
   state.dryRun = String(output ?? "").includes("[e2e] dry run: no stages executed");
   if (state.dryRun) {
     state.dryRunPassed = true;
@@ -55,17 +73,19 @@ export async function executionPolicy({ client } = {}) {
   async function stateFor(id) {
     if (!restoring.has(id)) {
       restoring.set(id, (async () => {
-        const state = { privileged: new Set(), skips: new Set(), results: new Set(), pipelineTurn: false };
+        const state = { privileged: new Set(), skips: new Set(), results: new Set(), pipelineTurn: false,
+          evidence: new RunEvidence() };
         try {
           const response = await client?.session?.messages?.({ path: { id } });
           for (const { info, parts = [] } of (response?.data ?? response) || []) {
             for (const part of parts) {
               if (info?.role === "user" && part.type === "text" && !part.synthetic) {
-                state.pipelineTurn = false;
+                resetTurn(state);
                 grant(part.text ?? "", state);
               }
               if (part.type === "tool" && part.tool === "bash" && part.state?.status === "completed") {
                 const command = part.state.input?.command;
+                state.evidence.inspect(command ?? "", part.state.input ?? {});
                 state.privileged.delete(command);
                 for (const granted of state.privileged) {
                   if (command === withGrants(granted, state.skips)) state.privileged.delete(granted);
@@ -85,7 +105,7 @@ export async function executionPolicy({ client } = {}) {
       const state = await stateFor(input.sessionID);
       for (const part of output?.parts ?? []) {
         if (part.type === "text" && !part.synthetic) {
-          state.pipelineTurn = false;
+          resetTurn(state);
           grant(part.text ?? "", state);
         }
       }
@@ -93,12 +113,14 @@ export async function executionPolicy({ client } = {}) {
     "tool.execute.before": async (input, output) => {
       const state = await stateFor(input.sessionID);
       const args = output?.args ?? {};
-      if (["edit", "write", "patch", "apply_patch", "multiedit"].includes(input.tool) && toolPaths(args).some((path) => RUN_ARTIFACT.test(path)))
+      if (["edit", "write", "patch", "apply_patch", "multiedit"].includes(input.tool) && toolPaths(args).some((path) =>
+        state.evidence.contains(path, args.workdir) &&
+        (existsSync(resolve(args.workdir ?? state.evidence.cwd, path)) || basename(path) === "execution.json")))
         throw new Error("i4h execution guard: run artifacts are preserved; write a new run instead of changing execution evidence.");
       if (input.tool !== "bash") return;
       const command = String(args.command ?? "");
       const normalized = command.replace(/\\\n/g, "");
-      if (ERASE.test(normalized)) throw new Error("i4h execution guard: recursive deletion and run relocation are refused; preserve failed run artifacts.");
+      if (state.evidence.inspect(normalized, args)) throw new Error("i4h execution guard: preserve failed run artifacts; removing or relocating run evidence is refused.");
       if (PRIVILEGED.test(normalized)) {
         if (!state.privileged.has(command)) throw new Error(
           'i4h execution guard: privileged command requires explicit user authorization. Report the exact command; the user may run it or send I4H authorization: {"privileged_command":"<exact command>"}.');
@@ -107,9 +129,13 @@ export async function executionPolicy({ client } = {}) {
         state.pipelineTurn = true;
         state.pendingAttempt = true;
         state.dryRun = false;
-        const requested = [...normalized.matchAll(/--skip-(mimic|annotate|replay|viz)\b/g)].map(([, stage]) => stage === "viz" ? "visualize" : stage);
-        for (const stage of requested) if (!state.skips.has(stage)) throw new Error(
-          `i4h execution guard: skip ${stage} requires explicit user authorization. Ask for I4H authorization: {"skip_stages":["${stage}"]}.`);
+        const requested = shellCommands(normalized).filter(isPipelineCommand)
+          .flatMap((words) => words.filter((word) => /^--skip-(?:mimic|annotate|replay|viz)$/.test(word)))
+          .map((word) => word === "--skip-viz" ? "visualize" : word.slice(7));
+        const missing = [...new Set(requested)].filter((stage) => !state.skips.has(stage));
+        if (missing.length) throw new Error(
+          `i4h execution guard: skip ${missing.join(", ")} requires explicit user authorization. Ask for I4H authorization: ` +
+          `${JSON.stringify({skip_stages: [...new Set([...state.skips, ...requested])]})}.`);
         // A function-local export expires on return without discarding the
         // caller's other exports/cd. The self-removing function leaves no shell
         // helper behind and returns the original command's exit status.
