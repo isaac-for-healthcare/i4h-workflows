@@ -9,6 +9,7 @@ import json
 import os
 import sys
 import time
+import traceback
 from contextlib import suppress
 from pathlib import Path
 
@@ -126,6 +127,8 @@ def main():
             env.reset(seed=42)
             bind_fluoroscopy_sources(env)
             sensor = env.scene["fluoroscopy"]
+            if not torch.isfinite(env.scene["catheter"].data.positions_world_m).all():
+                raise ValueError("benchmark catheter state is non-finite after reset")
             action = torch.tensor([[0.009, 0.1, 0.1, 0.1]], device=env.device).repeat(args.worlds, 1)
             environment_startup_s = time.perf_counter() - started - app_startup_s
             warmup_started = time.perf_counter()
@@ -205,6 +208,8 @@ def main():
                         print(f"profile: {index + 1}/{args.steps} control steps", flush=True)
             if args.nsys_range:
                 torch.cuda.profiler.stop()
+            if not torch.isfinite(env.scene["catheter"].data.positions_world_m).all():
+                raise ValueError("benchmark catheter state is non-finite after measured steps")
             if args.visible and args.instrument_phases:
                 assert counts["viewport_render_s"] > 0, "visible profile did not render a viewport"
             import numpy as np
@@ -290,6 +295,15 @@ def main():
             del keyboard
         finally:
             env.close()
+    except BaseException as error:
+        # Kit shutdown may terminate the interpreter before an exception reaches
+        # its caller. Persist it first; consumers must require a complete result.
+        args.output.with_suffix(".failure.json").write_text(
+            json.dumps({"error": str(error), "traceback": traceback.format_exc()}, indent=2) + "\n"
+        )
+        traceback.print_exc()
+        sys.stderr.flush()
+        raise
     finally:
         faulthandler.cancel_dump_traceback_later()
         with suppress(SystemExit):
