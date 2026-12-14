@@ -157,7 +157,8 @@ GPU_SMOKES = (
     WorkflowSmoke("ultrasound_liver_scan", "rule-based"),
     WorkflowSmoke("scissor_pick_and_place", "rule-based"),
     WorkflowSmoke("endoluminal_navigation", "demo", scored=False),
-    WorkflowSmoke("endoluminal_navigation", "demo", scored=False, args=("--catheter-backend", "legacy")),
+    WorkflowSmoke("endoluminal_navigation_arm", "demo", scored=False),
+    WorkflowSmoke("endoluminal_aorta_fluoroscopy", "demo", scored=False),
 )
 
 
