@@ -27,6 +27,7 @@ import contextlib
 import csv
 import json
 import math
+import re
 import shutil
 import subprocess
 import sys
@@ -323,11 +324,15 @@ def load_budget(budget_path: Path) -> dict[str, dict[str, float]]:
 def check_budget(table: dict, budget_path: Path, gpu: str) -> tuple[str | None, list[dict]]:
     """The budget entry this GPU matches and the phases of ``table`` over their budget.
 
-    An entry matches when its key is part of ``gpu`` (case-insensitive). A budgeted phase the capture has no range for
-    is a violation too: the phase cannot be shown to be within its budget.
+    An entry matches complete model tokens in ``gpu`` (case-insensitive), so A40 does not match RTX A4000.
+    A budgeted phase the capture has no range for is a violation too: it cannot be shown to be within its budget.
     """
     budget = load_budget(budget_path)
-    key = next((name for name in budget if name.lower() in gpu.lower()), None) if gpu else None
+    key = (
+        next((name for name in budget if re.search(rf"(?<!\w){re.escape(name)}(?!\w)", gpu, re.I)), None)
+        if gpu
+        else None
+    )
     if key is None:
         return None, []
     measured = {phase["phase"]: phase["ms_per_step"] for phase in table["phases"] + table["other_ranges"]}

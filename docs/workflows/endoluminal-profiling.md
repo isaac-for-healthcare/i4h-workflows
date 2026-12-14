@@ -11,7 +11,7 @@ RUN_DIR=runs/endoluminal_navigation/$(date +%Y%m%d_%H%M%S)
 mkdir -p "$RUN_DIR"
 nsys profile --trace=cuda,nvtx,osrt \
   --capture-range=cudaProfilerApi --capture-range-end=stop \
-  --output="$RUN_DIR/navigation" \
+  --output="$RUN_DIR/profile" \
   ./run.sh endoluminal_navigation --mode demo --headless \
     --patient-twin /absolute/path/to/patient_twin.yaml \
     --fluoro-backend slang --fluoro-device cuda \
@@ -55,8 +55,7 @@ Slang's own calls are not covered by the torch checks, but a `torch.profiler` (C
 Diagnostics use one batched position copy per measurement and additional containment reads. None of this means the entire step has only one host round trip. A long host range may include both its own work and waiting for earlier kernels.
 
 ```bash
-nsys stats --report nvtx_sum,nvtx_gpu_proj_sum,cuda_gpu_kern_sum:nvtx-name \
-  --format csv --output "$RUN_DIR/navigation" "$RUN_DIR/navigation.nsys-rep"
+python3 scripts/nsys_step_table.py "$RUN_DIR"
 ```
 
-Divide phase totals by completed captured `env.step` instances for per-control-step costs. Rendering need not happen every step. Compare matched solver, patient, environment count, warmup, recording, and rendering settings. Keep reports in the run directory.
+The helper exports `profile.nsys-rep` into `nsys/stats_*.csv` and writes `nsys/step_table.json`, dividing phase totals by completed captured `env.step` instances for per-control-step costs. Rendering need not happen every step. Compare matched solver, patient, environment count, warmup, recording, and rendering settings. Keep reports in the run directory.

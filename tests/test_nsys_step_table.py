@@ -11,6 +11,8 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
+import subprocess
 from pathlib import Path
 from types import ModuleType
 
@@ -202,14 +204,17 @@ def test_a_nested_range_has_a_share_and_is_compared(tmp_path, capsys) -> None:
 
 def test_a_report_without_csvs_is_exported_first(tmp_path, monkeypatch, capsys) -> None:
     module = _load()
-    run_dir = tmp_path / "run"
-    run_dir.mkdir()
-    (run_dir / "profile.nsys-rep").write_bytes(b"")
     fake = tmp_path / "bin" / "nsys"
     fake.parent.mkdir()
     # A stand-in for `nsys stats` that writes what the real export does for one 25-step capture.
     fake.write_text(
         "#!/bin/sh\n"
+        'if test "$1" = profile; then\n'
+        "  for arg do\n"
+        '    case "$arg" in --output=*) : > "${arg#--output=}.nsys-rep"; exit 0;; esac\n'
+        "  done\n"
+        "  exit 1\n"
+        "fi\n"
         f'printf "%s\\n" "$*" > "{tmp_path}/nsys_args"\n'
         f"printf '%s\\n' '{PUSHPOP_HEADER}' '0,250000000,25,0,0,0,0,0,\"PushPop\",\":env.step\"'"
         " > nsys/stats_nvtx_pushpop_sum.csv\n"
@@ -217,7 +222,13 @@ def test_a_report_without_csvs_is_exported_first(tmp_path, monkeypatch, capsys) 
     fake.chmod(0o755)
     monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
 
-    assert module.main([str(run_dir)]) == 0
+    # Execute the guide's capture command with a stand-in profiler, then consume its output with the budget CLI.
+    guide = (ROOT / "docs/workflows/endoluminal-profiling.md").read_text()
+    capture = re.findall(r"```bash\n(.*?)```", guide, re.S)[0]
+    subprocess.run(["bash", "-eu", "-c", capture], cwd=tmp_path, check=True)
+    [run_dir] = (tmp_path / "runs/endoluminal_navigation").iterdir()
+    budget = _budget(tmp_path / "budget.json", {"env.step": 12.0})
+    assert module.main([str(run_dir), "--budget", str(budget), "--gpu", "NVIDIA GB300"]) == 0
 
     args = (tmp_path / "nsys_args").read_text()
     assert args.startswith("stats --force-export=true --format csv --output nsys/stats --report nvtx_pushpop_sum,")
@@ -314,6 +325,41 @@ def test_a_gpu_without_a_budget_entry_is_reported_and_not_judged(tmp_path, capsy
     budget = _budget(tmp_path / "budget.json", {"env.step": 1.0})
     assert module.main([str(run_dir), "--budget", str(budget), "--gpu", "NVIDIA A100"]) == 0
     assert "has no entry for GPU NVIDIA A100; not judged" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "gpu,matched",
+    [
+        ("NVIDIA A40", "A40"),
+        ("a40", "A40"),
+        ("DGX Station NVIDIA GB300", "GB300"),
+        ("NVIDIA RTX A4000", None),
+        ("NVIDIA A40M", None),
+        ("NVIDIA GB3000", None),
+        ("NotAnA40", None),
+    ],
+)
+def test_budget_matching_uses_complete_model_names(tmp_path, capsys, gpu, matched) -> None:
+    module = _load()
+    run_dir = _steady(tmp_path / "run")
+    budget = tmp_path / "budget.json"
+    budget.write_text(
+        json.dumps(
+            {
+                "gpus": {
+                    "A40": {"phases": {"env.step": 80.0}},
+                    "GB300": {"phases": {"env.step": 120.0}},
+                }
+            }
+        )
+    )
+
+    assert module.main([str(run_dir), "--budget", str(budget), "--gpu", gpu]) == (4 if matched == "A40" else 0)
+    output = capsys.readouterr().out
+    if matched is None:
+        assert f"has no entry for GPU {gpu}; not judged" in output
+    else:
+        assert f", {matched}):" in output
 
 
 def test_a_malformed_budget_is_refused(tmp_path, capsys) -> None:
