@@ -57,6 +57,8 @@ else:
         print("has an unreadable verify_bake.json")
     elif report.get("visual_checks") == "pending":
         print("is not verified (its verify-bake --check stopped before the camera comparison finished)")
+    elif report.get("verified") is not True:
+        print("is not verified (bounds and fresh camera MATCH verdicts are required; inspect verify_bake.json)")
 PYCODE
 }
 

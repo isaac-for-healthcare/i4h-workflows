@@ -465,14 +465,12 @@ else:
                  f"(half of I4H_AGENT_MAX_MODEL_LEN - I4H_AGENT_OUTPUT_LIMIT)")
 if gate not in ("0", "1"):
     sys.exit(f"error: I4H_AGENT_SKILL_GATE must be 1 (on) or 0 (off), got {gate!r}")
-# NVBug 7184853: the plugin refuses file, shell and subagent tools until the session has loaded a skill.
-plugins = []
-if gate == "1":
-    plugin = pathlib.Path(repo, "local-agent", "opencode-plugin", "skill-gate.js").absolute()
-    if not plugin.is_file():
-        sys.exit(f"error: {plugin} is missing; point I4H_AGENT_REPO_ROOT at a checkout that has it, "
-                 "or set I4H_AGENT_SKILL_GATE=0")
-    plugins.append(plugin.as_uri())
+# Skill prerequisites can be disabled; user authorization and evidence guards
+# (NVBug 7227144) still require the plugin in every Local Agent session.
+plugin = pathlib.Path(repo, "local-agent", "opencode-plugin", "skill-gate.js").absolute()
+if not plugin.is_file():
+    sys.exit(f"error: {plugin} is missing; point I4H_AGENT_REPO_ROOT at a checkout that has it")
+plugins = [plugin.as_uri()]
 json.dump({
     "$schema": "https://opencode.ai/config.json",
     "shell": shell,
