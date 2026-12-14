@@ -532,3 +532,20 @@ test("comments and quoted heredocs are data while unquoted heredoc substitutions
   await assert.rejects(hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"},
     {args:{command:"python3 - <<'PY'\nfrom pathlib import Path\nPath('arena/i4h_arena/scenes/example.py').write_text('edit')\nPY\n"}}), /requires i4h-workflow-scene-edit/);
 });
+
+
+test("multiline here-strings remain valid in both scanners and keep their substitutions gated", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const hooks = await gate();
+  await load(hooks, "ses_a", "i4h-workflow");
+  for (const command of ["cat <<< hello\nprintf done", 'value="$(cat <<< hello\nprintf done)"',
+    "cat <<'DOC' <<< hello\nliteral ` $(unfinished\nDOC\nprintf done"]) {
+    await hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"},{args:{command}});
+    const result = spawnSync("bash", ["--noprofile", "--norc", "-c", command], {encoding:"utf8"});
+    assert.equal(result.status, 0, result.stderr);
+  }
+  for (const command of ['cat <<< "$(./scripts/e2e/run.sh)"\nprintf done',
+    'value="$(cat <<< "$(./scripts/e2e/run.sh)"\nprintf done)"']) {
+    await assert.rejects(hooks["tool.execute.before"]({tool:"bash",sessionID:"ses_a"},{args:{command}}),/requires i4h-workflow-e2e/);
+  }
+});

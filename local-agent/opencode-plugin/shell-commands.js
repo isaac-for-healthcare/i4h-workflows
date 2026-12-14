@@ -16,6 +16,7 @@ function substitutionEnd(text, start, backtick = false) {
       i = newline < 0 ? text.length : newline - 1;
       continue;
     }
+    if (!quote && text.slice(i, i + 3) === "<<<") { i += 2; continue; }
     if (!quote && ch === "<" && text[i + 1] === "<" && text[i + 2] !== "<") {
       const doc = heredocAt(text, i);
       if (doc) { heredocs.push(doc); i += doc.length - 1; continue; }
@@ -102,6 +103,10 @@ export function shellCommands(command, depth = 0) {
     } else if (!quote && ch === "#" && !started) {
       const newline = text.indexOf("\n", i);
       i = newline < 0 ? text.length : newline - 1;
+    } else if (!quote && text.slice(i, i + 3) === "<<<") {
+      endWord();
+      words.push("<<<");
+      i += 2;
     } else if (!quote && ch === "<" && text[i + 1] === "<" && text[i + 2] !== "<") {
       const doc = heredocAt(text, i);
       if (doc) {
