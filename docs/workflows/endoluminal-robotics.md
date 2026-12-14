@@ -254,26 +254,30 @@ Replay a recording with Isaac Lab's `replay_demos.py`, against the patient twin 
   --patient-twin ./data/patient_twins/s0011_aorta/patient_twin.yaml
 ```
 
-Replay restores the recorded initial state, so its first step matches the recording exactly, and then reapplies the stored actions. It is not bit-exact: GPU float atomics in either catheter solver can change a step by a fraction of a micrometre, and contact can amplify that for a few steps before it settles.
+Use the same software revision, patient twin and host to record and replay a scripted demo. At each step, the catheter tip must stay within **0.1 mm** of its recorded position. A larger deviation indicates a replay regression. A replay that is not bit-exact can still meet this tolerance. Contact can increase small differences in GPU calculations.
 
-Every navigation replay through `run.sh` checks itself against the recording. Before each replayed step it samples the catheter tip, the point a recording stores as `diagnostics/tip_world_m` at that step, and when an episode's recorded steps are done it prints how far the replayed tip strayed, for example:
+The numerical solver restores the complete initial state from the recording. A legacy recording does not include the catheter state. For legacy replay, the simulation prepares the [settled start](#settled-episode-starts) again. With a mounted arm, Isaac Lab loads the recorded arm state and Newton resets the solver. Then `LegacyNavigationEnv.reset_to` restores the settled catheter state and the position and velocity targets for each arm joint.
+
+Before each step, `run.sh` samples the catheter tip position. At the end of each episode, it compares these positions with `diagnostics/tip_world_m` in the recording. The following example shows how `run.sh` reports the maximum deviation.
 
 ```text
 [replay] demo_0: tip deviates at most 0.0186 mm from diagnostics/tip_world_m (step 126) over 192 of 192 recorded steps, within the 0.1 mm replay tolerance
 ```
 
-The replayed paths, one array per episode, are saved to `replay_tip_world_m.npz` in the run directory. Replay writes no recording (`--record` does not apply to `--replay`); this line and file are its record of the path. A recording without `diagnostics/tip_world_m` replays unchecked, and the line says so.
+`run.sh` saves the replayed tip paths in `replay_tip_world_m.npz` in the run directory, with one array per episode. If the recording has no `diagnostics/tip_world_m` data, `run.sh` reports that it could not check the path. The `--record` option does not apply to `--replay`.
 
-For scripted recordings replayed on the same checkout, patient twin and host, the replayed tip stays within **0.1 mm** of the recording at every step; a larger deviation there is a replay regression, not noise. The bound comes from 192-step `--mode demo --seed 0` recordings of an NV-Generate patient twin on an NVIDIA RTX PRO 6000 Blackwell Workstation Edition (driver 595.112.07, x86_64), each replayed three to nine times. Eight of the 18 replays were bit-exact; the largest deviations were:
+The table shows the maximum tip deviation for each scripted demo. The tests used `v0.10.0-rc4` with the [legacy replay fix](https://github.com/isaac-for-healthcare/i4h-workflows/pull/401) and Newton `1.9.0rc1`. Each test used the same host for recording and replay.
 
-| Scene | Catheter solver | Replays | Largest deviation |
+| Workflow | Catheter solver | Test hardware | Maximum tip deviation |
 | --- | --- | --- | --- |
-| `endoluminal_navigation` | numerical | 9 | 0.037 mm |
-| `endoluminal_navigation` | legacy | 3 | 0.002 mm |
-| `endoluminal_navigation_arm` | numerical | 3 | 0.019 mm |
-| `endoluminal_navigation_arm` | legacy | 3 | 0.029 mm |
+| `endoluminal_navigation` | numerical | NVIDIA L40S, DGX Station (GB300), DGX Spark (GB10) | 0.0000 mm |
+| `endoluminal_navigation` | legacy | NVIDIA L40S | 0.0000 mm |
+| `endoluminal_navigation_arm` | numerical | NVIDIA L40S | 0.0000 mm |
+| `endoluminal_navigation_arm` | legacy | NVIDIA L40S, DGX Station (GB300), DGX Spark (GB10) | 0.0000 mm |
 
-A fresh recording of the armless demo also differed from the first by 0.037 mm. Teleoperated recordings and longer or more contact-heavy episodes were not measured; there a deviation above 0.1 mm is not by itself a regression, so compare it with a scripted replay on the same host before reporting it. Across checkouts, dependency pins or hosts no bound is promised, and a numerical recording refuses to replay on another revision (see [Catheter solver](#catheter-solver)).
+The legacy solver test for `endoluminal_navigation_arm` used patient twin `s0011`. During all 192 steps of episode 0, the arm joint angles matched the recording exactly on the L40S. The maximum joint angle deviation was 0.0023 rad on the DGX Station and 0.0024 rad on the DGX Spark.
+
+The tests did not cover teleoperation, longer episodes or episodes with more contact. If the deviation exceeds 0.1 mm in these cases, check a scripted demo on the same host first. The tolerance does not apply across hosts, software revisions or dependency versions. The numerical solver requires the same software revision for recording and replay (see [Catheter solver](#catheter-solver)).
 
 ### Policy rollout
 
@@ -888,7 +892,9 @@ reset. A solver rebuild invalidates the cached start and requires a
 whole-batch reset. Recreate the scene after changing physical parameters or
 anatomy; the snapshot represents the configuration that was settled. Numerical replay still restores the recording's
 complete state after the ordinary reset, rather than substituting the settled
-start. The separate static-aorta diagnostic retains its existing initialization.
+start. A legacy recording has no catheter state to restore, so a legacy replay
+restores the settled start once more after Isaac Lab has written the recorded
+arm state (see [Recording and replay](#recording-and-replay)). The separate static-aorta diagnostic retains its existing initialization.
 
 Use this together with the physics checkout containing
 `i4h_endoluminal.settling`; the existing editable `i4h-endoluminal` dependency
