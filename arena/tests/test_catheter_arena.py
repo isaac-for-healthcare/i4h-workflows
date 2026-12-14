@@ -264,7 +264,7 @@ def test_native_recording_provenance_records_the_fluoroscopy_sampling(hardware_s
 
     written = []
     handler = SimpleNamespace(_hdf5_data_group=SimpleNamespace(attrs={}), add_env_args=written.append)
-    fluoroscopy = SimpleNamespace(slang_device_type="cuda")
+    fluoroscopy = SimpleNamespace(slang_device_type="cuda", width=1024)
     if hardware_sampling is not None:
         fluoroscopy.hardware_sampling = hardware_sampling
     recorder = object.__new__(catheter_recording.NavigationProvenanceRecorder)
@@ -298,7 +298,7 @@ def test_appending_to_a_recording_from_before_the_sampling_key_treats_it_as_soft
         cfg=SimpleNamespace(navigation_backend="legacy"),
         scene={
             "fluoroscopy": SimpleNamespace(
-                cfg=SimpleNamespace(slang_device_type="cuda", hardware_sampling=hardware_sampling)
+                cfg=SimpleNamespace(slang_device_type="cuda", width=1024, hardware_sampling=hardware_sampling)
             )
         },
         recorder_manager=SimpleNamespace(_dataset_file_handler=handler),
@@ -318,7 +318,7 @@ def _provenance_of_a_software_recording():
     recorder = object.__new__(catheter_recording.NavigationProvenanceRecorder)
     recorder._env = SimpleNamespace(
         cfg=SimpleNamespace(navigation_backend="legacy"),
-        scene={"fluoroscopy": SimpleNamespace(cfg=SimpleNamespace(slang_device_type="cuda"))},
+        scene={"fluoroscopy": SimpleNamespace(cfg=SimpleNamespace(slang_device_type="cuda", width=1024))},
         recorder_manager=SimpleNamespace(_dataset_file_handler=handler),
     )
     recorder.record_post_reset([0])

@@ -27,7 +27,7 @@ POLICY_ARENA_REV="c7edf3a9d5d8276565208f72422f8f8a0806d6cf"
 POLICY_ARENA_DIR="IsaacLab-Arena-c7edf3a"
 ISAACSIM_SKILLS_REV="74a9356b20250dd60337d90b4b4d913c9454d32b"
 ISAACSIM_SKILLS_DIR="IsaacSim-74a9356"
-# Physics (v0.10.0-rc5) integrates patient-fixed routing, explicit coupling ownership and settled-reset
+# Physics (eb90380) integrates patient-fixed routing, explicit coupling ownership and settled-reset
 # continuation on Newton 1.9.0 / Warp 1.19 / MuJoCo Core-Warp 4.1.
 # The sensor simulation (v0.10.0-rc5) and patient twin (v0.10.0-rc4) pins keep the matching vessel territory sidecar
 # contract; the twin includes the --allow-disconnected-centerline build opt-out (twin #51,
