@@ -2,6 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Navigation's rigid configuration without loading Kit on the CPU."""
 
+import json
+
+import pytest
+
 
 def native_configuration():
     from i4h_arena.envcfg.endoluminal_navigation.numerical import component_configuration
@@ -194,7 +198,8 @@ def test_a_repeating_patient_list_loads_each_patient_once():
     assert anatomy_period(["a", "b", "b", "a"]) == 4
 
 
-def test_a_patient_per_environment_reaches_the_numerical_solver(write_patient_bundle, monkeypatch):
+@pytest.mark.parametrize("oblique", [False, True])
+def test_a_patient_per_environment_reaches_the_numerical_solver(write_patient_bundle, monkeypatch, oblique):
     import numpy as np
     from i4h_host.composition import load_case
 
@@ -202,6 +207,8 @@ def test_a_patient_per_environment_reaches_the_numerical_solver(write_patient_bu
 
     straight = np.float32([[0, 0, 0], [0, 0, 100], [0, 0, 200], [0, 0, 300]])
     bent = np.float32([[0, 0, 0], [0, 0, 80], [0, 0, 160], [20, 0, 240], [40, 0, 330]])
+    if oblique:
+        bent = np.float32([[0, 0, 0], [1, 2, 4], [40, 80, 160], [60, 120, 240], [80, 160, 320]])
     shift = np.eye(4)
     shift[:3, 3] = [0.05, 0.0, 0.0]
     manifests = [
@@ -227,6 +234,14 @@ def test_a_patient_per_environment_reaches_the_numerical_solver(write_patient_bu
     spec = embodiment.rod_spec
     spec.device = "cpu"
     assert len({anatomy.length_m for anatomy in spec.env_anatomies}) == 2
+    overrides = {
+        "I4H_CATHETER_CONTACT_ITERATIONS": "3",
+        "I4H_CATHETER_VESSEL_SWEEPS": "2",
+        "I4H_CATHETER_VESSEL_PRE_SWEEPS": "0",
+        "I4H_CATHETER_CONTAINMENT_PASSES": "3",
+    }
+    for name, value in overrides.items():
+        monkeypatch.setenv(name, value)
     cfg = component_configuration(spec)
     assert len(cfg.assets["catheter"]["variants"]) == 2 and len(cfg.assets["lumen"]["variants"]) == 2
     sim = load_case(
@@ -244,6 +259,9 @@ def test_a_patient_per_environment_reaches_the_numerical_solver(write_patient_bu
     for _ in range(3):
         sim.step()
     assert np.isfinite(sim.scene.q.numpy()).all()
+    # Recording reads the active solver even after launch overrides are removed.
+    for name in overrides:
+        monkeypatch.delenv(name)
     next(system for system in sim.systems if system.id == "rod").young.assign(np.float32([1e9, 2e9, 1e9, 2e9]))
     # Reconstruct a selected mixed-patient episode alone, keeping its padded
     # state layout and identity independent of the other batch patients.
@@ -256,7 +274,7 @@ def test_a_patient_per_environment_reaches_the_numerical_solver(write_patient_bu
         sensor = SimpleNamespace(cfg=SimpleNamespace(to_dict=lambda: {"backend": "synthetic"}))
         return SimpleNamespace(
             num_envs=own_spec.num_envs,
-            i4h=SimpleNamespace(scene=own_sim.scene),
+            i4h=SimpleNamespace(scene=own_sim.scene, physics=own_sim.physics, systems=own_sim.systems),
             scene={"fluoroscopy": sensor},
             cfg=SimpleNamespace(
                 navigation_rod_spec=own_spec,
@@ -267,8 +285,12 @@ def test_a_patient_per_environment_reaches_the_numerical_solver(write_patient_bu
     monkeypatch.setattr(continuation, "_source_identity", lambda env: np.array([1, 2, 3], np.uint8))
     mixed_host = host(spec, sim)
     values = continuation.episode_configuration(mixed_host, 1)
+    assert values["contact_coupling_iterations"] == 3
+    assert values["vessel_sweeps"] == 2
+    assert values["vessel_pre_sweeps"] == 0
+    assert values["containment_passes"] == 3
     values.pop("patient_twin_sha256")
-    selected_spec = CatheterRodSpec(device="cpu", **values)
+    selected_spec = CatheterRodSpec(device="cpu", **json.loads(json.dumps(values)))
     own = component_configuration(selected_spec)
     selected = load_case(
         dict(sim=dict(device="cpu", envs=1, **own.sim), assets=own.assets, systems=own.systems),
@@ -278,6 +300,12 @@ def test_a_patient_per_environment_reaches_the_numerical_solver(write_patient_bu
     from i4h_arena.medical.navigation_parameters import restore as restore_parameters
 
     restore_parameters(selected.scene, selected_spec.model_parameters)
+    selected.prepare()
+    original_config = json.loads(json.dumps(continuation.episode_configuration(mixed_host, 1)))
+    replay_config = json.loads(json.dumps(continuation.episode_configuration(host(selected_spec, selected), 0)))
+    assert {
+        key: (value, replay_config[key]) for key, value in original_config.items() if value != replay_config[key]
+    } == {}
     np.testing.assert_array_equal(
         continuation.configuration_identity(mixed_host)[1],
         continuation.configuration_identity(host(selected_spec, selected))[0],

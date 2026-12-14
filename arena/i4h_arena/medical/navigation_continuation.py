@@ -99,6 +99,14 @@ def episode_configuration(env, world):
         values.update(anatomy)
     values.update(env_anatomies=None, num_envs=1)
     values.pop("device", None)
+    # The spec precedes environment overrides and live solver controls. Save
+    # the active launch counts so replay reconstructs the mechanics actually used.
+    values["contact_coupling_iterations"] = int(env.i4h.physics.iterations)
+    for system in env.i4h.systems:
+        if type(system).__name__ == "RodPbd" and system.body.name == "lumen":
+            values.update(vessel_sweeps=int(system.sweeps), vessel_pre_sweeps=int(system.pre_sweeps))
+        elif type(system).__name__ == "GraphContainment" and system.body.name == "catheter":
+            values["containment_passes"] = int(system.iterations)
     manifest = values["patient_twin_manifest"]
     values["patient_twin_sha256"] = hashlib.sha256(Path(manifest).read_bytes()).hexdigest() if manifest else None
     # A mixed batch resolves one common distal edge window. Preserve that

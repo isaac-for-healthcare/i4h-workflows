@@ -133,6 +133,28 @@ def numerical_iteration_settings(spec: CatheterRodSpec, environ: Any = None) -> 
     return settings
 
 
+def validate_replay_iterations(spec: CatheterRodSpec, environ: Any = None) -> None:
+    """Reject launch overrides that would change the recorded episode's iteration counts."""
+    effective = numerical_iteration_settings(spec, environ)
+    for name, variable, _ in _NUMERICAL_ITERATIONS:
+        recorded = getattr(spec, name)
+        if effective[name] != recorded:
+            raise ValueError(f"{variable} conflicts with recorded {name}={recorded}")
+
+
+def _unit_track_direction(values) -> tuple[float, float, float]:
+    """Normalize once, preserving already-unit directions exactly across JSON reconstruction."""
+    direction = np.asarray(values, dtype=np.float64)
+    norm = float(np.linalg.norm(direction))
+    if not math.isfinite(norm) or norm <= 0.0:
+        raise ValueError("track_direction_world must be finite and non-zero")
+    # A previous normalization can leave a one-ulp norm error. Dividing again
+    # changes episode identity despite representing the same insertion axis.
+    if not math.isclose(norm, 1.0, rel_tol=0.0, abs_tol=1e-15):
+        direction = direction / norm
+    return tuple(float(value) for value in direction)
+
+
 def containment_stage_override(environ: Any = None) -> str | None:
     """``"pre"`` or ``"post"`` from ``I4H_CATHETER_CONTAINMENT``, else ``None``.
 
@@ -713,11 +735,7 @@ class CatheterEnvAnatomy:
                 )
             if min(self.lumen_radii_m) <= 0.0:
                 raise ValueError("lumen_radii_m must be positive")
-        direction = np.asarray(self.track_direction_world, dtype=np.float64)
-        norm = float(np.linalg.norm(direction))
-        if not norm > 0.0:
-            raise ValueError("track_direction_world must be non-zero")
-        object.__setattr__(self, "track_direction_world", tuple(float(value) for value in direction / norm))
+        object.__setattr__(self, "track_direction_world", _unit_track_direction(self.track_direction_world))
 
 
 @dataclass
@@ -987,11 +1005,7 @@ class CatheterRodSpec:
                 )
             if min(self.lumen_radii_m) <= 0.0:
                 raise ValueError("lumen_radii_m must be positive")
-        direction = np.asarray(self.track_direction_world, dtype=np.float64)
-        norm = float(np.linalg.norm(direction))
-        if norm <= 0.0:
-            raise ValueError("track_direction_world must be non-zero")
-        self.track_direction_world = tuple(float(value) for value in direction / norm)
+        self.track_direction_world = _unit_track_direction(self.track_direction_world)
         if self.track_free_distal_length_m is not None and self.track_free_distal_length_m <= 0.0:
             raise ValueError(f"track_free_distal_length_m must be positive, got {self.track_free_distal_length_m}")
         if self.proximal_feed_span_m is not None and self.proximal_feed_span_m <= 0.0:
