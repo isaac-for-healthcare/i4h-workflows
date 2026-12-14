@@ -1,0 +1,13 @@
+{
+  "_doc": "Step-time budget of the catheter navigation demo (docs/workflows/endoluminal-profiling-audit.md): per GPU, per phase, the most ms per control step a capture may take, twice the audit's after figure. Checked by scripts/nsys_step_table.py <run-dir> --budget scripts/navigation_step_budget.json.",
+  "gpus": {
+    "A40": {
+      "source": "v0.10.0-rc5 ebb1151d, NVIDIA A40, driver 595.99.02, 1 env, s0011, numerical, CUDA fluoroscopy 1024 px, 172 captured steps",
+      "phases": {"env.step": 95.4, "record": 2.0, "fluoroscopy.update": 24.8}
+    },
+    "GB300": {
+      "source": "v0.10.0-rc5 ebb1151d, DGX Station NVIDIA GB300, driver 595.99.02, 1 env, s0011, numerical, CUDA fluoroscopy 1024 px, 172 captured steps",
+      "phases": {"env.step": 88.6, "record": 3.6, "fluoroscopy.update": 19.0}
+    }
+  }
+}

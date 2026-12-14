@@ -261,3 +261,90 @@ def test_library_domain_ranges_are_left_out_and_long_names_keep_columns_aligned(
     row = next(line for line in lines if line.startswith("a_very_long"))
     assert row.index(" ", len("a_very_long_phase_name_over_24_chars")) == len("a_very_long_phase_name_over_24_chars")
     assert header.index("ms/step") > len("a_very_long_phase_name_over_24_chars")
+
+
+def _budget(path: Path, phases: dict[str, float], gpu: str = "GB300") -> Path:
+    path.write_text(json.dumps({"gpus": {gpu: {"phases": phases}}}))
+    return path
+
+
+def _steady(run_dir: Path) -> Path:
+    """25 captured steps: env.step 100 ms, tick 2 ms, fluoroscopy.drr 4 ms per step."""
+    return _capture(
+        run_dir,
+        {
+            "env.step": (2_500_000_000, 25, 1_000_000),
+            "tick": (50_000_000, 25, 0),
+            "fluoroscopy.drr": (100_000_000, 25, 0),
+        },
+    )
+
+
+def test_a_capture_within_its_budget_passes(tmp_path, capsys) -> None:
+    module = _load()
+    run_dir = _steady(tmp_path / "run")
+    budget = _budget(tmp_path / "budget.json", {"env.step": 120.0, "fluoroscopy.drr": 5.0})
+    assert module.main([str(run_dir), "--budget", str(budget), "--gpu", "NVIDIA GB300"]) == 0
+    out = capsys.readouterr().out
+    assert "budget (" in out and "every budgeted phase is within its budget" in out
+
+
+def test_a_phase_over_its_budget_exits_4_and_is_named(tmp_path, capsys) -> None:
+    """NVBug 7203811: a change that brings a fixed bottleneck back fails the guard."""
+    module = _load()
+    run_dir = _steady(tmp_path / "run")
+    budget = _budget(tmp_path / "budget.json", {"env.step": 80.0, "fluoroscopy.drr": 5.0})
+    assert module.main([str(run_dir), "--budget", str(budget), "--gpu", "NVIDIA GB300"]) == 4
+    out = capsys.readouterr().out
+    assert "over budget: env.step 100.000 ms > 80.000 ms per step" in out
+    assert "fluoroscopy.drr" not in out.split("budget (")[1]
+
+
+def test_a_budgeted_phase_missing_from_the_capture_is_over_budget(tmp_path, capsys) -> None:
+    module = _load()
+    run_dir = _steady(tmp_path / "run")
+    budget = _budget(tmp_path / "budget.json", {"catheter.control": 10.0})
+    assert module.main([str(run_dir), "--budget", str(budget), "--gpu", "NVIDIA GB300"]) == 4
+    assert "over budget: catheter.control no such range" in capsys.readouterr().out
+
+
+def test_a_gpu_without_a_budget_entry_is_reported_and_not_judged(tmp_path, capsys) -> None:
+    module = _load()
+    run_dir = _steady(tmp_path / "run")
+    budget = _budget(tmp_path / "budget.json", {"env.step": 1.0})
+    assert module.main([str(run_dir), "--budget", str(budget), "--gpu", "NVIDIA A100"]) == 0
+    assert "has no entry for GPU NVIDIA A100; not judged" in capsys.readouterr().out
+
+
+def test_a_malformed_budget_is_refused(tmp_path, capsys) -> None:
+    module = _load()
+    run_dir = _steady(tmp_path / "run")
+    bad = tmp_path / "budget.json"
+    bad.write_text('{"phases": {}}')
+    assert module.main([str(run_dir), "--budget", str(bad), "--gpu", "NVIDIA GB300"]) == 2
+    assert "is not a step-time budget" in capsys.readouterr().err
+
+
+def _audit_findings() -> dict[str, dict[str, float]]:
+    """{GPU: {phase: after ms/step}} from the findings table of the profiling audit."""
+    text = (ROOT / "docs" / "workflows" / "endoluminal-profiling-audit.md").read_text(encoding="utf-8")
+    rows = [line for line in text.splitlines() if line.startswith("| ")]
+    header = next(i for i, line in enumerate(rows) if "| GPU | Phase |" in line)
+    findings: dict[str, dict[str, float]] = {}
+    for line in rows[header + 2 :]:
+        cells = [cell.strip() for cell in line.strip("|").split("|")]
+        if len(cells) != 6:
+            break
+        findings.setdefault(cells[0], {})[cells[1].strip("`")] = float(cells[5])
+    return findings
+
+
+def test_the_budget_is_twice_the_audit_after_figures() -> None:
+    """NVBug 7203811: the step-time budget and the audit's findings stay one record."""
+    budget = json.loads((ROOT / "scripts" / "navigation_step_budget.json").read_text(encoding="utf-8"))["gpus"]
+    findings = _audit_findings()
+    assert findings and set(budget) == set(findings)
+    for gpu, phases in findings.items():
+        assert set(budget[gpu]["phases"]) == set(phases), gpu
+        for phase, after_ms in phases.items():
+            assert budget[gpu]["phases"][phase] == pytest.approx(2 * after_ms, abs=0.05), (gpu, phase)
