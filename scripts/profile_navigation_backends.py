@@ -158,6 +158,22 @@ def main():
                 timed(env.sim, "step", "physics_s")
                 timed(env.sim, "render", "viewport_render_s")
                 timed(sensor, "_update_buffers_impl", "fluoroscopy_render_s")
+
+            if args.nsys_range:
+                from i4h_arena.profiling import phase
+
+                def ranged(owner, name, label):
+                    original = getattr(owner, name)
+
+                    def call(*args, **kwargs):
+                        with phase(label):
+                            return original(*args, **kwargs)
+
+                    setattr(owner, name, call)
+
+                ranged(env.sim, "step", "physics")
+                ranged(env.sim, "render", "render")
+                ranged(sensor, "_update_buffers_impl", "fluoroscopy")
             startup_s = time.perf_counter() - started
             samples = []
             torch.cuda.reset_peak_memory_stats()
@@ -171,10 +187,11 @@ def main():
                     wp.synchronize()
                     start = time.perf_counter()
                     input_start = time.perf_counter()
-                    if keyboard is not None:
-                        keyboard.advance()
-                    else:
-                        action.clone()
+                    with phase("input"):
+                        if keyboard is not None:
+                            keyboard.advance()
+                        else:
+                            action.clone()
                     totals["input_s"] += time.perf_counter() - input_start
                     counts["input_s"] += 1
                     with phase("env.step"):
