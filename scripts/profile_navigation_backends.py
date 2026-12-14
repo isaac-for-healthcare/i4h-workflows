@@ -209,7 +209,40 @@ def main():
                 assert counts["viewport_render_s"] > 0, "visible profile did not render a viewport"
             import numpy as np
 
+            if args.backend == "legacy":
+                from i4h_arena.medical.newton_catheter_physics import require_active_handle
+
+                spec = require_active_handle().spec
+            else:
+                spec = env.cfg.navigation_rod_spec
+            spec_settings = {
+                name: getattr(spec, name)
+                for name in (
+                    "num_segments",
+                    "radius_m",
+                    "length_m",
+                    "contact_coupling_iterations",
+                    "vessel_sweeps",
+                    "vessel_pre_sweeps",
+                    "containment_passes",
+                    "tip_length_m",
+                    "track_free_distal_length_m",
+                    "proximal_feed_span_m",
+                    "solver_overrides",
+                )
+            }
             result = dict(
+                requested_spec_settings=spec_settings,
+                iteration_environment_overrides={
+                    key: os.environ[key]
+                    for key in (
+                        "I4H_CATHETER_CONTACT_ITERATIONS",
+                        "I4H_CATHETER_VESSEL_SWEEPS",
+                        "I4H_CATHETER_VESSEL_PRE_SWEEPS",
+                        "I4H_CATHETER_CONTAINMENT_PASSES",
+                    )
+                    if key in os.environ
+                },
                 startup_and_warmup_s=startup_s,
                 app_startup_s=app_startup_s,
                 environment_startup_s=environment_startup_s,
