@@ -104,6 +104,49 @@ def test_snapshot_plans_each_robot_as_its_registered_embodiment(tmp_path: Path, 
     assert "Do not add the robot's USD to the asset source" in robot["how"]
 
 
+def test_snapshot_provides_complete_authored_content_for_scaffold(tmp_path: Path, capsys) -> None:
+    module = _load_script("authoring_info.py")
+    raw = _snapshot()
+    raw["items"][1]["attached_cameras"] = [
+        {"alias": "head", "prim_path": "/World/CustomEnv/Robot/Asset/head_link/RobotHeadCam"}
+    ]
+    raw["items"].append(
+        {
+            "kind": "camera",
+            "name": "room_cam",
+            "alias": "room_cam",
+            "relative_prim_path": "RoomCam",
+            "position_m": [5, -3, 3],
+            "rotation_xyzw": [0.5, 0.5, 0.5, 0.5],
+            "scale": [1, 1, 1],
+            "resolution": [640, 480],
+            "clipping_range_m": [0.1, 5],
+            "focal_length": 47,
+            "focus_distance": 3,
+            "horizontal_aperture": 22,
+            "vertical_aperture": 16,
+        }
+    )
+    snapshot = tmp_path / "live_scene.json"
+    snapshot.write_text(json.dumps(raw), encoding="utf-8")
+
+    assert module.main(["snapshot", "fast_room", str(snapshot)]) == 0
+
+    plan = json.loads(capsys.readouterr().out)
+    robot, room, table = ast.literal_eval(plan["authored_items_python"])
+    assert robot["preset"] == "g1"
+    assert robot["position_m"] == (-2.64008, 0, 0.792273)
+    assert "attached_cameras" not in robot
+    assert "prim_path" not in robot
+    assert room["relative_prim_path"] == "RoomCam"
+    assert room["focal_length"] == 47
+    assert room["resolution"] == (640, 480)
+    assert room["vertical_aperture"] == 16
+    assert table["preset"] == "surgical_table"
+    assert table["scale"] == (0.7, 0.7, 0.52)
+    assert plan["manifest_capabilities"]["cameras"] == ["head", "room_cam"]
+
+
 def test_a_snapshot_without_a_robot_plans_none(tmp_path: Path, capsys) -> None:
     module = _load_script("authoring_info.py")
     data = _snapshot()

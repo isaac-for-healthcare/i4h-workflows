@@ -11,6 +11,7 @@ import os
 import sys
 from dataclasses import asdict
 from pathlib import Path
+from pprint import pformat
 from typing import Any
 
 WORKFLOWS_ROOT = Path(__file__).resolve().parents[1]
@@ -98,6 +99,13 @@ def _resolved_snapshot(path: Path, workflow: str) -> dict[str, Any]:
     return {
         "snapshot": {**snapshot, "items": items},
         "manifest_capabilities": manifest_capabilities(snapshot),
+        "authored_items_python": pformat(
+            tuple(
+                {key: value for key, value in item.items() if key not in {"prim_path", "attached_cameras"}}
+                for item in snapshot["items"]
+            ),
+            width=100,
+        ),
         "bake_plan": {"robots": [_robot_bake_plan(item, snapshot["environment_root"]) for item in robots]},
     }
 
