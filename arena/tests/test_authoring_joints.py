@@ -105,7 +105,7 @@ def test_managed_robot_uses_measured_state_not_usd_or_default_state(monkeypatch)
     assert robot_joint_positions(root, "robot") == pytest.approx({"hinge": -0.3, "slider": 0.08}, abs=1e-6)
 
 
-def test_verify_reads_the_configured_initial_pose_not_the_drifted_one(monkeypatch):
+def test_configured_pose_is_separate_from_measured_pose(monkeypatch):
     # franka_ultrasound's relative IK holds whatever the arm sagged to, so the measured pose drifts after startup.
     stage, root = robot_stage()
     managed_robot(monkeypatch, [[0.05, -0.31]], default_joint_pos=[[0.08, -0.3]])
@@ -195,3 +195,94 @@ def test_link_moves_along_its_joint_are_kept():
         Gf.Matrix4d().SetRotate(Gf.Rotation(Gf.Vec3d(0, 0, 1), -70)).SetTranslateOnly(Gf.Vec3d(0.2, 0, 0)),
     )
     assert usd_joint_positions(root) == pytest.approx({"hinge": math.radians(-70), "slider": 0.3}, abs=1e-6)
+
+
+def _timeline(monkeypatch, paused=True):
+    import sys
+    from types import ModuleType
+
+    module = ModuleType("omni.timeline")
+    timeline = SimpleNamespace(paused=paused)
+    timeline.is_playing = lambda: not timeline.paused
+    timeline.is_stopped = lambda: False
+    timeline.get_current_time = lambda: 1.25
+    timeline.pause = lambda: setattr(timeline, "paused", True)
+    module.get_timeline_interface = lambda: timeline
+    # These are CPU contract tests; no Kit or simulator is started.
+    omni = ModuleType("omni")
+    omni.timeline = module
+    monkeypatch.setitem(sys.modules, "omni", omni)
+    monkeypatch.setitem(sys.modules, "omni.timeline", module)
+    return timeline
+
+
+def test_verification_state_refuses_running_physics_without_resetting(monkeypatch):
+    from i4h_arena.authoring_joints import authoring_execution_state
+
+    _timeline(monkeypatch, paused=False)
+    with pytest.raises(ValueError, match="requires a paused timeline"):
+        authoring_execution_state(require_paused=True)
+
+
+def test_startup_resets_and_renders_before_ready_without_advancing_physics(monkeypatch):
+    from i4h_arena.authoring_joints import authoring_execution_state, prepare_live_authoring
+    from i4h_arena.ui import live
+
+    timeline = _timeline(monkeypatch, paused=False)
+    calls = []
+
+    def record(name):
+        def called(*args):
+            assert timeline.paused
+            calls.append(name)
+
+        return called
+
+    env = SimpleNamespace(
+        common_step_counter=0,
+        reset=record("reset"),
+        sim=SimpleNamespace(forward=record("forward"), render=record("render")),
+        scene=SimpleNamespace(update=record("update")),
+    )
+    monkeypatch.setattr(live, "current_env", lambda: env)
+    prepare_live_authoring()
+    assert calls == ["reset", "forward", "update", "render"]
+    assert authoring_execution_state(require_paused=True) == {
+        "timeline_paused": True,
+        "timeline_time_s": 1.25,
+        "control_step": 0,
+    }
+
+
+def test_attached_camera_world_pose_reflects_joint_link_rotation():
+    from i4h_arena.authoring_joints import world_pose
+
+    stage, root = robot_stage(angle=0.0)
+    camera = UsdGeom.Camera.Define(stage, f"{root.GetPath()}/Arm/Camera")
+    before = world_pose(camera.GetPrim())
+    pose_usd = UsdGeom.Xformable(stage.GetPrimAtPath(f"{root.GetPath()}/Arm"))
+    pose_usd.MakeMatrixXform().Set(
+        Gf.Matrix4d().SetRotate(Gf.Rotation(Gf.Vec3d(0, 0, 1), 60)).SetTranslateOnly(Gf.Vec3d(0.2, 0, 0))
+    )
+    after = world_pose(camera.GetPrim())
+    assert after["world_rotation_xyzw"] != pytest.approx(before["world_rotation_xyzw"])
+
+
+def test_two_consecutive_pose_saves_restore_joints_and_attached_camera(tmp_path):
+    from i4h_arena.authoring_joints import pose_usd_preview, world_pose
+
+    stage, root = robot_stage(angle=0.0, slide=0.0)
+    path = str(root.GetPath())
+    camera_path = f"{path}/Arm/Camera"
+    UsdGeom.Camera.Define(stage, camera_path)
+    for index, positions in enumerate(({"hinge": -0.5, "slider": 0.1}, {"hinge": 1.0, "slider": 0.2})):
+        pose_usd_preview(root, positions)
+        captured = usd_joint_positions(root)
+        camera_pose = world_pose(stage.GetPrimAtPath(camera_path))
+        output = tmp_path / f"save-{index}.usda"
+        stage.GetRootLayer().Export(str(output))
+        stage = Usd.Stage.Open(str(output))
+        root = stage.GetPrimAtPath(path)
+        assert usd_joint_positions(root) == pytest.approx(captured, abs=1e-6)
+        for key, value in camera_pose.items():
+            assert world_pose(stage.GetPrimAtPath(camera_path))[key] == pytest.approx(value, abs=1e-6)

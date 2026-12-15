@@ -657,6 +657,8 @@ def _item(path: str, **overrides: object) -> dict:
         "position_m": [0.5, 0.0, 0.8],
         "rotation_xyzw": [0.0, 0.0, 0.0, 1.0],
         "scale": [1.0, 1.0, 1.0],
+        "world_position_m": [0.0, 0.0, 0.0],
+        "world_rotation_xyzw": [0.0, 0.0, 0.0, 1.0],
     }
     item.update(overrides)
     return item
@@ -674,7 +676,13 @@ CAMERA = {
 
 def _snapshot(*items: dict) -> dict:
     root = "/World/envs/env_0"
-    return {"schema_version": 1, "workflow": "my_workflow", "environment_root": root, "items": list(items)}
+    return {
+        "schema_version": 1,
+        "workflow": "my_workflow",
+        "environment_root": root,
+        "items": list(items),
+        "execution_state": {"timeline_paused": True, "timeline_time_s": 0.0, "control_step": 0},
+    }
 
 
 def test_compare_snapshots_accepts_a_faithful_bake() -> None:
@@ -793,7 +801,15 @@ HEAD_OPTICS = {
 
 
 def _g1(head: str | None, **optics: object) -> dict:
-    camera = {"alias": "head", "prim_path": head, **({**HEAD_OPTICS, **optics} if head else {"expected": LIVE_HEAD})}
+    camera = {
+        "alias": "head",
+        "prim_path": head,
+        **(
+            {**HEAD_OPTICS, **optics, "world_position_m": [0.0, 0.0, 0.0], "world_rotation_xyzw": [0.0, 0.0, 0.0, 1.0]}
+            if head
+            else {"expected": LIVE_HEAD}
+        ),
+    }
     return _item(
         "Robot",
         kind="known_asset",
@@ -801,6 +817,7 @@ def _g1(head: str | None, **optics: object) -> dict:
         prim_path=f"{ROOT}/Robot",
         attached_cameras=[camera],
         joint_positions={"joint": 0.0},
+        configured_joint_positions={"joint": 0.0},
     )
 
 
@@ -941,7 +958,9 @@ def _run_export_code(code: str, prims: list[_Prim], monkeypatch: pytest.MonkeyPa
     monkeypatch.setitem(sys.modules, "omni.usd", omni.usd)
     joints = ModuleType("i4h_arena.authoring_joints")
     joints.reads = []
-    joints.robot_joint_positions = lambda prim, name, *, initial: joints.reads.append(initial) or {"joint": 0.0}
+    joints.robot_joint_positions = lambda prim, name, *, initial=False: joints.reads.append(initial) or {"joint": 0.0}
+    joints.world_pose = lambda prim: {"world_position_m": [0.0, 0.0, 0.0], "world_rotation_xyzw": [0.0, 0.0, 0.0, 1.0]}
+    joints.authoring_execution_state = lambda **kwargs: {"timeline_paused": True, "control_step": 0}
     monkeypatch.setitem(sys.modules, joints.__name__, joints)
     exec(compile(code, "export_remote.py", "exec"), {})  # noqa: S102 - the generated Kit script
 
@@ -1595,15 +1614,14 @@ def test_robot_export_rereads_joint_pose_instead_of_its_saved_marker(tmp_path, m
     assert sys.modules["i4h_arena.authoring_joints"].reads == [False]
 
 
-def test_verify_bake_reads_the_reopened_robots_configured_joints_not_its_drifting_state(tmp_path, monkeypatch):
-    # A robot whose controller does not hold its pose (franka_ultrasound's relative IK under gravity) drifts after
-    # startup, so verify-bake compares the init_state the bake configured, which does not depend on timing.
+def test_verify_bake_reads_both_measured_and_configured_joints(tmp_path, monkeypatch):
+    # A correct saved configuration cannot conceal a different measured pose.
     module = _load_script()
     snapshot = tmp_path / "live_scene.json"
     snapshot.write_text(json.dumps(_snapshot(_g1(BAKED_HEAD))))
     args = module.build_parser().parse_args(["verify-bake", "--workflow", "my_workflow", "--snapshot", str(snapshot)])
     _run_export_code(args.code_builder(args), _g1_stage(BAKED_HEAD), monkeypatch)
-    assert sys.modules["i4h_arena.authoring_joints"].reads == [True]
+    assert sys.modules["i4h_arena.authoring_joints"].reads == [False, True]
 
 
 @pytest.mark.parametrize("tolerance", ["nan", "inf", "0", "-0.1"])
@@ -1647,3 +1665,95 @@ def test_old_robot_snapshot_requires_a_fresh_joint_capture():
         "export a fresh snapshot" in item
         for item in module.compare_snapshots(_snapshot(live), _snapshot(_g1(BAKED_HEAD)))
     )
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("joint_positions", {"joint": 0.4}),
+        ("camera_position", [1.0, 0.0, 0.0]),
+        ("camera_rotation", [0.0, 0.0, 1.0, 0.0]),
+        ("world_position_m", [1.0, 0.0, 0.0]),
+    ],
+)
+def test_measured_pose_difference_fails_even_with_matching_configuration_and_vision(
+    tmp_path, monkeypatch, field, value
+):
+    module = _load_script()
+    live = _snapshot(_g1(LIVE_HEAD))
+    actual = _snapshot(_g1(BAKED_HEAD))
+    robot = actual["items"][0]
+    robot["configured_joint_positions"] = {"joint": 0.0}
+    if field.startswith("camera_"):
+        key = "world_position_m" if field == "camera_position" else "world_rotation_xyzw"
+        robot["attached_cameras"][0][key] = value
+    else:
+        robot[field] = value
+    snapshot = tmp_path / "live_scene.json"
+    snapshot.write_text(json.dumps(live))
+    (tmp_path / "reopened_scene.json").write_text(json.dumps(actual))
+    monkeypatch.setattr(
+        module, "_compare_captures", lambda *a: [{"camera": "head", "status": "verdict", "verdict": "MATCH"}]
+    )
+    args = module.build_parser().parse_args(
+        ["verify-bake", "--workflow", "my_workflow", "--snapshot", str(snapshot), "--check", "Same pose?"]
+    )
+    assert module._verify_bake(args) == 1
+    report = json.loads((tmp_path / "verify_bake.json").read_text())
+    assert report["measured_pose_mismatches"]
+    assert not report["passed"]
+    if field == "joint_positions":
+        assert not report["configured_pose_mismatches"]
+
+
+@pytest.mark.parametrize("field", ["world_position_m", "world_rotation_xyzw"])
+def test_missing_or_nonfinite_camera_world_pose_cannot_pass(field):
+    module = _load_script()
+    live, reopened = _g1(LIVE_HEAD), _g1(BAKED_HEAD)
+    camera = reopened["attached_cameras"][0]
+    del camera[field]
+    assert module.compare_snapshots(_snapshot(live), _snapshot(reopened))
+    camera[field] = [float("nan")] * (3 if field == "world_position_m" else 4)
+    assert module.compare_snapshots(_snapshot(live), _snapshot(reopened))
+
+
+def test_comparison_capture_guards_execution_state_before_and_after_image(tmp_path, monkeypatch):
+    module = _load_script()
+    run_dir, sent = _bake_run(tmp_path, module, monkeypatch, "Same pose?")
+    module.main(
+        [
+            "verify-bake",
+            "--workflow",
+            "my_workflow",
+            "--snapshot",
+            str(run_dir / "live_scene.json"),
+            "--check",
+            "Same pose?",
+        ]
+    )
+    captures = [code for code in sent if "live_export_complete" not in code]
+    assert captures
+    for code in captures:
+        guards = [
+            node
+            for node in ast.parse(code).body
+            if isinstance(node, ast.If) and "authoring_execution_state" in ast.unparse(node.test)
+        ]
+        assert len(guards) == 2
+        for guard in guards:
+            compiled = compile(ast.Module(body=[guard], type_ignores=[]), "capture_guard.py", "exec", optimize=2)
+            with pytest.raises(RuntimeError, match="scene advanced"):
+                exec(compiled, {"authoring_execution_state": lambda **kw: {"timeline_paused": False}})
+
+
+@pytest.mark.parametrize("state", [None, {"timeline_paused": False}])
+def test_verification_requires_recorded_paused_state(tmp_path, state):
+    module = _load_script()
+    live, reopened = _snapshot(_item("Cube")), _snapshot(_item("Cube"))
+    reopened["execution_state"] = state
+    snapshot = tmp_path / "live_scene.json"
+    snapshot.write_text(json.dumps(live))
+    (tmp_path / "reopened_scene.json").write_text(json.dumps(reopened))
+    args = module.build_parser().parse_args(["verify-bake", "--workflow", "my_workflow", "--snapshot", str(snapshot)])
+    assert module._verify_bake(args) == 1
+    assert "missing paused execution state" in (tmp_path / "verify_bake.json").read_text()

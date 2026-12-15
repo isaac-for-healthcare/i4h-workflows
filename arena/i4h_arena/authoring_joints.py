@@ -140,10 +140,8 @@ def _environment_row(scene, path: str) -> int | None:
 def robot_joint_positions(root, robot_name: str, *, initial: bool = False) -> dict[str, float]:
     """Read the matching managed articulation, or a newly added USD-only preview.
 
-    With ``initial``, read the joint pose the robot was configured to start in (its ``init_state``, as
-    ``default_joint_pos``) instead of the measured one. ``verify-bake`` compares that: a robot whose controller does
-    not hold still, such as ``franka_ultrasound``'s relative IK sagging under gravity, drifts after startup, so its
-    measured pose depends on how many steps ran, not on whether the bake is right.
+    With ``initial``, read configured defaults as separate configuration evidence.
+    Bake verification must also compare measured state: defaults cannot establish that the visible pose survived.
     """
     from i4h_arena.ui.live import current_env
 
@@ -163,3 +161,53 @@ def robot_joint_positions(root, robot_name: str, *, initial: bool = False) -> di
             raise ValueError(f"invalid measured joint positions for {root.GetPath()}")
         return dict(sorted(zip(names, values, strict=True)))
     return usd_joint_positions(root)
+
+
+def world_pose(prim) -> dict[str, list[float]]:
+    """Measure the rendered USD world transform, including the robot's link chain."""
+    from pxr import Gf, UsdGeom
+
+    transform = Gf.Transform(UsdGeom.XformCache().GetLocalToWorldTransform(prim))
+    quat = transform.GetRotation().GetQuat()
+    return {
+        "world_position_m": [float(x) for x in transform.GetTranslation()],
+        "world_rotation_xyzw": [*(float(x) for x in quat.GetImaginary()), float(quat.GetReal())],
+    }
+
+
+def authoring_execution_state(*, require_paused: bool = False) -> dict:
+    """Record execution facts at export; verification never resets or rewrites the robot to make it match."""
+    import omni.timeline
+
+    from i4h_arena.ui.live import current_env
+
+    timeline = omni.timeline.get_timeline_interface()
+    paused = not timeline.is_playing() and not timeline.is_stopped()
+    if require_paused and not paused:
+        raise ValueError("verify-bake requires a paused timeline; pause the scene before capturing evidence")
+    env = current_env()
+    return {
+        "timeline_paused": paused,
+        "timeline_time_s": float(timeline.get_current_time()),
+        "control_step": int(env.common_step_counter) if env is not None else None,
+    }
+
+
+def prepare_live_authoring() -> None:
+    """Once at bridge startup, reset into the saved pose and render it before announcing READY."""
+    import omni.timeline
+
+    from i4h_arena.ui.live import current_env
+
+    env = current_env()
+    if env is None:
+        raise RuntimeError("live environment is not ready")
+    timeline = omni.timeline.get_timeline_interface()
+    timeline.pause()
+    env.reset()
+    timeline.pause()
+    env.sim.forward()
+    env.scene.update(0.0)
+    env.sim.render()
+    if timeline.is_playing() or timeline.is_stopped():
+        raise RuntimeError("live authoring initialization resumed physics unexpectedly")

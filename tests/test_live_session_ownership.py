@@ -56,7 +56,9 @@ def checkout(tmp_path):
     (tmp_path / "third_party/IsaacSim-fixture/skills/isaac-sim-remote/scripts/isaacsim_send.py").write_text(
         f'from pathlib import Path; p=Path({str(tmp_path / "queries")!r}); '
         'p.write_text(p.read_text()+"query\\n" if p.exists() else "query\\n"); '
-        'print(\'{"output": "True"}\')'
+        'import sys; print(\'{"status": "ok", "output": "I4H_AUTHORING_READY"}\' '
+        'if "prepare_live_authoring" in sys.argv[-1] '
+        'else \'{"output": "True"}\')'
     )
     return tmp_path, port, {**os.environ, "PYTHONPATH": str(tmp_path / "common"), "I4H_AGENT_BRIDGE_TIMEOUT": "15"}
 
@@ -260,3 +262,24 @@ def test_bridge_reminds_of_a_bake_until_a_later_session_verifies_it(checkout):
     assert "verify-bake" not in start_and_stop()
     (earlier / "verify_bake.json").unlink()
     assert "verify-bake" not in start_and_stop()
+
+
+def test_bridge_does_not_report_ready_when_remote_preparation_returns_json_error(checkout):
+    root, _, _ = checkout
+    client = root / "third_party/IsaacSim-fixture/skills/isaac-sim-remote/scripts/isaacsim_send.py"
+    client.write_text(
+        client.read_text().replace(
+            '{"status": "ok", "output": "I4H_AUTHORING_READY"}',
+            '{"status": "error", "output": "preparation failed"}',
+        )
+    )
+    try:
+        result = bridge(checkout, "start", "failed_prepare")
+        assert result.returncode != 0
+        assert "[bridge] READY" not in result.stdout
+        assert "FAILED preparing paused initial state" in result.stderr
+        reports = list((root / "runs/failed_prepare").glob("*/authoring_ready.json"))
+        assert len(reports) == 1
+        assert "preparation failed" in reports[0].read_text()
+    finally:
+        bridge(checkout, "stop", "failed_prepare")
