@@ -95,9 +95,16 @@ other mistakes are reported roughly 40 seconds in rather than at once:
 
 A policy mode whose task names no published checkpoint stops at once instead and asks for
 `--checkpoint`, as do an RSL-RL checkpoint without `params/agent.yaml` beside it, a `--replay`
-recording that is not there, and a
+recording that is missing, corrupt, empty, lacks the replay metadata or top-level actions,
+or has an episode index outside the recording, and a
 `--presets` backend the workflow's scene cannot run on. A policy server that exits while loading stops the run; its log is
 `server.log` in the run directory.
+
+Replay input errors name the recording before Kit starts: `no recording at PATH`
+for a missing file, or `cannot read recording PATH: REASON` otherwise. An invalid
+`--episode N` reports the episode count and requested index; indices are zero-based
+positions in Isaac Lab's `/data` key order (normally lexicographic, so `demo_10`
+precedes `demo_2`), rather than the numeric suffix of a demo name.
 
 ## `Failed to create device!` from Slang fluoroscopy
 
@@ -189,20 +196,34 @@ model still loads. To keep the old behaviour, set `I4H_ANNOTATOR_VLLM_DOCKER_USE
 
 ## Isaac Lab's dataset tools rotate a recording's object poses
 
-A recording that does not declare Isaac Lab's dataset `format_version` looks to Isaac Lab
-like a legacy WXYZ dataset. Every v0.9.0 recording is one of these. Isaac Lab's
-`HDF5DatasetFileHandler.load_episode` and `convert_dataset_to_xyzw` then reorder the XYZW
-`root_pose` of each asset in `initial_state`, which turns it into a different rotation.
-`./run.sh --replay` now uses Isaac Lab's `replay_demos.py`; there is no separate i4h
-replay path that avoids this conversion. Before replaying an undeclared v0.9.0 i4h
-recording, copy it and declare the copy's format with the snippet below, then replay
-the copy. The declaration describes the stored quaternion order; it does not convert
-the poses or establish replay fidelity. Use it only for recordings known to have been
-written by i4h with XYZW root poses, not arbitrary legacy WXYZ recordings:
+Current `./run.sh <workflow-or-scene> --replay PATH` runs Isaac Lab's `replay_demos.py`.
+It requires an HDF5 `/data` group containing `demo_*` groups, a JSON object in
+`/data.attrs["env_args"]`, and a non-empty top-level `actions` dataset in each demo.
+A policy-runner recording may leave `env_name` empty because the launcher passes the
+selected scene explicitly. Offline readers also support older `obs/actions` files;
+that does not make those files compatible with simulator replay. LeRobot datasets
+are not replay inputs.
+
+v0.9.0 recordings use the earlier workflow runtime's metadata (`workflow`, `scene`,
+`mode`) and may have different action and state contracts. Setting `format_version`
+or adding `env_args` alone does not migrate those contracts. There is no supported
+general conversion from those recordings to current simulator replay. Use a separate
+checkout of the matching recording release and its matching dependencies and assets
+(for example `v0.9.0` for a v0.9.0 recording), or make a new recording with a maintained
+workflow. `surgical_reach_psm` and `surgical_lift_block`, and their old scenes, have
+been retired on current main; choosing a new workflow does not make their recordings
+compatible. Offline inspection and dataset conversion remain available through
+`tools/dataset`; conversion to LeRobot is for training, not simulator replay.
+
+A recording without Isaac Lab's root `format_version` is interpreted by Isaac Lab
+as legacy WXYZ. For a recording otherwise compatible with the selected replay runtime,
+and **known to contain i4h XYZW root poses**, copy it and declare the copy's quaternion
+order below. This changes metadata only: it neither converts a v0.9.0 workflow
+recording nor establishes replay fidelity. Do not apply it to a true WXYZ recording.
 
 ```bash
-cp runs/<workflow>/<run>/demos.hdf5 runs/<workflow>/<run>/demos-xyzw-copy.hdf5
-uv run --project tools/mimic python - runs/<workflow>/<run>/demos-xyzw-copy.hdf5 <<'EOF'
+cp /absolute/path/demos.hdf5 /absolute/path/demos-xyzw-copy.hdf5
+uv run --project tools/mimic python - /absolute/path/demos-xyzw-copy.hdf5 <<'EOF'
 import sys, h5py
 from i4h_common.episode import write_dataset_format_version
 with h5py.File(sys.argv[1], "a") as handle:
