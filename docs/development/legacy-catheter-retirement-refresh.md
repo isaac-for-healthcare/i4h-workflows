@@ -30,8 +30,8 @@ Recording provenance resolves the code Python imports, checks every relevant ins
 | CPU insertion qualification | Four one/two-environment, ordinary/rotated guide configurations pass |
 | GPU insertion qualification | Eight eager/captured configurations pass with original limits |
 | Packaging | Six wheels and six source distributions build and pass artifact inspection for each Physics stage; clean numerical wheel imports pass without legacy |
-| Core/common/RL CPU suite | 2,061 passed, three skipped; later concise-error/provenance checks pass separately |
-| Full Arena suite on fresh deletion installation | 1,699 passed, eight skipped; 105.61 seconds |
+| Core/common/RL CPU suite | Final source-provenance candidate: 2,067 passed, three skipped; focused provenance/launcher checks: 384 passed |
+| Full Arena suite on fresh deletion installation | Runtime candidate: 1,699 passed, eight skipped; final provenance candidate: 1,694 passed, eight skipped, five host inotify-limit errors |
 | Retained renderer/panel fixture checks | 127 passed after adapting fixtures to merged guidance and stop-state APIs; frozen pixel comparisons and tolerances are unchanged |
 | Offline tools | Mimic 22, Cosmos 8, annotation 93 and dataset conversion 84 passed |
 | Full pre-commit | Physics support, deletion and Workflows passed; report files are also checked by the commit hooks |
@@ -40,6 +40,8 @@ Recording provenance resolves the code Python imports, checks every relevant ins
 | Cryptographic skill signatures | 13 pass; replay and validation signatures differ from their changed content and require maintainer signing |
 
 The full Physics suite ran on `2803ff9`; final support `6c41945` only adds the retained main regression. All six numerical package source trees are byte-identical between those commits and the deletion candidate. This report does not substitute historical pass counts for refreshed runs.
+
+The final source-provenance change is `5ea16a8aa69913ef87f86500c2110a509683b46c`. Its full Arena run and isolated vessel retry could not create five Slang devices (`Failed to initialize inotify file descriptor`); the host limit is 128 instances and the user process inventory contained 141 references. A direct `inotify_init1` probe also returns errno 24 with only four open process descriptors, distinguishing the per-user inotify limit from process descriptor exhaustion. Those five cases passed in the preceding full run on the identical rendering implementation. The failure is retained, no assertion was weakened, and unrelated desktop/simulator processes were left running.
 
 ## Clean installation and dependencies
 
@@ -56,6 +58,12 @@ The first broad CPU attempt hit the host's relocated/corrupt UV cache. Corrected
 The first full Arena run failed 38 retained fixture cases: renderer objects bypassed initialization and lacked main's `_guidance` setting, and one panel environment lacked the merged simulator stop-state API. Fixtures now supply the real default and running simulator interface. Production guards, rendering behavior, assertions and tolerances were preserved. The complete Arena rerun passes.
 
 The first fresh Kit startup took about 95 seconds before reaching the simulator loop. Its cold startup is retained separately from matched steady-state timing.
+
+## Final pre-launch source compatibility
+
+Native numerical HDF5 now requires `workflows_source_sha256`, derived from clean tracked runtime sources and the imported Arena/common checkout. Documentation-only commits preserve compatibility. Both native recording and the launcher validate the same source; append rejects recordings missing the native field, and sidecars cannot backfill it. An actual CLI probe of a same-Physics but changed-Workflows recording exits 2 before creating a run directory or starting the simulator, as does a replay of an older numerical recording lacking this provenance. Offline inspection/conversion remains available. The final focused suite passes 384 cases, including real Git source changes, mixed origins and sidecar override attempts.
+
+The prior full mechanical/native/RL/timing matrix below remains explicitly tied to `bbd62e09`; the final change affects provenance and launch validation, with no change to simulation stepping or rendering. Final native capture/replay evidence is recorded separately below.
 
 ## Native recording, replay and RL
 
@@ -81,6 +89,30 @@ The eight-row first/middle/final fluoroscopy contact sheet (24 frames) was revie
 
 These checks use the production simulator server and remote environment bridge with the maintained profiles. No model or checkpoint is loaded and no RL training is performed. Policy-server isolation and checkpoint interfaces are preserved; trained checkpoint compatibility is not inferred from matching dimensions.
 
+## Final native source-provenance qualification
+
+Final native capture runs on clean Workflows `5ea16a8aa69913ef87f86500c2110a509683b46c` with Physics deletion `dd10501bc75ae7d74db22d58f86e7a482f492ecb`. Two recordings contain 16 episodes (12 free, four mounted); native HDF5 and sidecar provenance equal the imported source fingerprint. All recorded actions, tips and attenuation samples inspected are finite; action shape is 192x4, RGB is uint8 192x256x256x3, and attenuation is 192x256x256x1.
+
+| Workflow / environment / scene | Native HDF5 | Selection | Frames / action width | Exit |
+| --- | --- | --- | --- | --- |
+| `endoluminal_navigation` / `EndoluminalNavigation` / `endoluminal_navigation` | `/home/pkorzeniowsk/Projects/i4h/i4h-workflows-worktrees/retirement-refresh/runs/endoluminal_navigation/20261215_224215_retirement_final_mixed12/demos.hdf5` | `demo_10` / native index 2 | 192 / 4 | 0 |
+| `endoluminal_navigation_arm` / `EndoluminalNavigationArm` / `endoluminal_navigation_arm` | `/home/pkorzeniowsk/Projects/i4h/i4h-workflows-worktrees/retirement-refresh/runs/endoluminal_navigation_arm/20261215_224215_retirement_final_mixed4/demos.hdf5` | `demo_2` / native index 2 | 192 / 4 | 0 |
+
+Exact replay summary lines:
+
+```text
+endoluminal_navigation
+[replay] demo_10: tip deviates at most 0.0000 mm from diagnostics/tip_world_m (step 0) over 192 of 192 recorded steps, within the 0.1 mm replay tolerance
+Finished replaying 1 episode.
+endoluminal_navigation_arm
+[replay] demo_2: tip deviates at most 0.0000 mm from diagnostics/tip_world_m (step 0) over 192 of 192 recorded steps, within the 0.1 mm replay tolerance
+Finished replaying 1 episode.
+```
+
+Recordings use visible Kit, numerical, CUDA 256-pixel fluoroscopy and `--record`, with 12 free environments in the declared repeated patient order and four mounted environments ordered `[A,B,B,A]`. Mounted recording enables vessel contrast; free recording uses the global batched renderer. Selected replays pass only `--replay`, `--episode 2` and their owned `--run-dir`, restoring all recorded settings. Full option arrays are retained in each run directory's `command.json` and in `source-native-manifest.json`; no headless option was used. Both replay processes finish successfully with the unrelated copied synthetic bundle unavailable, and each temporary rename is restored.
+
+The final four-row first/middle/final fluoroscopy contact sheet is `source-fluoroscopy-contact-sheet.png`. Its recorded images were inspected; both selected replay trajectories agree within the unchanged 0.1 mm tolerance, with no numerical mismatch. This targeted rerun does not add a pixel-level replay comparison; exact observation restoration and visible viewport inspection belong to the preceding mechanical probes. Synthetic images establish structural behavior only. This targeted rerun qualifies the final provenance change; it supplements the explicitly versioned earlier 21-episode, four-replay mechanical matrix rather than relabeling it.
+
 ## Matched performance against current main
 
 Each comparison uses the same scene, s0011 patient, numerical solver settings, environment count and renderer settings on the RTX PRO 6000. Both sides use visible Kit, CUDA 256-pixel fluoroscopy, hardware sampling and DSA disabled. Free runs use eight environments and 20 warmup steps; mounted runs use four environments and 100 warmup steps. Each run measures 200 complete control steps sequentially. Every recorded workload/configuration field compared matches.
@@ -100,7 +132,12 @@ Raw per-step samples, memory samples, source revisions, commands and phase logs 
 
 ## Independent repair compatibility
 
-Physics #94 and Workflows #416 remain separate. Physics support merged cleanly with #94 into local compatibility candidate `70224ff6`. Workflows integration had three selective conflicts in documentation, qualification flags and the Physics pin; the separate compatibility branch retains both APIs and is refreshed through the final runtime source. The complete focused eager/captured proxy, hosted-reset and catheter-mount integration set passes 124 tests on the separate combined Physics candidate; 11 Workflows continuation checks also pass. The Workflows compatibility branch is `7a325e27`. No changes were pushed to either repair PR, and no dependency on those PRs is introduced.
+Physics #94 and Workflows #416 remain separate. Physics support merged cleanly with #94 into local compatibility candidate `70224ff6`. Workflows integration had
+three selective conflicts in documentation, qualification flags and the Physics pin; the separate compatibility branch retains both APIs and is refreshed
+through the final runtime source. The complete focused eager/captured proxy, hosted-reset and catheter-mount integration set passes 124 tests on the separate
+combined Physics candidate; 11 Workflows continuation checks also pass. The Workflows compatibility branch was refreshed through the final provenance change as
+`93a211b8`; three renderer-continuation cases pass again after the clean merge (the prior broader continuation subset passed 11). No changes were pushed to
+either repair PR, and no dependency on those PRs is introduced.
 
 ## Skill warning triage and signing
 
@@ -120,7 +157,7 @@ Maintainers still own signing the two changed skills and the ordered merges. Hos
 
 ## Evidence and cleanup
 
-Current raw logs, failed attempts, source/import/dependency records, commands, signature reports, HDF5 inspection, native manifest, RL bridge results and timing samples are under `runs/retirement/20261215_refresh/` in `/home/pkorzeniowsk/Projects/i4h/i4h-workflows-worktrees/retirement-refresh`. Native run directories are under `runs/<workflow>/20261215_215743_retirement_final_*`; large HDF5 files are backed by `/media/pkorzeniowsk/DATA/Artifacts/i4h-retirement-20261215-refresh/native/` through those paths. Physics support/deletion logs are in each isolated worktree's `runs/retirement/20261215_refresh/`.
+Current raw logs, failed attempts, source/import/dependency records, commands, signature reports, HDF5 inspection, native manifest, RL bridge results and timing samples are under `runs/retirement/20261215_refresh/` in `/home/pkorzeniowsk/Projects/i4h/i4h-workflows-worktrees/retirement-refresh`. Native run directories are under `runs/<workflow>/20261215_215743_retirement_final_*` for the mechanical matrix and `runs/<workflow>/20261215_224215_retirement_final_*` for the final source-provenance rerun; large HDF5 files are backed by `/media/pkorzeniowsk/DATA/Artifacts/i4h-retirement-20261215-refresh/native/` through those paths. Physics support/deletion logs are in each isolated worktree's `runs/retirement/20261215_refresh/`.
 
 Original PR heads are retained as local recovery branches and as ancestors of the updated heads; unrelated checkouts and dirty work are preserved. All native simulators and RL servers are stopped through their normal owned process lifecycle. No live-authoring bridge was started. No source or numerical mismatch remains in executed correctness checks; the measured timing regressions, unavailable qualification and pending signing/merges are retained above.
 
