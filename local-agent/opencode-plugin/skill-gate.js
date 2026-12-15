@@ -10,6 +10,7 @@
 import { readFileSync } from "node:fs";
 
 import { executionPolicy, toolPaths } from "./execution-policy.js";
+import { profileApproval } from "./profile-approval.js";
 import { shellCommands, isInspection } from "./shell-commands.js";
 
 // Tools that read, change or run something in the checkout, or start a subagent.
@@ -102,7 +103,14 @@ export const I4hSkillGate = async ({ client } = {}) => {
     if (!history.has(id)) history.set(id, Promise.resolve(client?.session?.messages?.(args)));
     return history.get(id);
   };
-  const safety = await executionPolicy({ client: { session: { messages } } });
+  const dependencies = { client: { session: { messages } } };
+  const execution = await executionPolicy(dependencies);
+  const approval = await profileApproval(dependencies);
+  const safety = Object.fromEntries([...new Set([...Object.keys(execution), ...Object.keys(approval)])]
+    .map((hook) => [hook, async (...args) => {
+      await execution[hook]?.(...args);
+      await approval[hook]?.(...args);
+    }]));
   if ((process.env.I4H_AGENT_SKILL_GATE ?? "1") === "0") return safety;
   const table = routingTable();
   const repoSkills = new Set(table.map(([, skill]) => skill));
