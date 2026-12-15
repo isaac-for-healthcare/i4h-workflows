@@ -48,6 +48,10 @@ def two_gpus(monkeypatch, tmp_path):
     """Two physical GPUs for configuration tests, including their subprocess dry runs."""
     from i4h_rl.backends import rlinf
 
+    # The fake inventory must not inherit the caller's physical GPU pins or mask.
+    for name in ("I4H_RL_MODEL_GPU", "I4H_RL_SIM_GPU", "CUDA_VISIBLE_DEVICES"):
+        monkeypatch.delenv(name, raising=False)
+
     monkeypatch.setattr(rlinf, "physical_gpu_ids", lambda: {"0": "GPU-aaaa", "1": "GPU-bbbb"})
     binary = tmp_path / "bin/nvidia-smi"
     binary.parent.mkdir()
