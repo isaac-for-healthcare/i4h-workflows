@@ -5,13 +5,15 @@
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 import torch
 
 from i4h_arena.medical.fluoroscopy_continuation import arrays, restore
 from i4h_arena.medical.fluoroscopy_display import CinematicStyle
 
 
-def test_selected_patient_restores_cine_rng_and_pan_without_touching_peers():
+@pytest.mark.parametrize("batched", [False, True])
+def test_selected_patient_restores_cine_rng_and_pan_without_touching_peers(batched):
     class Renderer:
         def __init__(self, seed):
             self.cine = CinematicStyle(height=8, width=8, device=torch.device("cpu"), seed=seed)
@@ -31,12 +33,22 @@ def test_selected_patient_restores_cine_rng_and_pan_without_touching_peers():
         _patient_renderers=renderers,
         _carm_provider=SimpleNamespace(_providers=members, _env_ids=groups),
         _slang_renderers=lambda: renderers,
+        _batches_patients=lambda: batched,
+        _renderer=renderers[0],
     )
+    if batched:
+        renderers = [renderers[0]]
+        sensor._patient_renderers = renderers
     frames = [torch.full((2, 8, 8), 0.5), torch.full((1, 8, 8), 0.7)]
+    if batched:
+        frames = [torch.full((3, 8, 8), 0.5)]
     for renderer, frame in zip(renderers, frames):
         renderer.cine(frame, key="drr")
     saved = {name: value[[1]].copy() for name, value in arrays(sensor, 3).items()}
-    expected = renderers[1].cine(frames[1], key="drr").clone()
+    selected = 0 if batched else 1
+    expected = renderers[selected].cine(frames[selected], key="drr").clone()
+    if batched:
+        expected = expected[[1]]
     renderers[0].cine(frames[0], key="drr")
     members[1]._pan_m[1] = 9
     before = arrays(sensor, 3)
@@ -45,7 +57,8 @@ def test_selected_patient_restores_cine_rng_and_pan_without_touching_peers():
     for name in before:
         np.testing.assert_array_equal(after[name][[0, 2]], before[name][[0, 2]])
     assert members[1]._pan_m[1] == 0.5
-    torch.testing.assert_close(renderers[1].cine(frames[1], key="drr"), expected, rtol=0, atol=0)
+    actual = renderers[selected].cine(frames[selected], key="drr")
+    torch.testing.assert_close(actual[[1]] if batched else actual, expected, rtol=0, atol=0)
 
 
 def test_sensor_configuration_restores_render_settings_and_preserves_wiring():

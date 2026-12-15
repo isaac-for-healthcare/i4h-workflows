@@ -34,7 +34,10 @@ def destinations(sensor, envs):
     if groups:
         if not sensor._patient_renderers:
             sensor._ensure_patient_renderers(sensor._carm_provider.snapshot(envs))
-        renderers = zip(sensor._patient_renderers, sensor._group_env_ids)
+        if sensor._batches_patients():
+            renderers = [(sensor._renderer, np.arange(envs))]
+        else:
+            renderers = zip(sensor._patient_renderers, sensor._group_env_ids)
     else:
         sensor._ensure_renderer()
         renderers = [(sensor._renderer, np.arange(envs))]

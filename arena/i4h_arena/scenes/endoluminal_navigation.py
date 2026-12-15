@@ -69,6 +69,13 @@ class EndoluminalNavigationScene(Scene):
             "guidance views lose their vessel contrast.",
         )
         parser.add_argument(
+            "--no_fluoro_guidance",
+            dest="fluoro_guidance",
+            action="store_false",
+            default=True,
+            help="Skip the catheter guidance strokes (Slang). The plain fluoroscopy and DSA images are unchanged.",
+        )
+        parser.add_argument(
             "--catheter_backend",
             choices=BACKENDS,
             type=backend_argument,
@@ -201,6 +208,7 @@ class EndoluminalNavigationScene(Scene):
                 "hardware_sampling", bool(getattr(self.args, "fluoro_hardware_sampling", False))
             ),
             fluoro_dsa=recorded_sensor.get("dsa", bool(getattr(self.args, "fluoro_dsa", True))),
+            fluoro_guidance=bool(getattr(self.args, "fluoro_guidance", True)),
         )
         if recorded_sensor:
             from i4h_arena.medical.fluoroscopy_continuation import restore_configuration

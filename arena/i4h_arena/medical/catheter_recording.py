@@ -190,34 +190,16 @@ class NavigationProvenanceRecorder(RecorderTerm):
         if not handlers:
             return None, None
         import hashlib
-        import importlib.metadata
         import json
-        import subprocess
         from pathlib import Path
-        from urllib.parse import unquote, urlparse
 
         from i4h_common.catheter_backend import CONTINUATION_SCHEMA, PROVENANCE_KEYS
 
         revision = None
         if self._env.cfg.navigation_backend == "numerical":
-            direct_url = importlib.metadata.distribution("i4h-physics").read_text("direct_url.json")
-            if direct_url is not None:
-                source = json.loads(direct_url)
-                path = Path(unquote(urlparse(source["url"]).path))
-            else:
-                # A source egg-info can precede the editable dist-info. Identify
-                # the code actually running, preserving strict source provenance.
-                import i4h_physics
+            from i4h_common.numerical_source import imported_numerical_revision
 
-                path = Path(i4h_physics.__file__).resolve().parent
-                root = Path(
-                    subprocess.check_output(["git", "-C", str(path), "rev-parse", "--show-toplevel"], text=True).strip()
-                )
-                if path != (root / "numerical_sim/physics/src/i4h_physics").resolve():
-                    raise ValueError(
-                        "cannot identify Numerical Sim source; restore the recorded checkout and run ./setup.sh"
-                    )
-            revision = subprocess.check_output(["git", "-C", str(path), "rev-parse", "HEAD"], text=True).strip()
+            revision = imported_numerical_revision()
         patient = getattr(self._env.cfg, "navigation_patient_twin", None)
         patients = tuple(patient) if isinstance(patient, list | tuple) else ((patient,) if patient else ())
         hashes = [hashlib.sha256(Path(path).read_bytes()).hexdigest() for path in patients]

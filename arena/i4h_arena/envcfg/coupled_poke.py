@@ -4,6 +4,7 @@
 
 import copy
 
+import isaaclab.sim as sim_utils
 from i4h_isaaclab.coupled_poke.task import (
     ActionsCfg,
     ObservationsCfg,
@@ -29,7 +30,25 @@ from isaaclab_arena.utils.physics_backend import PhysicsBackend
 
 from i4h_arena.assets.config_asset import ConfigAsset
 from i4h_arena.embodiments.recorders import action_state_recorders
-from i4h_arena.embodiments.star import STAR_ROOM_CAMERA_CFG
+
+STAR_ROOM_CAMERA_CFG = CameraCfg(
+    prim_path="{ENV_REGEX_NS}/RoomCamera",
+    offset=CameraCfg.OffsetCfg(
+        pos=(0.62, -0.36, 0.62),
+        rot=(0.791743, 0.372507, -0.276788, -0.395891),
+        convention="ros",
+    ),
+    data_types=["rgb"],
+    spawn=sim_utils.PinholeCameraCfg(
+        focal_length=12.0,
+        focus_distance=100.0,
+        horizontal_aperture=20.955,
+        clipping_range=(0.01, 1.0e5),
+    ),
+    width=640,
+    height=480,
+    update_period=1 / 30.0,
+)
 
 
 @configclass

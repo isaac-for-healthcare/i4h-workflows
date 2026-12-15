@@ -1034,6 +1034,51 @@ def test_the_navigation_scenes_can_skip_the_dsa_march(name) -> None:
     assert sensor(make_assets(fluoro_backend="synthetic")).dsa is False
 
 
+@pytest.mark.parametrize("name", ["endoluminal_navigation", "endoluminal_navigation_arm"])
+def test_the_navigation_scenes_can_skip_the_guidance_strokes(name) -> None:
+    import argparse
+
+    from i4h_arena.assets.fluoroscopy_catheter_navigation import make_assets
+    from i4h_arena.scenes.base import load_scene
+
+    parser = argparse.ArgumentParser()
+    load_scene(name, types.SimpleNamespace(), register_assets=False).add_cli_args(parser)
+    assert parser.parse_args(["--no_fluoro_guidance"]).fluoro_guidance is False
+    assert parser.parse_args([]).fluoro_guidance is True
+
+    def sensor(assets):
+        return next(asset for asset in assets if asset.name == "fluoroscopy").get_object_cfg()[1]
+
+    assert sensor(make_assets(fluoro_backend="slang")).guidance is True
+    assert sensor(make_assets(fluoro_backend="slang", fluoro_guidance=False)).guidance is False
+
+
+@pytest.mark.parametrize("annotate", [False, True])
+def test_guidance_off_leaves_the_rgb_overlay_and_draws_no_guidance(annotate) -> None:
+    import torch
+
+    def layers(guidance):
+        renderer = object.__new__(SlangFluoroscopyRenderer)
+        renderer._guidance = guidance
+        renderer._project_catheter = lambda points, projection: (
+            np.repeat(np.linspace(4.0, 28.0, len(points))[:, None], 2, axis=1),
+            np.ones(len(points), dtype=bool),
+        )
+        catheter = CatheterState(positions_world_m=np.zeros((2, 8, 3)), valid_nodes=np.asarray([8, 8]))
+        return renderer._overlay_layers(
+            catheter, [None, None], annotate=annotate, shape=(2, 32, 32), device=torch.device("cpu")
+        )
+
+    drawn, skipped = layers(True), layers(False)
+    assert drawn is not None and bool(drawn[0].any())
+    if not annotate:
+        assert skipped is None
+        return
+    assert torch.equal(skipped[1], drawn[1])
+    assert torch.equal(skipped[0], skipped[1])
+    assert not torch.equal(drawn[0], drawn[1])
+
+
 def test_the_shared_state_is_what_upstream_init_slang_creates() -> None:
     """Fails when an xray_simulator pin changes what the device setup creates, before rendering breaks."""
     import inspect
@@ -1332,6 +1377,159 @@ def test_a_static_carm_marches_the_anatomy_once(tmp_path, monkeypatch) -> None:
     assert not torch.allclose(moved["attenuation"], first["attenuation"])
     renderer.render(catheter, ap)
     assert len(batches) == marched + 2
+
+
+def _volume_renderer_class(monkeypatch, marches: list) -> None:
+    """A fake upstream renderer whose frame depends on its volume and pose, so patients differ."""
+    import torch
+    from xray_simulator.rendering import diffdrr_slang_renderer
+
+    class VolumeRenderer:
+        def __init__(self, volume, spacing, origin_xyz_mm=(0.0, 0.0, 0.0), cfg=None, voxel_to_world_mm=None):
+            del spacing, origin_xyz_mm, cfg, voxel_to_world_mm
+            self.level = float(np.mean(volume))
+
+        def render(self, rotation, translation):
+            offset = 0.05 * float(np.linalg.norm(rotation)) + 0.001 * float(np.linalg.norm(translation)) + self.level
+            return np.linspace(0.1 + offset, 0.6 + offset, 64 * 64, dtype=np.float32).reshape(64, 64)
+
+        def render_batch(self, rotations, translations, *, as_torch=False):
+            marches.append((self.level, len(rotations)))
+            return torch.from_numpy(np.stack([self.render(r, t) for r, t in zip(rotations, translations, strict=True)]))
+
+    monkeypatch.setattr(diffdrr_slang_renderer, "SlangDiffDRRRenderer", VolumeRenderer)
+
+
+def _stack_carms(carms: list[CArmState]) -> CArmState:
+    return CArmState(
+        source_world_m=np.concatenate([carm.source_world_m for carm in carms]),
+        detector_center_world_m=np.concatenate([carm.detector_center_world_m for carm in carms]),
+        detector_x_axis_world=np.concatenate([carm.detector_x_axis_world for carm in carms]),
+        detector_size_m=carms[0].detector_size_m,
+    )
+
+
+def _two_patients(tmp_path) -> list[PatientVolume]:
+    """Two patients with different anatomy, placed at different points of the world."""
+    shifted = np.eye(4)
+    shifted[:3, 3] = (0.03, -0.02, 0.01)
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    return [
+        _patient_volume(tmp_path / "a", with_vessel_mask=True),
+        _patient_volume(tmp_path / "b", with_vessel_mask=True, hu=np.full((4, 4, 4), 1600.0), world_from_lps_m=shifted),
+    ]
+
+
+@pytest.mark.parametrize("dsa", [False, True])
+def test_one_batch_renders_each_environment_as_its_patient_alone(tmp_path, monkeypatch, dsa) -> None:
+    """Batching patients changes how many passes a frame takes, not any environment's frame."""
+    _volume_renderer_class(monkeypatch, [])
+    patients = _two_patients(tmp_path)
+    env_patient = np.array([1, 0, 1])
+    carms = [_carm(patients[index]) for index in env_patient]
+    shafts = [_shaft_catheter(patients[index]).positions_world_m[0] for index in env_patient]
+    shafts[2] = shafts[2] + np.array([0.0, 0.006, 0.0], dtype=np.float32)
+    catheters = CatheterState(positions_world_m=np.stack(shafts), valid_nodes=np.full(3, 2))
+    renderers = [_renderer_with(patient, _carm(patient), dsa=dsa) for patient in patients]
+    leader = renderers[0]
+    leader.batch_patients(renderers, env_patient)
+
+    batched = _host(leader.render(catheters, _stack_carms(carms)))
+
+    for env_index, patient_index in enumerate(env_patient):
+        alone = _host(
+            _renderer_with(patients[patient_index], carms[env_index], dsa=dsa).render(
+                CatheterState(positions_world_m=shafts[env_index][None], valid_nodes=np.asarray([2])), carms[env_index]
+            )
+        )
+        for name, frames in alone.items():
+            np.testing.assert_allclose(batched[name][env_index], frames[0], atol=1e-6, err_msg=name)
+    assert not np.allclose(batched["attenuation"][0], batched["attenuation"][1])
+
+
+def test_a_static_carm_batch_marches_each_patient_once(tmp_path, monkeypatch) -> None:
+    """Each patient marches only its own environments, and a held pose reuses the stitched march."""
+    marches: list = []
+    _volume_renderer_class(monkeypatch, marches)
+    patients = _two_patients(tmp_path)
+    env_patient = np.array([0, 1, 1, 0, 1])
+    carm = _stack_carms([_carm(patients[index]) for index in env_patient])
+    catheters = CatheterState.empty(len(env_patient))
+    renderers = [_renderer_with(patient, _carm(patient), dsa=False) for patient in patients]
+    renderers[0].batch_patients(renderers, env_patient)
+
+    first = renderers[0].render(catheters, carm)
+    assert sorted(count for _, count in marches) == [2, 3]
+    second = renderers[0].render(catheters, carm)
+    assert len(marches) == 2
+    np.testing.assert_array_equal(second["attenuation"].numpy(), first["attenuation"].numpy())
+
+
+@pytest.mark.parametrize("vessel_contrast", [False, True])
+def test_the_sensor_renders_distinct_patients_in_one_batch(tmp_path, monkeypatch, vessel_contrast) -> None:
+    """One render for the batch, unless each patient composites its own lumen."""
+    import torch
+
+    from i4h_arena.sensors.fluoroscopy import FluoroscopySensor
+
+    _volume_renderer_class(monkeypatch, [])
+    patients = _two_patients(tmp_path)
+    groups = (np.array([0, 2]), np.array([1]))
+    env_patient = np.array([0, 1, 0])
+    carm = _stack_carms([_carm(patients[index]) for index in env_patient])
+    sensor = _sensor_with_patient_groups([list(group) for group in groups])
+    sensor.cfg = types.SimpleNamespace(backend="slang", vessel_contrast=vessel_contrast, slang_device_type="vulkan")
+    sensor._patient_renderers = []
+    sensor._renderer = None
+    sensor._data.output = {
+        name: torch.zeros((3, 64, 64, channels), dtype=dtype)
+        for name, channels, dtype in (
+            ("rgb", 3, torch.uint8),
+            ("guidance", 3, torch.uint8),
+            ("dsa", 3, torch.uint8),
+            ("dsa_guidance", 3, torch.uint8),
+            ("attenuation", 1, torch.float32),
+        )
+    }
+    built = iter(patients)
+    monkeypatch.setattr(
+        sensor, "_slang_renderer", lambda twin, carm, shared=None, *, label=None: _renderer_with(next(built), carm)
+    )
+    calls = []
+    original = SlangFluoroscopyRenderer.render
+
+    def counted(self, *args, **kwargs):
+        calls.append(self)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(SlangFluoroscopyRenderer, "render", counted)
+    shafts = [_shaft_catheter(patients[index]).positions_world_m[0] for index in env_patient]
+    catheter = CatheterState(positions_world_m=np.stack(shafts), valid_nodes=np.full(3, 2))
+
+    FluoroscopySensor._render_each_patient(sensor, catheter, carm, np.ones(3, dtype=bool), None)
+
+    assert sensor._batches_patients() is not vessel_contrast
+    assert len(calls) == (2 if vessel_contrast else 1)
+    assert sensor._slang_renderers() == (sensor._patient_renderers if vessel_contrast else [sensor._renderer])
+    for env_index, patient_index in enumerate(env_patient):
+        alone = _renderer_with(patients[patient_index], carm.take([env_index])).render(
+            CatheterState(positions_world_m=shafts[env_index][None], valid_nodes=np.asarray([2])),
+            carm.take([env_index]),
+        )
+        np.testing.assert_allclose(sensor._data.output["attenuation"][env_index], alone["attenuation"][0], atol=1e-6)
+
+
+def test_a_batch_refuses_a_renderer_that_carves_its_lumen(tmp_path, monkeypatch) -> None:
+    _volume_renderer_class(monkeypatch, [])
+    patients = _two_patients(tmp_path)
+    renderers = [_renderer_with(patient, _carm(patient)) for patient in patients]
+    renderers[1]._vessel = object()
+
+    with pytest.raises(ValueError, match="vessel_contrast"):
+        renderers[0].batch_patients(renderers, np.array([0, 1]))
+    with pytest.raises(ValueError, match="index"):
+        _renderer_with(patients[0], _carm(patients[0])).batch_patients(renderers[:1], np.array([0, 1]))
 
 
 def test_frames_stay_on_the_device_the_catheter_is_composited_on(tmp_path, monkeypatch) -> None:

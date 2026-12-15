@@ -27,13 +27,15 @@ POLICY_ARENA_REV="c7edf3a9d5d8276565208f72422f8f8a0806d6cf"
 POLICY_ARENA_DIR="IsaacLab-Arena-c7edf3a"
 ISAACSIM_SKILLS_REV="74a9356b20250dd60337d90b4b4d913c9454d32b"
 ISAACSIM_SKILLS_DIR="IsaacSim-74a9356"
-# Physics (v0.10.0-rc5) integrates patient-fixed routing, explicit coupling ownership and settled-reset
-# continuation on Newton 1.9.0 / Warp 1.19 / MuJoCo Core-Warp 4.1.
+# Physics (dd4dc91) preserves validated rod rest lengths (NVBug 7247751) while sharing
+# material across anatomy variants (#95); it also includes the VBD reproduction criterion (#96).
+# Patient-fixed routing, coupling ownership, settled reset and per-env anatomy (#93) remain
+# on Newton 1.9.0 / Warp 1.19 / MuJoCo Core-Warp 4.1.
 # The sensor simulation (v0.10.0-rc5) and patient twin (v0.10.0-rc4) pins keep the matching vessel territory sidecar
 # contract; the twin includes the --allow-disconnected-centerline build opt-out (twin #51,
 # NVBug 7198901). Override *_REF for qualification;
 # release defaults always name an immutable physics commit.
-I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-f80120f43cf037801fb365ad3c75140c695f6b87}"
+I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-6c4194596a5a5602bc4a2d9b9e5470953c1cdf79}"
 I4H_PHYSICS_SIM_DIR="i4h-physics-simulation"
 I4H_SENSOR_SIM_REF="${I4H_SENSOR_SIM_REF:-25ed548696dd1a69b51eba63fe34be8c48ce6635}"
 I4H_SENSOR_SIM_DIR="i4h-sensor-simulation"
@@ -383,6 +385,12 @@ if [[ -d "${THIRD_PARTY_DIR}/${ISAACLAB_ARENA_DIR}/.git" ]]; then
   apply_patch_once "IsaacLab-Arena fresh physics scene per episode hook" \
     "${THIRD_PARTY_DIR}/${ISAACLAB_ARENA_DIR}" \
     "${THIRD_PARTY_DIR}/isaaclab_arena_fresh_physics_per_episode.patch"
+
+  # The progress snapshot after every step read five GPU values per env, each a wait for the GPU:
+  # 330 waits a step at 64 envs. It now copies each tensor to the host once.
+  apply_patch_once "IsaacLab-Arena progress snapshot host reads" \
+    "${THIRD_PARTY_DIR}/${ISAACLAB_ARENA_DIR}" \
+    "${THIRD_PARTY_DIR}/isaaclab_arena_progress_snapshot_host_reads.patch"
 fi
 
 if [[ -d "${THIRD_PARTY_DIR}/${LEROBOT_DIR}/.git" ]]; then
@@ -395,7 +403,9 @@ if [[ -d "${THIRD_PARTY_DIR}/${GR00T_15_DIR}/.git" ]]; then
   # The load patch edits the model loading the future-tokens patch added, so once both are
   # applied only the load patch reverses cleanly; it stands for the pair.
   if git -C "${THIRD_PARTY_DIR}/${GR00T_15_DIR}" apply --check -R \
-    "${THIRD_PARTY_DIR}/gr00t_n15_load_on_device.patch" >/dev/null 2>&1; then
+    "${THIRD_PARTY_DIR}/gr00t_n15_load_on_device.patch" >/dev/null 2>&1 || \
+    git -C "${THIRD_PARTY_DIR}/${GR00T_15_DIR}" apply --check -R \
+    "${THIRD_PARTY_DIR}/gr00t_n15_load_opt_in.patch" >/dev/null 2>&1; then
     echo "[${LOG_PREFIX}] Isaac-GR00T N1.5 action-head future tokens and load-on-device patches already applied"
   else
     apply_patch_once "Isaac-GR00T N1.5 action-head future tokens" \
@@ -405,12 +415,21 @@ if [[ -d "${THIRD_PARTY_DIR}/${GR00T_15_DIR}/.git" ]]; then
       "${THIRD_PARTY_DIR}/${GR00T_15_DIR}" \
       "${THIRD_PARTY_DIR}/gr00t_n15_load_on_device.patch"
   fi
+  apply_patch_once "Isaac-GR00T N1.5 GPU loading opt-in (NVBug 7083331)" \
+    "${THIRD_PARTY_DIR}/${GR00T_15_DIR}" \
+    "${THIRD_PARTY_DIR}/gr00t_n15_load_opt_in.patch"
 fi
 
 if [[ -d "${THIRD_PARTY_DIR}/${GR00T_16_DIR}/.git" ]]; then
-  apply_patch_once "Isaac-GR00T N1.6 load-on-device" \
+  if ! git -C "${THIRD_PARTY_DIR}/${GR00T_16_DIR}" apply --check -R \
+    "${THIRD_PARTY_DIR}/gr00t_n16_load_opt_in.patch" >/dev/null 2>&1; then
+    apply_patch_once "Isaac-GR00T N1.6 load-on-device" \
     "${THIRD_PARTY_DIR}/${GR00T_16_DIR}" \
     "${THIRD_PARTY_DIR}/gr00t_n16_load_on_device.patch"
+  fi
+  apply_patch_once "Isaac-GR00T N1.6 GPU loading opt-in (NVBug 7083331)" \
+    "${THIRD_PARTY_DIR}/${GR00T_16_DIR}" \
+    "${THIRD_PARTY_DIR}/gr00t_n16_load_opt_in.patch"
 fi
 
 if [[ -d "${THIRD_PARTY_DIR}/${RLINF_DIR}/.git" ]]; then

@@ -12,7 +12,7 @@ Before the first repository `Read`, shell command, or edit for a user request:
 
 If no specialized row matches, invoke `i4h-workflow` for discovery and routing. The only no-skill exception is the exact operational request `Stop all`, handled as documented below.
 
-This gate is enforced: until the session has loaded a skill from the table below, OpenCode refuses shell, read, search, edit, write and subagent calls with an error that lists the table below. Load the skill, then repeat the call. One load covers the session until it is compacted.
+This gate is enforced: until the session has loaded a skill from the table below, OpenCode refuses shell, read, search, edit, write and subagent calls with an error that lists the table below. Load the skill, then repeat the call. One load covers the session until it is compacted. General orientation permits inspection; it does not satisfy a scene operation or pipeline prerequisite. The plugin checks maintained command entrypoints and owning source paths. Load each required task skill; mixed sessions can keep several loaded. A child inherits completed parent loads, and compaction requires fresh loads.
 
 ## Load the matching skill first
 
@@ -60,9 +60,17 @@ Never delete or overwrite earlier run directories under `runs/`; each run writes
 An edit request is live-only unless the user explicitly asks to bake, save, or persist it. Until the user's own message says so, never run `live_scene_edit.py export-scene` or `authoring_info.py snapshot`, never edit the scene's sources under `arena/` or `tasks/`, and never lint them: report the live result and wait. During a live session the shell refuses those bake steps until `./local-agent/bridge.sh bake <scene> "<the user's words>"` has recorded the request, and each bake needs its own request: edits after a bake stay live.
 
 1. Start the scene with `./local-agent/bridge.sh start <scene>`. It launches the scene as an IsaacLab-Arena environment in a Kit window, pauses its timeline so nothing moves while you edit, and prints the run directory.
-2. Apply one observable operation at a time with `arena/.venv/bin/python scripts/live_scene_edit.py ...`. Use `--help` to select `add-known-asset`, `set-transform`, `set-view`, `camera-from-view`, `capture-camera`, `inspect`, `export-scene`, or another supported operation.
+2. Apply one observable operation at a time with `arena/.venv/bin/python scripts/live_scene_edit.py ...`. Use `--help` to select `add-known-asset`, `set-transform`, `place-facing`, `set-view`, `camera-from-view`, `capture-camera`, `inspect`, `export-scene`, or another supported operation.
+   For floor placement, use the asset preset's lower Z bound to choose the starting height, then inspect the live
+   bounds before capturing. `place-facing` preserves the robot's existing height.
+   To stand a robot a set distance from a table or another prim and face its centre, use `place-facing --prim-path <robot> --target <prim> --edge-distance <metres>` instead of computing the pose yourself; moving the robot voids the check of its attached camera, so check that camera again afterwards.
 3. Keep scripts, exports, captures, and logs in the run directory printed by `bridge.sh`.
-4. Bake only when explicitly requested: record the request with `./local-agent/bridge.sh bake <scene> "<the user's words>"`, then follow `i4h-workflow-scene-edit` and validate the resulting source with its tests and a fresh simulator launch.
+4. Bake only when explicitly requested: record the request with `./local-agent/bridge.sh bake <scene> "<the user's words>"`, then follow `i4h-workflow-scene-edit` and validate the resulting source with its tests and a fresh simulator launch. The "coding agent" the skills name is you: in the same turn, export the scene and snapshot it, patch the owning sources yourself, run the skill's static tests, reopen the baked scene with `./local-agent/bridge.sh start <scene>` and run `live_scene_edit.py verify-bake`, and report whether the persisted scene matches the live one.
+   For a scaffold with `AUTHORED_ITEMS`, paste the snapshot's `authored_items_python` value into that tuple and copy
+   `manifest_capabilities` into the scene manifest. The scene builder uses the catalog asset, creates the room camera
+   with the saved optics, and sets the registered robot pose. Keep every exported item in the tuple and leave the
+   scaffold's ground and light in place.
+   For an existing scene without that scaffold, bake each robot as `authoring_info.py snapshot` lists it under `bake_plan.robots`: its registered embodiment built in the scene class with the snapshot pose, as the listed pattern scenes do, and its manifest names; never as a USD asset in the asset source. If a bake step refuses, do what its message says (for example, check the named camera again) and repeat that step; the bake is not done until the sources are patched and `verify-bake` has run.
 5. When the user says stop or exit, stop the managed live session with `./local-agent/bridge.sh stop <scene>`, never with `pkill`, `killall` or a kill by name; without a bake, report that the live-only edits were discarded and source is unchanged. Until then, leave the simulator and bridge running when you return control. Baking does not imply stop.
 
 Opening a workflow is not permission to modify it. If the user asks only to open it, start the live session, report readiness, and wait for an explicit edit.
@@ -81,3 +89,19 @@ Do not manufacture a missing prerequisite with a different policy, an unattended
 Before the final reply, re-read the loaded skill's `## Completion gate` and go through it item by item: give each item, or say in a few words why it does not apply (not requested, stage skipped, unavailable). If no skill was loaded, say so. Keep the reply brief otherwise, but never drop a gate item to keep it short.
 
 After the final tool result, always return that user-facing outcome. Never end a turn on raw command output or an unfinished investigation.
+
+## Execution authorization and evidence
+
+Never run privileged repair commands without an explicit user grant. Report the exact proposed command and the failure first. The tool guard accepts only a nonsynthetic user message in this exact form, not a quote supplied by the model or a tool:
+
+```text
+I4H authorization: {"privileged_command":"<exact shell command>"}
+```
+
+A privileged grant is single use. Stage omissions need a separate user grant naming only the stages to omit:
+
+```text
+I4H authorization: {"skip_stages":["mimic","visualize"]}
+```
+
+Do not invent either grant or substitute an unrequested stage skip after a failure. Skip grants persist across resume and compaction; task procedures must be reloaded after compaction. Required stages still stop on failure. Preserve failed run artifacts and use a fresh run directory for each retry. Recursive deletion is refused by the tool guard. The maintained e2e runner writes stage outcomes, exit status and validation counts to `execution.json`; its recorded result supplies the final pipeline response. No executed validation means “validation not run”, not a fabricated count or success.
