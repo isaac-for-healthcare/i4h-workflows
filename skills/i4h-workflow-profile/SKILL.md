@@ -65,7 +65,7 @@ git status --short || exit 2
 ./run.sh list
 ```
 
-Check that the reported origin is the intended source and review local changes before executing repository scripts. Choose only a workflow and mode shown by `./run.sh list`. Require `./run.sh --help` to list `--nsys-range`; if it does not, this checkout predates the capture range, so stop and report that rather than profiling the whole run. Require `nsys` on `PATH` and record `nsys --version`.
+Check that the reported origin is the intended source and review local changes before executing repository scripts. Choose only a workflow and mode shown by `./run.sh list`. In the commands below, `--<mode>` stands for that mode's flag: `--rule-based` or `--policy`, or `--mode <name>` for any other declared mode. Require `./run.sh --help` to list `--nsys-range`; if it does not, this checkout predates the capture range, so stop and report that rather than profiling the whole run. Require `nsys` on `PATH` and record `nsys --version`.
 
 ## Capture a baseline
 

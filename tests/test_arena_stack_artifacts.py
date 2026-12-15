@@ -136,6 +136,17 @@ def test_runtime_verifier_matches_declared_stack_pins():
     for distribution, _, version in artifacts.RUNTIME_PINS:
         if version is not None:
             assert version in declared[distribution].specifier
+    assert declared["newton"].url is None
     lock = tomllib.loads((artifacts.ROOT / "arena/uv.lock").read_text())
     newton = next(p for p in lock["package"] if p["name"] == "newton")
     assert newton["version"] == "1.9.0" and "registry" in newton["source"]
+
+
+def test_newton_source_rejects_direct_installs(monkeypatch, tmp_path):
+    from importlib.metadata import PathDistribution
+
+    monkeypatch.setattr(artifacts.importlib.metadata, "distribution", lambda name: PathDistribution(tmp_path))
+    artifacts.verify_newton_source()
+    (tmp_path / "direct_url.json").write_text('{"url": "file:///local/newton"}')
+    with pytest.raises(ValueError, match="direct URL"):
+        artifacts.verify_newton_source()

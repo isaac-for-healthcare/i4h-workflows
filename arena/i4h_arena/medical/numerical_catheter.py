@@ -97,7 +97,11 @@ class NumericalCatheterAsset(XpbdCatheterAsset):
         from .newton_catheter_physics import containment_report
 
         spec = self.cfg.rod_spec
-        path, radii = spec.env_paths_world_m()[env_index], spec.env_lumen_radii_m()[env_index]
+        # A shared patient serves every env: the sensor's spec copy keeps num_envs at its default.
+        if spec.per_env_anatomy:
+            path, radii = spec.env_paths_world_m()[env_index], spec.env_lumen_radii_m()[env_index]
+        else:
+            path, radii = spec.initial_path_world_m, spec.lumen_radii_m
         if path is None or radii is None:
             return {}
         report = containment_report(

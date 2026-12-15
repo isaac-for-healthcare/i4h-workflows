@@ -203,6 +203,7 @@ from isaaclab.sensors import CameraCfg as _CameraCfg  # noqa: E402
 from isaaclab.sensors import FrameTransformerCfg as _FrameTransformerCfg  # noqa: E402
 from isaaclab.sensors.frame_transformer.frame_transformer_cfg import OffsetCfg as _OffsetCfg  # noqa: E402
 from isaaclab.utils import configclass as _configclass  # noqa: E402
+from isaaclab_arena.assets.register import register_asset as _register_asset  # noqa: E402
 from isaaclab_arena.embodiments.embodiment_base import EmbodimentBase as _EmbodimentBase  # noqa: E402
 from isaaclab_arena.utils.cameras import ArenaCameraCfg as _ArenaCameraCfg  # noqa: E402
 
@@ -227,6 +228,7 @@ _FRANKA_SEMANTIC_MAPPING = {
 }
 
 
+@_register_asset
 class FrankaUltrasoundEmbodiment(_EmbodimentBase):
     """Franka Panda + Realsense + ultrasound probe, IK-controlled on the TCP."""
 
