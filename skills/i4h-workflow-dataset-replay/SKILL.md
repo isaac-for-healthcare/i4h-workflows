@@ -70,6 +70,8 @@ The workflow declaration supplies its launcher options, such as Newton for the t
 
 For `endoluminal_navigation` and `endoluminal_navigation_arm`, replay requires numerical continuation schema 2, the recorded Numerical Sim revision, and complete `initial_state/navigation`. The selected episode reconstructs its own patient, physical/sensor configuration and recorded padded layout, independently of other batch patients. Select one episode from a mixed-patient recording. `--catheter-backend numerical` remains a compatibility alias. Legacy, metadata-less and older numerical recordings require their original compatible release; the launcher rejects them before simulator startup. Offline HDF5 inspection and conversion remain supported. Conflicting native metadata and `run.json` provenance are errors.
 
+Fresh numerical recordings also carry native `workflows_source_sha256`: the launcher checks the imported runtime-source fingerprint before starting Kit, even when the Physics revision matches. A sidecar cannot supply a missing native fingerprint. Runtime-source changes require the matching release; documentation-only commits remain compatible.
+
 Interpret natural ordinals as zero-based demo numbers: first is `demo_0`, second is `demo_1`. `--episode`, which `run.sh` passes as `replay_demos.py --select_episodes`, takes positions in the printed order, rather than numeric demo suffixes. Standard files use lexicographic order (`demo_0`, `demo_1`, `demo_10`, `demo_11`, `demo_2`, ...); files with tracked group order retain that order. Resolve the requested demo's position from the printed list, including recordings with missing demo numbers.
 
 ## Replay

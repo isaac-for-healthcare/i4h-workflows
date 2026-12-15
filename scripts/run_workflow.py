@@ -539,6 +539,11 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
                     if args.episode is not None:
                         raise ValueError("choose --episode or native --select_episodes, not both")
                     selected_episode = native_args.select_episodes[0]
+                if installed_workflows_source() != provenance["workflows_source_sha256"]:
+                    raise ValueError(
+                        "recorded Workflows source differs from the imported implementation; "
+                        "restore the recording's original compatible Workflows release before replay"
+                    )
                 recorded_episode = episode_configuration(_caller_path(args.replay), selected_episode)
                 for index in native_args.select_episodes[1:]:
                     if episode_configuration(_caller_path(args.replay), index) != recorded_episode:
@@ -1192,6 +1197,25 @@ def installed_numerical_revision() -> str:
         raise UsageError(f"cannot identify imported Numerical Sim source: {detail}; run ./setup.sh") from error
 
 
+def installed_workflows_source() -> str:
+    python = ROOT / "arena/.venv/bin/python"
+    try:
+        return subprocess.check_output(
+            [
+                str(python),
+                "-c",
+                "import sys; from i4h_common.numerical_source import workflows_source_sha256; "
+                "print(workflows_source_sha256(sys.argv[1]))",
+                str(ROOT),
+            ],
+            text=True,
+            stderr=subprocess.PIPE,
+        ).strip()
+    except (OSError, subprocess.CalledProcessError) as error:
+        detail = (getattr(error, "stderr", None) or str(error)).strip().splitlines()[-1]
+        raise UsageError(f"cannot identify imported Workflows source: {detail}; run ./setup.sh") from error
+
+
 def _write_profile_metadata(plan: Plan) -> None:
     """Keep the capture's requested identity beside its report, without requiring recording."""
     if "I4H_NSYS_WARMUP" not in plan.env:
@@ -1274,6 +1298,9 @@ def _write_recording_metadata(plan: Plan) -> None:
 
             provenance = {
                 "catheter_backend": plan.catheter_backend,
+                "workflows_source_sha256": installed_workflows_source()
+                if plan.catheter_backend == "numerical"
+                else None,
                 "continuation_schema_version": CONTINUATION_SCHEMA,
                 "numerical_sim_revision": installed_numerical_revision()
                 if plan.catheter_backend == "numerical"
@@ -1314,6 +1341,11 @@ def _write_recording_metadata(plan: Plan) -> None:
             if sampling:
                 # Every recording without the key predates hardware sampling.
                 _check_recorded_sampling(plan.record, native.get("fluoro_hardware_sampling", False), sampling)
+            if plan.catheter_backend == "numerical" and not native.get("workflows_source_sha256"):
+                raise UsageError(
+                    "numerical recording lacks native Workflows source provenance; "
+                    "use its original compatible release or choose a new recording"
+                )
         payload = {
             **existing,
             **provenance,

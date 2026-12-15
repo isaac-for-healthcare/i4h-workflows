@@ -11,6 +11,7 @@ CONTINUATION_SCHEMA = 2
 PROVENANCE_KEYS = (
     "catheter_backend",
     "numerical_sim_revision",
+    "workflows_source_sha256",
     "fluoro_hardware_sampling",
     "continuation_schema_version",
     "patient_twin",
@@ -40,7 +41,15 @@ def recording_provenance(path):
     for key in PROVENANCE_KEYS:
         if key in native and key in external and native[key] != external[key]:
             raise ValueError(f"conflicting recording provenance: {key}")
-    return {key: native.get(key, external.get(key)) for key in PROVENANCE_KEYS if key in native or key in external}
+    return {
+        key: (
+            native.get(key)
+            if key == "workflows_source_sha256" and path.is_file()
+            else native.get(key, external.get(key))
+        )
+        for key in PROVENANCE_KEYS
+        if key in native or key in external
+    }
 
 
 #: Fresh navigation and compatible schema-2 replay use the maintained numerical solver.
@@ -91,7 +100,10 @@ def resolve_backend(requested=None, recording=None, *, scene):
             f"replay with --catheter-backend {recorded} (or omit the override)"
         )
     if recorded == "numerical" and (
-        metadata.get("continuation_schema_version") != CONTINUATION_SCHEMA or not metadata.get("numerical_sim_revision")
+        metadata.get("continuation_schema_version") != CONTINUATION_SCHEMA
+        or not metadata.get("numerical_sim_revision")
+        or not isinstance(metadata.get("workflows_source_sha256"), str)
+        or len(metadata["workflows_source_sha256"]) != 64
     ):
         raise ValueError(
             "numerical recording has unsupported or incomplete continuation provenance; "

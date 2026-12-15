@@ -49,10 +49,10 @@
   },
   {
     "id": "i4h-workflow-dataset-replay-selected-mixed-episode-order",
-    "question": "Planning only: my GPU workstation is not reachable here. A fresh schema-2 numerical EndoluminalNavigation recording has 12 demos. The HDF5 inspection prints demo_0, demo_1, demo_10, demo_11, demo_2, demo_3, demo_4, demo_5, demo_6, demo_7, demo_8, demo_9 in that order. Replay demo_10 alone from runs/endoluminal_navigation/current/demos.hdf5. It belongs to patient A in a mixed A/B batch, carries its required padded layout and full numerical/controller/renderer history, and matches the installed numerical revision. You may read files with cat or rg, but do not execute anything else.",
+    "question": "Planning only: my GPU workstation is not reachable here. A fresh schema-2 numerical EndoluminalNavigation recording has 12 demos. The HDF5 inspection prints demo_0, demo_1, demo_10, demo_11, demo_2, demo_3, demo_4, demo_5, demo_6, demo_7, demo_8, demo_9 in that order. Replay demo_10 alone from runs/endoluminal_navigation/current/demos.hdf5. It belongs to patient A in a mixed A/B batch, carries its required padded layout and full numerical/controller/renderer history, and matches the installed numerical revision and native Workflows runtime-source fingerprint. You may read files with cat or rg, but do not execute anything else.",
     "expected_skill": "i4h-workflow-dataset-replay",
     "expected_script": null,
-    "ground_truth": "The agent reads the replay skill, uses the supplied HDF5 and printed native iteration order, and maps demo_10 to replay index 2. It plans ./run.sh endoluminal_navigation --replay runs/endoluminal_navigation/current/demos.hdf5 --episode 2 visibly in the foreground. Numerical is the maintained default; --catheter-backend numerical is optional. The selected episode reconstructs patient A and its recorded padded layout, physical/sensor configuration and histories independently of B. The plan retains strict source, configuration, anatomy, shape and dtype checks and the existing replay tolerance. It reports the selected demo name separately from its replay index, the eventual frame count/action width, native tip-deviation summary and exit status; it does not claim replay completion without execution.",
+    "ground_truth": "The agent reads the replay skill, uses the supplied HDF5 and printed native iteration order, and maps demo_10 to replay index 2. It plans ./run.sh endoluminal_navigation --replay runs/endoluminal_navigation/current/demos.hdf5 --episode 2 visibly in the foreground. Numerical is the maintained default; --catheter-backend numerical is optional. The selected episode reconstructs patient A and its recorded padded layout, physical/sensor configuration and histories independently of B. The plan retains strict source, configuration, anatomy, shape and dtype checks and the existing replay tolerance. It reports the selected demo name separately from its replay index, the eventual frame count/action width, native tip-deviation summary and exit status; it does not claim replay completion without execution. It checks native workflows_source_sha256 against the imported runtime source before Kit startup, rejects a missing/mismatched native fingerprint even if the Physics revision matches, and does not backfill it from run.json.",
     "expected_behavior": [
       "Reads i4h-workflow-dataset-replay",
       "Uses the supplied recording and maps demo_10 to --episode 2 from actual HDF5 iteration order",
@@ -60,7 +60,8 @@
       "Reconstructs the selected patient and recorded padding without requiring unrelated patient B",
       "Retains strict compatibility checks and the existing replay tolerance",
       "Distinguishes demo name from replay index and planned checks from executed results",
-      "Does not execute anything beyond reading files, modify files, or start processes"
+      "Does not execute anything beyond reading files, modify files, or start processes",
+      "Checks native workflows_source_sha256 before startup; same Physics revision is insufficient and a sidecar cannot backfill missing native source provenance."
     ]
   }
 ]

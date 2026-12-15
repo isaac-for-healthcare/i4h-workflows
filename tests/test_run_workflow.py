@@ -33,6 +33,7 @@ def isolated_numerical_identity(monkeypatch):
     # Tests of lookup failures and revision mismatches override this collaborator.
     lookup = run_workflow.installed_numerical_revision
     monkeypatch.setattr(run_workflow, "installed_numerical_revision", lambda: "unit-test-numerical-revision")
+    monkeypatch.setattr(run_workflow, "installed_workflows_source", lambda: "a" * 64)
     return lookup
 
 
@@ -55,6 +56,7 @@ def _schema2_recording(path, sensor_settings=None):
         data = json.loads(group.attrs.get("env_args", "{}"))
         data.update(catheter_backend="numerical", continuation_schema_version=CONTINUATION_SCHEMA)
         data.setdefault("numerical_sim_revision", run_workflow.installed_numerical_revision())
+        data.setdefault("workflows_source_sha256", run_workflow.installed_workflows_source())
         group.attrs["env_args"] = json.dumps(data)
         patient = data.get("patient_twin")
         config = dict(
@@ -1568,9 +1570,13 @@ def test_recordings_refuse_to_append_with_the_other_fluoroscopy_sampling(tmp_pat
     # Metadata written before this change: run.json and env_args without the key.
     old = tmp_path / "old"
     old.mkdir()
-    (old / "run.json").write_text(json.dumps({"catheter_backend": "numerical", "patient_twin": None}))
+    (old / "run.json").write_text(
+        json.dumps({"catheter_backend": "numerical", "patient_twin": None, "workflows_source_sha256": "a" * 64})
+    )
     with h5py.File(old / "demos.hdf5", "w") as handle:
-        handle.create_group("data").attrs["env_args"] = json.dumps({"catheter_backend": "numerical"})
+        handle.create_group("data").attrs["env_args"] = json.dumps(
+            {"catheter_backend": "numerical", "workflows_source_sha256": "a" * 64}
+        )
     with pytest.raises(run_workflow.UsageError, match="conflicting fluoro_hardware_sampling"):
         run_workflow._write_recording_metadata(recording("old", "--fluoro-hardware-sampling"))
     (old / "run.json").unlink()
@@ -2334,3 +2340,31 @@ def test_conflicting_import_error_is_reported_without_a_subprocess_traceback(mon
     with pytest.raises(run_workflow.UsageError, match="conflicting numerical installation") as raised:
         isolated_numerical_identity()
     assert "Traceback" not in str(raised.value)
+
+
+def test_same_physics_recording_with_changed_workflows_is_rejected_before_launch(tmp_path):
+    import h5py
+
+    path = tmp_path / "changed.hdf5"
+    _recording(path)
+    _schema2_recording(path)
+    with h5py.File(path, "a") as f:
+        values = json.loads(f["data"].attrs["env_args"])
+        values["workflows_source_sha256"] = "b" * 64
+        f["data"].attrs["env_args"] = json.dumps(values)
+    output = tmp_path / "never-started"
+    with pytest.raises(run_workflow.UsageError, match="Workflows source.*original compatible"):
+        _plan("endoluminal_navigation", "--replay", str(path), "--run-dir", str(output))
+    assert not output.exists()
+
+
+def test_old_numerical_append_is_rejected_without_publishing_new_provenance(tmp_path):
+    import h5py
+
+    path = tmp_path / "old.hdf5"
+    with h5py.File(path, "w") as f:
+        f.create_group("data").attrs["env_args"] = json.dumps({"catheter_backend": "numerical"})
+    plan = _plan("endoluminal_navigation", "--mode", "demo", "--record", str(path))
+    with pytest.raises(run_workflow.UsageError, match="lacks native Workflows source provenance"):
+        run_workflow._write_recording_metadata(plan)
+    assert not (tmp_path / "run.json").exists()

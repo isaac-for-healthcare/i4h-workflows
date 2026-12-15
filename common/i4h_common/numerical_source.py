@@ -63,3 +63,44 @@ def imported_numerical_revision():
     if len(roots) != 1:
         raise ValueError(f"conflicting numerical source checkouts: {sorted(map(str, roots))}; run ./setup.sh")
     return _git(roots.pop(), "rev-parse", "HEAD")
+
+
+WORKFLOWS_SOURCE_PATHS = (
+    "arena/i4h_arena",
+    "common/i4h_common",
+    "rl/i4h_rl",
+    "scripts",
+    "workflows",
+    "arena/pyproject.toml",
+    "arena/uv.lock",
+    "common/pyproject.toml",
+    "rl/pyproject.toml",
+)
+
+
+def workflows_source_sha256(expected_root=None):
+    """Fingerprint imported Workflows runtime sources without starting the simulator.
+
+    Documentation-only commits remain compatible. Missing provenance from older
+    recordings cannot be inferred from a Physics revision and must be rejected.
+    """
+    import hashlib
+
+    root = Path(__file__).resolve().parents[2]
+    if expected_root is not None and root != Path(expected_root).resolve():
+        raise ValueError("conflicting imported Workflows checkout; run ./setup.sh")
+    for module, directory in (("i4h_common", "common"), ("i4h_arena", "arena")):
+        spec = importlib.util.find_spec(module)
+        expected = root / directory / module / "__init__.py"
+        if spec is None or spec.origin is None or Path(spec.origin).resolve() != expected:
+            raise ValueError(f"conflicting imported Workflows source for {module}; run ./setup.sh")
+    changed = _git(root, "status", "--porcelain", "--untracked-files=all", "--", *WORKFLOWS_SOURCE_PATHS)
+    if changed:
+        raise ValueError(f"uncommitted Workflows runtime source: {changed}; commit it before recording")
+    files = _git(root, "ls-files", "-z", "--", *WORKFLOWS_SOURCE_PATHS).split("\0")
+    digest = hashlib.sha256()
+    for name in sorted(name for name in files if name):
+        digest.update(name.encode())
+        digest.update(b"\0")
+        digest.update((root / name).read_bytes())
+    return digest.hexdigest()
