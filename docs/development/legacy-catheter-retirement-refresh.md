@@ -57,6 +57,8 @@ The first broad CPU attempt hit the host's relocated/corrupt UV cache. Corrected
 
 The first full Arena run failed 38 retained fixture cases: renderer objects bypassed initialization and lacked main's `_guidance` setting, and one panel environment lacked the merged simulator stop-state API. Fixtures now supply the real default and running simulator interface. Production guards, rendering behavior, assertions and tolerances were preserved. The complete Arena rerun passes.
 
+Final-head hosted CPU run `49655832666` exposed one dataset sidecar fixture that mocked the Physics revision lookup but omitted the new Workflows source lookup. Its CPU-only runner correctly lacks Arena. The fixture now supplies both provenance lookups, preserving the original dataset assertions; production source and the qualified runtime fingerprint are unchanged. The failing log is retained, and final-head CPU CI is dispatched again.
+
 The first fresh Kit startup took about 95 seconds before reaching the simulator loop. Its cold startup is retained separately from matched steady-state timing.
 
 ## Final pre-launch source compatibility
