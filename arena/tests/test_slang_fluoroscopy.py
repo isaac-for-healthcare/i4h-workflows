@@ -1034,6 +1034,51 @@ def test_the_navigation_scenes_can_skip_the_dsa_march(name) -> None:
     assert sensor(make_assets(fluoro_backend="synthetic")).dsa is False
 
 
+@pytest.mark.parametrize("name", ["endoluminal_navigation", "endoluminal_navigation_arm"])
+def test_the_navigation_scenes_can_skip_the_guidance_strokes(name) -> None:
+    import argparse
+
+    from i4h_arena.assets.fluoroscopy_catheter_navigation import make_assets
+    from i4h_arena.scenes.base import load_scene
+
+    parser = argparse.ArgumentParser()
+    load_scene(name, types.SimpleNamespace(), register_assets=False).add_cli_args(parser)
+    assert parser.parse_args(["--no_fluoro_guidance"]).fluoro_guidance is False
+    assert parser.parse_args([]).fluoro_guidance is True
+
+    def sensor(assets):
+        return next(asset for asset in assets if asset.name == "fluoroscopy").get_object_cfg()[1]
+
+    assert sensor(make_assets(fluoro_backend="slang")).guidance is True
+    assert sensor(make_assets(fluoro_backend="slang", fluoro_guidance=False)).guidance is False
+
+
+@pytest.mark.parametrize("annotate", [False, True])
+def test_guidance_off_leaves_the_rgb_overlay_and_draws_no_guidance(annotate) -> None:
+    import torch
+
+    def layers(guidance):
+        renderer = object.__new__(SlangFluoroscopyRenderer)
+        renderer._guidance = guidance
+        renderer._project_catheter = lambda points, projection: (
+            np.repeat(np.linspace(4.0, 28.0, len(points))[:, None], 2, axis=1),
+            np.ones(len(points), dtype=bool),
+        )
+        catheter = CatheterState(positions_world_m=np.zeros((2, 8, 3)), valid_nodes=np.asarray([8, 8]))
+        return renderer._overlay_layers(
+            catheter, [None, None], annotate=annotate, shape=(2, 32, 32), device=torch.device("cpu")
+        )
+
+    drawn, skipped = layers(True), layers(False)
+    assert drawn is not None and bool(drawn[0].any())
+    if not annotate:
+        assert skipped is None
+        return
+    assert torch.equal(skipped[1], drawn[1])
+    assert torch.equal(skipped[0], skipped[1])
+    assert not torch.equal(drawn[0], drawn[1])
+
+
 def test_the_shared_state_is_what_upstream_init_slang_creates() -> None:
     """Fails when an xray_simulator pin changes what the device setup creates, before rendering breaks."""
     import inspect

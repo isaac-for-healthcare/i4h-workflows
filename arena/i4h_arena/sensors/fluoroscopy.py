@@ -357,6 +357,7 @@ class FluoroscopySensor(SensorBase):
             share_device_with=share_device_with,
             label=label,
             hardware_sampling=self.cfg.hardware_sampling,
+            guidance=self.cfg.guidance,
         )
 
     def _slang_renderers(self) -> list[SlangFluoroscopyRenderer]:
@@ -441,6 +442,9 @@ class FluoroscopySensorCfg(SensorBaseCfg):
     hardware_sampling: bool = False
     slang_device_type: str = "vulkan"
     dsa: bool = False
+    #: Draw the catheter guidance strokes onto ``guidance`` and ``dsa_guidance`` (Slang backend).
+    #: Off leaves ``rgb`` and ``dsa`` unchanged and skips their per-environment host rasterization.
+    guidance: bool = True
     dsa_boost: float = 6.0
     dsa_gamma: float = 1.0
     visual_style: str = "default"

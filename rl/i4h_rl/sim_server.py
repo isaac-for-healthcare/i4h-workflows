@@ -97,8 +97,9 @@ def _scene_args(args: argparse.Namespace) -> argparse.Namespace:
         fluoro_resolution=args.fluoro_resolution,
         fluoro_hardware_sampling=args.fluoro_hardware_sampling,
         # The policy reads only the plain fluoroscopy image, so the second (DSA) march
-        # would only feed outputs nothing here reads.
+        # and the guidance strokes would only feed outputs nothing here reads.
         fluoro_dsa=False,
+        fluoro_guidance=False,
         vessel_contrast=False,
         hu_to_mu=args.hu_to_mu,
         catheter_backend=args.catheter_backend,

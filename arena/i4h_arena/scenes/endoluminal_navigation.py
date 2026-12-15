@@ -67,6 +67,13 @@ class EndoluminalNavigationScene(Scene):
             "guidance views lose their vessel contrast.",
         )
         parser.add_argument(
+            "--no_fluoro_guidance",
+            dest="fluoro_guidance",
+            action="store_false",
+            default=True,
+            help="Skip the catheter guidance strokes (Slang). The plain fluoroscopy and DSA images are unchanged.",
+        )
+        parser.add_argument(
             "--catheter_backend",
             choices=BACKENDS,
             default=None,
@@ -180,6 +187,7 @@ class EndoluminalNavigationScene(Scene):
             vessel_contrast=getattr(self.args, "vessel_contrast", None),
             fluoro_hardware_sampling=bool(getattr(self.args, "fluoro_hardware_sampling", False)),
             fluoro_dsa=bool(getattr(self.args, "fluoro_dsa", True)),
+            fluoro_guidance=bool(getattr(self.args, "fluoro_guidance", True)),
         )
         if self._catheter_backend == "numerical":
             import copy
