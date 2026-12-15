@@ -1139,13 +1139,15 @@ def test_usage_names_each_workflows_default_solver():
         assert f"{scene}: {backend}" in line
 
 
-def test_a_patient_per_environment_needs_the_legacy_solver(tmp_path):
+def test_free_numerical_navigation_takes_a_patient_per_environment(tmp_path):
     twins = [str(tmp_path / f"twin_{index}.yaml") for index in range(2)]
     per_env = ["--num-envs", "2", "--patient-twin", twins[0], "--patient-twin", twins[1]]
 
+    built = _plan("endoluminal_navigation", "--mode", "demo", "--catheter-backend", "numerical", *per_env)
+    assert built.catheter_backend == "numerical"
     with pytest.raises(run_workflow.UsageError, match="--catheter-backend legacy"):
-        _plan("endoluminal_navigation", "--mode", "demo", *per_env)
-    built = _plan("endoluminal_navigation", "--mode", "demo", "--catheter-backend", "legacy", *per_env)
+        _plan("endoluminal_navigation_arm", "--mode", "demo", "--catheter-backend", "numerical", *per_env)
+    built = _plan("endoluminal_navigation_arm", "--mode", "demo", "--catheter-backend", "legacy", *per_env)
     assert built.catheter_backend == "legacy"
 
 
