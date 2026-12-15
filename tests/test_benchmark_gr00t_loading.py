@@ -61,7 +61,10 @@ def test_interruption_preserves_failure_and_stops_server_and_descendant(tmp_path
         # A stubborn descendant must also be stopped if the leader exits first.
         "child = subprocess.Popen([sys.executable, '-c', "
         "'import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)'])\n"
-        "Path(os.environ['PROBE_PIDS']).write_text(json.dumps([os.getpid(), child.pid]))\n"
+        "pid_file = Path(os.environ['PROBE_PIDS'])\n"
+        "pending = pid_file.with_suffix('.tmp')\n"
+        "pending.write_text(json.dumps([os.getpid(), child.pid]))\n"
+        "pending.replace(pid_file)\n"
         "time.sleep(60)\n"
     )
     fake_python.chmod(0o755)
@@ -108,8 +111,12 @@ def test_interruption_preserves_failure_and_stops_server_and_descendant(tmp_path
         assert not any(alive(pid) for pid in pids)
     finally:
         if process.poll() is None:
-            process.kill()
-            process.wait()
+            process.terminate()
+            try:
+                process.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
         for pid in pids:
             if alive(pid):
                 os.kill(pid, signal.SIGKILL)
