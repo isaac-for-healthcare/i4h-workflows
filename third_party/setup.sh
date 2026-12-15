@@ -35,7 +35,7 @@ ISAACSIM_SKILLS_DIR="IsaacSim-74a9356"
 # contract; the twin includes the --allow-disconnected-centerline build opt-out (twin #51,
 # NVBug 7198901). Override *_REF for qualification;
 # release defaults always name an immutable physics commit.
-I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-dd4dc9197ee1a6d3540de58a0d9bfca12ea5d3c8}"
+I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-2512f45f8391a15a84dd4d02f1f525a65f76241e}"
 I4H_PHYSICS_SIM_DIR="i4h-physics-simulation"
 I4H_SENSOR_SIM_REF="${I4H_SENSOR_SIM_REF:-25ed548696dd1a69b51eba63fe34be8c48ce6635}"
 I4H_SENSOR_SIM_DIR="i4h-sensor-simulation"
@@ -407,6 +407,12 @@ if [[ -d "${THIRD_PARTY_DIR}/${ISAACLAB_ARENA_DIR}/.git" ]]; then
   apply_patch_once "IsaacLab-Arena fresh physics scene per episode hook" \
     "${THIRD_PARTY_DIR}/${ISAACLAB_ARENA_DIR}" \
     "${THIRD_PARTY_DIR}/isaaclab_arena_fresh_physics_per_episode.patch"
+
+  # The progress snapshot after every step read five GPU values per env, each a wait for the GPU:
+  # 330 waits a step at 64 envs. It now copies each tensor to the host once.
+  apply_patch_once "IsaacLab-Arena progress snapshot host reads" \
+    "${THIRD_PARTY_DIR}/${ISAACLAB_ARENA_DIR}" \
+    "${THIRD_PARTY_DIR}/isaaclab_arena_progress_snapshot_host_reads.patch"
 fi
 
 if [[ -d "${THIRD_PARTY_DIR}/${LEROBOT_DIR}/.git" ]]; then
