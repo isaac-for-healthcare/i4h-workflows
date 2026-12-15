@@ -1046,6 +1046,8 @@ def test_replay_rejects_bad_recordings_before_launch(tmp_path, kind, reason):
         ["--episode-index", "2"],
         ["--", "--select_episodes", "0", "2"],
         ["--", "--select_episodes=-1"],
+        ["--", "--select_episode", "2"],
+        ["--", "--select_e=-1"],
     ],
 )
 def test_replay_rejects_indices_outside_recording(tmp_path, indices):
@@ -1078,6 +1080,37 @@ def test_replay_rejects_indices_outside_recording(tmp_path, indices):
     )
     assert result.returncode == 2
     assert str(raised.value) in result.stderr
+    assert "Traceback" not in result.stderr
+    assert not run_dir.exists()
+
+
+@pytest.mark.parametrize("flag", ["--dataset_file", "--dataset_f", "--dataset"])
+@pytest.mark.parametrize("equals", [False, True])
+def test_replay_rejects_forwarded_recording_override(tmp_path, flag, equals):
+    import h5py
+
+    recording = tmp_path / "two.hdf5"
+    override = tmp_path / "one.hdf5"
+    _recording(recording)
+    _recording(override)
+    with h5py.File(recording, "a") as handle:
+        handle["data"].create_group("demo_1").create_dataset("actions", data=[[0.0]])
+    forwarded = [f"{flag}={override}"] if equals else [flag, str(override)]
+    argv = ["surgical_coupled_poke", "--replay", str(recording), "--episode", "1", "--", *forwarded]
+    with pytest.raises(run_workflow.UsageError, match="--dataset_file cannot override --replay"):
+        _plan(*argv)
+    run_dir = tmp_path / "run"
+    argv[1:1] = ["--run-dir", str(run_dir)]
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "scripts/run_workflow.py"), *argv],
+        env={**os.environ, "PYTHONPATH": str(ROOT / "common")},
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode == 2
+    assert "--dataset_file cannot override --replay" in result.stderr
+    assert str(recording) in result.stderr
     assert "Traceback" not in result.stderr
     assert not run_dir.exists()
 

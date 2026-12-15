@@ -445,9 +445,12 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
         if name in RETIRED:
             raise UsageError(f"{name} is no longer supported: {RETIRED[name]}")
     args = _parser().parse_args(argv)
-    native = argparse.ArgumentParser(prog="run.sh", add_help=False, allow_abbrev=False)
+    # Isaac Lab accepts long-option abbreviations. Parse the same spellings so
+    # forwarded recording/episode choices cannot bypass the pre-Kit checks.
+    native = argparse.ArgumentParser(prog="run.sh", add_help=False, allow_abbrev=True)
     native.add_argument("--episode_steps", type=int, action="append", default=[])
     native.add_argument("--select_episodes", type=int, nargs="*", action="extend", default=[])
+    native.add_argument("--dataset_file")
     native_args = native.parse_known_args(extra)[0]
     native_caps = native_args.episode_steps
     step_caps = [cap for cap in [args.episode_steps, *native_caps] if cap is not None]
@@ -496,6 +499,11 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
                 )
     spec = workflow.modes.get(mode, {})
     if mode == "replay":
+        if native_args.dataset_file is not None:
+            raise UsageError(
+                f"--dataset_file cannot override --replay {_caller_path(args.replay)}; "
+                "select the recording with --replay PATH"
+            )
         indices = native_args.select_episodes + ([args.episode] if args.episode is not None else [])
         _validate_replay(_caller_path(args.replay), indices)
     if args.nsys_warmup is not None and not args.nsys_range:
