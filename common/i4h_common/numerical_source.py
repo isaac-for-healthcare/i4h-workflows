@@ -41,7 +41,7 @@ def imported_numerical_revision():
         if origin != package / "src" / module / "__init__.py":
             raise ValueError(f"unexpected numerical source override: {origin}; run ./setup.sh")
         roots.add(root)
-        changed = _git(root, "diff", "--name-only", "HEAD", "--", str(package / "src"))
+        changed = _git(root, "status", "--porcelain", "--untracked-files=all", "--", str(package / "src"))
         if changed:
             raise ValueError(f"uncommitted numerical source for {module}: {changed}; commit it before recording")
         # Inspect every visible distribution, including duplicate editable installs.

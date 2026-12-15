@@ -21,7 +21,7 @@ def installation(monkeypatch, tmp_path, *, metadata_root=None, split=False):
     monkeypatch.setattr(source.importlib.util, "find_spec", origin)
 
     def git(path, *args):
-        if args[0] == "diff":
+        if args[0] == "status":
             return ""
         if args[-1] == "HEAD":
             return "actual-commit"
@@ -62,6 +62,6 @@ def test_mixed_import_sources_are_rejected(monkeypatch, tmp_path):
 def test_dirty_implementation_cannot_claim_clean_commit(monkeypatch, tmp_path):
     installation(monkeypatch, tmp_path)
     clean = source._git
-    monkeypatch.setattr(source, "_git", lambda path, *args: "changed.py" if args[0] == "diff" else clean(path, *args))
+    monkeypatch.setattr(source, "_git", lambda path, *args: "changed.py" if args[0] == "status" else clean(path, *args))
     with pytest.raises(ValueError, match="uncommitted numerical source"):
         source.imported_numerical_revision()
