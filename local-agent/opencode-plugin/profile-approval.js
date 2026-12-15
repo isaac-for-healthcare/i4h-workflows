@@ -68,7 +68,7 @@ function shellWrites(command, initialCwd = ROOT) {
   };
   for (const words of shellCommands(command)) {
     const cwd = directory(words.scope);
-    const args = [];
+    let args = [];
     for (let index = 0; index < words.length; index++) {
       const redirect = words[index].match(/^(?:\d*|&)(?:>>?|>\|)(.*)$/);
       if (redirect) {
@@ -78,7 +78,21 @@ function shellWrites(command, initialCwd = ROOT) {
         // The parser retains heredoc data, which the Python case analyzes below.
       } else args.push(words[index]);
     }
+    // Shell environment assignments and common execution wrappers do not change
+    // the destination semantics of the command they invoke.
+    while (/^[A-Za-z_][A-Za-z_0-9]*=/.test(args[0] ?? "")) args.shift();
+    while (["env", "command", "exec"].includes((args[0] ?? "").replace(/^.*\//, ""))) {
+      const wrapper = args.shift().replace(/^.*\//, "");
+      while (args.length && (args[0].startsWith("-") || /^[A-Za-z_][A-Za-z_0-9]*=/.test(args[0]))) {
+        const option = args.shift();
+        if (wrapper === "env" && ["-u", "--unset"].includes(option)) args.shift();
+        if (option === "--") break;
+      }
+    }
     const name = (args[0] ?? "").replace(/^.*\//, "");
+    if (/^python(?:3(?:\.\d+)?)?$/.test(name)) {
+      while (/^-[uBIEsS]+$/.test(args[1] ?? "")) args.splice(1, 1);
+    }
     if (name === "cd" && args[1]) {
       directories.set(words.scope, resolve(cwd, expandedPath(args[1], cwd)));
       continue;

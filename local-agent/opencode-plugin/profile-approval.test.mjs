@@ -161,6 +161,9 @@ test("destination checks distinguish shell/Python writes from source inputs", as
   for (const name of ['i4h-workflow-scene-edit','i4h-workflow-setup'])
     await hooks['tool.execute.after']({tool:'skill',sessionID:'s',args:{name}},{});
   for (const args of [
+    {command:"CHECK=1 sed -i 's/old/new/' run.sh"},
+    {command:"env -u UNUSED CHECK=1 sed -i 's/old/new/' run.sh"},
+    {command:"python3 -u -c \"open('run.sh', 'w').write('changed')\""},
     {command:"sed -ni -e's/old/new/' run.sh"},
     {command:"perl -pi -e 's/old/new/' run.sh"},
     {command:"cp /tmp/run_workflow.py .",workdir:root+'scripts'},
