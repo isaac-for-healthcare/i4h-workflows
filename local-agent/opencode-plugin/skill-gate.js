@@ -103,7 +103,7 @@ export const I4hSkillGate = async ({ client } = {}) => {
     if (!history.has(id)) history.set(id, Promise.resolve(client?.session?.messages?.(args)));
     return history.get(id);
   };
-  const dependencies = { client: { session: { messages } } };
+  const dependencies = { client: { session: { messages, get: (args) => client?.session?.get?.(args) } } };
   const execution = await executionPolicy(dependencies);
   const approval = await profileApproval(dependencies);
   const safety = Object.fromEntries([...new Set([...Object.keys(execution), ...Object.keys(approval)])]

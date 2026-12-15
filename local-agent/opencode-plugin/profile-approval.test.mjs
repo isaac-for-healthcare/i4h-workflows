@@ -111,3 +111,68 @@ test("only the user can end profiling scope for independent work in a mixed sess
   await hooks["tool.execute.after"]({tool:"skill",sessionID:"s",args:{name:"i4h-workflow-profile"}},{});
   await assert.rejects(write(hooks), /profiling approval/);
 });
+
+test("root and workdir-relative shell edits require approval of their resolved destination", async () => {
+  const { fileURLToPath } = await import('node:url');
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const hooks = await gate();
+  await hooks['tool.execute.after']({tool:'skill',sessionID:'s',args:{name:'i4h-workflow-scene-edit'}},{});
+  for (const args of [
+    {command:"sed -i 's/old/new/' run.sh"},
+    {command:"sed -i 's/old/new/' run_workflow.py",workdir:root+'scripts'},
+    {command:"cd scripts && sed -i 's/old/new/' run_workflow.py"},
+    {command:"printf changed > run.sh"},
+  ]) await assert.rejects(write(hooks,'bash',args), /profiling approval/);
+  await propose(hooks,plan('root-file',['run.sh']));
+  await say(hooks,accept('root-file'));
+  await write(hooks,'bash',{command:"sed -i 's/old/new/' run.sh"});
+  await assert.rejects(write(hooks,'bash',{command:"sed -i 's/old/new/' AGENTS.md"}), /profiling approval/);
+});
+
+test("a child inherits the active restriction without loading a profile skill itself", async () => {
+  const hooks = await I4hSkillGate({client:{session:{
+    messages:async()=>({data:[]}),
+    get:async({path})=>({data:{parentID:path.id==='child'?'s':path.id==='grandchild'?'child':null}}),
+  }}});
+  await hooks['tool.execute.after']({tool:'skill',sessionID:'s',args:{name:'i4h-workflow-profile'}},{});
+  await propose(hooks); await say(hooks,accept());
+  for (const id of ['child','grandchild'])
+    await assert.rejects(write(hooks,'edit',{filePath:source},id), /profiling approval/);
+});
+
+test("the documented SQL export reads source without requesting source-edit approval", async () => {
+  const { readFileSync } = await import('node:fs');
+  const { fileURLToPath } = await import('node:url');
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const reference = readFileSync(root+'skills/i4h-workflow-profile/references/nsys-analysis.md','utf8');
+  const command = reference.match(/python3 - profile\.sqlite[\s\S]*?\nPY/)[0]
+    .replace('$I4H_WORKFLOWS',root.replace(/\/$/,''));
+  const hooks = await gate();
+  await hooks['tool.execute.after']({tool:'skill',sessionID:'s',args:{name:'i4h-workflow-scene-edit'}},{});
+  await write(hooks,'bash',{command,workdir:root+'runs/new-baseline'});
+  await assert.rejects(write(hooks,'bash',{command:command.replace('> nsys/gpu_by_process.csv','> '+root+'run.sh')}),
+    /profiling approval/);
+});
+
+test("destination checks distinguish shell/Python writes from source inputs", async () => {
+  const { fileURLToPath } = await import('node:url');
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const hooks = await gate();
+  for (const name of ['i4h-workflow-scene-edit','i4h-workflow-setup'])
+    await hooks['tool.execute.after']({tool:'skill',sessionID:'s',args:{name}},{});
+  for (const args of [
+    {command:"sed -ni -e's/old/new/' run.sh"},
+    {command:"perl -pi -e 's/old/new/' run.sh"},
+    {command:"cp /tmp/run_workflow.py .",workdir:root+'scripts'},
+    {command:"cp -t scripts /tmp/run_workflow.py"},
+    {command:"python3 -c \"from pathlib import Path; Path('run.sh').write_text('changed')\""},
+    {command:"python3 - <<'PY'\nfrom pathlib import Path\np = Path('run.sh')\np.write_text('changed')\nPY"},
+    {command:"python3 -c \"open('run.sh', 'w').write('changed')\""},
+    {command:"python3 -c \"from pathlib import Path; Path('/tmp/untracked-file').replace('run.sh')\""},
+  ]) await assert.rejects(write(hooks,'bash',args), /profiling approval/);
+  for (const command of [
+    'cp run.sh runs/new-run.sh',
+    'python3 -c "from pathlib import Path; print(Path(\'run.sh\').read_text())"',
+    'python3 - <<\'PY\'\nfrom pathlib import Path\np = Path(\'run.sh\')\nout = Path(\'runs/newfile\')\nout.write_text(p.read_text())\nPY',
+  ]) await write(hooks,'bash',{command});
+});
