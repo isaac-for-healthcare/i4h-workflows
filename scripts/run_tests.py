@@ -145,8 +145,8 @@ class WorkflowSmoke:
 
 
 GPU_SMOKES = (
-    WorkflowSmoke("surgical_reach_psm", "rule-based"),
-    WorkflowSmoke("surgical_lift_needle", "rule-based"),
+    WorkflowSmoke("surgical_coupled_poke", "rule-based"),
+    WorkflowSmoke("surgical_coupled_poke_chole", "rule-based"),
     # run.sh serves the checkpoint and starts the rollout once the server listens. The
     # checkpoint completes about three quarters of its episodes in this scene, and no seed
     # repeats a rollout: the action head samples fresh noise and the cameras render

@@ -14,7 +14,16 @@ TUNE_SCRIPT = WORKFLOWS_ROOT / "arena" / "scripts" / "robot_pd_tune.py"
 
 def test_robot_pd_dry_run_builds_the_scene_as_an_arena_environment() -> None:
     completed = subprocess.run(
-        [sys.executable, str(TUNE_SCRIPT), "psm_reach", "--modes", "inspect-usd", "--presets", "newton", "--dry-run"],
+        [
+            sys.executable,
+            str(TUNE_SCRIPT),
+            "coupled_poke",
+            "--modes",
+            "inspect-usd",
+            "--presets",
+            "newton",
+            "--dry-run",
+        ],
         check=True,
         capture_output=True,
         text=True,
@@ -27,7 +36,7 @@ def test_robot_pd_dry_run_builds_the_scene_as_an_arena_environment() -> None:
         "--presets",
         "newton",
         "--external_environment_class_path",
-        "i4h_arena.environments:PsmReach",
-        "psm_reach",
+        "i4h_arena.environments:CoupledPoke",
+        "coupled_poke",
     ]
     assert payload["run_dir"].endswith("_pd_tuning")
