@@ -77,6 +77,13 @@ def usd_joint_positions(root) -> dict[str, float]:
         lower, upper = joint.GetLowerLimitAttr().Get(), joint.GetUpperLimitAttr().Get()
         if revolute:
             lower, upper = math.radians(lower), math.radians(upper)
+            # Link transforms determine an angle modulo 2*pi. Keep the principal angle when legal;
+            # otherwise select the nearest equivalent toward the allowed interval before checking limits.
+            # The transform alone cannot recover winding when multiple full turns are permitted.
+            if value < lower - 1e-6 and math.isfinite(lower):
+                value += math.tau * math.ceil((lower - 1e-6 - value) / math.tau)
+            elif value > upper + 1e-6 and math.isfinite(upper):
+                value += math.tau * math.floor((upper + 1e-6 - value) / math.tau)
         if value < lower - 1e-6 or value > upper + 1e-6:
             raise ValueError(f"authored joint {name} is outside limits: {value} not in [{lower}, {upper}]")
         value = min(upper, max(lower, value))

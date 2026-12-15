@@ -150,6 +150,8 @@ def test_preview_poses_links_using_arena_forward_kinematics():
 def test_a_preview_outside_joint_limits_cannot_be_baked():
     stage, root = robot_stage()
     joint = UsdPhysics.RevoluteJoint(stage.GetPrimAtPath(str(root.GetPath()) + "/hinge"))
+    # Bound both sides: with an unbounded lower limit, a negative full-turn equivalent is legal.
+    joint.CreateLowerLimitAttr(0.0)
     joint.CreateUpperLimitAttr(10.0)
     with pytest.raises(ValueError, match="outside limits"):
         usd_joint_positions(root)
@@ -286,3 +288,50 @@ def test_two_consecutive_pose_saves_restore_joints_and_attached_camera(tmp_path)
         assert usd_joint_positions(root) == pytest.approx(captured, abs=1e-6)
         for key, value in camera_pose.items():
             assert world_pose(stage.GetPrimAtPath(camera_path))[key] == pytest.approx(value, abs=1e-6)
+
+
+@pytest.mark.parametrize(
+    "angle,lower,upper,expected",
+    [
+        (3.5, -0.018, 3.753, 3.5),  # Franka joint 6: valid beyond pi.
+        (-3.5, -3.753, -0.018, -3.5),
+        (7.5, 7.0, 8.0, 7.5),
+        (-7.5, -8.0, -7.0, -7.5),
+        (3.5, 0.0, math.inf, 3.5),
+        (-3.5, -math.inf, -3.0, -3.5),
+        (0.65, -math.inf, math.inf, 0.65),
+        (3.5, -math.inf, math.inf, 3.5 - math.tau),
+        (3.5, 3.5, 3.6, 3.5),
+        (-3.5, -3.6, -3.5, -3.5),
+    ],
+)
+def test_preview_hinge_selects_equivalent_angle_inside_declared_limits(angle, lower, upper, expected, tmp_path):
+    stage, root = robot_stage(angle=angle)
+    hinge = UsdPhysics.RevoluteJoint(stage.GetPrimAtPath(f"{root.GetPath()}/hinge"))
+    hinge.CreateLowerLimitAttr(math.degrees(lower))
+    hinge.CreateUpperLimitAttr(math.degrees(upper))
+    assert usd_joint_positions(root)["hinge"] == pytest.approx(expected, abs=1e-6)
+    # The same extraction must work after USD serialization as well as in memory.
+    output = tmp_path / "wrapped-pose.usda"
+    stage.GetRootLayer().Export(str(output))
+    reopened = Usd.Stage.Open(str(output))
+    assert usd_joint_positions(reopened.GetPrimAtPath(root.GetPath()))["hinge"] == pytest.approx(expected, abs=1e-6)
+
+
+@pytest.mark.parametrize("angle,lower,upper", [(3.5, 0.0, 3.0), (-3.5, -3.0, 0.0), (0.65, 1.0, 2.0)])
+def test_preview_hinge_without_any_equivalent_in_limits_is_still_refused(angle, lower, upper):
+    stage, root = robot_stage(angle=angle)
+    hinge = UsdPhysics.RevoluteJoint(stage.GetPrimAtPath(f"{root.GetPath()}/hinge"))
+    hinge.CreateLowerLimitAttr(math.degrees(lower))
+    hinge.CreateUpperLimitAttr(math.degrees(upper))
+    with pytest.raises(ValueError, match="outside limits"):
+        usd_joint_positions(root)
+
+
+def test_preview_slider_is_not_wrapped_like_an_angle():
+    stage, root = robot_stage(slide=0.12)
+    slider = UsdPhysics.PrismaticJoint(stage.GetPrimAtPath(f"{root.GetPath()}/slider"))
+    slider.CreateLowerLimitAttr(6.3)
+    slider.CreateUpperLimitAttr(6.6)
+    with pytest.raises(ValueError, match="outside limits"):
+        usd_joint_positions(root)

@@ -83,3 +83,22 @@ Raw logs, JSON snapshots and failed reports are retained locally under
 are under `runs/panda_phantom/pr414*-20261215/`. The `invalid-preset-smoke/`
 subdirectory preserves an early diagnostic that used an invalid preset and did
 not measure joints; it is excluded from joint-validation evidence.
+
+## Greptile P1: valid hinge angles beyond pi
+
+The preview reader previously reduced every hinge angle to `[-pi, pi]` and then
+checked limits. This rejected Franka joint 6 at 3.5 radians even though its upper
+limit permits that pose. It now retains the principal angle when legal, otherwise
+selects a full-turn equivalent toward the allowed interval, then performs the
+same limit check. Prismatic coordinates and off-axis pose rejection are unchanged.
+USD link transforms alone cannot recover winding when multiple full turns are
+legal; this selection provides a deterministic legal equivalent, not a winding
+measurement. Managed articulations continue to export their measured coordinates.
+
+Fourteen added real-USD regression cases cover both angle signs, shifted and
+unbounded limits, boundary rounding, save/reopen, truly invalid hinges and an
+out-of-range slider. Eight valid-angle cases fail on the preceding implementation.
+All 38 joint-reader cases and the expanded 225-test focused suite pass with the
+correction; repository pre-commit hooks also pass. Before/after logs are retained
+under `runs/pr414-verification/greptile-hinge/`. This follow-up adds no new simulator,
+vision-model or Station/Spark qualification.
