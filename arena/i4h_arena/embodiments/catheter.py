@@ -20,26 +20,24 @@ from isaaclab.utils.configclass import configclass
 from isaaclab_arena.embodiments.embodiment_base import EmbodimentBase
 
 from i4h_arena.embodiments._action_guard import refuse_non_finite_action
+from i4h_arena.medical.catheter_asset import CatheterAsset, CatheterAssetCfg
 from i4h_arena.medical.catheter_drive import RouteRailedIntroducer, RouteWorldM
-from i4h_arena.medical.centerline import ordered_centerline_lumen
-from i4h_arena.medical.newton_catheter_physics import (
+from i4h_arena.medical.catheter_spec import (
     DEFAULT_NUM_SEGMENTS,
     CatheterEnvAnatomy,
-    CatheterRodHandle,
     CatheterRodSpec,
     cleanup_sweeps_override,
     containment_stage_override,
-    newton_physics_cfg,
     rod_damping_override,
     segment_count_override,
 )
+from i4h_arena.medical.centerline import ordered_centerline_lumen
 from i4h_arena.medical.patient_twin import PatientTwin
 from i4h_arena.medical.route_progress import (
     DEFAULT_INSERTION_ALLOWANCE_M,
     is_per_env_routes,
     route_initial_catheter_length_m,
 )
-from i4h_arena.medical.xpbd_catheter import XpbdCatheterAsset, XpbdCatheterAssetCfg
 from i4h_common.navigation_route import ROUTE_SPACING_MM
 from i4h_common.types import JointState
 
@@ -346,7 +344,7 @@ class CArmOrbitActionCfg(ActionTermCfg):
 class CatheterCArmJointStateProvider:
     """Record catheter virtual joints and C-arm angle as one procedure state."""
 
-    def __init__(self, catheter: XpbdCatheterAsset, carm_orbit: CArmOrbitAction) -> None:
+    def __init__(self, catheter: CatheterAsset, carm_orbit: CArmOrbitAction) -> None:
         self._catheter = catheter
         self._carm_orbit = carm_orbit
 
@@ -371,7 +369,7 @@ class _CatheterSceneCfg:
         spawn=sim_utils.SphereCfg(radius=0.0001, visible=False),
         init_state=AssetBaseCfg.InitialStateCfg(pos=(-0.11, 0.04, 0.68)),
     )
-    catheter = XpbdCatheterAssetCfg(
+    catheter = CatheterAssetCfg(
         prim_path="{ENV_REGEX_NS}/Catheter",
         update_period=0.0,
         debug_vis=True,
@@ -485,7 +483,6 @@ class CatheterEmbodiment(EmbodimentBase):
         #: One :class:`PatientRoute` per environment, or ``None`` when every
         #: environment shares one twin.
         self.env_patient_routes: tuple[PatientRoute, ...] | None = None
-        self._rod_handle: CatheterRodHandle | None = None
         if env_manifests is not None:
             self._align_to_patient_centerlines(env_manifests)
         elif patient_twin_manifest is not None:
@@ -652,9 +649,4 @@ class CatheterEmbodiment(EmbodimentBase):
         self.rod_spec.num_envs = int(getattr(env_cfg.scene, "num_envs", 1))
         self.rod_spec.device = str(getattr(env_cfg.sim, "device", self.rod_spec.device))
         self.rod_spec.__post_init__()
-        env_cfg.sim.physics = newton_physics_cfg(self.rod_spec)
-        # Installed here because the rod's particles have to reach the Newton
-        # ModelBuilder on PhysicsEvent.MODEL_INIT, which fires while the scene
-        # is being built and before the model is finalized.
-        self._rod_handle = CatheterRodHandle(self.rod_spec).install()
         return env_cfg

@@ -10,7 +10,7 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
-from i4h_arena.medical.newton_catheter_physics import CatheterRodSpec, numerical_iteration_settings
+from i4h_arena.medical.catheter_spec import CatheterRodSpec, numerical_iteration_settings
 
 
 def numerical_embodiments(monkeypatch, shared_iterations=32):

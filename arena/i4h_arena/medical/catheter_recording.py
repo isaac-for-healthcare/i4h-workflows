@@ -190,25 +190,24 @@ class NavigationProvenanceRecorder(RecorderTerm):
         if not handlers:
             return None, None
         import hashlib
-        import importlib.metadata
         import json
-        import subprocess
         from pathlib import Path
-        from urllib.parse import unquote, urlparse
 
         from i4h_common.catheter_backend import CONTINUATION_SCHEMA, PROVENANCE_KEYS
 
-        revision = None
+        revision = source_hash = None
         if self._env.cfg.navigation_backend == "numerical":
-            source = json.loads(importlib.metadata.distribution("i4h-physics").read_text("direct_url.json"))
-            path = Path(unquote(urlparse(source["url"]).path))
-            revision = subprocess.check_output(["git", "-C", str(path), "rev-parse", "HEAD"], text=True).strip()
+            from i4h_common.numerical_source import imported_numerical_revision, workflows_source_sha256
+
+            revision = imported_numerical_revision()
+            source_hash = workflows_source_sha256()
         patient = getattr(self._env.cfg, "navigation_patient_twin", None)
         patients = tuple(patient) if isinstance(patient, list | tuple) else ((patient,) if patient else ())
         hashes = [hashlib.sha256(Path(path).read_bytes()).hexdigest() for path in patients]
         provenance = dict(
             catheter_backend=self._env.cfg.navigation_backend,
             numerical_sim_revision=revision,
+            workflows_source_sha256=source_hash,
             continuation_schema_version=CONTINUATION_SCHEMA,
             fluoro_device=self._env.scene["fluoroscopy"].cfg.slang_device_type,
             fluoro_resolution=int(self._env.scene["fluoroscopy"].cfg.width),
@@ -221,6 +220,14 @@ class NavigationProvenanceRecorder(RecorderTerm):
         )
         for handler in handlers:
             existing = json.loads(handler._hdf5_data_group.attrs.get("env_args", "{}"))
+            if (
+                self._env.cfg.navigation_backend == "numerical"
+                and existing.get("catheter_backend") == "numerical"
+                and not existing.get("workflows_source_sha256")
+            ):
+                raise ValueError(
+                    "numerical recording lacks native Workflows source provenance; use its original release"
+                )
             if "catheter_backend" in existing:
                 # A navigation recording from before the key existed was software-sampled.
                 existing.setdefault("fluoro_hardware_sampling", False)

@@ -17,11 +17,11 @@ from isaaclab.utils import configclass
 from i4h_arena.profiling import phase as nvtx_range
 
 from .catheter import CatheterState
+from .catheter_asset import CatheterAsset, CatheterAssetCfg
 from .catheter_drive import _quat_mul, quat_about_axis, quat_to_w_first, quat_to_xyzw
-from .xpbd_catheter import XpbdCatheterAsset, XpbdCatheterAssetCfg
 
 
-class NumericalCatheterAsset(XpbdCatheterAsset):
+class NumericalCatheterAsset(CatheterAsset):
     def __init__(self, cfg):
         self._component = None
         super().__init__(cfg)
@@ -62,11 +62,15 @@ class NumericalCatheterAsset(XpbdCatheterAsset):
             raise RuntimeError("numerical rod not built")
         control = self._control()
         frames = wp.to_torch(control.rod.frame).view(self._num_envs, -1, 4)
-        return points[:, 0], quat_to_w_first(frames[:, 0]), points[:, 1] - points[:, 0]
+        return points[:, 0], quat_to_w_first(frames[:, 0]), self._feed_tangent(points)
+
+    def _feed_tangent(self, points):
+        spans = torch.as_tensor(self.cfg.rod_spec.proximal_feed_nodes(), device=points.device)
+        return points[torch.arange(self._num_envs, device=points.device), spans] - points[:, 0]
 
     def advance(self, commands, dt):
         points = self.data.positions_world_m
-        tangent = points[:, 1] - points[:, 0]
+        tangent = self._feed_tangent(points)
         tangent = tangent / torch.linalg.vector_norm(tangent, dim=-1, keepdim=True).clamp_min(1e-12)
         _, quat, _ = self.proximal_frame()
         position = points[:, 0] + tangent * commands[:, :1] * dt
@@ -75,6 +79,8 @@ class NumericalCatheterAsset(XpbdCatheterAsset):
 
     def place_proximal(self, positions, orientations, commands, dt):
         with nvtx_range("catheter.control"):
+            self._log_insertion()
+            self._log_probe()
             control = self._control()
             self._record_spent(commands, dt)
             if control.root_mode == "external_pose":
@@ -94,21 +100,21 @@ class NumericalCatheterAsset(XpbdCatheterAsset):
 
     def report_containment(self, points, env_index=0):
         from .catheter_diagnostics import tube_surface_gaps_m
-        from .newton_catheter_physics import containment_report
+        from .catheter_spec import containment_report
 
         spec = self.cfg.rod_spec
-        # A shared patient serves every env: the sensor's spec copy keeps num_envs at its default.
-        if spec.per_env_anatomy:
-            path, radii = spec.env_paths_world_m()[env_index], spec.env_lumen_radii_m()[env_index]
+        if spec.env_anatomies is None:
+            path, radii, length = spec.initial_path_world_m, spec.lumen_radii_m, spec.segment_length_m
         else:
-            path, radii = spec.initial_path_world_m, spec.lumen_radii_m
+            path, radii = spec.env_paths_world_m()[env_index], spec.env_lumen_radii_m()[env_index]
+            length = spec.env_segment_lengths_m()[env_index]
         if path is None or radii is None:
             return {}
         report = containment_report(
             points,
             path_world_m=np.asarray(path),
             lumen_radii_m=np.asarray(radii),
-            segment_length_m=spec.segment_length_m,
+            segment_length_m=length,
         )
         if spec.wants_vessel:
             body = self._component.scene.body("lumen")
@@ -127,6 +133,7 @@ class NumericalCatheterAsset(XpbdCatheterAsset):
             report.update(
                 live_worst_penetration_mm=float(gaps.max()) * 1000 if gaps.size else 0.0,
                 live_samples_outside=int(np.count_nonzero(gaps > 0)),
+                num_live_samples=int(gaps.size),
             )
         return report
 
@@ -138,6 +145,6 @@ class NumericalCatheterAsset(XpbdCatheterAsset):
 
 
 @configclass
-class NumericalCatheterAssetCfg(XpbdCatheterAssetCfg):
+class NumericalCatheterAssetCfg(CatheterAssetCfg):
     class_type: type = NumericalCatheterAsset
     rod_spec: object = None

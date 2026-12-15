@@ -110,7 +110,7 @@ Served policy, for example GR00T N1.5 on `scissor_pick_and_place`:
 
 For “300 timesteps,” pass `--episode-steps 300`. It replaces the manifest's `max_steps`, so use it only to lower the budget; never raise the validated budget. If the request exceeds `max_steps`, say so and stop. Remote inference waits do not consume simulation steps.
 
-For the current catheter RL post-training profiles, demonstrations, the IL baseline and checkpoint evaluation must all use legacy. The armless scene defaults to numerical, so pass `--catheter-backend legacy` explicitly. Use the same solver and embodiment as the training data. Solver consistency is currently a manual requirement; automated checkpoint provenance enforcement is tracked separately.
+Both maintained catheter RL post-training profiles use numerical, as do the free and mounted scenes. `--catheter-backend numerical` remains a compatibility alias. Legacy, metadata-less and older numerical recordings require their original compatible release; offline inspection and conversion remain supported. Use the same solver, embodiment, anatomy and image configuration as the training data. Older checkpoints remain unqualified until evaluated on a compatible release. Automated checkpoint provenance enforcement is tracked separately.
 
 ### Supplied-checkpoint preflight
 
@@ -126,7 +126,7 @@ Report either message as the result; the fix is a checkpoint trained for this sc
 What these checks cannot see still needs the manual comparison: a checkpoint for another robot with the same cameras, group names and widths (for example, another 6-joint arm), or a PI0 checkpoint for an arm of equal width. Compare the checkpoint's training data and embodiment tag with the task manifest under `tasks/<stack>/i4h_tasks/<stack>/manifest/` and the Arena client's layout (`LAYOUTS` in `arena/i4h_arena/policies/gr00t_n15.py` or `gr00t_n17.py`, the adapter in `pi0.py`). For example, the `endoluminal_navigation` N1.7 mode, whose task names no published checkpoint:
 
 ```bash
-./run.sh endoluminal_navigation --mode policy_n17 --catheter-backend legacy \
+./run.sh endoluminal_navigation --mode policy_n17 --catheter-backend numerical \
   --checkpoint /absolute/path/to/checkpoint \
   --patient-twin /absolute/path/to/patient_twin.yaml --episodes <N> --run-dir "$RUN_DIR" --record "$RUN_DIR/verify.hdf5"
 ```

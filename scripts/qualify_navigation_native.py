@@ -75,14 +75,25 @@ def source_revisions(driver_path):
 def main():
     parser = argparse.ArgumentParser(__doc__)
     parser.add_argument("--workflow", default="endoluminal_navigation")
-    parser.add_argument("--worlds", type=int, choices=(1, 8, 16), default=1)
-    parser.add_argument("--patient-twin")
+    parser.add_argument("--worlds", type=int, choices=(1, 2, 4, 8, 16), default=1)
+    parser.add_argument("--patient-twin", action="append")
+    parser.add_argument("--fluoro-device", choices=("auto", "cuda", "vulkan"), default="auto")
+    parser.add_argument("--vessel-contrast", action="store_true")
     parser.add_argument("--visible", action="store_true")
     parser.add_argument("--resume", type=Path)
     parser.add_argument("--reconstruct", action="store_true")
     parser.add_argument("--warmup", type=int, default=6)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
+    if args.patient_twin and len(args.patient_twin) not in (1, args.worlds):
+        parser.error("patient-twin must be given once or once per environment")
+    if args.patient_twin and len(args.patient_twin) == 1:
+        args.patient_twin = args.patient_twin[0]
+    fluoro_device = None
+    if args.patient_twin:
+        from native_fluoro_bootstrap import resolve_device
+
+        fluoro_device = resolve_device(args.fluoro_device)
     os.environ["I4H_WORKFLOWS"] = str(Path(__file__).resolve().parents[1])
     os.environ.setdefault("OMNI_KIT_ACCEPT_EULA", "YES")
     from isaaclab.app import AppLauncher
@@ -100,6 +111,8 @@ def main():
         catheter_backend="numerical",
         patient_twin=args.patient_twin,
         fluoro_backend=None,
+        fluoro_device=fluoro_device,
+        vessel_contrast=args.vessel_contrast,
         episode_steps=600,
     )
     app = AppLauncher(cli).app
@@ -113,6 +126,8 @@ def main():
         worlds=args.worlds,
         patient=args.patient_twin,
         visible=args.visible,
+        fluoro_device=fluoro_device,
+        vessel_contrast=args.vessel_contrast,
         warmup_control_steps=0 if args.resume else args.warmup,
         **source_revisions(__file__),
     )

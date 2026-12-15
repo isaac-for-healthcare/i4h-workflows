@@ -41,13 +41,10 @@ class NavigationInitialStateRecorder(RecorderTerm):
 def _source_identity(env):
     if hasattr(env, "_navigation_source_identity"):
         return env._navigation_source_identity
-    spec = asdict(env.cfg.navigation_rod_spec)
-    spec.pop("num_envs", None)
-    spec.pop("device", None)
-    digest = hashlib.sha256(json.dumps(spec, sort_keys=True).encode())
+    digest = hashlib.sha256()
     from importlib import import_module
 
-    for name in ("i4h_physics", "i4h_endoluminal", "i4h_isaaclab"):
+    for name in ("i4h_physics", "i4h_endoluminal", "i4h_isaaclab", "i4h_host", "i4h_common"):
         root = Path(import_module(name).__file__).parent
         for file in sorted(root.rglob("*.py")):
             digest.update(str(file.relative_to(root)).encode())
@@ -55,6 +52,8 @@ def _source_identity(env):
     arena = Path(__file__).resolve().parents[1]
     for name in (
         "medical/catheter.py",
+        "medical/catheter_spec.py",
+        "medical/catheter_asset.py",
         "medical/carm.py",
         "medical/catheter_drive.py",
         "medical/numerical_catheter.py",
@@ -63,6 +62,7 @@ def _source_identity(env):
         "embodiments/franka_catheter.py",
         "envcfg/endoluminal_navigation/numerical.py",
         "medical/navigation_continuation.py",
+        "medical/navigation_parameters.py",
         "medical/navigation_settling.py",
         "medical/navigation_reward.py",
         "medical/navigation_goal.py",
@@ -71,7 +71,9 @@ def _source_identity(env):
         "medical/slang_fluoroscopy.py",
         "medical/fluoroscopy_display.py",
         "medical/fluoroscopy_sources.py",
+        "medical/fluoroscopy_continuation.py",
         "medical/vessel_motion.py",
+        "medical/numerical_vessel_motion.py",
         "medical/vessel_twin.py",
         "medical/patient_assignment.py",
         "envcfg/endoluminal_navigation/terms.py",
@@ -79,29 +81,76 @@ def _source_identity(env):
     ):
         digest.update(name.encode())
         digest.update((arena / name).read_bytes())
-    if spec["patient_twin_manifest"]:
-        from .patient_twin import PatientTwin
-
-        manifest = Path(spec["patient_twin_manifest"])
-        digest.update(manifest.read_bytes())
-        for file in PatientTwin.load(manifest).artifacts.values():
-            if isinstance(file, Path) and file.is_file():
-                digest.update(file.read_bytes())
     env._navigation_source_identity = np.frombuffer(
         f"numerical:{CONTINUATION_SCHEMA}:{digest.hexdigest()}".encode(), np.uint8
     ).copy()
     return env._navigation_source_identity
 
 
+EPISODE_CONFIG_BYTES = 1024 * 1024
+
+
+def episode_configuration(env, world):
+    """One independent episode's physics configuration and padded world layout."""
+    spec = env.cfg.navigation_rod_spec
+    values = asdict(spec)
+    if spec.env_anatomies is not None:
+        anatomy = asdict(spec.env_anatomies[world])
+        values.update(anatomy)
+    values.update(env_anatomies=None, num_envs=1)
+    values.pop("device", None)
+    # The spec precedes environment overrides and live solver controls. Save
+    # the active launch counts so replay reconstructs the mechanics actually used.
+    values["contact_coupling_iterations"] = int(env.i4h.physics.iterations)
+    for system in env.i4h.systems:
+        if type(system).__name__ == "RodPbd" and system.body.name == "lumen":
+            values.update(vessel_sweeps=int(system.sweeps), vessel_pre_sweeps=int(system.pre_sweeps))
+        elif type(system).__name__ == "GraphContainment" and system.body.name == "catheter":
+            values["containment_passes"] = int(system.iterations)
+    manifest = values["patient_twin_manifest"]
+    values["patient_twin_sha256"] = hashlib.sha256(Path(manifest).read_bytes()).hexdigest() if manifest else None
+    # A mixed batch resolves one common distal edge window. Preserve that
+    # resolved window when reconstructing one episode without its batch peers.
+    from .catheter_spec import rod_solver_cfg
+
+    values["solver_overrides"] = {**values["solver_overrides"], "tip_num_edges": rod_solver_cfg(spec).tip_num_edges}
+    if spec.wants_vessel:
+        body = env.i4h.scene.body("lumen")
+        values["lumen_padding"] = [body.count, body.tree.edges.shape[1], body.tree.bend_pairs.shape[1]]
+    provider = getattr(env.scene["fluoroscopy"], "_vessel_provider", None)
+    if provider is not None and hasattr(provider, "node_capacity"):
+        values["contrast_padding"] = provider.node_capacity
+    solver = env.cfg.sim.physics.solver_cfg
+    # These are resolved when the component is configured, including launch
+    # overrides. The authored rod spec may still carry different defaults.
+    for name in ("coupling_solver", "coupling_iterations", "coupling_relaxation"):
+        values[name] = getattr(solver, name, values[name])
+    if getattr(solver, "mounts", None):
+        offset = solver.mounts["catheter"]["offset"]
+        values["mount_offset_override"] = offset["per_env"][world] if isinstance(offset, dict) else offset
+    from .navigation_parameters import capture as capture_parameters
+
+    values["model_parameters"] = capture_parameters(env.i4h.scene, world)
+    from .fluoroscopy_continuation import configuration as sensor_configuration
+
+    values["fluoroscopy_settings"] = sensor_configuration(env.scene["fluoroscopy"].cfg)
+    return values
+
+
+def configuration_rows(env):
+    out = np.zeros((env.num_envs, EPISODE_CONFIG_BYTES), np.uint8)
+    for world in range(env.num_envs):
+        encoded = json.dumps(episode_configuration(env, world), sort_keys=True).encode()
+        if len(encoded) >= EPISODE_CONFIG_BYTES:
+            raise ValueError("navigation episode configuration exceeds continuation capacity")
+        out[world, : len(encoded)] = np.frombuffer(encoded, np.uint8)
+    return out
+
+
 def configuration_identity(env):
-    # Source/anatomy hashing is expensive and immutable for this binding. Sensor
-    # configuration remains live: a backend or display override must be checked
-    # even after an earlier snapshot populated the source cache.
     sensor_settings = dict(env.scene["fluoroscopy"].cfg.to_dict())
-    # Renderer execution device is recording provenance, with an explicit replay
-    # override. It does not change the continuation layout or the torch RNG device.
-    # Keep every image-formation setting and the complete source/anatomy hash checked.
     sensor_settings.pop("slang_device_type", None)
+    sensor_settings.pop("patient_twin_manifest", None)
     solver = getattr(getattr(getattr(env.cfg, "sim", None), "physics", None), "solver_cfg", None)
     coupling = {
         name: getattr(solver, name, None)
@@ -114,9 +163,42 @@ def configuration_identity(env):
             "proxy_mode",
         )
     }
-    settings = json.dumps({"sensor": sensor_settings, "coupling": coupling}, sort_keys=True, default=str).encode()
-    digest = hashlib.sha256(_source_identity(env).tobytes() + settings).hexdigest()
-    return np.frombuffer(f"numerical:{CONTINUATION_SCHEMA}:{digest}".encode(), np.uint8).copy()
+    result = []
+    from .patient_twin import PatientTwin
+
+    artifact_ids = getattr(env, "_navigation_artifact_ids", {})
+    env._navigation_artifact_ids = artifact_ids
+    for world in range(getattr(env, "num_envs", 1)):
+        episode = episode_configuration(env, world) if hasattr(env.cfg, "navigation_rod_spec") else {}
+        own_coupling = dict(coupling)
+        if coupling["mounts"]:
+            own_coupling["mounts"] = {}
+            for name, mount in coupling["mounts"].items():
+                offset = mount.get("offset")
+                own_coupling["mounts"][name] = {
+                    **mount,
+                    "offset": offset["per_env"][world] if isinstance(offset, dict) else offset,
+                }
+        settings = json.dumps(
+            {"sensor": sensor_settings, "coupling": own_coupling, "episode": episode}, sort_keys=True, default=str
+        ).encode()
+        digest = hashlib.sha256(_source_identity(env).tobytes() + settings)
+        manifest = episode.get("patient_twin_manifest")
+        if manifest:
+            if manifest not in artifact_ids:
+                artifact = hashlib.sha256(Path(manifest).read_bytes())
+                for file in PatientTwin.load(manifest).artifacts.values():
+                    if isinstance(file, Path) and file.is_file():
+                        artifact.update(file.read_bytes())
+                artifact_ids[manifest] = artifact.digest()
+            digest.update(artifact_ids[manifest])
+        result.append(np.frombuffer(f"numerical:{CONTINUATION_SCHEMA}:{digest.hexdigest()}".encode(), np.uint8).copy())
+    return np.stack(result)
+
+
+def selected_identities(env, ids):
+    identities = configuration_identity(env)
+    return identities[ids] if identities.ndim == 2 else np.repeat(identities[None], len(ids), axis=0)
 
 
 def host_arrays(env):
@@ -133,6 +215,8 @@ def host_arrays(env):
         # Capture the current tensor: arrival replaces this env attribute each evaluation.
         "arrival_hold": hold_counter(env),
     }
+    if hasattr(getattr(env, "cfg", None), "navigation_rod_spec"):
+        result["episode_configuration"] = configuration_rows(env)
     if not hasattr(env, "reward_buf"):
         env.reward_buf = torch.zeros(env.num_envs, device=env.device)
     if not hasattr(env, "reset_terminated"):
@@ -214,14 +298,18 @@ def host_arrays(env):
     for name, value in sensor._data.output.items():
         result[f"fluoroscopy_output_{name}"] = value
     if sensor.cfg.backend == "slang":
-        sensor._ensure_renderer()
-        for name, value in sensor._renderer.continuation_arrays(env.num_envs).items():
-            result[f"fluoroscopy_renderer_{name}"] = value
-    provider = sensor._carm_provider
-    if hasattr(provider, "_pan_m"):
-        if provider._pan_m is None:
-            provider._pan_m = np.zeros(env.num_envs, np.float64)
-        result["carm_pan"] = provider._pan_m
+        from .fluoroscopy_continuation import arrays
+
+        result.update(arrays(sensor, env.num_envs))
+    else:
+        provider = sensor._carm_provider
+        if hasattr(provider, "_pan_m"):
+            if provider._pan_m is None:
+                provider._pan_m = np.zeros(env.num_envs, np.float64)
+            result["carm_pan"] = provider._pan_m
+    provider = getattr(sensor, "_vessel_provider", None)
+    if provider is not None and hasattr(provider, "continuation_arrays"):
+        result.update(provider.continuation_arrays())
     return result
 
 
@@ -251,7 +339,7 @@ def capture(env, env_ids):
             events[row, : len(encoded)] = np.frombuffer(encoded, np.uint8)
     host["progress_events"] = events
     return dict(
-        identity=np.repeat(configuration_identity(env)[None], len(ids), axis=0),
+        identity=selected_identities(env, ids),
         numerical=env.i4h.capture_continuation(ids),
         host=host,
     )
@@ -261,7 +349,7 @@ def validate(env, bundle, env_ids=None):
     ids = ids_array(env, env_ids)
     if set(bundle) != {"identity", "numerical", "host"}:
         raise ValueError("navigation continuation schema mismatch")
-    expected = np.repeat(configuration_identity(env)[None], len(ids), axis=0)
+    expected = selected_identities(env, ids)
     actual = np.asarray(bundle["identity"])
     if actual.dtype != expected.dtype or actual.shape != expected.shape or actual.tobytes() != expected.tobytes():
         raise ValueError(
@@ -320,6 +408,11 @@ def restore(env, bundle, env_ids=None):
             destination[device_ids] = torch.as_tensor(bundle["host"][key], device=destination.device)
         else:
             destination[ids] = bundle["host"][key]
+    sensor = env.scene["fluoroscopy"]
+    if getattr(getattr(sensor, "cfg", None), "backend", None) == "slang":
+        from .fluoroscopy_continuation import restore as restore_fluoroscopy
+
+        restore_fluoroscopy(sensor, env.num_envs, bundle["host"], ids)
     rail = getattr(env.action_manager.get_term("catheter"), "_rail", None)
     if rail is not None:
         rail.request_seed()

@@ -2158,3 +2158,17 @@ def test_endoluminal_guide_quotes_the_frame_time_line_the_renderer_prints(capsys
     assert quoted, "the guide quotes no frame time line"
     for line in quoted:
         assert re.fullmatch(pattern, line), (line, printed)
+
+
+def test_selected_carm_pan_does_not_change_an_unrendered_environment(tmp_path):
+    patient = _patient_volume(tmp_path)
+    centre = patient.volume_mm_to_world(patient.center_xyz_mm)
+    provider = ReferenceProjectionCArmStateProvider(
+        patient.twin,
+        types.SimpleNamespace(angle_rad=np.zeros(2)),
+        detector_size_m=(0.6144, 0.6144),
+        tip_source=_Tip([centre, centre + [0.0, 0.0, 0.5]]),
+    )
+    provider._pan_m = np.array([0.01, 0.02])
+    provider.snapshot_selected(2, np.array([True, False]))
+    assert provider._pan_m[1] == 0.02
