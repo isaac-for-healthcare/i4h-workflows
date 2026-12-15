@@ -1188,7 +1188,7 @@ def installed_numerical_revision() -> str:
             stderr=subprocess.PIPE,
         ).strip()
     except (OSError, subprocess.CalledProcessError) as error:
-        detail = getattr(error, "stderr", None) or str(error)
+        detail = (getattr(error, "stderr", None) or str(error)).strip().splitlines()[-1]
         raise UsageError(f"cannot identify imported Numerical Sim source: {detail}; run ./setup.sh") from error
 
 

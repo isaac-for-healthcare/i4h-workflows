@@ -31,7 +31,9 @@ WORKFLOWS = run_workflow.load_workflows()
 def isolated_numerical_identity(monkeypatch):
     # Command/provenance unit tests run in CPU CI without an Arena installation.
     # Tests of lookup failures and revision mismatches override this collaborator.
+    lookup = run_workflow.installed_numerical_revision
     monkeypatch.setattr(run_workflow, "installed_numerical_revision", lambda: "unit-test-numerical-revision")
+    return lookup
 
 
 def _plan(*argv: str):
@@ -2320,3 +2322,15 @@ def test_native_navigation_selection_reconstructs_the_selected_configuration(tmp
         _plan("endoluminal_navigation", "--replay", str(path), "--", flag, "0", "1")
     with pytest.raises(run_workflow.UsageError, match="not both"):
         _plan("endoluminal_navigation", "--replay", str(path), "--episode", "0", "--", flag, "1")
+
+
+def test_conflicting_import_error_is_reported_without_a_subprocess_traceback(monkeypatch, isolated_numerical_identity):
+    def failure(*args, **kwargs):
+        raise subprocess.CalledProcessError(
+            1, args[0], stderr="Traceback (most recent call last):\nValueError: conflicting numerical installation\n"
+        )
+
+    monkeypatch.setattr(run_workflow.subprocess, "check_output", failure)
+    with pytest.raises(run_workflow.UsageError, match="conflicting numerical installation") as raised:
+        isolated_numerical_identity()
+    assert "Traceback" not in str(raised.value)
