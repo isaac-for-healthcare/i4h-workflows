@@ -940,7 +940,8 @@ def _run_export_code(code: str, prims: list[_Prim], monkeypatch: pytest.MonkeyPa
     monkeypatch.setitem(sys.modules, "omni", omni)
     monkeypatch.setitem(sys.modules, "omni.usd", omni.usd)
     joints = ModuleType("i4h_arena.authoring_joints")
-    joints.robot_joint_positions = lambda prim, name: {"joint": 0.0}
+    joints.reads = []
+    joints.robot_joint_positions = lambda prim, name, *, initial: joints.reads.append(initial) or {"joint": 0.0}
     monkeypatch.setitem(sys.modules, joints.__name__, joints)
     exec(compile(code, "export_remote.py", "exec"), {})  # noqa: S102 - the generated Kit script
 
@@ -1590,6 +1591,28 @@ def test_robot_export_rereads_joint_pose_instead_of_its_saved_marker(tmp_path, m
     _run_export_code(args.code_builder(args), prims, monkeypatch)
     (robot,) = json.loads((tmp_path / "live_scene.json").read_text())["items"]
     assert robot["joint_positions"] == {"joint": 0.0}
+    # The live export saves the measured pose the user sees.
+    assert sys.modules["i4h_arena.authoring_joints"].reads == [False]
+
+
+def test_verify_bake_reads_the_reopened_robots_configured_joints_not_its_drifting_state(tmp_path, monkeypatch):
+    # A robot whose controller does not hold its pose (franka_ultrasound's relative IK under gravity) drifts after
+    # startup, so verify-bake compares the init_state the bake configured, which does not depend on timing.
+    module = _load_script()
+    snapshot = tmp_path / "live_scene.json"
+    snapshot.write_text(json.dumps(_snapshot(_g1(BAKED_HEAD))))
+    args = module.build_parser().parse_args(["verify-bake", "--workflow", "my_workflow", "--snapshot", str(snapshot)])
+    _run_export_code(args.code_builder(args), _g1_stage(BAKED_HEAD), monkeypatch)
+    assert sys.modules["i4h_arena.authoring_joints"].reads == [True]
+
+
+@pytest.mark.parametrize("tolerance", ["nan", "inf", "0", "-0.1"])
+def test_joint_position_tolerance_must_be_finite_and_positive(tolerance, capsys):
+    module = _load_script()
+    argv = ["verify-bake", "--workflow", "w", "--snapshot", "s.json", "--joint-position-tolerance", tolerance]
+    with pytest.raises(SystemExit):
+        module.build_parser().parse_args(argv)
+    assert "finite positive number" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(

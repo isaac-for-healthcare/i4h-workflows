@@ -7,6 +7,18 @@ from __future__ import annotations
 import math
 import re
 
+#: How far a preview link may sit from where its joint allows, before export refuses to save the pose. A link moved
+#: off its hinge or slider axis (a ``set-transform`` on the link, say) is an edit no joint coordinate can hold, so
+#: reopening the baked robot would silently drop it. These allow for authoring and float32 rounding only.
+LINK_OFFSET_TOLERANCE_M = 1e-3
+LINK_TILT_TOLERANCE_RAD = math.radians(0.5)
+
+
+def _rotation_angle(rotation) -> float:
+    """A Gf.Rotation's angle in radians, in [0, pi]."""
+    quat = rotation.GetQuat()
+    return 2 * math.atan2(quat.GetImaginary().GetLength(), abs(quat.GetReal()))
+
 
 def usd_joint_positions(root) -> dict[str, float]:
     """Measure a USD preview's joint coordinates from its two joint frames.
@@ -41,13 +53,27 @@ def usd_joint_positions(root) -> dict[str, float]:
             frames.append(frame * body)
         motion = Gf.Transform(frames[1] * frames[0].GetInverse())
         axis = "XYZ".index(joint.GetAxisAttr().Get())
+        rotation, translation = motion.GetRotation(), motion.GetTranslation()
         if revolute:
-            quat = motion.GetRotation().GetQuat()
+            quat = rotation.GetQuat()
             angle = 2 * math.atan2(quat.GetImaginary()[axis], quat.GetReal())
             value = math.atan2(math.sin(angle), math.cos(angle))
+            # The rotation left once the hinge's own angle is taken out, and any shift of the hinge point.
+            axis_vector = Gf.Vec3d(0, 0, 0)
+            axis_vector[axis] = 1.0
+            tilt = _rotation_angle(rotation * Gf.Rotation(axis_vector, -math.degrees(value)))
+            offset = translation.GetLength()
         else:
-            value = motion.GetTranslation()[axis]
+            value = translation[axis]
+            tilt = _rotation_angle(rotation)
+            offset = math.hypot(*(translation[i] for i in range(3) if i != axis))
         name = prim.GetName()
+        if offset > LINK_OFFSET_TOLERANCE_M or tilt > LINK_TILT_TOLERANCE_RAD:
+            raise ValueError(
+                f"authored joint {name} cannot hold its link's pose: the link is {offset * 1000:.1f} mm off and "
+                f"{math.degrees(tilt):.1f} deg tilted from where the joint allows, so the bake would drop that "
+                "edit. Pose the robot by its joints, not by moving its links."
+            )
         lower, upper = joint.GetLowerLimitAttr().Get(), joint.GetUpperLimitAttr().Get()
         if revolute:
             lower, upper = math.radians(lower), math.radians(upper)
@@ -101,16 +127,37 @@ def initialize_robot_preview(root, preset_name: str) -> None:
     usd_joint_positions(root)  # Reject a preview that cannot be baked as this articulation.
 
 
-def robot_joint_positions(root, robot_name: str) -> dict[str, float]:
-    """Read the matching managed articulation, or a newly added USD-only preview."""
+def _environment_row(scene, path: str) -> int | None:
+    """The environment that holds ``path``: its row in the articulation's per-environment tensors."""
+    rows = [
+        row
+        for row, env_path in enumerate(getattr(scene, "env_prim_paths", ()))
+        if path == env_path or path.startswith(env_path + "/")
+    ]
+    return rows[0] if len(rows) == 1 else None
+
+
+def robot_joint_positions(root, robot_name: str, *, initial: bool = False) -> dict[str, float]:
+    """Read the matching managed articulation, or a newly added USD-only preview.
+
+    With ``initial``, read the joint pose the robot was configured to start in (its ``init_state``, as
+    ``default_joint_pos``) instead of the measured one. ``verify-bake`` compares that: a robot whose controller does
+    not hold still, such as ``franka_ultrasound``'s relative IK sagging under gravity, drifts after startup, so its
+    measured pose depends on how many steps ran, not on whether the bake is right.
+    """
     from i4h_arena.ui.live import current_env
 
     env = current_env()
     robot = env.scene.articulations.get(robot_name) if env is not None else None
-    if robot is not None and re.fullmatch(robot.cfg.prim_path, str(root.GetPath())):
+    path = str(root.GetPath())
+    if robot is not None and re.fullmatch(robot.cfg.prim_path, path):
         from i4h_arena.tensor_utils import to_torch
 
-        values = to_torch(robot.data.joint_pos)[0].detach().cpu().tolist()
+        row = _environment_row(env.scene, path)
+        if row is None:
+            raise ValueError(f"cannot tell which environment's {robot_name} is at {path}")
+        state = robot.data.default_joint_pos if initial else robot.data.joint_pos
+        values = to_torch(state)[row].detach().cpu().tolist()
         names = robot.joint_names
         if not names or len(set(names)) != len(names) or not all(math.isfinite(value) for value in values):
             raise ValueError(f"invalid measured joint positions for {root.GetPath()}")

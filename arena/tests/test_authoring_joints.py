@@ -72,25 +72,61 @@ def test_duplicate_joint_names_cannot_silently_overwrite_each_other():
     duplicate = UsdPhysics.RevoluteJoint.Define(stage, str(root.GetPath()) + "/Other/hinge")
     duplicate.CreateBody0Rel().SetTargets(original.GetRelationship("physics:body0").GetTargets())
     duplicate.CreateBody1Rel().SetTargets(original.GetRelationship("physics:body1").GetTargets())
+    duplicate.CreateAxisAttr("Z")
+    duplicate.CreateLocalPos0Attr(Gf.Vec3f(0.2, 0, 0))
     with pytest.raises(ValueError, match="duplicate authored joint name"):
         usd_joint_positions(root)
 
 
-def test_managed_robot_uses_measured_state_not_usd_or_default_state(monkeypatch):
+ENV_PATHS = [f"/World/envs/env_{index}" for index in range(12)]
+
+
+def managed_robot(monkeypatch, joint_pos, default_joint_pos=None):
     import torch
 
     from i4h_arena.ui import live
 
-    stage, root = robot_stage()
     robot = SimpleNamespace(
         cfg=SimpleNamespace(prim_path="/World/envs/env_.*/Robot"),
         joint_names=["slider", "hinge"],
-        data=SimpleNamespace(joint_pos=torch.tensor([[0.08, -0.3]])),
+        data=SimpleNamespace(
+            joint_pos=torch.tensor(joint_pos),
+            default_joint_pos=torch.tensor(default_joint_pos if default_joint_pos is not None else joint_pos),
+        ),
     )
-    monkeypatch.setattr(
-        live, "current_env", lambda: SimpleNamespace(scene=SimpleNamespace(articulations={"robot": robot}))
-    )
+    scene = SimpleNamespace(articulations={"robot": robot}, env_prim_paths=ENV_PATHS[: len(joint_pos)])
+    monkeypatch.setattr(live, "current_env", lambda: SimpleNamespace(scene=scene))
+    return robot
+
+
+def test_managed_robot_uses_measured_state_not_usd_or_default_state(monkeypatch):
+    stage, root = robot_stage()
+    managed_robot(monkeypatch, [[0.08, -0.3]], default_joint_pos=[[0.0, 0.0]])
     assert robot_joint_positions(root, "robot") == pytest.approx({"hinge": -0.3, "slider": 0.08}, abs=1e-6)
+
+
+def test_verify_reads_the_configured_initial_pose_not_the_drifted_one(monkeypatch):
+    # franka_ultrasound's relative IK holds whatever the arm sagged to, so the measured pose drifts after startup.
+    stage, root = robot_stage()
+    managed_robot(monkeypatch, [[0.05, -0.31]], default_joint_pos=[[0.08, -0.3]])
+    assert robot_joint_positions(root, "robot", initial=True) == pytest.approx({"hinge": -0.3, "slider": 0.08})
+
+
+@pytest.mark.parametrize("env_index", [1, 10])
+def test_export_reads_the_row_of_the_environment_it_exports(monkeypatch, env_index):
+    stage = Usd.Stage.CreateInMemory()
+    root = stage.DefinePrim(f"/World/envs/env_{env_index}/Robot", "Xform")
+    rows = [[float(row), -float(row)] for row in range(12)]
+    managed_robot(monkeypatch, rows)
+    assert robot_joint_positions(root, "robot") == {"hinge": -env_index, "slider": env_index}
+
+
+def test_export_refuses_a_robot_outside_the_scene_environments(monkeypatch):
+    stage = Usd.Stage.CreateInMemory()
+    root = stage.DefinePrim("/World/envs/env_5/Robot", "Xform")
+    managed_robot(monkeypatch, [[0.0, 0.0], [1.0, 1.0]])
+    with pytest.raises(ValueError, match="cannot tell which environment"):
+        robot_joint_positions(root, "robot")
 
 
 def test_another_managed_robot_does_not_replace_the_preview_state(monkeypatch):
@@ -98,9 +134,8 @@ def test_another_managed_robot_does_not_replace_the_preview_state(monkeypatch):
 
     stage, root = robot_stage()
     robot = SimpleNamespace(cfg=SimpleNamespace(prim_path="/World/envs/env_.*/DifferentRobot"))
-    monkeypatch.setattr(
-        live, "current_env", lambda: SimpleNamespace(scene=SimpleNamespace(articulations={"robot": robot}))
-    )
+    scene = SimpleNamespace(articulations={"robot": robot}, env_prim_paths=ENV_PATHS[:1])
+    monkeypatch.setattr(live, "current_env", lambda: SimpleNamespace(scene=scene))
     assert robot_joint_positions(root, "robot") == pytest.approx({"hinge": 0.65, "slider": 0.12}, abs=1e-6)
 
 
@@ -118,3 +153,45 @@ def test_a_preview_outside_joint_limits_cannot_be_baked():
     joint.CreateUpperLimitAttr(10.0)
     with pytest.raises(ValueError, match="outside limits"):
         usd_joint_positions(root)
+
+
+def _move(stage, path, matrix):
+    prim = UsdGeom.Xformable(stage.GetPrimAtPath(path))
+    prim.ClearXformOpOrder()
+    prim.AddTransformOp().Set(matrix)
+
+
+@pytest.mark.parametrize(
+    "link, matrix",
+    [
+        # The arm shifted 5 cm off its hinge point, at the same hinge angle.
+        ("Arm", Gf.Matrix4d().SetRotate(Gf.Rotation(Gf.Vec3d(0, 0, 1), 37.24)).SetTranslateOnly(Gf.Vec3d(0.25, 0, 0))),
+        # The arm tilted 10 deg about X, which the Z hinge cannot turn.
+        (
+            "Arm",
+            Gf.Matrix4d()
+            .SetRotate(Gf.Rotation(Gf.Vec3d(0, 0, 1), 37.24) * Gf.Rotation(Gf.Vec3d(1, 0, 0), 10))
+            .SetTranslateOnly(Gf.Vec3d(0.2, 0, 0)),
+        ),
+        # The tip moved 2 cm along X, off its Y slider.
+        ("Tip", Gf.Matrix4d().SetTranslate(Gf.Vec3d(0.02, 0.12, 0))),
+        # The tip turned 5 deg, which a slider cannot.
+        ("Tip", Gf.Matrix4d().SetRotate(Gf.Rotation(Gf.Vec3d(0, 0, 1), 5)).SetTranslateOnly(Gf.Vec3d(0, 0.12, 0))),
+    ],
+)
+def test_a_link_moved_where_its_joint_cannot_go_is_refused_not_dropped(link, matrix):
+    stage, root = robot_stage()
+    _move(stage, f"{root.GetPath()}/{link}", matrix)
+    with pytest.raises(ValueError, match="cannot hold its link's pose"):
+        usd_joint_positions(root)
+
+
+def test_link_moves_along_its_joint_are_kept():
+    stage, root = robot_stage()
+    _move(stage, f"{root.GetPath()}/Tip", Gf.Matrix4d().SetTranslate(Gf.Vec3d(0, 0.3, 0)))
+    _move(
+        stage,
+        f"{root.GetPath()}/Arm",
+        Gf.Matrix4d().SetRotate(Gf.Rotation(Gf.Vec3d(0, 0, 1), -70)).SetTranslateOnly(Gf.Vec3d(0.2, 0, 0)),
+    )
+    assert usd_joint_positions(root) == pytest.approx({"hinge": math.radians(-70), "slider": 0.3}, abs=1e-6)

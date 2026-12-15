@@ -514,6 +514,9 @@ def _export_scene_code(args: argparse.Namespace) -> str:
     # Where an attached camera may be: a live session holds the live preview or a reopened embodiment;
     # verify-bake's reopened scene must spawn the registered embodiment, so it passes ("runtime",).
     attached_keys = tuple(getattr(args, "attached_paths", ("live", "runtime")))
+    # verify-bake reads the reopened robot's configured initial joints, not its measured ones: a robot whose controller
+    # does not hold its pose drifts after startup, so the measured pose depends on timing, not on the bake.
+    initial_joints = bool(getattr(args, "initial_joints", False))
     return (
         """
 import json
@@ -529,6 +532,9 @@ attached_keys = """
         + """
 robot_names = """
         + repr({name: preset.embodiment.robot_name for name, preset in AUTHORING_ASSETS.items() if preset.embodiment})
+        + """
+initial_joints = """
+        + repr(initial_joints)
         + """
 
 
@@ -595,7 +601,7 @@ for relative_path, marker in sorted(seed_by_path.items()):
     item["scale"] = [float(value) for value in transform.GetScale()]
     if marker["kind"] == "known_asset" and marker.get("preset") in robot_names:
         from i4h_arena.authoring_joints import robot_joint_positions
-        item["joint_positions"] = robot_joint_positions(prim, robot_names[marker["preset"]])
+        item["joint_positions"] = robot_joint_positions(prim, robot_names[marker["preset"]], initial=initial_joints)
     if marker["kind"] == "camera":
         item.update(camera_optics(UsdGeom.Camera(prim)))
     attached = []
@@ -1089,6 +1095,7 @@ def _verify_bake_code(args: argparse.Namespace) -> str:
         output_path=str(reopened),
         # A camera at the live preview's path means the G1 was baked as a plain USD, not as the embodiment.
         attached_paths=("runtime",),
+        initial_joints=True,
     )
     return _export_scene_code(export)
 
@@ -1430,8 +1437,8 @@ def _vec2(raw: str) -> tuple[float, float]:
 
 def _positive_float(raw: str) -> float:
     value = float(raw)
-    if value <= 0.0:
-        raise argparse.ArgumentTypeError("expected a positive number")
+    if not math.isfinite(value) or value <= 0.0:
+        raise argparse.ArgumentTypeError("expected a finite positive number")
     return value
 
 
