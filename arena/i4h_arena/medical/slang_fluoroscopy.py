@@ -9,7 +9,7 @@ import json
 import logging
 import time
 import weakref
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, replace
 
 import numpy as np
@@ -361,8 +361,52 @@ def _composite_overlay(frames: torch.Tensor, layer: torch.Tensor) -> torch.Tenso
     return torch.where(layer[..., None] > 0, palette[layer.long()], frames)
 
 
+class _PatientBatch:
+    """Which patient's renderer owns each environment of a batch, and their marches stitched together."""
+
+    def __init__(self, renderers: Sequence[SlangFluoroscopyRenderer], env_patient: np.ndarray, device: torch.device):
+        self.renderers = list(renderers)
+        self.env_patient = np.asarray(env_patient, dtype=np.int64)
+        if self.env_patient.ndim != 1 or not len(self.env_patient):
+            raise ValueError("env_patient must name one patient per environment")
+        if self.env_patient.min() < 0 or self.env_patient.max() >= len(self.renderers):
+            raise ValueError(f"env_patient must index the {len(self.renderers)} patient renderers")
+        self.groups = [
+            (renderer, np.flatnonzero(self.env_patient == index)) for index, renderer in enumerate(self.renderers)
+        ]
+        self.groups = [(renderer, envs) for renderer, envs in self.groups if len(envs)]
+        self._rows = [device_rows(envs, device) for _, envs in self.groups]
+        #: Per volume kind, the patient marches the last stitched frame was built from, and that frame.
+        self._stitched: dict[bool, tuple[list[torch.Tensor], torch.Tensor]] = {}
+
+    def owner(self, env_index: int) -> SlangFluoroscopyRenderer:
+        return self.renderers[int(self.env_patient[env_index])]
+
+    def march(self, projections: list[ProjectionGeometry], *, dsa: bool) -> torch.Tensor:
+        """Transmission ``(N, H, W)``, each environment marched through its own patient's volume.
+
+        Each patient's renderer keeps its own last march, so a static C-arm marches every volume
+        once; the stitched frame is then reused as long as no patient marched again.
+        """
+        parts = []
+        for renderer, envs in self.groups:
+            volume = renderer._dsa_renderer if dsa else renderer._renderer
+            parts.append(renderer._render_volume(volume, [projections[env] for env in envs]))
+        last = self._stitched.get(dsa)
+        if last is not None and len(last[0]) == len(parts) and all(a is b for a, b in zip(last[0], parts)):
+            return last[1]
+        first = parts[0]
+        stitched = torch.empty((len(self.env_patient), *first.shape[1:]), dtype=first.dtype, device=first.device)
+        for rows, part in zip(self._rows, parts):
+            stitched[rows] = part
+        self._stitched[dsa] = (parts, stitched)
+        return stitched
+
+
 class SlangFluoroscopyRenderer:
     """Render patient attenuation with upstream xray_simulator and composite catheter geometry."""
+
+    _batch: _PatientBatch | None = None
 
     def __init__(
         self,
@@ -546,6 +590,50 @@ class SlangFluoroscopyRenderer:
                     voxel_to_world_mm=patient.voxel_to_volume_mm,
                 )
 
+    @property
+    def batches_patients(self) -> bool:
+        """Whether each render images every environment through its own patient (:meth:`batch_patients`)."""
+        return self._batch is not None
+
+    def batch_patients(self, renderers: Sequence[SlangFluoroscopyRenderer], env_patient) -> None:
+        """Render every environment from now on, each through ``renderers[env_patient[env]]``'s patient.
+
+        This renderer keeps the per-environment display, cine, catheter and overlay work for the
+        whole batch, and asks each patient's renderer only for what depends on its anatomy: the
+        projection, the volume march and where the catheter sits in its volume. A frame is then one
+        pass over the batch rather than one per patient, each with its own launches and its own
+        wait for the GPU. The renderers must share this one's detector and display settings, as
+        the sensor builds them.
+
+        Raises:
+            ValueError: If a renderer carves a vessel lumen (``vessel_contrast``), whose per-frame
+                contrast is composited per patient, or ``env_patient`` does not index ``renderers``.
+        """
+        if any(renderer._vessel is not None for renderer in renderers):
+            raise ValueError(
+                "vessel_contrast renderers composite each patient's lumen separately; render them per patient"
+            )
+        self._batch = _PatientBatch(renderers, env_patient, self._device)
+
+    def _owner(self, env_index: int) -> SlangFluoroscopyRenderer:
+        """The renderer whose patient environment ``env_index`` holds."""
+        return self if self._batch is None else self._batch.owner(env_index)
+
+    def _march(self, projections: list[ProjectionGeometry], *, dsa: bool = False) -> torch.Tensor:
+        if self._batch is not None:
+            return self._batch.march(projections, dsa=dsa)
+        return self._render_volume(self._dsa_renderer if dsa else self._renderer, projections)
+
+    def _volume_points(self, positions_world_m: np.ndarray) -> np.ndarray:
+        """``(N, M, 3)`` world positions in each environment's own patient volume, in millimetres."""
+        if self._batch is None:
+            return self._patient.world_to_volume_mm(positions_world_m.reshape(-1, 3)).reshape(positions_world_m.shape)
+        points = np.empty(positions_world_m.shape, dtype=np.float64)
+        for renderer, envs in self._batch.groups:
+            group = positions_world_m[envs]
+            points[envs] = renderer._patient.world_to_volume_mm(group.reshape(-1, 3)).reshape(group.shape)
+        return points
+
     def _slang_context(self):
         """The CUDA context the Slang device lives on, current while it allocates or dispatches."""
         if self._device_type == "cuda":
@@ -712,7 +800,7 @@ class SlangFluoroscopyRenderer:
         # Carved anatomy with no contrast and no instrument: exactly the mask frame a DSA run
         # acquires before injecting, held here rather than recorded because it is deterministic.
         with nvtx_range("fluoroscopy.drr"):
-            mask_transmission = self._render_volume(self._renderer, projections)
+            mask_transmission = self._march(projections)
         # The overlay strokes depend only on the projections, so they are rasterized on the host
         # and uploaded once the march is queued (a CUDA timeline shows this overlapping the DRR
         # march). They are composited at the end.
@@ -736,7 +824,7 @@ class SlangFluoroscopyRenderer:
             if self._vessel is not None and self._dsa:
                 dsa_image, vessel_alpha = self._subtracted(transmission, mask_transmission, vessel_transmission)
             elif self._dsa_renderer is not None:
-                boosted_transmission = self._render_volume(self._dsa_renderer, projections)
+                boosted_transmission = self._march(projections, dsa=True)
                 if catheter_transmission is not None:
                     boosted_transmission = boosted_transmission * catheter_transmission
                 vessel_signal = (transmission - boosted_transmission).clamp(min=0.0)
@@ -854,7 +942,7 @@ class SlangFluoroscopyRenderer:
         layers = host.numpy()
         for env_index in drawn:
             valid = int(catheter.valid_nodes[env_index])
-            pixels, visible = self._project_catheter(
+            pixels, visible = self._owner(env_index)._project_catheter(
                 catheter.positions_world_m[env_index, :valid], projections[env_index]
             )
             if annotate:
@@ -883,12 +971,13 @@ class SlangFluoroscopyRenderer:
         )
 
     def _projection_for(self, carm: CArmState | None, env_index: int) -> ProjectionGeometry:
+        owner = self._owner(env_index)
         if carm is None:
-            return self._projection
+            return owner._projection
         current = solve_projection_geometry(
-            self._patient, carm, width=self.width, height=self.height, env_index=env_index
+            owner._patient, carm, width=self.width, height=self.height, env_index=env_index
         )
-        if not np.isclose(current.source_to_detector_mm, self._projection.source_to_detector_mm, atol=0.1):
+        if not np.isclose(current.source_to_detector_mm, owner._projection.source_to_detector_mm, atol=0.1):
             raise ValueError("changing source-detector distance requires rebuilding the fluoroscopy sensor")
         return current
 
@@ -1030,9 +1119,8 @@ class SlangFluoroscopyRenderer:
         if max(valid_nodes, default=0) < 2:
             return None
         positions_world_m = np.asarray(catheter.positions_world_m)
-        points_volume_mm = self._patient.world_to_volume_mm(positions_world_m.reshape(-1, 3))
         line_integral = self._catheter_attenuation.line_integral_batch(
-            points_volume_mm.reshape(positions_world_m.shape),
+            self._volume_points(positions_world_m),
             valid_nodes,
             1000.0 * float(catheter.radius_m),
             [projection.rays(width=self.width, height=self.height) for projection in projections],
