@@ -28,9 +28,9 @@ from isaaclab.utils.math import quat_apply, quat_conjugate, quat_mul, subtract_f
 from isaaclab_arena.assets.register import register_policy
 from isaaclab_arena.policy.policy_base import PolicyBase, PolicyCfg
 
-from i4h_arena.envcfg._surgical import tcp_pose_in_root
 from i4h_arena.policies._cartesian import ease_pose
 from i4h_arena.tensor_utils import to_torch
+from i4h_arena.tool_pose import tcp_pose_in_root
 
 #: Phantom-frame probe targets in order: approach, contact, then the sweep.
 WAYPOINTS = (
