@@ -179,3 +179,64 @@ test("destination checks distinguish shell/Python writes from source inputs", as
     'python3 - <<\'PY\'\nfrom pathlib import Path\np = Path(\'run.sh\')\nout = Path(\'runs/newfile\')\nout.write_text(p.read_text())\nPY',
   ]) await write(hooks,'bash',{command});
 });
+
+test("keyword and positional Python open modes enforce the same source scope", async () => {
+  const hooks = await gate();
+  for (const expression of [
+    "open('scripts/run_workflow.py', mode='w').write('replacement')",
+    "open(file='scripts/run_workflow.py', mode='a')",
+    "open('scripts/run_workflow.py', encoding='utf8', mode='r+')",
+    "open('scripts/run_workflow.py', mode='x')",
+  ]) await assert.rejects(write(hooks,'bash',{command:`python3 -c "${expression}"`}), /profiling approval/);
+  await write(hooks,'bash',{command:"python3 -c \"open('scripts/run_workflow.py', mode='r').read()\""});
+});
+
+test("inline Python path values are checked at each write in execution order", async () => {
+  const hooks = await gate();
+  for (const code of [
+    "from pathlib import Path; p = Path('scripts/run_workflow.py'); p.write_text('replacement'); p = Path('runs/output.txt')",
+    "from pathlib import Path; p = Path('runs/output.txt'); p = Path('scripts/run_workflow.py'); p.write_text('replacement')",
+    "p = 'scripts/run_workflow.py'; open(p, mode='w'); p = 'runs/output.txt'",
+  ]) await assert.rejects(write(hooks,'bash',{command:`python3 -c "${code}"`}), /profiling approval/);
+  await write(hooks,'bash',{command:"python3 -c \"from pathlib import Path; p = Path('runs/output.txt'); p.write_text('artifact'); p = Path('scripts/run_workflow.py')\""});
+});
+
+test("a restarted child restores its own acceptance after inheriting the profiling scope", async () => {
+  const histories = {
+    s:[skill,message('assistant',plan('parent-plan')),message('user',accept('parent-plan'))],
+    child:[message('assistant',plan('child-plan')),message('user',accept('child-plan'))],
+    unapproved:[message('assistant',plan('unapproved-plan'))],
+  };
+  const hooks = await I4hSkillGate({client:{session:{
+    messages:async({path})=>({data:histories[path.id]??[]}),
+    get:async({path})=>({data:{parentID:path.id==='s'?null:'s'}}),
+  }}});
+  await write(hooks,'edit',{filePath:source},'child');
+  await assert.rejects(write(hooks,'edit',{filePath:source},'unapproved'), /profiling approval/);
+  await assert.rejects(write(hooks,'edit',{filePath:'scripts/other.py'},'child'), /profiling approval/);
+});
+
+test("Python syntax analysis handles aliases, dynamic modes and unknown destinations without executing code", async () => {
+  const { mkdtempSync, existsSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const marker = join(mkdtempSync(join(tmpdir(),'i4h-static-python-')),'must-not-exist');
+  const hooks = await gate();
+  for (const code of [
+    "open('scripts/run_workflow.py', **{'mode':'w'})",
+    "open(*['scripts/run_workflow.py', 'w'])",
+    "from pathlib import Path; p = Path('runs/out'); (p := Path('scripts/run_workflow.py')); p.write_text('replacement')",
+    "from pathlib import Path; writer = Path('scripts/run_workflow.py').write_text; writer('replacement')",
+    "from pathlib import Path; opener = Path('scripts/run_workflow.py').open; opener(mode='w')",
+    "from pathlib import Path as P; P('scripts/run_workflow.py').open(mode='w')",
+    "import io; io.open(file='scripts/run_workflow.py', mode='a')",
+    "import sys; p = sys.argv[1]; open(file=p, mode='w')",
+    "from pathlib import Path; p = Path('runs/out'); p = unknown(); p.write_text('replacement')",
+    "open('scripts/run_workflow.py', mode=unknown())",
+  ]) await assert.rejects(write(hooks,'bash',{command:`python3 -c "${code}" scripts/run_workflow.py`}), /profiling approval/);
+  await write(hooks,'bash',{command:`python3 -c "from pathlib import Path; Path('${marker}').write_text('must not execute during analysis')"`});
+  assert.equal(existsSync(marker),false);
+  await propose(hooks,plan('approved-python'));
+  await say(hooks,accept('approved-python'));
+  await write(hooks,'bash',{command:"python3 -c \"open(file='scripts/run_workflow.py', mode='w')\""});
+});

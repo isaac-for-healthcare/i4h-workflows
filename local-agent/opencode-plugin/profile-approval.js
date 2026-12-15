@@ -3,6 +3,8 @@
 // NVBug 7185605: a profiling request is not acceptance of a later optimization.
 // An omission guard for ordinary tools, not an OS sandbox for arbitrary programs.
 import { statSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { resolve, relative, isAbsolute, basename } from "node:path";
 import { toolPaths } from "./execution-policy.js";
 import { shellCommands } from "./shell-commands.js";
@@ -22,39 +24,13 @@ function sourcePath(path, cwd = ROOT) {
 // Recognize destinations of ordinary shell writes, not program/input paths.
 // This deliberately does not attempt to sandbox arbitrary shell or Python code.
 function pythonWrites(code, argv) {
-  const variables = new Map();
-  const pathVariables = new Set();
-  const targets = [];
-  let unknown = false;
-  const path = (expression) => {
-    expression = expression.trim();
-    const literal = expression.match(/^(["'])(.*?)\1$/);
-    if (literal) return literal[2];
-    const argument = expression.match(/^sys\.argv\[(\d+)\]$/);
-    if (argument) return argv[Number(argument[1])];
-    const wrapped = expression.match(/^(?:pathlib\.)?Path\((.*)\)$/);
-    return wrapped ? path(wrapped[1]) : variables.get(expression);
-  };
-  const add = (expression) => {
-    const value = path(expression);
-    if (value === undefined) unknown = true;
-    else targets.push(value);
-  };
-  for (const match of code.matchAll(/(?:^|[;\n])\s*(\w+)\s*=\s*((?:pathlib\.)?Path\([^\n]+?\)|["'][^"'\n]*["'])\s*(?=;|\n|$)/g)) {
-    const value = path(match[2]);
-    if (value !== undefined) variables.set(match[1], value);
-    if (/^(?:pathlib\.)?Path\(/.test(match[2])) pathVariables.add(match[1]);
-  }
-  for (const match of code.matchAll(/(?:pathlib\.)?Path\(([^\n]*?)\)\.(?:write_text|write_bytes|touch|unlink)\s*\(/g)) add(match[1]);
-  for (const match of code.matchAll(/\b(\w+)\.(?:write_text|write_bytes|touch|unlink)\s*\(/g)) add(match[1]);
-  for (const match of code.matchAll(/\bopen\(\s*([^,\n]+),\s*(["'])(?:[wax][^"']*|r\+[^"']*)\2/g)) add(match[1]);
-  for (const match of code.matchAll(/((?:pathlib\.)?Path\([^\n]+?\)|\b\w+)\.(?:rename|replace)\(\s*([^\n]+?)\s*\)/g)) {
-    // str.replace and other non-Path methods do not move files.
-    if (!match[1].includes("Path(") && !pathVariables.has(match[1])) continue;
-    add(match[1]);
-    add(match[2]);
-  }
-  return {targets, unknown};
+  // Use Python's syntax tree: keyword arguments and variable reassignments must
+  // have the same meaning here as in the submitted program. Never execute it.
+  const result = spawnSync("python3", ["-I", fileURLToPath(new URL("./python_writes.py", import.meta.url))], {
+    input: JSON.stringify({code, argv}), encoding: "utf8", timeout: 5000, maxBuffer: 1024 * 1024,
+  });
+  if (result.status !== 0 || result.error) return {targets:[], unknown:true};
+  try { return JSON.parse(result.stdout); } catch { return {targets:[], unknown:true}; }
 }
 
 function shellWrites(command, initialCwd = ROOT) {
@@ -129,7 +105,8 @@ function shellWrites(command, initialCwd = ROOT) {
       if (name === "mv") for (const arg of sources) add(arg, cwd);
     } else if (/^python(?:3(?:\.\d+)?)?$/.test(name) && ["-", "-c"].includes(args[1])) {
       const inline = args[1] === "-c";
-      const code = inline ? args[2] ?? "" : args.find((arg) => arg.startsWith("heredoc data:")) ?? "";
+      const code = inline ? args[2] ?? "" : (args.find((arg) => arg.startsWith("heredoc data:")) ?? "")
+        .replace(/^heredoc data:\n/, "").replace(/\n<heredoc-data>$/, "");
       const argv = inline ? ["-c", ...args.slice(3)] : args.slice(1);
       const writes = pythonWrites(code, argv);
       unknown ||= writes.unknown;
@@ -192,9 +169,26 @@ export async function profileApproval({ client } = {}) {
       if (value.profile_proposal === null) state.approved = null;
     }
   };
-  async function stateFor(id) {
+  const parents = new Map();
+  async function parentFor(id) {
+    if (!parents.has(id)) parents.set(id, (async () => {
+      const response = await client?.session?.get?.({path:{id}});
+      return (response?.data ?? response)?.parentID ?? null;
+    })());
+    return parents.get(id);
+  }
+  async function stateFor(id, ancestors = new Set()) {
+    // Fail closed on malformed parent cycles without waiting on our own promise.
+    if (ancestors.has(id)) return {active:true, ended:false, proposal:null, approved:null, ids:new Set()};
     if (!sessions.has(id)) sessions.set(id, (async () => {
       const state = { active: false, ended: false, proposal: null, approved: null, ids: new Set() };
+      const trail = new Set([...ancestors, id]);
+      try {
+        const parent = await parentFor(id);
+        // Establish inherited scope before replaying this session's own proposal
+        // and acceptance. Parent grants themselves are never copied.
+        if (parent) state.active = await restricted(parent, trail);
+      } catch { state.active = true; }
       try {
         const response = await client?.session?.messages?.({ path: { id } });
         for (const { info, parts = [] } of (response?.data ?? response) || []) {
@@ -212,24 +206,16 @@ export async function profileApproval({ client } = {}) {
     })());
     return sessions.get(id);
   }
-  const parents = new Map();
   async function restricted(id, ancestors = new Set()) {
     if (ancestors.has(id)) return true;
-    ancestors.add(id);
-    const state = await stateFor(id);
+    const state = await stateFor(id, ancestors);
     if (state.active || state.ended) return state.active;
-    if (!parents.has(id)) {
-      try {
-        const response = await client?.session?.get?.({path:{id}});
-        parents.set(id, (response?.data ?? response)?.parentID ?? null);
-      } catch {
-        // A failed parent lookup cannot be used to shed an inherited restriction.
-        state.active = true;
-        return true;
-      }
+    let parent;
+    try { parent = await parentFor(id); } catch {
+      state.active = true;
+      return true;
     }
-    const parent = parents.get(id);
-    if (parent && await restricted(parent, ancestors)) state.active = true;
+    if (parent && await restricted(parent, new Set([...ancestors, id]))) state.active = true;
     return state.active;
   }
   return {
