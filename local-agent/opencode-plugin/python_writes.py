@@ -110,9 +110,19 @@ class Writes(ast.NodeVisitor):
                 self.destination(receiver)
                 self.destination(keywords.get("target", args[0] if args else UNKNOWN))
             return UNKNOWN
-        # Inspect nested expressions for writes without evaluating arbitrary code.
-        for child in ast.iter_child_nodes(node):
-            self.value(child)
+        # Unsupported expressions can short-circuit or defer their children
+        # (BoolOp, IfExp, comparisons, lambdas and comprehensions). Their stores
+        # must not replace a source path with a speculative artifact path. Inspect
+        # possible writes conservatively, keeping every such assignment unknown.
+        for item in ast.walk(node):
+            if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Store):
+                self.variables[item.id] = UNKNOWN
+        previous, self.uncertain = self.uncertain, True
+        try:
+            for child in ast.iter_child_nodes(node):
+                self.value(child)
+        finally:
+            self.uncertain = previous
         return UNKNOWN
 
     def visit_Import(self, node):

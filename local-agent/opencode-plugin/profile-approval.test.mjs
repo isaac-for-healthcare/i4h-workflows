@@ -201,6 +201,24 @@ test("inline Python path values are checked at each write in execution order", a
   await write(hooks,'bash',{command:"python3 -c \"from pathlib import Path; p = Path('runs/output.txt'); p.write_text('artifact'); p = Path('scripts/run_workflow.py')\""});
 });
 
+test("skipped and deferred Python assignments cannot hide source destinations", async () => {
+  const hooks = await gate();
+  for (const expression of [
+    "False and (p := Path('runs/out'))",
+    "True or (p := Path('runs/out'))",
+    "(p := Path('runs/out')) if False else None",
+    "None if True else (p := Path('runs/out'))",
+    "0 > 1 > (p := Path('runs/out'))",
+    "lambda: (p := Path('runs/out'))",
+    "((p := Path('runs/out')) for _ in [])",
+    "[(p := Path('runs/out')) for _ in []]",
+  ]) {
+    const code = `from pathlib import Path; p = Path('scripts/run_workflow.py'); ${expression}; p.write_text('replacement')`;
+    await assert.rejects(write(hooks,'bash',{command:`python3 -c "${code}"`}), /profiling approval/);
+  }
+  await write(hooks,'bash',{command:"python3 -c \"from pathlib import Path; p = Path('runs/out'); False and print('skipped'); p.write_text('artifact')\""});
+});
+
 test("a restarted child restores its own acceptance after inheriting the profiling scope", async () => {
   const histories = {
     s:[skill,message('assistant',plan('parent-plan')),message('user',accept('parent-plan'))],
