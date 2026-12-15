@@ -292,7 +292,7 @@ class CatheterAsset(SensorBase):
         report = self.report_containment(
             self._data.positions_world_m.reshape(self._num_envs, -1, 3)[0].detach().cpu().numpy()
         )
-        if report is None:
+        if not report:
             return
         live = ""
         if "live_worst_penetration_mm" in report:

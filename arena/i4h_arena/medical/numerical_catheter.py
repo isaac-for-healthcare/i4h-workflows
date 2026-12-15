@@ -133,6 +133,7 @@ class NumericalCatheterAsset(CatheterAsset):
             report.update(
                 live_worst_penetration_mm=float(gaps.max()) * 1000 if gaps.size else 0.0,
                 live_samples_outside=int(np.count_nonzero(gaps > 0)),
+                num_live_samples=int(gaps.size),
             )
         return report
 

@@ -121,6 +121,10 @@ def episode_configuration(env, world):
     if provider is not None and hasattr(provider, "node_capacity"):
         values["contrast_padding"] = provider.node_capacity
     solver = env.cfg.sim.physics.solver_cfg
+    # These are resolved when the component is configured, including launch
+    # overrides. The authored rod spec may still carry different defaults.
+    for name in ("coupling_solver", "coupling_iterations", "coupling_relaxation"):
+        values[name] = getattr(solver, name, values[name])
     if getattr(solver, "mounts", None):
         offset = solver.mounts["catheter"]["offset"]
         values["mount_offset_override"] = offset["per_env"][world] if isinstance(offset, dict) else offset

@@ -12,6 +12,31 @@ from i4h_arena.medical.catheter_spec import CatheterEnvAnatomy, CatheterRodSpec
 from i4h_arena.medical.numerical_catheter import NumericalCatheterAsset
 
 
+def probe(spec, points, component=None):
+    from i4h_arena.medical.catheter_asset import CatheterAsset
+
+    asset = SimpleNamespace(
+        cfg=SimpleNamespace(rod_spec=spec),
+        _data=SimpleNamespace(positions_world_m=points),
+        _num_envs=len(points),
+        _component=component,
+        _probe_every=1,
+        _probe_step=1,
+        _last_probe_step=-1,
+        _simulation_s=0.01,
+        _refresh_positions=lambda: None,
+    )
+    asset.report_containment = MethodType(NumericalCatheterAsset.report_containment, asset)
+    CatheterAsset._log_probe(asset)
+
+
+def test_procedural_probe_without_anatomy_does_not_stop_navigation(capsys):
+    import torch
+
+    probe(CatheterRodSpec(vessel_enabled=False), torch.zeros((1, 121, 3)))
+    assert capsys.readouterr().out == ""
+
+
 def record(spec, points, component=None):
     asset = SimpleNamespace(
         cfg=SimpleNamespace(rod_spec=spec),
@@ -47,7 +72,7 @@ def test_record_two_environments_with_one_shared_sensor_spec(patient):
         assert np.isnan(values["chord_min_pct"]).all()
 
 
-def test_record_two_environments_with_one_native_shared_patient(write_patient_bundle):
+def test_record_two_environments_with_one_native_shared_patient(write_patient_bundle, capsys):
     from dataclasses import replace
 
     import torch
@@ -79,6 +104,9 @@ def test_record_two_environments_with_one_native_shared_patient(write_patient_bu
         assert measured[name].shape == (2,)
         assert np.isfinite(measured[name]).all()
         np.testing.assert_array_equal(measured[name][0], measured[name][1])
+    capsys.readouterr()
+    probe(sensor_spec, torch.from_numpy(sim.scene.field("q", sim.scene.body("catheter")).numpy()), component)
+    assert "live surface gap" in capsys.readouterr().out
 
 
 def test_mixed_length_recording_matches_each_patient_alone():
