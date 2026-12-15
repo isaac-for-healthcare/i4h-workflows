@@ -45,7 +45,7 @@ Use Isaac Lab for anything it expresses, IsaacLab-Arena for a concept Isaac Lab 
 | Goal | Arena `TaskBase` subclasses returning `TaskTerminationCfg`, built from Isaac Lab manager term cfgs | None |
 | Running an environment | Arena's `policy_runner`: `get_action`, then `env.step`, until each episode ends on a termination | `environments.py` times episodes out at the step budget each scene was validated with |
 | Launching a workflow | The policy runner, `record_demos.py`, `replay_demos.py`, and each stack's server, each a separate command | `run.sh` (`scripts/run_workflow.py`) composes a mode's commands from its workflow declaration, starts its policy server and waits for it, and stops what it started; `stop.sh` stops a background run, `train.sh` run (`rl-<workflow>`) or e2e visualizer, only while each recorded process is still the one started. It runs nothing those tools cannot, and `run.sh show` prints the commands |
-| Rule-based controllers | Arena `PolicyBase` | Controllers for each procedure: reach, lift, probe sweep, scissor keyframes, catheter sweeps, holding still |
+| Rule-based controllers | Arena `PolicyBase` | Controllers for each procedure: tissue indentation, liver retraction, probe sweep, scissor keyframes, catheter sweeps, holding still |
 | Policies whose dependencies conflict with Isaac Sim | Arena's remote policies and clients (GR00T's `PolicyClient`, openpi's websocket client) | Client policies that build each i4h checkpoint's request from the environment's observations, and `serve` modules that start the stack's own server with i4h's modality configs and fixes |
 | Teleoperation | Isaac Lab devices, `record_demos.py`, Isaac Teleop | Devices for the SO-ARM, the G1 and the catheter where Isaac Lab has none |
 | Recording | Isaac Lab `RecorderManager` and its HDF5 format; `InteractiveScene.get_state` and `reset_to` capture and restore the initial state | Recorder terms for what conversion needs beyond actions and states, such as fluoroscopy frames and catheter diagnostics |
@@ -126,7 +126,7 @@ The scene manifest's `annotate` block tells the VLM annotator what success looks
 
 ## Policies
 
-A rule-based controller is an Arena policy that computes each action from the environment's observations and state, on the schedule the procedure needs: Cartesian reach and lift for the surgical arms, a probe sweep, the scissor keyframes, the catheter sweeps, and a hold policy that keeps every robot still for viewing a scene.
+A rule-based controller is an Arena policy that computes each action from the environment's observations and state, on the schedule the procedure needs: STAR tissue indentation and liver retraction, a probe sweep, the scissor keyframes, the catheter sweeps, and a hold policy that keeps every robot still for viewing a scene.
 
 A trained checkpoint runs behind its stack's server. The Arena client policy builds the checkpoint's request from the environment's observations, converts units where the checkpoint was trained in another calibration, and replays each returned action chunk for its open-loop horizon. Arena's runner hands the policy the environment's task description as its prompt, so each scene's task description is the instruction its checkpoints were trained on.
 

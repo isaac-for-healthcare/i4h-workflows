@@ -39,8 +39,8 @@ not resolve the historical Station streaming timeouts and NGX/DLSS failures.
 Run the default case and diagnostic control sequentially on the same Station:
 
 ```bash
-./run.sh surgical_reach_psm --rule-based --headless --episodes 1
-./run.sh surgical_reach_psm --rule-based --headless --episodes 1 --no-cameras
+./run.sh surgical_coupled_poke --rule-based --headless --episodes 1
+./run.sh surgical_coupled_poke --rule-based --headless --episodes 1 --no-cameras
 ```
 
 Retain source/component revisions, driver/GPU, logs, exit codes, startup, episode

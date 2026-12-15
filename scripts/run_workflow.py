@@ -520,14 +520,16 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
     if len(_patient_paths(args.patient_twin)) > 1 and len(_patient_paths(args.patient_twin)) != (args.num_envs or 1):
         raise UsageError("--patient-twin must be given once or once per environment")
     if catheter_backend == "numerical" and len(_patient_paths(args.patient_twin)) > 1:
-        raise UsageError(
-            "the numerical catheter solver needs one patient twin shared by every environment; "
-            + (
+        if mode == "replay":
+            raise UsageError(
+                "numerical replay needs one patient twin shared by every environment; "
                 "replay with the recording's original shared --patient-twin; omit extra patient overrides"
-                if mode == "replay"
-                else "pass --catheter-backend legacy for a patient per environment"
             )
-        )
+        if workflow.scene == "endoluminal_navigation_arm":
+            raise UsageError(
+                "numerical mounted-arm navigation needs one patient twin shared by every environment; "
+                "pass --catheter-backend legacy for a patient per environment"
+            )
     if workflow.scene == "endoluminal_navigation_arm" and catheter_backend == "numerical" and not args.patient_twin:
         raise UsageError(
             "Numerical mounted-arm navigation requires --patient-twin; "

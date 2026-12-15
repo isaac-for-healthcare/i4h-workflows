@@ -5,7 +5,7 @@
 Builds the scene's IsaacLab-Arena environment in this process, then steps its
 robot through the requested diagnostics::
 
-    arena/.venv/bin/python arena/scripts/robot_pd_tune.py psm_reach --modes inspect-usd,step-response
+    arena/.venv/bin/python arena/scripts/robot_pd_tune.py coupled_poke --modes inspect-usd,step-response
 
 Options this script does not know, such as ``--presets newton`` or ``--viz kit``,
 go to Isaac Lab's app launcher and Arena's environment builder.
