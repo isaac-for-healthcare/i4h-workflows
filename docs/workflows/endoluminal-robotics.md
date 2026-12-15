@@ -65,7 +65,7 @@ Free numerical navigation uses 16 contact coupling iterations with one vessel sw
 
 `I4H_CATHETER_CONTACT_ITERATIONS` overrides the selected numerical embodiment's contact count, including the arm's value of 8. Unset it to restore the authored default. Overrides apply when building the solver; invalid numerical overrides raise an error naming the variable.
 
-`scripts/profile_navigation_backends.py` saves the effective counts from the built solver configuration in each result's `numerical_iterations` object. Numerical runs without a vessel use one contact iteration and report `null` for the absent vessel and containment systems; legacy runs report `numerical_iterations: null`.
+`scripts/profile_navigation_backends.py` saves the effective counts from the built solver configuration in each result's `numerical_iterations` object. Numerical runs without a vessel use one contact iteration and report `null` for the absent vessel and containment systems. Historical legacy comparisons require a compatible older checkout selected with `--repo-root`.
 
 ### Procedural demonstration
 
@@ -764,13 +764,11 @@ accumulated twist are what the root achieved, as insertion reports the feed the
 route allowed. Numerical controls cache route lengths/frames before stepping; host route drivers use the same frame and speed
 conventions without adding a cross-package dependency.
 
-With a route, both numerical and legacy arm workflows keep the root and guide
-fixed to the patient. Arm displacement does not tow the wire off its guide.
-Numerical `mount_position_error` and `mount_rotation_error` state products report
-holder error in component axes; the legacy action exposes equivalent position
-and axis-angle error tensors relative to its commanded flange pose in world
-axes. These have units metres and radians, respectively. Scenes without a
-route retain their previous flange-relative feed.
+With a route, the arm workflow keeps the root and guide fixed to the patient.
+Arm displacement does not tow the wire off its guide. Numerical
+`mount_position_error` and `mount_rotation_error` state products report holder
+error in component axes, in metres and radians, respectively. Scenes without
+a route retain their flange-relative feed.
 
 Insertion targets stop at the route endpoints and reverse immediately. Arm
 routes also retain their configured roller travel limit. Host
@@ -799,20 +797,16 @@ settings require the integrated physics changes from PRs #18 and #49, a
 compatible Newton/Warp environment, and a fresh scene after configuration
 changes. Dependency pins are not changed by this trial.
 
-Routed numerical and legacy workflows retain patient-owned root commands.
-Legacy `drive_root_sync` and `drive_proxy_mass` are rejected for these routes;
-freely carried catheters can use body-owned control in a separate configuration.
-Routed legacy feedback explicitly translates the moment from the actual root,
-matching numerical feedback. This preserves the full reported root wrench as
-an equivalent arm load; it does not introduce a separate model of how hardware
-and the patient share that load.
+Routed workflows retain patient-owned root commands. Freely carried catheters
+can use body-owned control in a separate configuration. Numerical feedback
+preserves the full reported root wrench as an equivalent arm load; it does not
+introduce a separate model of how hardware and the patient share that load.
 
 Proxy feedback is saved with selected settled resets and continuation snapshots.
 Changing coupling settings invalidates a continuation's configuration identity.
 The iterated solver remains an opt-in candidate until navigation, difficult
-coupling loads and performance pass their qualification gates. Legacy remains
-available for comparison and older recordings; its removal and the numerical
-arm default change are gated separately.
+coupling loads and performance pass their qualification gates. Legacy comparison
+and legacy recordings require their original compatible release.
 
 ### Coupling configuration and routed rotation readback
 

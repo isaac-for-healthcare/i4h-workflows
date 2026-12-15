@@ -2296,3 +2296,27 @@ def test_replay_fixture_needs_no_installed_simulator(tmp_path, monkeypatch):
     _schema2_recording(path)
     plan = _plan("endoluminal_navigation", "--replay", str(path), "--episode", "0")
     assert plan.catheter_backend == "numerical"
+
+
+@pytest.mark.parametrize("flag", ["--select_episodes", "--select_episode", "--select_e"])
+def test_native_navigation_selection_reconstructs_the_selected_configuration(tmp_path, flag):
+    import h5py
+    import numpy as np
+
+    path = tmp_path / "mixed.hdf5"
+    _recording(path)
+    _schema2_recording(path)
+    with h5py.File(path, "a") as handle:
+        group = handle["data"]
+        handle.copy(group["demo_0"], group, name="demo_1")
+        field = "demo_1/initial_state/navigation/host/episode_configuration"
+        values = json.loads(group[field][0].tobytes())
+        values["length_m"] = 0.6
+        del group[field]
+        group.create_dataset(field, data=np.frombuffer(json.dumps(values).encode(), np.uint8)[None])
+    built = _plan("endoluminal_navigation", "--replay", str(path), "--", flag, "1")
+    assert "--navigation_replay_episode=1" in built.command
+    with pytest.raises(run_workflow.UsageError, match="different patients/configurations"):
+        _plan("endoluminal_navigation", "--replay", str(path), "--", flag, "0", "1")
+    with pytest.raises(run_workflow.UsageError, match="not both"):
+        _plan("endoluminal_navigation", "--replay", str(path), "--episode", "0", "--", flag, "1")

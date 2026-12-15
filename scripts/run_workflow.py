@@ -516,6 +516,7 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
             f"{'record_demos.py' if mode == 'teleop' else 'replay_demos.py'}; profile a policy or rule-based mode"
         )
 
+    selected_episode = args.episode
     catheter_backend = None
     if workflow.scene in DEFAULT_BACKENDS:
         from i4h_common.catheter_backend import resolve_backend
@@ -534,7 +535,17 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
                 provenance = recording_provenance(_caller_path(args.replay))
                 from i4h_common.navigation_replay import episode_configuration
 
-                recorded_episode = episode_configuration(_caller_path(args.replay), args.episode)
+                if native_args.select_episodes:
+                    if args.episode is not None:
+                        raise ValueError("choose --episode or native --select_episodes, not both")
+                    selected_episode = native_args.select_episodes[0]
+                recorded_episode = episode_configuration(_caller_path(args.replay), selected_episode)
+                for index in native_args.select_episodes[1:]:
+                    if episode_configuration(_caller_path(args.replay), index) != recorded_episode:
+                        raise ValueError(
+                            "selected navigation episodes contain different patients/configurations; "
+                            "replay one with --episode N"
+                        )
                 sensor_settings = recorded_episode.get("fluoroscopy_settings") or {}
                 for requested, field in ((args.fluoro_backend, "backend"), (args.hu_to_mu, "hu_to_mu_preset")):
                     if requested is not None and sensor_settings and requested != sensor_settings.get(field):
@@ -649,8 +660,8 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
         # values attached so the identical dataset path / selected index in
         # Lab's own arguments cannot leak back out as Hydra overrides.
         environment += ["--navigation_replay_file=" + str(_caller_path(args.replay))]
-        if args.episode is not None:
-            environment += ["--navigation_replay_episode=" + str(args.episode)]
+        if selected_episode is not None:
+            environment += ["--navigation_replay_episode=" + str(selected_episode)]
     for twin in _patient_paths(args.patient_twin):
         environment += ["--patient_twin", str(twin)]
     if args.vessel_contrast:
