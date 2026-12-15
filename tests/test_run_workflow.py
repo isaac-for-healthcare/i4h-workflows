@@ -31,6 +31,21 @@ def _plan(*argv: str):
     return run_workflow.plan(list(argv))
 
 
+def _replay_data(handle):
+    """A minimal Isaac Lab recording; tests may replace its provenance metadata."""
+    data = handle.create_group("data")
+    data.attrs["env_args"] = json.dumps({"env_name": ""})
+    data.create_group("demo_0").create_dataset("actions", data=[[0.0]])
+    return data
+
+
+def _recording(path):
+    import h5py
+
+    with h5py.File(path, "w") as handle:
+        _replay_data(handle)
+
+
 def _served_tasks(stack: str) -> set[str]:
     tree = ast.parse((ROOT / "tasks" / stack / "i4h_tasks" / stack / "serve.py").read_text())
     for node in tree.body:
@@ -116,7 +131,7 @@ def test_every_mode_composes_a_command(name: str, tmp_path) -> None:
             import h5py
 
             with h5py.File(tmp_path / "demos.hdf5", "w") as handle:
-                handle.create_group("data")
+                _replay_data(handle)
             if name in ("endoluminal_navigation", "endoluminal_navigation_arm"):
                 argv += ["--catheter-backend", "legacy"]
             argv += ["--replay", str(tmp_path / "demos.hdf5")]
@@ -332,7 +347,7 @@ def test_above_budget_cap_is_refused_before_any_run_directory_exists(tmp_path, c
 
 def test_replay_can_match_a_recording_longer_than_the_scene_budget(tmp_path):
     recording = tmp_path / "long.hdf5"
-    recording.touch()
+    _recording(recording)
     built = _plan("surgical_coupled_poke", "--replay", str(recording), "--episode-steps", "1000")
     assert built.command[built.command.index("--episode_steps") + 1] == "1000"
 
@@ -943,6 +958,181 @@ def test_replay_names_a_missing_recording_before_anything_starts(tmp_path) -> No
         _plan("surgical_coupled_poke", "--replay", str(tmp_path / "absent.hdf5"))
 
 
+@pytest.mark.parametrize(
+    "kind,reason",
+    [
+        ("text", "file signature"),
+        ("truncated", "truncated file"),
+        ("no_data", "missing /data group"),
+        ("data_dataset", "missing /data group"),
+        ("empty", "no episodes"),
+        ("legacy", "matching runtime"),
+        ("bad_json", "cannot read recording"),
+        ("json_list", "JSON object"),
+        ("demo_dataset", "expected a demo_"),
+        ("no_actions", "missing top-level actions"),
+        ("nested_actions", "obs/actions is offline-only"),
+        ("empty_actions", "non-empty numeric"),
+        ("vector_actions", "shape"),
+        ("text_actions", "numeric"),
+    ],
+)
+def test_replay_rejects_bad_recordings_before_launch(tmp_path, kind, reason):
+    import h5py
+
+    recording = tmp_path / "bad.hdf5"
+    _recording(recording)
+    with h5py.File(recording, "a") as handle:
+        data = handle["data"]
+        demo = data["demo_0"]
+        if kind in ("no_data", "data_dataset"):
+            del handle["data"]
+            if kind == "data_dataset":
+                handle.create_dataset("data", data=[0])
+        elif kind in ("empty", "demo_dataset"):
+            del data["demo_0"]
+            if kind == "demo_dataset":
+                data.create_dataset("demo_0", data=[0])
+        elif kind == "legacy":
+            del data.attrs["env_args"]
+            data.attrs["workflow"] = "surgical_lift_block"
+        elif kind in ("bad_json", "json_list"):
+            data.attrs["env_args"] = "{" if kind == "bad_json" else "[]"
+        elif kind.endswith("actions"):
+            del demo["actions"]
+            if kind == "nested_actions":
+                demo.create_group("obs").create_dataset("actions", data=[[0.0]])
+            elif kind == "empty_actions":
+                demo.create_dataset("actions", shape=(0, 3), dtype="f4")
+            elif kind == "vector_actions":
+                demo.create_dataset("actions", data=[0.0])
+            elif kind == "text_actions":
+                demo.create_dataset("actions", data=[[b"invalid"]])
+    if kind == "text":
+        recording.write_text("not HDF5")
+    elif kind == "truncated":
+        recording.write_bytes(recording.read_bytes()[: recording.stat().st_size // 2])
+    before = recording.read_bytes()
+    run_dir = tmp_path / "run"
+    # Exercise the actual CLI entry point: failure must happen before run() can
+    # reserve the directory or try to launch the (absent) Kit environment.
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts/run_workflow.py"),
+            "surgical_coupled_poke",
+            "--replay",
+            str(recording),
+            "--run-dir",
+            str(run_dir),
+        ],
+        env={**os.environ, "PYTHONPATH": str(ROOT / "common")},
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode == 2, result.stderr
+    assert str(recording) in result.stderr
+    assert reason in result.stderr
+    assert "Traceback" not in result.stderr
+    assert not run_dir.exists()
+    assert recording.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "indices",
+    [
+        ["--episode", "-1"],
+        ["--episode-index", "2"],
+        ["--", "--select_episodes", "0", "2"],
+        ["--", "--select_episodes=-1"],
+        ["--", "--select_episode", "2"],
+        ["--", "--select_e=-1"],
+    ],
+)
+def test_replay_rejects_indices_outside_recording(tmp_path, indices):
+    import h5py
+
+    recording = tmp_path / "two.hdf5"
+    _recording(recording)
+    with h5py.File(recording, "a") as handle:
+        handle["data"].create_group("demo_1").create_dataset("actions", data=[[0.0]])
+    with pytest.raises(run_workflow.UsageError) as raised:
+        _plan("surgical_coupled_poke", "--replay", str(recording), *indices)
+    assert str(recording) in str(raised.value)
+    assert "has 2 episodes; asked for index" in str(raised.value)
+    run_dir = tmp_path / "run"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts/run_workflow.py"),
+            "surgical_coupled_poke",
+            "--replay",
+            str(recording),
+            "--run-dir",
+            str(run_dir),
+            *indices,
+        ],
+        env={**os.environ, "PYTHONPATH": str(ROOT / "common")},
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode == 2
+    assert str(raised.value) in result.stderr
+    assert "Traceback" not in result.stderr
+    assert not run_dir.exists()
+
+
+@pytest.mark.parametrize("flag", ["--dataset_file", "--dataset_f", "--dataset"])
+@pytest.mark.parametrize("equals", [False, True])
+def test_replay_rejects_forwarded_recording_override(tmp_path, flag, equals):
+    import h5py
+
+    recording = tmp_path / "two.hdf5"
+    override = tmp_path / "one.hdf5"
+    _recording(recording)
+    _recording(override)
+    with h5py.File(recording, "a") as handle:
+        handle["data"].create_group("demo_1").create_dataset("actions", data=[[0.0]])
+    forwarded = [f"{flag}={override}"] if equals else [flag, str(override)]
+    argv = ["surgical_coupled_poke", "--replay", str(recording), "--episode", "1", "--", *forwarded]
+    with pytest.raises(run_workflow.UsageError, match="--dataset_file cannot override --replay"):
+        _plan(*argv)
+    run_dir = tmp_path / "run"
+    argv[1:1] = ["--run-dir", str(run_dir)]
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "scripts/run_workflow.py"), *argv],
+        env={**os.environ, "PYTHONPATH": str(ROOT / "common")},
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode == 2
+    assert "--dataset_file cannot override --replay" in result.stderr
+    assert str(recording) in result.stderr
+    assert "Traceback" not in result.stderr
+    assert not run_dir.exists()
+
+
+@pytest.mark.parametrize("insertion_order", [False, True])
+def test_replay_accepts_valid_indices_and_preserves_input(tmp_path, insertion_order):
+    import h5py
+
+    recording = tmp_path / "valid.hdf5"
+    with h5py.File(recording, "w") as handle:
+        data = handle.create_group("data", track_order=insertion_order)
+        data.attrs["env_args"] = json.dumps({"env_name": ""})
+        for name in ("demo_2", "demo_10", "demo_0"):
+            data.create_group(name).create_dataset("actions", data=[[0.0]])
+    before = recording.read_bytes()
+    for index in range(3):
+        built = _plan("surgical_coupled_poke", "--replay", str(recording), "--episode", str(index))
+        assert built.command[built.command.index("--select_episodes") + 1] == str(index)
+    assert "--select_episodes" not in _plan("surgical_coupled_poke", "--replay", str(recording)).command
+    assert recording.read_bytes() == before
+
+
 def test_declared_tool_path_is_independent_of_checkout_globbing(tmp_path, monkeypatch):
     from i4h_common.paths import package_source
 
@@ -952,7 +1142,7 @@ def test_declared_tool_path_is_independent_of_checkout_globbing(tmp_path, monkey
     monkeypatch.setattr("i4h_common.paths.package_source", lambda *args: pinned.parent.parent)
     assert _plan("scissor_pick_and_place", "--teleop").command[1] == str(pinned / "record_demos.py")
     recording = tmp_path / "input.hdf5"
-    recording.touch()
+    _recording(recording)
     assert _plan("scissor_pick_and_place", "--replay", str(recording)).command[1] == str(pinned / "replay_demos.py")
 
 
@@ -1101,7 +1291,7 @@ def test_backend_is_forwarded_through_every_navigation_mode(workflow, tmp_path):
 
     source = tmp_path / "legacy.hdf5"
     with h5py.File(source, "w") as handle:
-        handle.create_group("data").attrs["env_args"] = json.dumps({"catheter_backend": "legacy"})
+        _replay_data(handle).attrs["env_args"] = json.dumps({"catheter_backend": "legacy"})
     for mode in WORKFLOWS[workflow].mode_names():
         args = [workflow, "--catheter-backend", "legacy"]
         args += ["--replay", str(source)] if mode == "replay" else ["--mode", mode]
@@ -1162,7 +1352,7 @@ def test_recording_conflict_is_rejected_before_publishing_sidecar(tmp_path, monk
     monkeypatch.setattr(run_workflow, "installed_numerical_revision", lambda: "candidate")
     source = tmp_path / "demos.hdf5"
     with h5py.File(source, "w") as handle:
-        handle.create_group("data").attrs["env_args"] = json.dumps({"catheter_backend": "legacy"})
+        _replay_data(handle).attrs["env_args"] = json.dumps({"catheter_backend": "legacy"})
     plan = _plan("endoluminal_navigation", "--mode", "demo", "--catheter-backend", "numerical", "--record", str(source))
     with pytest.raises(run_workflow.UsageError, match="conflicting catheter_backend"):
         run_workflow._write_recording_metadata(plan)
@@ -1266,7 +1456,7 @@ def test_fluoroscopy_replay_device(recorded, override, expected, tmp_path):
     if recorded is not None:
         metadata["fluoro_device"] = recorded
     with h5py.File(path, "w") as handle:
-        handle.create_group("data").attrs["env_args"] = json.dumps(metadata)
+        _replay_data(handle).attrs["env_args"] = json.dumps(metadata)
     built = _plan("endoluminal_navigation", "--replay", str(path), *(["--fluoro-device", override] if override else []))
     assert built.env["I4H_FLUORO_DEVICE_REQUEST"] == expected
 
@@ -1297,7 +1487,7 @@ def test_fluoroscopy_replay_uses_the_recorded_sampling(recorded, tmp_path):
     if recorded is not None:
         metadata["fluoro_hardware_sampling"] = recorded
     with h5py.File(path, "w") as handle:
-        handle.create_group("data").attrs["env_args"] = json.dumps(metadata)
+        _replay_data(handle).attrs["env_args"] = json.dumps(metadata)
     replay = ("endoluminal_navigation", "--replay", str(path), "--fluoro-backend", "slang")
     assert ("--fluoro_hardware_sampling" in _plan(*replay).command) is bool(recorded)
     if recorded:
@@ -1338,7 +1528,7 @@ def test_recordings_refuse_to_append_with_the_other_fluoroscopy_sampling(tmp_pat
     old.mkdir()
     (old / "run.json").write_text(json.dumps({"catheter_backend": "legacy", "patient_twin": None}))
     with h5py.File(old / "demos.hdf5", "w") as handle:
-        handle.create_group("data").attrs["env_args"] = json.dumps({"catheter_backend": "legacy"})
+        _replay_data(handle).attrs["env_args"] = json.dumps({"catheter_backend": "legacy"})
     with pytest.raises(run_workflow.UsageError, match="conflicting fluoro_hardware_sampling"):
         run_workflow._write_recording_metadata(recording("old", "--fluoro-hardware-sampling"))
     (old / "run.json").unlink()
@@ -1360,12 +1550,12 @@ def test_navigation_replay_checks_the_tip_path_in_its_run_directory(tmp_path):
 
     path = tmp_path / "demos.hdf5"
     with h5py.File(path, "w") as handle:
-        handle.create_group("data").attrs["env_args"] = json.dumps({"catheter_backend": "legacy"})
+        _replay_data(handle).attrs["env_args"] = json.dumps({"catheter_backend": "legacy"})
     built = _plan("endoluminal_navigation", "--replay", str(path), "--run-dir", str(tmp_path / "replay"))
     assert built.env["I4H_REPLAY_TIP_CHECK"] == str(tmp_path / "replay" / "replay_tip_world_m.npz")
     assert "I4H_REPLAY_TIP_CHECK" not in _plan("endoluminal_navigation", "--mode", "demo").env
     recording = tmp_path / "psm.hdf5"
-    recording.touch()
+    _recording(recording)
     assert "I4H_REPLAY_TIP_CHECK" not in _plan("surgical_coupled_poke", "--replay", str(recording)).env
     with pytest.raises(run_workflow.UsageError, match="replay_tip_world_m.npz"):
         _plan("endoluminal_navigation", "--replay", str(path), "--record")
@@ -1380,7 +1570,7 @@ def test_fluoroscopy_replay_resolution(recorded, tmp_path):
     if recorded is not None:
         metadata["fluoro_resolution"] = recorded
     with h5py.File(path, "w") as handle:
-        handle.create_group("data").attrs["env_args"] = json.dumps(metadata)
+        _replay_data(handle).attrs["env_args"] = json.dumps(metadata)
     command = _plan("endoluminal_navigation", "--replay", str(path)).command
     if recorded is None:
         assert "--fluoro_resolution" not in command
@@ -1520,7 +1710,7 @@ def test_nsys_range_cannot_profile_teleoperation():
 
 def test_nsys_range_cannot_profile_a_replay(tmp_path):
     recording = tmp_path / "demos.hdf5"
-    recording.write_bytes(b"")
+    _recording(recording)
     with pytest.raises(run_workflow.UsageError, match="replay_demos.py"):
         _plan("surgical_coupled_poke", "--replay", str(recording), "--nsys-range")
 
@@ -1528,7 +1718,7 @@ def test_nsys_range_cannot_profile_a_replay(tmp_path):
 @pytest.mark.parametrize("record", [[], ["replay.hdf5"]])
 def test_record_cannot_capture_a_replay(tmp_path, record):
     recording = tmp_path / "demos.hdf5"
-    recording.write_bytes(b"")
+    _recording(recording)
     with pytest.raises(run_workflow.UsageError, match="--record does not apply to --replay"):
         _plan("surgical_coupled_poke", "--replay", str(recording), "--record", *record)
 
@@ -1547,7 +1737,7 @@ def test_replay_accepts_null_optional_hash_lists_but_rejects_changed_anatomy(tmp
     twin.write_text("patient")
     record = tmp_path / "demos.hdf5"
     with h5py.File(record, "w") as f:
-        f.create_group("data").attrs["env_args"] = json.dumps(
+        _replay_data(f).attrs["env_args"] = json.dumps(
             dict(
                 catheter_backend="numerical",
                 numerical_sim_revision="recorded",
@@ -1570,7 +1760,7 @@ def test_replay_revision_error_names_both_and_matching_checkout(tmp_path, monkey
 
     record = tmp_path / "demos.hdf5"
     with h5py.File(record, "w") as f:
-        f.create_group("data").attrs["env_args"] = json.dumps(
+        _replay_data(f).attrs["env_args"] = json.dumps(
             dict(catheter_backend="numerical", numerical_sim_revision="recorded123", continuation_schema_version=1)
         )
     monkeypatch.setattr(run_workflow, "installed_numerical_revision", lambda: "installed456")
@@ -1589,7 +1779,7 @@ def test_append_solver_conflict_names_both_solvers_and_remedies(tmp_path, monkey
     path = tmp_path / "demos.hdf5"
     if native:
         with h5py.File(path, "w") as f:
-            f.create_group("data").attrs["env_args"] = json.dumps({"catheter_backend": "legacy"})
+            _replay_data(f).attrs["env_args"] = json.dumps({"catheter_backend": "legacy"})
     else:
         (tmp_path / "run.json").write_text(json.dumps(dict(catheter_backend="legacy", patient_twin=None)))
     plan = _plan(
@@ -1619,7 +1809,7 @@ def test_replay_does_not_ignore_an_explicit_empty_hash_list(tmp_path, monkeypatc
     twin.write_text("patient")
     path = tmp_path / "demos.hdf5"
     with h5py.File(path, "w") as f:
-        f.create_group("data").attrs["env_args"] = json.dumps(
+        _replay_data(f).attrs["env_args"] = json.dumps(
             dict(
                 catheter_backend="legacy",
                 patient_twin=str(twin),

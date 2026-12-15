@@ -1,13 +1,9 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""GR00T N1.5 and N1.6 load their weights straight onto an aarch64 host's discrete GPU (NVBug 7083331).
+"""NVBug 7083331: GPU loading stays available explicitly, with CPU-first as default.
 
-On DGX Station (GB300) the stock load, float32 or bfloat16 on the CPU and then
-``model.to()`` tensor by tensor, took 25-126 s per start. The two third_party
-patches read the shards straight into GPU memory, by default only on an aarch64
-host with a discrete GPU. These tests exercise the
-patched decision without torch or a GPU, and check that setup applies both
-patches once, also on a checkout that already has them.
+QA measured the automatic GPU load 2-6x slower on Station. These CPU checks
+verify selection and patch migration; they do not establish platform performance.
 """
 
 from __future__ import annotations
@@ -71,7 +67,14 @@ class FakeTorch:
 
 def load_on_device(tmp_path: Path, stack: str, *, machine: str, integrated: bool, environ: dict[str, str]):
     """The patched ``load_on_device``, bound to a fake host."""
-    source = preimage(tmp_path, PATCHES[stack]).read_text()
+    target = preimage(tmp_path, PATCHES[stack])
+    subprocess.run(
+        ["git", "apply", str(THIRD_PARTY / f"gr00t_n{stack[-3:].replace('.', '')}_load_opt_in.patch")],
+        cwd=tmp_path,
+        check=True,
+        env=GIT_ENV,
+    )
+    source = target.read_text()
     function = re.search(r"(?ms)^def load_on_device\(.*?(?=^\S)", source)
     assert function, f"the {stack} patch must define load_on_device"
     namespace = {
@@ -88,20 +91,21 @@ def load_on_device(tmp_path: Path, stack: str, *, machine: str, integrated: bool
 @pytest.mark.parametrize(
     ("machine", "integrated", "environ", "device", "expected"),
     [
-        # DGX Station: aarch64 with a discrete GB300 loads on the GPU, at the index CUDA chose.
-        ("aarch64", False, {}, "cuda", ("cuda", 0)),
-        ("aarch64", False, {}, "cuda:1", ("cuda", 1)),
-        ("aarch64", False, {}, 0, ("cuda", 0)),
+        # DGX Station keeps CPU-first loading until a faster path is measured and qualified.
+        ("aarch64", False, {}, "cuda", None),
+        ("aarch64", False, {}, "cuda:1", None),
+        ("aarch64", False, {}, 0, None),
         # x86 and the integrated GPUs (DGX Spark, Thor) keep the stock load by default.
         ("x86_64", False, {}, "cuda", None),
         ("aarch64", True, {}, "cuda", None),
         # The override chooses either way, and a CPU run never loads on a GPU.
+        ("aarch64", False, {"I4H_GR00T_LOAD_ON_DEVICE": "1"}, "cuda:1", ("cuda", 1)),
         ("x86_64", False, {"I4H_GR00T_LOAD_ON_DEVICE": "1"}, "cuda", ("cuda", 0)),
         ("aarch64", False, {"I4H_GR00T_LOAD_ON_DEVICE": " Off"}, "cuda", None),
         ("aarch64", False, {"I4H_GR00T_LOAD_ON_DEVICE": "1"}, "cpu", None),
     ],
 )
-def test_the_gpu_load_is_the_default_only_on_aarch64_with_a_discrete_gpu(
+def test_gpu_loading_requires_explicit_opt_in_on_every_platform(
     tmp_path, stack, machine, integrated, environ, device, expected
 ) -> None:
     choose = load_on_device(tmp_path, stack, machine=machine, integrated=integrated, environ=environ)
@@ -197,3 +201,52 @@ def test_the_patches_apply_to_the_pinned_sources_and_rerun_cleanly(tmp_path) -> 
     subprocess.run(["git", "init", "-q"], cwd=tmp_path / "n16", check=True, env=GIT_ENV)
     subprocess.run(["git", "apply", str(PATCHES["Isaac-GR00T-1.6"])], cwd=tmp_path / "n16", check=True, env=GIT_ENV)
     assert _check(tmp_path / "n16", PATCHES["Isaac-GR00T-1.6"], reverse=True)
+
+
+@pytest.mark.parametrize("state", ["fresh", "original", "opt_in"])
+def test_setup_migrates_all_patch_states_and_is_idempotent(tmp_path, state):
+    """Run the actual setup blocks against pinned source files, twice per starting state."""
+    sources = {
+        "Isaac-GR00T-1.5": (
+            "gr00t/model/policy.py",
+            "gr00t/model/gr00t_n1.py",
+            "gr00t/model/action_head/flow_matching_action_head.py",
+        ),
+        "Isaac-GR00T-1.6": ("gr00t/policy/gr00t_policy.py",),
+    }
+    for stack, paths in sources.items():
+        repo = tmp_path / stack
+        for path in paths:
+            target = repo / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(_checkout_file(stack, path))
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True, env=GIT_ENV)
+        if state != "fresh":
+            patches = ([FUTURE_TOKENS] if stack.endswith("1.5") else []) + [PATCHES[stack]]
+            if state == "opt_in":
+                patches.append(THIRD_PARTY / f"gr00t_n{stack[-3:].replace('.', '')}_load_opt_in.patch")
+            for patch in patches:
+                subprocess.run(["git", "apply", str(patch)], cwd=repo, check=True, env=GIT_ENV)
+    # The patch files live in setup's THIRD_PARTY_DIR too.
+    for patch in THIRD_PARTY.glob("*.patch"):
+        (tmp_path / patch.name).symlink_to(patch)
+    setup = (THIRD_PARTY / "setup.sh").read_text()
+    helper = setup[setup.index("apply_patch_once() {") : setup.index("checkout_ref() {")]
+    blocks = setup[
+        setup.index('if [[ -d "${THIRD_PARTY_DIR}/${GR00T_15_DIR}/.git"') : setup.index(
+            'if [[ -d "${THIRD_PARTY_DIR}/${RLINF_DIR}/.git"'
+        )
+    ]
+    env = {
+        **GIT_ENV,
+        "THIRD_PARTY_DIR": str(tmp_path),
+        "GR00T_15_DIR": "Isaac-GR00T-1.5",
+        "GR00T_16_DIR": "Isaac-GR00T-1.6",
+        "LOG_PREFIX": "test",
+    }
+    for _ in range(2):
+        subprocess.run(["bash", "-euc", helper + blocks], check=True, env=env, capture_output=True)
+    for stack, paths in sources.items():
+        source = (tmp_path / stack / paths[0]).read_text()
+        assert source.count("def load_on_device(") == 1
+        assert 'if platform.machine() == "aarch64"' not in source
