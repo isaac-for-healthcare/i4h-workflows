@@ -10,6 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import h5py
 import pytest
 
 from i4h_common.manifest import load_scene_spec
@@ -118,7 +119,11 @@ def test_replay_uses_isaac_lab_with_the_same_environment(tmp_path) -> None:
     replay = _run_sh(_dry_run(tmp_path, "ultrasound_liver_scan"), "--replay")
     recording = Path(_option(replay, "--replay"))
     recording.parent.mkdir(parents=True, exist_ok=True)
-    recording.touch()
+    with h5py.File(recording, "w") as handle:
+        handle.attrs["format_version"] = 1
+        data = handle.create_group("data")
+        data.attrs["env_args"] = '{"env_name": "panda_phantom"}'
+        data.create_group("demo_0").create_dataset("actions", data=[[0.0]])
     command = run_workflow.plan(replay).command
 
     assert _option(replay, "--replay") == str(tmp_path / "run/data/filtered.hdf5")

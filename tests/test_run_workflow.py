@@ -31,6 +31,21 @@ def _plan(*argv: str):
     return run_workflow.plan(list(argv))
 
 
+def _replay_data(handle):
+    """A minimal Isaac Lab recording; tests may replace its provenance metadata."""
+    data = handle.create_group("data")
+    data.attrs["env_args"] = json.dumps({"env_name": ""})
+    data.create_group("demo_0").create_dataset("actions", data=[[0.0]])
+    return data
+
+
+def _recording(path):
+    import h5py
+
+    with h5py.File(path, "w") as handle:
+        _replay_data(handle)
+
+
 def _served_tasks(stack: str) -> set[str]:
     tree = ast.parse((ROOT / "tasks" / stack / "i4h_tasks" / stack / "serve.py").read_text())
     for node in tree.body:
@@ -95,7 +110,7 @@ def test_a_malformed_declaration_is_named_not_a_traceback(tmp_path, text: str, m
 @pytest.mark.parametrize("second", ["scene: soarm_scissors\n", "scene: [\n"])
 def test_a_workflow_id_declared_twice_names_both_files(tmp_path, second: str) -> None:
     """run.sh finds a workflow by its id alone, so a second declaration must not silently replace the first."""
-    first = _declare(tmp_path, "laparoscopic-robotics", "same", "scene: psm_reach\n")
+    first = _declare(tmp_path, "laparoscopic-robotics", "same", "scene: coupled_poke\n")
     other = _declare(tmp_path, "ultrasound-robotics", "same", second)
     with pytest.raises(run_workflow.UsageError) as raised:
         run_workflow.load_workflows(tmp_path)
@@ -116,7 +131,7 @@ def test_every_mode_composes_a_command(name: str, tmp_path) -> None:
             import h5py
 
             with h5py.File(tmp_path / "demos.hdf5", "w") as handle:
-                handle.create_group("data")
+                _replay_data(handle)
             if name in ("endoluminal_navigation", "endoluminal_navigation_arm"):
                 argv += ["--catheter-backend", "legacy"]
             argv += ["--replay", str(tmp_path / "demos.hdf5")]
@@ -199,7 +214,7 @@ def test_show_prints_how_the_vlm_grades_the_scenes_recordings(capsys, tmp_path, 
 
 
 def test_show_prints_no_grading_for_a_scene_without_an_annotate_block(capsys) -> None:
-    built = _plan("surgical_reach_psm", "--rule-based")
+    built = _plan("surgical_coupled_poke", "--rule-based")
     assert "annotate" not in (run_workflow._scene_manifest(built.workflow.scene) or {})
     run_workflow.show(built)
     assert "VLM grading" not in capsys.readouterr().out
@@ -207,12 +222,12 @@ def test_show_prints_no_grading_for_a_scene_without_an_annotate_block(capsys) ->
 
 def test_recording_paths_follow_the_caller(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("I4H_CALLER_CWD", str(tmp_path))
-    built = _plan("surgical_reach_psm", "--rule-based", "--record", "out/verify.hdf5", "--headless")
+    built = _plan("surgical_coupled_poke", "--rule-based", "--record", "out/verify.hdf5", "--headless")
     command = built.command
     assert command[command.index("--recorder_dataset_export_dir_path") + 1] == str(tmp_path / "out")
     assert command[command.index("--recorder_dataset_filename") + 1] == "verify"
     assert "--viz" not in command
-    default = _plan("surgical_reach_psm", "--rule-based", "--record", "--run-dir", "r")
+    default = _plan("surgical_coupled_poke", "--rule-based", "--record", "--run-dir", "r")
     assert default.record == tmp_path / "r" / "demos.hdf5"
 
 
@@ -261,17 +276,17 @@ def test_launcher_options_go_before_the_environment_and_its_own_after() -> None:
 
 
 def test_without_a_mode_the_scene_opens_and_holds() -> None:
-    built = _plan("surgical_reach_psm")
+    built = _plan("surgical_coupled_poke")
     assert built.mode == "idle"
     assert built.command[built.command.index("--policy_type") + 1] == run_workflow.HOLD_POLICY
 
 
 def test_a_bare_scene_can_be_viewed_but_not_controlled() -> None:
-    built = _plan("psm_reach", "--live")
+    built = _plan("coupled_poke", "--live")
     assert built.command[built.command.index("--policy_type") + 1] == run_workflow.HOLD_POLICY
     assert any(arg.startswith("--kit_args=") for arg in built.command)
     with pytest.raises(run_workflow.UsageError, match="no mode 'rule-based'"):
-        _plan("psm_reach", "--rule-based")
+        _plan("coupled_poke", "--rule-based")
 
 
 def test_a_bare_scene_runs_with_the_presets_and_environment_of_its_workflow() -> None:
@@ -279,17 +294,17 @@ def test_a_bare_scene_runs_with_the_presets_and_environment_of_its_workflow() ->
     assert built.command[built.command.index("--presets") + 1] == "newton"
     with pytest.raises(run_workflow.UsageError, match="runs only with --presets newton, not physx"):
         _plan("h2_tablecloth", "--presets", "physx")
-    assert "--presets" not in _plan("psm_reach").command
+    assert "--presets" not in _plan("coupled_poke").command
 
 
 def test_a_bare_scene_takes_only_what_all_its_workflows_agree_on(monkeypatch) -> None:
     declared = {
-        "a": run_workflow.Workflow(name="a", scene="psm_reach", presets=["newton"], env={"X": "1", "Y": "1"}),
-        "b": run_workflow.Workflow(name="b", scene="psm_reach", presets=["physx"], env={"X": "1", "Y": "2"}),
+        "a": run_workflow.Workflow(name="a", scene="coupled_poke", presets=["newton"], env={"X": "1", "Y": "1"}),
+        "b": run_workflow.Workflow(name="b", scene="coupled_poke", presets=["physx"], env={"X": "1", "Y": "2"}),
     }
     monkeypatch.setattr(run_workflow, "load_workflows", lambda: declared)
 
-    bare = run_workflow.resolve("psm_reach")
+    bare = run_workflow.resolve("coupled_poke")
 
     assert bare.presets == []
     assert bare.env == {"X": "1"}
@@ -298,16 +313,16 @@ def test_a_bare_scene_takes_only_what_all_its_workflows_agree_on(monkeypatch) ->
 @pytest.mark.parametrize("option", ["--attempts", "--record-failures", "--prompt", "--python-server"])
 def test_retired_options_say_what_replaces_them(option: str) -> None:
     with pytest.raises(run_workflow.UsageError, match="no longer supported"):
-        _plan("surgical_reach_psm", option, "x")
+        _plan("surgical_coupled_poke", option, "x")
 
 
 def test_a_negative_episode_step_cap_is_refused_but_zero_and_the_budget_are_kept(capsys) -> None:
     with pytest.raises(run_workflow.UsageError, match="--episode-steps must be 0 .* not -1"):
-        _plan("surgical_reach_psm", "--rule-based", "--episode-steps", "-1")
-    assert run_workflow.main(["surgical_reach_psm", "--rule-based", "--dry-run", "--episode-steps", "-1"]) == 2
+        _plan("surgical_coupled_poke", "--rule-based", "--episode-steps", "-1")
+    assert run_workflow.main(["surgical_coupled_poke", "--rule-based", "--dry-run", "--episode-steps", "-1"]) == 2
     assert capsys.readouterr().err.startswith("run.sh: --episode-steps")
     for steps in ("0", "150"):
-        command = _plan("surgical_reach_psm", "--rule-based", "--episode-steps", steps).command
+        command = _plan("surgical_coupled_poke", "--rule-based", "--episode-steps", steps).command
         assert command[command.index("--episode_steps") + 1] == steps
 
 
@@ -322,7 +337,9 @@ def test_a_negative_episode_step_cap_is_refused_but_zero_and_the_budget_are_kept
 )
 def test_above_budget_cap_is_refused_before_any_run_directory_exists(tmp_path, capsys, options):
     output = tmp_path / "must-not-exist"
-    result = run_workflow.main(["surgical_reach_psm", "--rule-based", "--dry-run", "--run-dir", str(output), *options])
+    result = run_workflow.main(
+        ["surgical_coupled_poke", "--rule-based", "--dry-run", "--run-dir", str(output), *options]
+    )
     assert result == 2
     assert "150-step budget" in capsys.readouterr().err
     assert not output.exists()
@@ -330,8 +347,8 @@ def test_above_budget_cap_is_refused_before_any_run_directory_exists(tmp_path, c
 
 def test_replay_can_match_a_recording_longer_than_the_scene_budget(tmp_path):
     recording = tmp_path / "long.hdf5"
-    recording.touch()
-    built = _plan("surgical_reach_psm", "--replay", str(recording), "--episode-steps", "1000")
+    _recording(recording)
+    built = _plan("surgical_coupled_poke", "--replay", str(recording), "--episode-steps", "1000")
     assert built.command[built.command.index("--episode_steps") + 1] == "1000"
 
 
@@ -346,7 +363,9 @@ def test_show_prints_explicit_cuda_device_without_arena(monkeypatch, tmp_path, c
     monkeypatch.setattr(run_workflow, "ARENA_PYTHON", tmp_path / "missing-arena-python")
     output = tmp_path / "must-not-exist"
     assert (
-        run_workflow.main(["show", "surgical_reach_psm", "--rule-based", "--device", device, "--run-dir", str(output)])
+        run_workflow.main(
+            ["show", "surgical_coupled_poke", "--rule-based", "--device", device, "--run-dir", str(output)]
+        )
         == 0
     )
     captured = capsys.readouterr()
@@ -366,7 +385,8 @@ def test_explicit_cuda_device_is_validated_before_the_launcher_can_start(monkeyp
     monkeypatch.setattr(gpu, "validate_cuda_device", reject)
     output = tmp_path / "must-not-exist"
     assert (
-        run_workflow.main(["surgical_reach_psm", "--rule-based", "--device", "cuda:9", "--run-dir", str(output)]) == 2
+        run_workflow.main(["surgical_coupled_poke", "--rule-based", "--device", "cuda:9", "--run-dir", str(output)])
+        == 2
     )
     assert "cuda:9" in capsys.readouterr().err
     assert not output.exists()
@@ -400,7 +420,7 @@ def test_a_policy_endpoint_with_a_port_still_connects() -> None:
 @pytest.mark.parametrize("value", ["newtn", "bullet"])
 def test_an_unknown_physics_preset_is_refused_before_launch(value: str, capsys) -> None:
     with pytest.raises(SystemExit) as raised:
-        _plan("surgical_reach_psm", "--rule-based", "--presets", value)
+        _plan("surgical_coupled_poke", "--rule-based", "--presets", value)
     assert raised.value.code == 2
     assert "invalid choice" in capsys.readouterr().err
 
@@ -428,7 +448,7 @@ def test_a_non_positive_fluoroscopy_resolution_is_refused_before_launch(edge: st
 
 def test_the_fluoroscopy_resolution_applies_only_to_navigation() -> None:
     with pytest.raises(run_workflow.UsageError, match="only to navigation workflows"):
-        _plan("surgical_reach_psm", "--rule-based", "--fluoro-resolution", "512")
+        _plan("surgical_coupled_poke", "--rule-based", "--fluoro-resolution", "512")
 
 
 def test_usage_lists_every_option_the_parser_accepts() -> None:
@@ -444,10 +464,10 @@ def test_a_one_environment_scene_refuses_more_environments_before_launch(name: s
         _plan(name, "--idle", "--envs", "2")
     assert _plan(name, "--idle", "--envs", "1").command.count("--num_envs") == 1
     assert "--num_envs" not in _plan(name, "--idle").command
-    assert _plan("psm_reach", "--envs", "4").command.count("--num_envs") == 1  # No limit declared.
+    assert _plan("coupled_poke", "--envs", "4").command.count("--num_envs") == 1  # No limit declared.
 
 
-@pytest.mark.parametrize("argv", [["lint"], ["lint", "--all"], ["lint", "surgical_reach_psm"]])
+@pytest.mark.parametrize("argv", [["lint"], ["lint", "--all"], ["lint", "surgical_coupled_poke"]])
 def test_retired_subcommands_say_what_replaces_them(argv: list[str], capsys) -> None:
     assert run_workflow.main(argv) == 2
     error = capsys.readouterr().err
@@ -515,7 +535,7 @@ def _episode_results(built, *successes) -> None:
 
 
 def test_the_summary_counts_the_episodes_the_success_term_judged(tmp_path) -> None:
-    built = _plan("surgical_reach_psm", "--rule-based", "--episodes", "2", "--run-dir", str(tmp_path))
+    built = _plan("surgical_coupled_poke", "--rule-based", "--episodes", "2", "--run-dir", str(tmp_path))
     _episode_results(built, True, False)
     assert run_workflow._summary(built) == "1/2 episodes succeeded"
 
@@ -530,7 +550,7 @@ def test_a_mode_the_success_term_does_not_judge_reports_the_episodes_it_ran(tmp_
 
 
 def test_the_summary_says_when_a_run_ended_before_its_episodes(tmp_path) -> None:
-    built = _plan("surgical_reach_psm", "--rule-based", "--episodes", "3", "--run-dir", str(tmp_path))
+    built = _plan("surgical_coupled_poke", "--rule-based", "--episodes", "3", "--run-dir", str(tmp_path))
     _episode_results(built, True)
     assert run_workflow._summary(built) == "1/1 episodes succeeded (1 of 3 requested)"
 
@@ -574,7 +594,7 @@ def test_stop_ends_only_the_runs_this_checkout_recorded(tmp_path, monkeypatch) -
     try:
         # A launcher that is gone, as after a SIGKILL, with the group it started still running.
         run_workflow._write_pid_file(
-            tmp_path / f"surgical_reach_psm.{os.getpid() + 10_000_000}",
+            tmp_path / f"surgical_coupled_poke.{os.getpid() + 10_000_000}",
             (os.getpid() + 10_000_000, "1"),
             [(ours.pid, run_workflow._start_time(ours.pid))],
         )
@@ -620,9 +640,9 @@ def test_stop_asks_the_launcher_first(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(run_workflow, "PID_DIR", tmp_path)
     launcher, group = _orphan(), _orphan()
     try:
-        _record(tmp_path, "surgical_reach_psm", launcher, group)
+        _record(tmp_path, "surgical_coupled_poke", launcher, group)
         started = time.monotonic()
-        assert run_workflow.stop("surgical_reach_psm") == 0
+        assert run_workflow.stop("surgical_coupled_poke") == 0
         assert time.monotonic() - started < 10.0
         assert not run_workflow._running(launcher)
         assert not run_workflow._running(group)
@@ -675,7 +695,7 @@ def test_stop_skips_a_reused_pid_owned_by_another_user(tmp_path, monkeypatch, ca
 def test_stop_ignores_temporary_and_hidden_files(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(run_workflow, "PID_DIR", tmp_path)
     (tmp_path / ".tmp").mkdir()
-    writing = tmp_path / ".tmp" / "surgical_reach_psm.123"
+    writing = tmp_path / ".tmp" / "surgical_coupled_poke.123"
     writing.write_text("group 1")
     hidden = tmp_path / ".hidden.123"
     hidden.write_text("not a pid file")
@@ -685,7 +705,7 @@ def test_stop_ignores_temporary_and_hidden_files(tmp_path, monkeypatch) -> None:
 
 
 def test_a_pid_file_removed_while_it_is_written_is_written_again(tmp_path) -> None:
-    path = tmp_path / f"surgical_reach_psm.{os.getpid()}"
+    path = tmp_path / f"surgical_coupled_poke.{os.getpid()}"
     run_workflow._write_pid_file(path, (os.getpid(), "7"), [(1, "1")])
     path.unlink()
     run_workflow._write_pid_file(path, (os.getpid(), "7"), [(1, "1"), (2, "2")])
@@ -715,7 +735,7 @@ def test_stop_skips_a_group_whose_leader_exited(tmp_path, monkeypatch, capsys, w
             time.sleep(0.1)
         (child,) = (pid for pid in _group_members(leader) if pid != leader)
         if when == "before-the-stop":
-            _record(tmp_path, "surgical_reach_psm", None, leader)
+            _record(tmp_path, "surgical_coupled_poke", None, leader)
             os.kill(leader, signal.SIGKILL)
             while run_workflow._stat(leader) is not None and time.monotonic() < deadline:
                 time.sleep(0.1)
@@ -733,7 +753,7 @@ def test_stop_skips_a_group_whose_leader_exited(tmp_path, monkeypatch, capsys, w
             )
             launcher = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True)
             assert launcher.stdout.readline().strip() == "ready"
-            _record(tmp_path, "surgical_reach_psm", launcher.pid, leader)
+            _record(tmp_path, "surgical_coupled_poke", launcher.pid, leader)
         assert run_workflow.stop("all") == 0
         out = capsys.readouterr().out
         assert run_workflow._running(child)
@@ -935,7 +955,182 @@ def test_a_hangup_stops_the_trainer_unless_nohup_ignores_it(train_checkout, nohu
 
 def test_replay_names_a_missing_recording_before_anything_starts(tmp_path) -> None:
     with pytest.raises(run_workflow.UsageError, match="no recording at"):
-        _plan("surgical_reach_psm", "--replay", str(tmp_path / "absent.hdf5"))
+        _plan("surgical_coupled_poke", "--replay", str(tmp_path / "absent.hdf5"))
+
+
+@pytest.mark.parametrize(
+    "kind,reason",
+    [
+        ("text", "file signature"),
+        ("truncated", "truncated file"),
+        ("no_data", "missing /data group"),
+        ("data_dataset", "missing /data group"),
+        ("empty", "no episodes"),
+        ("legacy", "matching runtime"),
+        ("bad_json", "cannot read recording"),
+        ("json_list", "JSON object"),
+        ("demo_dataset", "expected a demo_"),
+        ("no_actions", "missing top-level actions"),
+        ("nested_actions", "obs/actions is offline-only"),
+        ("empty_actions", "non-empty numeric"),
+        ("vector_actions", "shape"),
+        ("text_actions", "numeric"),
+    ],
+)
+def test_replay_rejects_bad_recordings_before_launch(tmp_path, kind, reason):
+    import h5py
+
+    recording = tmp_path / "bad.hdf5"
+    _recording(recording)
+    with h5py.File(recording, "a") as handle:
+        data = handle["data"]
+        demo = data["demo_0"]
+        if kind in ("no_data", "data_dataset"):
+            del handle["data"]
+            if kind == "data_dataset":
+                handle.create_dataset("data", data=[0])
+        elif kind in ("empty", "demo_dataset"):
+            del data["demo_0"]
+            if kind == "demo_dataset":
+                data.create_dataset("demo_0", data=[0])
+        elif kind == "legacy":
+            del data.attrs["env_args"]
+            data.attrs["workflow"] = "surgical_lift_block"
+        elif kind in ("bad_json", "json_list"):
+            data.attrs["env_args"] = "{" if kind == "bad_json" else "[]"
+        elif kind.endswith("actions"):
+            del demo["actions"]
+            if kind == "nested_actions":
+                demo.create_group("obs").create_dataset("actions", data=[[0.0]])
+            elif kind == "empty_actions":
+                demo.create_dataset("actions", shape=(0, 3), dtype="f4")
+            elif kind == "vector_actions":
+                demo.create_dataset("actions", data=[0.0])
+            elif kind == "text_actions":
+                demo.create_dataset("actions", data=[[b"invalid"]])
+    if kind == "text":
+        recording.write_text("not HDF5")
+    elif kind == "truncated":
+        recording.write_bytes(recording.read_bytes()[: recording.stat().st_size // 2])
+    before = recording.read_bytes()
+    run_dir = tmp_path / "run"
+    # Exercise the actual CLI entry point: failure must happen before run() can
+    # reserve the directory or try to launch the (absent) Kit environment.
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts/run_workflow.py"),
+            "surgical_coupled_poke",
+            "--replay",
+            str(recording),
+            "--run-dir",
+            str(run_dir),
+        ],
+        env={**os.environ, "PYTHONPATH": str(ROOT / "common")},
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode == 2, result.stderr
+    assert str(recording) in result.stderr
+    assert reason in result.stderr
+    assert "Traceback" not in result.stderr
+    assert not run_dir.exists()
+    assert recording.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "indices",
+    [
+        ["--episode", "-1"],
+        ["--episode-index", "2"],
+        ["--", "--select_episodes", "0", "2"],
+        ["--", "--select_episodes=-1"],
+        ["--", "--select_episode", "2"],
+        ["--", "--select_e=-1"],
+    ],
+)
+def test_replay_rejects_indices_outside_recording(tmp_path, indices):
+    import h5py
+
+    recording = tmp_path / "two.hdf5"
+    _recording(recording)
+    with h5py.File(recording, "a") as handle:
+        handle["data"].create_group("demo_1").create_dataset("actions", data=[[0.0]])
+    with pytest.raises(run_workflow.UsageError) as raised:
+        _plan("surgical_coupled_poke", "--replay", str(recording), *indices)
+    assert str(recording) in str(raised.value)
+    assert "has 2 episodes; asked for index" in str(raised.value)
+    run_dir = tmp_path / "run"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts/run_workflow.py"),
+            "surgical_coupled_poke",
+            "--replay",
+            str(recording),
+            "--run-dir",
+            str(run_dir),
+            *indices,
+        ],
+        env={**os.environ, "PYTHONPATH": str(ROOT / "common")},
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode == 2
+    assert str(raised.value) in result.stderr
+    assert "Traceback" not in result.stderr
+    assert not run_dir.exists()
+
+
+@pytest.mark.parametrize("flag", ["--dataset_file", "--dataset_f", "--dataset"])
+@pytest.mark.parametrize("equals", [False, True])
+def test_replay_rejects_forwarded_recording_override(tmp_path, flag, equals):
+    import h5py
+
+    recording = tmp_path / "two.hdf5"
+    override = tmp_path / "one.hdf5"
+    _recording(recording)
+    _recording(override)
+    with h5py.File(recording, "a") as handle:
+        handle["data"].create_group("demo_1").create_dataset("actions", data=[[0.0]])
+    forwarded = [f"{flag}={override}"] if equals else [flag, str(override)]
+    argv = ["surgical_coupled_poke", "--replay", str(recording), "--episode", "1", "--", *forwarded]
+    with pytest.raises(run_workflow.UsageError, match="--dataset_file cannot override --replay"):
+        _plan(*argv)
+    run_dir = tmp_path / "run"
+    argv[1:1] = ["--run-dir", str(run_dir)]
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "scripts/run_workflow.py"), *argv],
+        env={**os.environ, "PYTHONPATH": str(ROOT / "common")},
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode == 2
+    assert "--dataset_file cannot override --replay" in result.stderr
+    assert str(recording) in result.stderr
+    assert "Traceback" not in result.stderr
+    assert not run_dir.exists()
+
+
+@pytest.mark.parametrize("insertion_order", [False, True])
+def test_replay_accepts_valid_indices_and_preserves_input(tmp_path, insertion_order):
+    import h5py
+
+    recording = tmp_path / "valid.hdf5"
+    with h5py.File(recording, "w") as handle:
+        data = handle.create_group("data", track_order=insertion_order)
+        data.attrs["env_args"] = json.dumps({"env_name": ""})
+        for name in ("demo_2", "demo_10", "demo_0"):
+            data.create_group(name).create_dataset("actions", data=[[0.0]])
+    before = recording.read_bytes()
+    for index in range(3):
+        built = _plan("surgical_coupled_poke", "--replay", str(recording), "--episode", str(index))
+        assert built.command[built.command.index("--select_episodes") + 1] == str(index)
+    assert "--select_episodes" not in _plan("surgical_coupled_poke", "--replay", str(recording)).command
+    assert recording.read_bytes() == before
 
 
 def test_declared_tool_path_is_independent_of_checkout_globbing(tmp_path, monkeypatch):
@@ -947,7 +1142,7 @@ def test_declared_tool_path_is_independent_of_checkout_globbing(tmp_path, monkey
     monkeypatch.setattr("i4h_common.paths.package_source", lambda *args: pinned.parent.parent)
     assert _plan("scissor_pick_and_place", "--teleop").command[1] == str(pinned / "record_demos.py")
     recording = tmp_path / "input.hdf5"
-    recording.touch()
+    _recording(recording)
     assert _plan("scissor_pick_and_place", "--replay", str(recording)).command[1] == str(pinned / "replay_demos.py")
 
 
@@ -966,7 +1161,7 @@ def test_same_timestamp_runs_reserve_unique_directories_and_keep_independent_res
     from concurrent.futures import ThreadPoolExecutor
     from dataclasses import replace
 
-    first = _plan("surgical_reach_psm", "--rule-based", "--record", "--run-dir", str(tmp_path / "20261120_120000"))
+    first = _plan("surgical_coupled_poke", "--rule-based", "--record", "--run-dir", str(tmp_path / "20261120_120000"))
     plans = [replace(first, command=first.command.copy(), default_run_dir=True) for _ in range(8)]
     for built in plans:
         built.default_record = True
@@ -998,7 +1193,7 @@ def test_same_timestamp_runs_reserve_unique_directories_and_keep_independent_res
 
 def test_previews_do_not_reserve_and_explicit_paths_survive_reservation(tmp_path):
     built = _plan(
-        "surgical_reach_psm",
+        "surgical_coupled_poke",
         "--rule-based",
         "--record",
         str(tmp_path / "external/data.hdf5"),
@@ -1061,7 +1256,7 @@ def test_missing_patient_manifest_does_not_publish_provenance(tmp_path):
 def test_explicit_recording_under_original_outputs_keeps_its_path_on_collision(tmp_path):
     original = tmp_path / "20261120_120000"
     explicit = original / "outputs/custom.hdf5"
-    built = _plan("surgical_reach_psm", "--rule-based", "--run-dir", str(original), "--record", str(explicit))
+    built = _plan("surgical_coupled_poke", "--rule-based", "--run-dir", str(original), "--record", str(explicit))
     built.default_run_dir = True
     original.mkdir()
     run_workflow._reserve_run_directory(built)
@@ -1076,7 +1271,7 @@ def test_missing_lab_source_is_reported_only_for_modes_that_need_tools(monkeypat
         raise KeyError("isaaclab-dev")
 
     monkeypatch.setattr("i4h_common.paths.package_source", missing)
-    assert _plan("surgical_reach_psm", "--rule-based").mode == "rule-based"
+    assert _plan("surgical_coupled_poke", "--rule-based").mode == "rule-based"
     with pytest.raises(run_workflow.UsageError, match="declare a valid path source for isaaclab-dev"):
         _plan("scissor_pick_and_place", "--teleop")
 
@@ -1084,7 +1279,7 @@ def test_missing_lab_source_is_reported_only_for_modes_that_need_tools(monkeypat
 @pytest.mark.parametrize("teleop", [True, False])
 def test_default_record_tracks_automatic_and_explicit_paths(teleop, tmp_path):
     mode = ["--teleop", "--record"] if teleop else ["--rule-based", "--record"]
-    workflow = "scissor_pick_and_place" if teleop else "surgical_reach_psm"
+    workflow = "scissor_pick_and_place" if teleop else "surgical_coupled_poke"
     assert _plan(workflow, *mode).default_record
     explicit = ["--teleop", "--record"] if teleop else mode
     assert not _plan(workflow, *explicit, str(tmp_path / "explicit.hdf5")).default_record
@@ -1096,7 +1291,7 @@ def test_backend_is_forwarded_through_every_navigation_mode(workflow, tmp_path):
 
     source = tmp_path / "legacy.hdf5"
     with h5py.File(source, "w") as handle:
-        handle.create_group("data").attrs["env_args"] = json.dumps({"catheter_backend": "legacy"})
+        _replay_data(handle).attrs["env_args"] = json.dumps({"catheter_backend": "legacy"})
     for mode in WORKFLOWS[workflow].mode_names():
         args = [workflow, "--catheter-backend", "legacy"]
         args += ["--replay", str(source)] if mode == "replay" else ["--mode", mode]
@@ -1139,13 +1334,15 @@ def test_usage_names_each_workflows_default_solver():
         assert f"{scene}: {backend}" in line
 
 
-def test_a_patient_per_environment_needs_the_legacy_solver(tmp_path):
+def test_free_numerical_navigation_takes_a_patient_per_environment(tmp_path):
     twins = [str(tmp_path / f"twin_{index}.yaml") for index in range(2)]
     per_env = ["--num-envs", "2", "--patient-twin", twins[0], "--patient-twin", twins[1]]
 
+    built = _plan("endoluminal_navigation", "--mode", "demo", "--catheter-backend", "numerical", *per_env)
+    assert built.catheter_backend == "numerical"
     with pytest.raises(run_workflow.UsageError, match="--catheter-backend legacy"):
-        _plan("endoluminal_navigation", "--mode", "demo", *per_env)
-    built = _plan("endoluminal_navigation", "--mode", "demo", "--catheter-backend", "legacy", *per_env)
+        _plan("endoluminal_navigation_arm", "--mode", "demo", "--catheter-backend", "numerical", *per_env)
+    built = _plan("endoluminal_navigation_arm", "--mode", "demo", "--catheter-backend", "legacy", *per_env)
     assert built.catheter_backend == "legacy"
 
 
@@ -1155,7 +1352,7 @@ def test_recording_conflict_is_rejected_before_publishing_sidecar(tmp_path, monk
     monkeypatch.setattr(run_workflow, "installed_numerical_revision", lambda: "candidate")
     source = tmp_path / "demos.hdf5"
     with h5py.File(source, "w") as handle:
-        handle.create_group("data").attrs["env_args"] = json.dumps({"catheter_backend": "legacy"})
+        _replay_data(handle).attrs["env_args"] = json.dumps({"catheter_backend": "legacy"})
     plan = _plan("endoluminal_navigation", "--mode", "demo", "--catheter-backend", "numerical", "--record", str(source))
     with pytest.raises(run_workflow.UsageError, match="conflicting catheter_backend"):
         run_workflow._write_recording_metadata(plan)
@@ -1259,7 +1456,7 @@ def test_fluoroscopy_replay_device(recorded, override, expected, tmp_path):
     if recorded is not None:
         metadata["fluoro_device"] = recorded
     with h5py.File(path, "w") as handle:
-        handle.create_group("data").attrs["env_args"] = json.dumps(metadata)
+        _replay_data(handle).attrs["env_args"] = json.dumps(metadata)
     built = _plan("endoluminal_navigation", "--replay", str(path), *(["--fluoro-device", override] if override else []))
     assert built.env["I4H_FLUORO_DEVICE_REQUEST"] == expected
 
@@ -1278,7 +1475,7 @@ def test_fluoroscopy_hardware_sampling_reaches_only_slang_navigation_scenes() ->
         with pytest.raises(run_workflow.UsageError, match="needs Slang fluoroscopy"):
             _plan(*argv, "--fluoro-hardware-sampling")
     with pytest.raises(run_workflow.UsageError, match="only to navigation workflows"):
-        _plan("surgical_reach_psm", "--rule-based", "--fluoro-hardware-sampling")
+        _plan("surgical_coupled_poke", "--rule-based", "--fluoro-hardware-sampling")
 
 
 @pytest.mark.parametrize("recorded", [None, False, True])
@@ -1290,7 +1487,7 @@ def test_fluoroscopy_replay_uses_the_recorded_sampling(recorded, tmp_path):
     if recorded is not None:
         metadata["fluoro_hardware_sampling"] = recorded
     with h5py.File(path, "w") as handle:
-        handle.create_group("data").attrs["env_args"] = json.dumps(metadata)
+        _replay_data(handle).attrs["env_args"] = json.dumps(metadata)
     replay = ("endoluminal_navigation", "--replay", str(path), "--fluoro-backend", "slang")
     assert ("--fluoro_hardware_sampling" in _plan(*replay).command) is bool(recorded)
     if recorded:
@@ -1331,7 +1528,7 @@ def test_recordings_refuse_to_append_with_the_other_fluoroscopy_sampling(tmp_pat
     old.mkdir()
     (old / "run.json").write_text(json.dumps({"catheter_backend": "legacy", "patient_twin": None}))
     with h5py.File(old / "demos.hdf5", "w") as handle:
-        handle.create_group("data").attrs["env_args"] = json.dumps({"catheter_backend": "legacy"})
+        _replay_data(handle).attrs["env_args"] = json.dumps({"catheter_backend": "legacy"})
     with pytest.raises(run_workflow.UsageError, match="conflicting fluoro_hardware_sampling"):
         run_workflow._write_recording_metadata(recording("old", "--fluoro-hardware-sampling"))
     (old / "run.json").unlink()
@@ -1344,7 +1541,7 @@ def test_recordings_refuse_to_append_with_the_other_fluoroscopy_sampling(tmp_pat
         _plan(
             "endoluminal_navigation", "--mode", "demo", "--fluoro-backend", "slang", "--", "--fluoro_hardware_sampling"
         )
-    assert run_workflow.plan(["surgical_reach_psm", "--rule-based"]).fluoro_hardware_sampling is None
+    assert run_workflow.plan(["surgical_coupled_poke", "--rule-based"]).fluoro_hardware_sampling is None
 
 
 def test_navigation_replay_checks_the_tip_path_in_its_run_directory(tmp_path):
@@ -1353,13 +1550,13 @@ def test_navigation_replay_checks_the_tip_path_in_its_run_directory(tmp_path):
 
     path = tmp_path / "demos.hdf5"
     with h5py.File(path, "w") as handle:
-        handle.create_group("data").attrs["env_args"] = json.dumps({"catheter_backend": "legacy"})
+        _replay_data(handle).attrs["env_args"] = json.dumps({"catheter_backend": "legacy"})
     built = _plan("endoluminal_navigation", "--replay", str(path), "--run-dir", str(tmp_path / "replay"))
     assert built.env["I4H_REPLAY_TIP_CHECK"] == str(tmp_path / "replay" / "replay_tip_world_m.npz")
     assert "I4H_REPLAY_TIP_CHECK" not in _plan("endoluminal_navigation", "--mode", "demo").env
     recording = tmp_path / "psm.hdf5"
-    recording.touch()
-    assert "I4H_REPLAY_TIP_CHECK" not in _plan("surgical_reach_psm", "--replay", str(recording)).env
+    _recording(recording)
+    assert "I4H_REPLAY_TIP_CHECK" not in _plan("surgical_coupled_poke", "--replay", str(recording)).env
     with pytest.raises(run_workflow.UsageError, match="replay_tip_world_m.npz"):
         _plan("endoluminal_navigation", "--replay", str(path), "--record")
 
@@ -1373,7 +1570,7 @@ def test_fluoroscopy_replay_resolution(recorded, tmp_path):
     if recorded is not None:
         metadata["fluoro_resolution"] = recorded
     with h5py.File(path, "w") as handle:
-        handle.create_group("data").attrs["env_args"] = json.dumps(metadata)
+        _replay_data(handle).attrs["env_args"] = json.dumps(metadata)
     command = _plan("endoluminal_navigation", "--replay", str(path)).command
     if recorded is None:
         assert "--fluoro_resolution" not in command
@@ -1450,7 +1647,7 @@ def test_native_navigation_rejects_patient_environment_count_mismatch():
 
 def test_nsys_range_runs_arenas_policy_runner_through_the_capture(tmp_path):
     # Compare identical output paths even if planning crosses a wall-clock second.
-    argv = ["surgical_reach_psm", "--rule-based", "--headless", "--run-dir", str(tmp_path / "run")]
+    argv = ["surgical_coupled_poke", "--rule-based", "--headless", "--run-dir", str(tmp_path / "run")]
     plain = _plan(*argv)
     built = _plan(*argv, "--nsys-range")
     assert plain.command[1:3] == ["-m", "isaaclab_arena.evaluation.policy_runner"]
@@ -1459,13 +1656,13 @@ def test_nsys_range_runs_arenas_policy_runner_through_the_capture(tmp_path):
     assert built.command[3:] == plain.command[3:]
     assert built.env["I4H_NSYS_WARMUP"] == str(run_workflow.NSYS_WARMUP_STEPS)
     assert any(re.search(r"--capture-range-end=stop(?![-\w])", note) for note in built.notes)
-    warm = _plan("surgical_reach_psm", "--rule-based", "--nsys-range", "--nsys-warmup=50")
+    warm = _plan("surgical_coupled_poke", "--rule-based", "--nsys-range", "--nsys-warmup=50")
     assert warm.env["I4H_NSYS_WARMUP"] == "50"
 
 
 @pytest.mark.parametrize("warmup", [None, 0, 20, 50])
 def test_profile_identity_is_saved_without_recording(tmp_path, warmup):
-    args = ["surgical_reach_psm", "--rule-based", "--nsys-range", "--run-dir", str(tmp_path / "capture")]
+    args = ["surgical_coupled_poke", "--rule-based", "--nsys-range", "--run-dir", str(tmp_path / "capture")]
     if warmup is not None:
         args += [f"--nsys-warmup={warmup}"]
     built = _plan(*args)
@@ -1473,7 +1670,7 @@ def test_profile_identity_is_saved_without_recording(tmp_path, warmup):
     run_workflow._reserve_run_directory(built)
     run_workflow._write_profile_metadata(built)
     assert json.loads((built.run_dir / "profile.json").read_text()) == {
-        "workflow": "surgical_reach_psm",
+        "workflow": "surgical_coupled_poke",
         "mode": "rule-based",
         "warmup_steps": 20 if warmup is None else warmup,
     }
@@ -1483,7 +1680,7 @@ def test_profile_identity_is_saved_without_recording(tmp_path, warmup):
 
 
 def test_ordinary_runs_do_not_write_profile_metadata(tmp_path):
-    built = _plan("surgical_reach_psm", "--rule-based", "--run-dir", str(tmp_path))
+    built = _plan("surgical_coupled_poke", "--rule-based", "--run-dir", str(tmp_path))
     run_workflow._write_profile_metadata(built)
     assert not (tmp_path / "profile.json").exists()
 
@@ -1503,7 +1700,7 @@ def test_nsys_warmup_matches_the_capture_default():
 )
 def test_nsys_options_are_rejected_where_they_cannot_apply(argv, message):
     with pytest.raises(run_workflow.UsageError, match=message):
-        _plan("surgical_reach_psm", *argv)
+        _plan("surgical_coupled_poke", *argv)
 
 
 def test_nsys_range_cannot_profile_teleoperation():
@@ -1513,17 +1710,17 @@ def test_nsys_range_cannot_profile_teleoperation():
 
 def test_nsys_range_cannot_profile_a_replay(tmp_path):
     recording = tmp_path / "demos.hdf5"
-    recording.write_bytes(b"")
+    _recording(recording)
     with pytest.raises(run_workflow.UsageError, match="replay_demos.py"):
-        _plan("surgical_reach_psm", "--replay", str(recording), "--nsys-range")
+        _plan("surgical_coupled_poke", "--replay", str(recording), "--nsys-range")
 
 
 @pytest.mark.parametrize("record", [[], ["replay.hdf5"]])
 def test_record_cannot_capture_a_replay(tmp_path, record):
     recording = tmp_path / "demos.hdf5"
-    recording.write_bytes(b"")
+    _recording(recording)
     with pytest.raises(run_workflow.UsageError, match="--record does not apply to --replay"):
-        _plan("surgical_reach_psm", "--replay", str(recording), "--record", *record)
+        _plan("surgical_coupled_poke", "--replay", str(recording), "--record", *record)
 
 
 def test_numerical_mounted_arm_requires_a_twin_before_launch():
@@ -1540,7 +1737,7 @@ def test_replay_accepts_null_optional_hash_lists_but_rejects_changed_anatomy(tmp
     twin.write_text("patient")
     record = tmp_path / "demos.hdf5"
     with h5py.File(record, "w") as f:
-        f.create_group("data").attrs["env_args"] = json.dumps(
+        _replay_data(f).attrs["env_args"] = json.dumps(
             dict(
                 catheter_backend="numerical",
                 numerical_sim_revision="recorded",
@@ -1563,7 +1760,7 @@ def test_replay_revision_error_names_both_and_matching_checkout(tmp_path, monkey
 
     record = tmp_path / "demos.hdf5"
     with h5py.File(record, "w") as f:
-        f.create_group("data").attrs["env_args"] = json.dumps(
+        _replay_data(f).attrs["env_args"] = json.dumps(
             dict(catheter_backend="numerical", numerical_sim_revision="recorded123", continuation_schema_version=1)
         )
     monkeypatch.setattr(run_workflow, "installed_numerical_revision", lambda: "installed456")
@@ -1582,7 +1779,7 @@ def test_append_solver_conflict_names_both_solvers_and_remedies(tmp_path, monkey
     path = tmp_path / "demos.hdf5"
     if native:
         with h5py.File(path, "w") as f:
-            f.create_group("data").attrs["env_args"] = json.dumps({"catheter_backend": "legacy"})
+            _replay_data(f).attrs["env_args"] = json.dumps({"catheter_backend": "legacy"})
     else:
         (tmp_path / "run.json").write_text(json.dumps(dict(catheter_backend="legacy", patient_twin=None)))
     plan = _plan(
@@ -1612,7 +1809,7 @@ def test_replay_does_not_ignore_an_explicit_empty_hash_list(tmp_path, monkeypatc
     twin.write_text("patient")
     path = tmp_path / "demos.hdf5"
     with h5py.File(path, "w") as f:
-        f.create_group("data").attrs["env_args"] = json.dumps(
+        _replay_data(f).attrs["env_args"] = json.dumps(
             dict(
                 catheter_backend="legacy",
                 patient_twin=str(twin),
@@ -1651,12 +1848,12 @@ def test_kit_settings_go_in_one_kit_args_with_the_callers_last(monkeypatch) -> N
     monkeypatch.setattr(run_workflow, "_gpu_compute_capabilities", lambda: ["10.3"])
     caller = "--/rtx-transient/dldenoiser/enabled=true"
     for passthrough in (["--kit_args", caller], [f"--kit_args={caller}"]):
-        command = _plan("psm_reach", "--live", "--", *passthrough).command
+        command = _plan("coupled_poke", "--live", "--", *passthrough).command
         assert _kit_args(command) == [" ".join([run_workflow.DL_DENOISER_OFF, run_workflow.LIVE_KIT_ARGS, caller])]
         assert f"--kit_args={caller}" not in command
 
 
-@pytest.mark.parametrize("argv", [("ultrasound_liver_scan", "--headless"), ("psm_reach", "--live")])
+@pytest.mark.parametrize("argv", [("ultrasound_liver_scan", "--headless"), ("coupled_poke", "--live")])
 def test_the_kit_settings_reach_an_argparse_launcher_intact(monkeypatch, argv) -> None:
     # Isaac Lab's AppLauncher reads --kit_args with argparse, which takes a separate value
     # starting with "--" for another option and stops: the setting must travel as one argument.
@@ -1683,7 +1880,7 @@ def any_cuda_device(monkeypatch):
     "argv",
     [
         ("scissor_pick_and_place", "--policy", "--episodes", "1"),
-        ("surgical_reach_psm", "--rule-based", "--headless"),
+        ("surgical_coupled_poke", "--rule-based", "--headless"),
         ("scissor_pick_and_place", "--teleop"),
     ],
 )
@@ -1706,7 +1903,7 @@ def test_the_default_gpu_renders_as_before(any_cuda_device, device) -> None:
 def test_the_single_gpu_renderer_sits_between_the_denoiser_and_the_callers_kit_args(any_cuda_device, monkeypatch):
     monkeypatch.setattr(run_workflow, "_gpu_compute_capabilities", lambda: ["10.3"])
     caller = "--/renderer/multiGpu/enabled=true"
-    command = _plan("psm_reach", "--live", "--device", "cuda:1", "--", "--kit_args", caller).command
+    command = _plan("coupled_poke", "--live", "--device", "cuda:1", "--", "--kit_args", caller).command
     assert _kit_args(command) == [
         " ".join(
             [
@@ -1732,8 +1929,8 @@ def test_without_nvidia_smi_nothing_is_added(monkeypatch) -> None:
 @pytest.mark.parametrize(
     "argv,expected",
     [
-        (["surgical_lift_block", "--rule-based", "--presets", "newton", "--record", "{tmp}/d.hdf5"], "newton"),
-        (["surgical_lift_block", "--rule-based", "--record", "{tmp}/d.hdf5"], None),
+        (["surgical_coupled_poke", "--rule-based", "--presets", "newton", "--record", "{tmp}/d.hdf5"], "newton"),
+        (["surgical_coupled_poke", "--rule-based", "--record", "{tmp}/d.hdf5"], None),
         # The workflow's declared default is what run.sh passes to Arena as --presets.
         (["liver_reach_retract", "--rule-based", "--record", "{tmp}/d.hdf5"], "newton"),
         (["scissor_pick_and_place", "--teleop", "--run-dir", "{tmp}", "--record"], None),
@@ -1751,7 +1948,7 @@ def test_recording_metadata_records_the_physics_preset(argv, expected, tmp_path)
 
 def test_recording_metadata_drops_a_stale_physics_backend(tmp_path):
     (tmp_path / "run.json").write_text(json.dumps({"physics_backend": "physx", "physics_preset": "physx"}))
-    built = _plan("surgical_lift_block", "--rule-based", "--presets", "newton", "--record", str(tmp_path / "d.hdf5"))
+    built = _plan("surgical_coupled_poke", "--rule-based", "--presets", "newton", "--record", str(tmp_path / "d.hdf5"))
     run_workflow._write_recording_metadata(built)
     metadata = json.loads((tmp_path / "run.json").read_text())
     # The simulator writes the backend it builds this run with; a previous run's must not stand in for it.
@@ -1760,12 +1957,12 @@ def test_recording_metadata_drops_a_stale_physics_backend(tmp_path):
 
 
 def test_every_recording_child_gets_the_metadata_path(tmp_path):
-    recorded = _plan("surgical_lift_block", "--rule-based", "--record", str(tmp_path / "d.hdf5"))
+    recorded = _plan("surgical_coupled_poke", "--rule-based", "--record", str(tmp_path / "d.hdf5"))
     env = run_workflow._child_env(recorded)
     assert env["I4H_RECORDING_METADATA"] == str(recorded.record.parent / "run.json")
     assert env["I4H_RUN_DIR"] == str(recorded.run_dir)
 
-    unrecorded = _plan("surgical_lift_block", "--rule-based")
+    unrecorded = _plan("surgical_coupled_poke", "--rule-based")
     assert "I4H_RECORDING_METADATA" not in run_workflow._child_env(unrecorded)
 
     navigation = _plan("endoluminal_navigation", "--mode", "demo", "--record", str(tmp_path / "nav.hdf5"))
@@ -1826,7 +2023,7 @@ def fake_simulator(tmp_path, monkeypatch):
     handlers = signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)
 
     def launch(actions: str, *argv: str) -> tuple[int, list[str]]:
-        built = _plan(*(argv or ("surgical_reach_psm", "--rule-based")), "--run-dir", str(tmp_path / "run"))
+        built = _plan(*(argv or ("surgical_coupled_poke", "--rule-based")), "--run-dir", str(tmp_path / "run"))
         state = tmp_path / "starts.txt"
         state.unlink(missing_ok=True)
         built.command = [sys.executable, str(script), str(state), actions, str(tmp_path / "run" / "demos.hdf5")]
@@ -1867,7 +2064,7 @@ def test_a_second_startup_crash_is_reported_not_retried_again(fake_simulator, mo
         # The workflow had started: Arena had imported i4h's environments.
         ("ready-crash,0", ()),
         # A recording was written before the crash, so a second start could not repeat the run.
-        ("record,0", ("surgical_reach_psm", "--rule-based", "--record")),
+        ("record,0", ("surgical_coupled_poke", "--rule-based", "--record")),
         # Isaac Lab's record_demos.py imports the environments before Kit starts: no marker to trust.
         ("crash,0", ("scissor_pick_and_place", "--teleop")),
         # Other failures are the run's own.

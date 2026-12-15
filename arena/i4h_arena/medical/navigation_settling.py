@@ -184,10 +184,28 @@ class NavigationStart:
         for rail in self.rails:
             arrays += [getattr(rail, name) for name in ("_arc_m", "_twist_rad", "_seed", "_seeded", "_orientation")]
         self.rigid_pose = None
+        self.joint_targets = None
         if "robot" in env.scene.articulations:
             robot = env.scene["robot"]
             self.rigid_pose = (robot.data.joint_pos.torch.clone(), robot.data.joint_vel.torch.clone())
+            # Lab's own targets: every write_data_to_sim copies them over the control arrays saved above.
+            command = robot.actuators.target_command
+            self.joint_targets = (command.position.torch.clone(), command.velocity.torch.clone())
         self.arrays = SavedRows(arrays)
+
+    def restore_joint_targets(self, ids):
+        """Give the arm back the joint targets it settled with.
+
+        Lab's ``reset_to`` leaves the recorded joint positions and velocities as the targets. The
+        arm action commands positions only, so the recorded velocity would stay the velocity
+        target for the whole episode, and the joint velocities a settled start holds are not zero.
+        """
+        if self.joint_targets is None:
+            return
+        position, velocity = self.joint_targets
+        command = self.env.scene["robot"].actuators.target_command
+        command.set_position_index(value=position[ids], env_ids=ids)
+        command.set_velocity_index(value=velocity[ids], env_ids=ids)
 
     def restore(self, ids):
         env = self.env

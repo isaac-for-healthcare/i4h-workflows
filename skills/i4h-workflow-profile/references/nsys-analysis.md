@@ -46,7 +46,7 @@ Range names carry a leading `:` in these reports, for example `:env.step`. The c
 - **CPU-bound:** range time is far above projected GPU time, and `cuda_api_sum` shows little blocking. The cost is Python or host work; add `osrt` to `--trace` if the cause is not visible in the code.
 - **Synchronization-bound:** range time is far above projected GPU time, and the time sits in `cudaDeviceSynchronize`, `cudaStreamSynchronize`, or synchronous `cudaMemcpy` calls. A tensor `.cpu()`, `.item()`, `.numpy()`, or `.tolist()` on a device tensor causes these.
 - **Transfer-bound:** device-to-host or host-to-device copies dominate `cuda_gpu_mem_time_sum` within the phase.
-- **Waiting on a backend:** `tick` is long with almost no GPU projection while a remote policy is active, and `gpu_by_process` shows the GPU time in an `other` process. The time is the backend's inference and round trip; check its `backend-*.log` and the request cadence.
+- **Waiting on a backend:** `tick` is long with almost no GPU projection while a remote policy is active, and `gpu_by_process` shows the GPU time in an `other` process. The time is the backend's inference and round trip; check the policy server's `server.log` in the run directory and the request cadence.
 
 ## Common findings
 

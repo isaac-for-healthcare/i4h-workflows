@@ -860,7 +860,9 @@ def _seed_shaft_rest_darboux(
         rest[:, :shaft] = source[:, :shaft].to(device=rest.device, dtype=rest.dtype)
 
 
-@dataclass(frozen=True)
+# Neither frozen nor slotted: Isaac Lab configclasses assign every field of a nested dataclass, and
+# class_to_dict expands only objects with a __dict__, so Hydra composition receives plain mappings.
+@dataclass
 class CatheterEnvAnatomy:
     """One environment's patient: its vessel, access site, route and catheter length.
 

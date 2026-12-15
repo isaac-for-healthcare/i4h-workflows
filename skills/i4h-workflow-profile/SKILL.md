@@ -65,7 +65,7 @@ git status --short || exit 2
 ./run.sh list
 ```
 
-Check that the reported origin is the intended source and review local changes before executing repository scripts. Choose only a workflow and mode shown by `./run.sh list`. Require `./run.sh --help` to list `--nsys-range`; if it does not, this checkout predates the capture range, so stop and report that rather than profiling the whole run. Require `nsys` on `PATH` and record `nsys --version`.
+Check that the reported origin is the intended source and review local changes before executing repository scripts. Choose only a workflow and mode shown by `./run.sh list`. In the commands below, `--<mode>` stands for that mode's flag: `--rule-based` or `--policy`, or `--mode <name>` for any other declared mode. Require `./run.sh --help` to list `--nsys-range`; if it does not, this checkout predates the capture range, so stop and report that rather than profiling the whole run. Require `nsys` on `PATH` and record `nsys --version`.
 
 ## Capture a baseline
 
@@ -155,7 +155,7 @@ The capture covers processes `run.sh` starts. A backend reached through `--polic
 
 ## Examples
 
-- `Profile surgical_reach_psm in rule-based mode and tell me where the step time goes.` → capture warm steps, then report the per-phase table and its classification.
+- `Profile surgical_coupled_poke in rule-based mode and tell me where the step time goes.` → capture warm steps, then report the per-phase table and its classification.
 - `Endoluminal navigation is slow; optimize it.` → capture, find the dominant phase, propose one owned change, re-capture, compare, and confirm the rollout with `i4h-workflow-validate`.
 - `Why is the GPU idle so much in runs/assemble_trocar/<stamp>/profile.nsys-rep?` → export and analyze the supplied report without launching a run.
 

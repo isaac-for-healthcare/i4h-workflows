@@ -28,6 +28,16 @@ class NumericalSolverSettings:
         self.timing = PhysicsTiming()
         self.status = "Apply resets all environments at the next control step."
 
+    def live(self):
+        """Whether the solver is bound, so its values can be read.
+
+        The component's binding is invalid from a stop, a close or a failed build until the
+        component binds again, and reading through it raises. The panel refreshes on Kit's
+        update loop, which keeps running through all of these.
+        """
+        binding = self.env.i4h.sim
+        return binding is not None and binding.physics.valid
+
     def _systems(self):
         systems = self.env.i4h.systems
         contact = next((s for s in systems if type(s).__name__ == "GraphContainment"), None)
@@ -62,6 +72,8 @@ class NumericalSolverSettings:
             raise ValueError("Wait for initial navigation settling before tuning solver settings.")
 
     def queue(self, values):
+        if not self.live():
+            raise ValueError("The solver is not running; nothing to apply.")
         active = self.values()
         if set(values) != set(active):
             raise ValueError("Solver controls do not match the active scene; reload the values.")

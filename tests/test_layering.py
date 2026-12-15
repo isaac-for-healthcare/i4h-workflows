@@ -553,7 +553,13 @@ def test_arena_module_names_share_one_vocabulary():
         helper_modules = {
             # The fluoroscopy module names the reusable C-arm/catheter asset
             # technology, not the renamed endoluminal Scene that consumes it.
-            "assets": {"authoring_catalog", "config_asset", "contact", "fluoroscopy_catheter_navigation"},
+            "assets": {
+                "authored_scene",
+                "authoring_catalog",
+                "config_asset",
+                "contact",
+                "fluoroscopy_catheter_navigation",
+            },
         }
         return {p.stem for p in base.glob("*.py")} - shared_modules - helper_modules.get(directory, set())
 

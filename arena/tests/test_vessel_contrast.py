@@ -266,7 +266,8 @@ def test_solver_motion_on_the_device_composites_like_host_motion(tube_patient) -
     np.testing.assert_allclose(state.points_mm.cpu().numpy(), on_host.points_mm, atol=1e-4)
 
 
-def test_injected_contrast_on_the_device_renders_like_host_contrast(tube_patient) -> None:
+@pytest.mark.parametrize("default_device", ["cpu", "cuda:0"])
+def test_injected_contrast_on_the_device_renders_like_host_contrast(tube_patient, default_device) -> None:
     """A device displacement with a running injection reaches the integrator and the frame (NVBug 7187506).
 
     The injection arrives as numpy (ContrastRun's transport is on the host) while the wall comes
@@ -276,8 +277,11 @@ def test_injected_contrast_on_the_device_renders_like_host_contrast(tube_patient
     torch = pytest.importorskip("torch")
     if not torch.cuda.is_available():
         pytest.skip("the device integrator needs CUDA")
+    import warp as wp
+
     patient = tube_patient()
-    renderer = _renderer(patient, vessel_contrast=True)
+    with wp.ScopedDevice(default_device):
+        renderer = _renderer(patient, vessel_contrast=True, catheter_device="cuda:0")
     nodes = renderer._vessel.rest_state.points_mm.shape[1]
     displacement = np.zeros((1, nodes, 3))
     displacement[..., 1] = 0.0015

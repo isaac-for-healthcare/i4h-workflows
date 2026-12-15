@@ -102,7 +102,8 @@ for project in common rl tasks/gr00t_n15 tasks/gr00t_n16 tasks/gr00t_n17 tasks/o
   tools/mimic tools/dataset tools/cosmos tools/annotator tools/patient_twin arena; do
   [ -x "$project/.venv/bin/python" ] && echo "ok $project" || echo "missing $project"
 done
-test -f ./third_party/IsaacSim-74a9356/skills/SKILLS.md
+ISAACSIM_SKILLS_DIR="$(sed -n 's/^ISAACSIM_SKILLS_DIR="\(.*\)"$/\1/p' third_party/setup.sh)"
+test -n "$ISAACSIM_SKILLS_DIR" && test -f "./third_party/$ISAACSIM_SKILLS_DIR/skills/SKILLS.md"
 python3 scripts/run_tests.py --suite light
 arena/.venv/bin/python -m pytest arena/tests/test_scene.py -q
 ```
@@ -129,4 +130,4 @@ Setup does not download every optional checkpoint or prove any rollout succeeds.
 
 Before the final reply, check it against every item below: give each one, or say why it does not apply.
 
-Report every host check, synced project, first failing component if any, the scene list and CPU check results, and the smallest next smoke command, such as the `HoldPolicy` `psm_reach` run in `AGENTS.md`. Do not claim simulator or policy success from setup alone.
+Report every host check, synced project, first failing component if any, the scene list and CPU check results, and the smallest next smoke command, such as the `HoldPolicy` `coupled_poke` run in `AGENTS.md`. Do not claim simulator or policy success from setup alone.

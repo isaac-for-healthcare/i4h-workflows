@@ -197,6 +197,34 @@ def test_spec_tip_has_to_fit_the_shortest_catheter():
         CatheterRodSpec(num_envs=2, tip_length_m=0.05, env_anatomies=anatomies)
 
 
+def test_anatomies_serialize_into_hydra_composition():
+    from isaaclab.utils import configclass
+    from omegaconf import OmegaConf
+
+    anatomies = (_anatomy(SHORT, SHORT_RADII, 0.08, "a.yaml"), _anatomy(LONG, LONG_RADII, 0.12, "b.yaml"))
+
+    @configclass
+    class Holder:
+        rod_spec: CatheterRodSpec = CatheterRodSpec(num_envs=2, tip_length_m=0.02, env_anatomies=anatomies)
+
+    composed = OmegaConf.to_container(OmegaConf.create(Holder().to_dict()))
+    second = composed["rod_spec"]["env_anatomies"][1]
+    assert second["patient_twin_manifest"] == "b.yaml" and second["length_m"] == 0.12
+    np.testing.assert_allclose(second["initial_path_world_m"], LONG)
+
+
+def test_a_shared_patient_reports_containment_in_every_environment():
+    from i4h_arena.medical.numerical_catheter import NumericalCatheterAsset
+
+    # The sensor's spec copy keeps num_envs at 1 when every env shares the patient.
+    spec = CatheterRodSpec(tip_length_m=0.02, length_m=0.08, initial_path_world_m=SHORT, lumen_radii_m=SHORT_RADII)
+    sensor = SimpleNamespace(cfg=SimpleNamespace(rod_spec=spec))
+    points = spec.initial_positions()
+
+    first = NumericalCatheterAsset.report_containment(sensor, points, 0)
+    assert first and NumericalCatheterAsset.report_containment(sensor, points, 1) == first
+
+
 class _Provider:
     def __init__(self, offset: float) -> None:
         self.offset = offset
