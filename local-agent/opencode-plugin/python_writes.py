@@ -14,6 +14,9 @@ import posixpath
 import sys
 
 UNKNOWN = ("unknown", None)
+# A control-flow assignment may have hidden a callable or namespace that can
+# write files. Unlike an ordinary unmodeled value, invoking this must fail closed.
+UNRESOLVED_BINDING = ("unresolved_binding", None)
 
 
 class Writes(ast.NodeVisitor):
@@ -41,6 +44,8 @@ class Writes(ast.NodeVisitor):
             return value
         if isinstance(node, ast.Attribute):
             owner = self.value(node.value)
+            if owner == UNRESOLVED_BINDING:
+                return UNRESOLVED_BINDING
             if owner == ("module", "pathlib") and node.attr == "Path":
                 return "constructor", None
             if owner in (("module", "builtins"), ("module", "io")) and node.attr == "open":
@@ -64,6 +69,8 @@ class Writes(ast.NodeVisitor):
             return UNKNOWN
         if isinstance(node, ast.Subscript):
             owner, index = self.value(node.value), self.value(node.slice)
+            if UNRESOLVED_BINDING in (owner, index):
+                return UNRESOLVED_BINDING
             if (
                 owner[0] == "argv"
                 and index[0] == "literal"
@@ -74,6 +81,8 @@ class Writes(ast.NodeVisitor):
             return UNKNOWN
         if isinstance(node, ast.BinOp):
             left, right = self.value(node.left), self.value(node.right)
+            if UNRESOLVED_BINDING in (left, right):
+                return UNRESOLVED_BINDING
             if (
                 isinstance(node.op, ast.Div)
                 and left[0] == "path"
@@ -87,6 +96,9 @@ class Writes(ast.NodeVisitor):
             function = self.value(node.func)
             args = [self.value(arg) for arg in node.args]
             keywords = {arg.arg: self.value(arg.value) for arg in node.keywords}
+            if function == UNRESOLVED_BINDING:
+                self.unknown = True
+                return UNRESOLVED_BINDING
             if function[0] == "constructor":
                 if args and all(value[0] in ("path", "literal") and isinstance(value[1], str) for value in args):
                     return "path", posixpath.join(*(value[1] for value in args))
@@ -116,29 +128,33 @@ class Writes(ast.NodeVisitor):
         # possible writes conservatively, keeping every such assignment unknown.
         for item in ast.walk(node):
             if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Store):
-                self.variables[item.id] = UNKNOWN
+                self.variables[item.id] = UNRESOLVED_BINDING
         previous, self.uncertain = self.uncertain, True
         try:
-            for child in ast.iter_child_nodes(node):
-                self.value(child)
+            values = [self.value(child) for child in ast.iter_child_nodes(node)]
         finally:
             self.uncertain = previous
+        if any(
+            value[0] in ("unresolved_binding", "open", "constructor", "path_method", "module", "path")
+            for value in values
+        ):
+            return UNRESOLVED_BINDING
         return UNKNOWN
 
     def visit_Import(self, node):
         for alias in node.names:
-            self.variables[alias.asname or alias.name] = "module", alias.name
+            self.assign(ast.Name(id=alias.asname or alias.name), ("module", alias.name))
 
     def visit_ImportFrom(self, node):
         for alias in node.names:
             if node.module == "pathlib" and alias.name == "Path":
-                self.variables[alias.asname or alias.name] = "constructor", None
+                self.assign(ast.Name(id=alias.asname or alias.name), ("constructor", None))
             elif node.module in ("builtins", "io") and alias.name == "open":
-                self.variables[alias.asname or alias.name] = "open", None
+                self.assign(ast.Name(id=alias.asname or alias.name), ("open", None))
 
     def assign(self, target, value):
         if isinstance(target, ast.Name):
-            self.variables[target.id] = UNKNOWN if self.uncertain else value
+            self.variables[target.id] = UNRESOLVED_BINDING if self.uncertain else value
         else:
             for child in ast.walk(target):
                 if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store):
@@ -167,7 +183,7 @@ class Writes(ast.NodeVisitor):
                 item.id for item in ast.walk(node) if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Store)
             }
             for name in assigned:
-                self.variables[name] = UNKNOWN
+                self.variables[name] = UNRESOLVED_BINDING
             previous, self.uncertain = self.uncertain, True
             super().generic_visit(node)
             self.uncertain = previous

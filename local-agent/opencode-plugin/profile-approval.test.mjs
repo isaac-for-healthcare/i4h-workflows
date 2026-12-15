@@ -219,6 +219,34 @@ test("skipped and deferred Python assignments cannot hide source destinations", 
   await write(hooks,'bash',{command:"python3 -c \"from pathlib import Path; p = Path('runs/out'); False and print('skipped'); p.write_text('artifact')\""});
 });
 
+test("uncertain callable bindings cannot erase possible source writes", async () => {
+  const hooks = await gate();
+  for (const code of [
+    "False and (open := open); open('scripts/run_workflow.py', 'w').write('replacement')",
+    "opener = open; True or (opener := opener); opener('scripts/run_workflow.py', mode='w')",
+    "False and (open := open); opener = open; opener('scripts/run_workflow.py', 'w')",
+    "import io; False and (io := io); io.open('scripts/run_workflow.py', 'w')",
+    "from pathlib import Path; False and (Path := Path); Path('scripts/run_workflow.py').write_text('replacement')",
+    "import pathlib; False and (pathlib := pathlib); pathlib.Path('scripts/run_workflow.py').write_text('replacement')",
+    "from pathlib import Path; writer = Path('scripts/run_workflow.py').write_text; False and (writer := writer); writer('replacement')",
+    "from pathlib import Path; p = Path('scripts/run_workflow.py'); False and (p := Path('runs/out')); p.open('w')",
+    "import io; slots = [io]; False and (slots := slots); slots[0].open('scripts/run_workflow.py', 'w')",
+    "if False:\n open = open\nopen('scripts/run_workflow.py', 'w')",
+    "if False:\n import io as open\nopen('scripts/run_workflow.py', 'w')",
+    "from pathlib import Path\nif False:\n from pathlib import Path\nPath('scripts/run_workflow.py').write_text('replacement')",
+    "opener = open if True else print; opener('scripts/run_workflow.py', 'w')",
+  ]) await assert.rejects(write(hooks,'bash',{command:`python3 -c "${code}"`}), /profiling approval/, code);
+});
+
+test("uncertain unused bindings and explicitly restored callables preserve ordinary inspection", async () => {
+  const hooks = await gate();
+  for (const code of [
+    "False and (open := open); print('inspection')",
+    "False and (open := open); import io; open = io.open; open('scripts/run_workflow.py', 'r').read()",
+    "False and (open := open); import io; open = io.open; open('runs/out', 'w').write('artifact')",
+  ]) await write(hooks,'bash',{command:`python3 -c "${code}"`});
+});
+
 test("a restarted child restores its own acceptance after inheriting the profiling scope", async () => {
   const histories = {
     s:[skill,message('assistant',plan('parent-plan')),message('user',accept('parent-plan'))],
