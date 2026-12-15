@@ -419,7 +419,9 @@ if [[ -d "${THIRD_PARTY_DIR}/${GR00T_15_DIR}/.git" ]]; then
   # The load patch edits the model loading the future-tokens patch added, so once both are
   # applied only the load patch reverses cleanly; it stands for the pair.
   if git -C "${THIRD_PARTY_DIR}/${GR00T_15_DIR}" apply --check -R \
-    "${THIRD_PARTY_DIR}/gr00t_n15_load_on_device.patch" >/dev/null 2>&1; then
+    "${THIRD_PARTY_DIR}/gr00t_n15_load_on_device.patch" >/dev/null 2>&1 || \
+    git -C "${THIRD_PARTY_DIR}/${GR00T_15_DIR}" apply --check -R \
+    "${THIRD_PARTY_DIR}/gr00t_n15_load_opt_in.patch" >/dev/null 2>&1; then
     echo "[${LOG_PREFIX}] Isaac-GR00T N1.5 action-head future tokens and load-on-device patches already applied"
   else
     apply_patch_once "Isaac-GR00T N1.5 action-head future tokens" \
@@ -429,12 +431,21 @@ if [[ -d "${THIRD_PARTY_DIR}/${GR00T_15_DIR}/.git" ]]; then
       "${THIRD_PARTY_DIR}/${GR00T_15_DIR}" \
       "${THIRD_PARTY_DIR}/gr00t_n15_load_on_device.patch"
   fi
+  apply_patch_once "Isaac-GR00T N1.5 GPU loading opt-in (NVBug 7083331)" \
+    "${THIRD_PARTY_DIR}/${GR00T_15_DIR}" \
+    "${THIRD_PARTY_DIR}/gr00t_n15_load_opt_in.patch"
 fi
 
 if [[ -d "${THIRD_PARTY_DIR}/${GR00T_16_DIR}/.git" ]]; then
-  apply_patch_once "Isaac-GR00T N1.6 load-on-device" \
+  if ! git -C "${THIRD_PARTY_DIR}/${GR00T_16_DIR}" apply --check -R \
+    "${THIRD_PARTY_DIR}/gr00t_n16_load_opt_in.patch" >/dev/null 2>&1; then
+    apply_patch_once "Isaac-GR00T N1.6 load-on-device" \
     "${THIRD_PARTY_DIR}/${GR00T_16_DIR}" \
     "${THIRD_PARTY_DIR}/gr00t_n16_load_on_device.patch"
+  fi
+  apply_patch_once "Isaac-GR00T N1.6 GPU loading opt-in (NVBug 7083331)" \
+    "${THIRD_PARTY_DIR}/${GR00T_16_DIR}" \
+    "${THIRD_PARTY_DIR}/gr00t_n16_load_opt_in.patch"
 fi
 
 if [[ -d "${THIRD_PARTY_DIR}/${RLINF_DIR}/.git" ]]; then
