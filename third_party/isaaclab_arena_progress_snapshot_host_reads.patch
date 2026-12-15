@@ -1,0 +1,64 @@
+diff --git a/isaaclab_arena/progress_tracking/progress_tracker.py b/isaaclab_arena/progress_tracking/progress_tracker.py
+index 761167c..48ce74f 100644
+--- a/isaaclab_arena/progress_tracking/progress_tracker.py
++++ b/isaaclab_arena/progress_tracking/progress_tracker.py
+@@ -440,13 +440,18 @@ class CompletionCriteriaRunner:
+                 })
+         return progress
+ 
+-    def get_state_for_env(self, env_idx: int, is_complete, score) -> CompletionCriteriaState:
++    def get_state_for_env(
++        self, env_idx: int, is_complete, score, predicate_index: dict[str, torch.Tensor] | None = None
++    ) -> CompletionCriteriaState:
+         """Per-env view of progress toward the completion criteria.
+ 
+         is_complete and score are passed in (rather than recomputed here) so the full
+         (num_envs,) tensor reductions run once per runner in
+-        ProgressTracker, instead of once per env.
++        ProgressTracker, instead of once per env. predicate_index, when given, is a host copy of
++        current_predicate_index, so reading one env's position does not wait for the GPU.
+         """
++        if predicate_index is None:
++            predicate_index = self.current_predicate_index
+ 
+         criteria = self.completion_criteria
+         completed_sequences = 0
+@@ -455,7 +460,7 @@ class CompletionCriteriaRunner:
+         # whose pointer has run off the end of the chain is complete (no active predicate).
+         for sequence_name in criteria.sequence_names:
+             predicate_chain = self.predicate_chains[sequence_name]
+-            cur_predicate_index = int(self.current_predicate_index[sequence_name][env_idx].item())
++            cur_predicate_index = int(predicate_index[sequence_name][env_idx].item())
+             if cur_predicate_index >= len(predicate_chain):
+                 active_predicates[sequence_name] = None
+                 completed_sequences += 1
+@@ -741,10 +746,14 @@ class ProgressTracker:
+     def get_state(self) -> list[ProgressState]:
+         """Get the progress state of all CompletionCriteria definitions for each env."""
+ 
+-        # Compute the per-runner (num_envs,) tensors once
+-        completeness = [runner.is_complete() for runner in self.runners]
+-        scores = [runner.overall_score_per_env() for runner in self.runners]
+-        task_complete = self.is_complete()
++        # Compute the per-runner (num_envs,) tensors once and read them to the host once: an
++        # element read from a GPU tensor waits for the GPU, which per env costs five waits a step.
++        completeness = [runner.is_complete().cpu() for runner in self.runners]
++        scores = [runner.overall_score_per_env().cpu() for runner in self.runners]
++        task_complete = self.is_complete().cpu()
++        predicate_indices = [
++            {name: index.cpu() for name, index in runner.current_predicate_index.items()} for runner in self.runners
++        ]
+ 
+         # Total criteria weight for normalization.
+         total_criteria_weight = sum(runner.completion_criteria.score for runner in self.runners)
+@@ -755,7 +764,9 @@ class ProgressTracker:
+             criteria_states: dict[str, CompletionCriteriaState] = {}
+             for i, runner in enumerate(self.runners):
+                 criteria = runner.completion_criteria
+-                state = runner.get_state_for_env(env_idx, completeness[i][env_idx], scores[i][env_idx])
++                state = runner.get_state_for_env(
++                    env_idx, completeness[i][env_idx], scores[i][env_idx], predicate_indices[i]
++                )
+                 criteria_states[criteria.name] = state
+             weighted_score = sum(
+                 runner.completion_criteria.score * float(score[env_idx]) for runner, score in zip(self.runners, scores)
