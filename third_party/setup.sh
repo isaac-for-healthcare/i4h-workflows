@@ -27,13 +27,15 @@ POLICY_ARENA_REV="c7edf3a9d5d8276565208f72422f8f8a0806d6cf"
 POLICY_ARENA_DIR="IsaacLab-Arena-c7edf3a"
 ISAACSIM_SKILLS_REV="74a9356b20250dd60337d90b4b4d913c9454d32b"
 ISAACSIM_SKILLS_DIR="IsaacSim-74a9356"
-# Physics (2dce39c) integrates patient-fixed routing, explicit coupling ownership, settled-reset
-# continuation and a different anatomy per environment (#93) on Newton 1.9.0 / Warp 1.19 / MuJoCo Core-Warp 4.1.
+# Physics (ce9136d) preserves validated rod rest lengths (NVBug 7247751) while sharing
+# material across anatomy variants (#95); it also includes the VBD reproduction criterion (#96).
+# Patient-fixed routing, coupling ownership, settled reset and per-env anatomy (#93) remain
+# on Newton 1.9.0 / Warp 1.19 / MuJoCo Core-Warp 4.1.
 # The sensor simulation (v0.10.0-rc5) and patient twin (v0.10.0-rc4) pins keep the matching vessel territory sidecar
 # contract; the twin includes the --allow-disconnected-centerline build opt-out (twin #51,
 # NVBug 7198901). Override *_REF for qualification;
 # release defaults always name an immutable physics commit.
-I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-2dce39cc7e78c79e65b3cbb8509374af482af8d7}"
+I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-ce9136de1c2c23b6e79bab60c37d80596edfabd0}"
 I4H_PHYSICS_SIM_DIR="i4h-physics-simulation"
 I4H_SENSOR_SIM_REF="${I4H_SENSOR_SIM_REF:-25ed548696dd1a69b51eba63fe34be8c48ce6635}"
 I4H_SENSOR_SIM_DIR="i4h-sensor-simulation"
