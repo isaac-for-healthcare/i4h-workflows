@@ -17,7 +17,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from i4h_arena.medical.xpbd_catheter import (
+from i4h_arena.medical.catheter_asset import (
     _SHAFT_MARKER_CAP_M,
     _TIP_MARKER_CAP_M,
     INSERTION_LOG_ENV_VAR,

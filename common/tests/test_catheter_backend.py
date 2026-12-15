@@ -17,11 +17,12 @@ def recording(tmp_path, native):
 
 def test_a_fresh_run_defaults_to_the_numerical_solver():
     assert resolve_backend(scene="endoluminal_navigation") == "numerical"
-    assert resolve_backend("legacy", scene="endoluminal_navigation") == "legacy"
+    with pytest.raises(ValueError, match="retired"):
+        resolve_backend("legacy", scene="endoluminal_navigation")
 
 
-def test_the_mounted_arm_defaults_to_the_legacy_solver():
-    assert resolve_backend(scene="endoluminal_navigation_arm") == "legacy"
+def test_the_mounted_arm_defaults_to_the_numerical_solver():
+    assert resolve_backend(scene="endoluminal_navigation_arm") == "numerical"
     assert resolve_backend("numerical", scene="endoluminal_navigation_arm") == "numerical"
 
 
@@ -29,19 +30,27 @@ def test_the_mounted_arm_defaults_to_the_legacy_solver():
 def test_replay_selects_backend_and_rejects_explicit_mismatch(tmp_path, backend):
     path = recording(
         tmp_path,
-        dict(catheter_backend=backend, numerical_sim_revision="abc", continuation_schema_version=CONTINUATION_SCHEMA),
+        dict(
+            catheter_backend=backend,
+            numerical_sim_revision="abc",
+            workflows_source_sha256="a" * 64,
+            continuation_schema_version=CONTINUATION_SCHEMA,
+        ),
     )
-    assert resolve_backend(recording=path, scene="endoluminal_navigation") == backend
-    with pytest.raises(ValueError, match="differs"):
-        resolve_backend("legacy" if backend == "numerical" else "numerical", path, scene="endoluminal_navigation")
+    if backend == "legacy":
+        with pytest.raises(ValueError, match="retired"):
+            resolve_backend(recording=path, scene="endoluminal_navigation")
+    else:
+        assert resolve_backend(recording=path, scene="endoluminal_navigation") == "numerical"
+        with pytest.raises(ValueError, match="retired"):
+            resolve_backend("legacy", path, scene="endoluminal_navigation")
 
 
-def test_old_recording_requires_explicit_legacy(tmp_path):
+def test_old_recording_requires_its_original_release(tmp_path):
     path = recording(tmp_path, {})
-    for requested in (None, "numerical"):
-        with pytest.raises(ValueError, match="explicit"):
+    for requested in (None, "numerical", "legacy"):
+        with pytest.raises(ValueError, match="original compatible release"):
             resolve_backend(requested, path, scene="endoluminal_navigation")
-    assert resolve_backend("legacy", path, scene="endoluminal_navigation") == "legacy"
 
 
 def test_conflicting_sidecar_is_rejected(tmp_path):
@@ -66,3 +75,17 @@ def test_null_optional_patient_lists_are_absent(tmp_path):
     )
     (tmp_path / "run.json").write_text(json.dumps(dict(patient_twin="twin", patient_twin_sha256="abc")))
     assert recording_provenance(path) == dict(patient_twin="twin", patient_twin_sha256="abc")
+
+
+def test_old_numerical_recording_cannot_take_source_identity_from_a_sidecar(tmp_path):
+    path = recording(
+        tmp_path,
+        dict(
+            catheter_backend="numerical",
+            numerical_sim_revision="same-physics",
+            continuation_schema_version=CONTINUATION_SCHEMA,
+        ),
+    )
+    (tmp_path / "run.json").write_text(json.dumps({"workflows_source_sha256": "a" * 64}))
+    with pytest.raises(ValueError, match="original compatible release"):
+        resolve_backend(recording=path, scene="endoluminal_navigation")

@@ -53,3 +53,24 @@ def test_profile_without_a_vessel_does_not_report_unused_spec_defaults():
         "vessel_pre_sweeps": None,
         "containment_passes": None,
     }
+
+
+def test_legacy_profile_requires_older_checkout_before_simulator_import(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    (tmp_path / "isaaclab").mkdir()
+    marker = tmp_path / "simulator_imported"
+    (tmp_path / "isaaclab/__init__.py").write_text(
+        f'from pathlib import Path\nPath({str(marker)!r}).touch()\nraise RuntimeError("unexpected simulator import")\n'
+    )
+    result = subprocess.run(
+        [sys.executable, str(Path(driver.__file__)), "--backend", "legacy", "--output", str(tmp_path / "result.json")],
+        env={**os.environ, "PYTHONPATH": str(tmp_path)},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 2
+    assert "compatible older checkout" in result.stderr
+    assert not marker.exists()

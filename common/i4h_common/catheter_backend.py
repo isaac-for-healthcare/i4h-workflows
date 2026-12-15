@@ -7,10 +7,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-CONTINUATION_SCHEMA = 1
+CONTINUATION_SCHEMA = 2
 PROVENANCE_KEYS = (
     "catheter_backend",
     "numerical_sim_revision",
+    "workflows_source_sha256",
     "fluoro_hardware_sampling",
     "continuation_schema_version",
     "patient_twin",
@@ -40,14 +41,19 @@ def recording_provenance(path):
     for key in PROVENANCE_KEYS:
         if key in native and key in external and native[key] != external[key]:
             raise ValueError(f"conflicting recording provenance: {key}")
-    return {key: native.get(key, external.get(key)) for key in PROVENANCE_KEYS if key in native or key in external}
+    return {
+        key: (
+            native.get(key)
+            if key == "workflows_source_sha256" and path.is_file()
+            else native.get(key, external.get(key))
+        )
+        for key in PROVENANCE_KEYS
+        if key in native or key in external
+    }
 
 
-#: The solver a fresh run of each navigation scene gets without ``--catheter-backend``. The mounted
-#: arm keeps the legacy default pending navigation-policy qualification of the numerical mount.
-#: The numerical arm requires a shared patient twin and an explicit override. Its full mount
-#: follows the legacy 11 cm sheath and 45 degree introducer pose, holding that hand pose after reset.
-DEFAULT_BACKENDS = {"endoluminal_navigation": "numerical", "endoluminal_navigation_arm": "legacy"}
+#: Fresh navigation and compatible schema-2 replay use the maintained numerical solver.
+DEFAULT_BACKENDS = {"endoluminal_navigation": "numerical", "endoluminal_navigation_arm": "numerical"}
 
 
 BACKENDS = ("numerical", "legacy")
@@ -58,22 +64,34 @@ def backend_help():
     return f"Catheter solver (fresh defaults: {defaults}; replay uses the recorded solver)."
 
 
+def backend_argument(value):
+    """Reject retired direct-launch flags while parsing, before AppLauncher."""
+    import argparse
+
+    try:
+        return resolve_backend(value, scene="endoluminal_navigation")
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
+
+
 def resolve_backend(requested=None, recording=None, *, scene):
+    retired = (
+        "The legacy catheter solver is retired. Replay legacy or metadata-less recordings with their "
+        "original compatible release; the last supported reference is Workflows c9d00786 "
+        "with its pinned physics v0.10.0-rc5. Offline dataset reading and conversion remain supported."
+    )
     if scene not in DEFAULT_BACKENDS:
         raise ValueError(f"unknown navigation scene {scene!r}; expected one of {', '.join(DEFAULT_BACKENDS)}")
+    if requested == "legacy":
+        raise ValueError(retired)
     if requested is not None and requested not in BACKENDS:
         raise ValueError(f"unknown catheter backend {requested!r}")
     if recording is None:
         return requested or DEFAULT_BACKENDS[scene]
     metadata = recording_provenance(recording)
     recorded = metadata.get("catheter_backend")
-    if recorded is None:
-        if requested != "legacy":
-            raise ValueError(
-                "recording has no catheter backend metadata (recorded solver: legacy); pass explicit "
-                "--catheter-backend legacy to replay this older dataset"
-            )
-        return "legacy"
+    if recorded in (None, "legacy"):
+        raise ValueError(retired)
     if recorded not in BACKENDS:
         raise ValueError(f"unknown recorded catheter backend {recorded!r}")
     if requested is not None and requested != recorded:
@@ -82,7 +100,13 @@ def resolve_backend(requested=None, recording=None, *, scene):
             f"replay with --catheter-backend {recorded} (or omit the override)"
         )
     if recorded == "numerical" and (
-        metadata.get("continuation_schema_version") != CONTINUATION_SCHEMA or not metadata.get("numerical_sim_revision")
+        metadata.get("continuation_schema_version") != CONTINUATION_SCHEMA
+        or not metadata.get("numerical_sim_revision")
+        or not isinstance(metadata.get("workflows_source_sha256"), str)
+        or len(metadata["workflows_source_sha256"]) != 64
     ):
-        raise ValueError("numerical recording has unsupported or incomplete continuation provenance")
+        raise ValueError(
+            "numerical recording has unsupported or incomplete continuation provenance; "
+            "use its original compatible release"
+        )
     return recorded
