@@ -36,7 +36,7 @@ def current_env() -> Any | None:
 
 def attach(env: Any, env_ids: Any, scene_name: str) -> None:
     """Startup event: register ``env`` and, with a Kit window, open its scene's sensor views."""
-    global _env, _view, _subscription, _last_episode_step
+    global _env, _view, _subscription, _last_episode_step, _last_env_step
     _env = weakref.ref(env)
     if not scene_name or not env.sim.has_gui:
         return
@@ -74,6 +74,7 @@ def attach(env: Any, env_ids: Any, scene_name: str) -> None:
         env.solver_settings = NumericalSolverSettings(env)
         _windows.append(SolverSettingsWindow(env.solver_settings))
     _last_episode_step = None
+    _last_env_step = None
     _subscription = omni.kit.app.get_app().get_update_event_stream().create_subscription_to_pop(_refresh)
 
 
@@ -81,7 +82,15 @@ def _refresh(_event: Any) -> None:
     """Show the latest frame; restore the panel's scene controls when env 0 starts a new episode."""
     global _last_episode_step, _last_env_step
     env = current_env()
-    if env is None:
+    # Kit updates continue while ManagerBasedEnv.close() stops the simulation and
+    # tears down the scene. The aorta sensor reads the binding, invalid after stop.
+    if env is None or getattr(env, "_is_closed", False) or env.sim.is_stopped():
+        close()
+        return
+    # I4hHostMixin invalidates its binding before the base environment stops Kit.
+    # A rebuild can also invalidate it temporarily; keep the panel for the rebind.
+    component = getattr(env, "i4h", None)
+    if component is not None and (component.sim is None or not component.sim.physics.valid):
         return
     try:
         if _view is not None and env.common_step_counter != _last_env_step:
