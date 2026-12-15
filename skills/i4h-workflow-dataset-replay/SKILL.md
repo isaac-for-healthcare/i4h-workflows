@@ -66,7 +66,7 @@ uv run --project tools/dataset python -c 'import h5py, json, sys; d = h5py.File(
 
 The second command prints the scene name `record_demos.py` stores in `env_args` (policy-runner recordings leave it empty, so take the scene from the run context, `runs/<workflow>/...`) and the demo names in the order replay indexes them. `./run.sh list` maps the scene to its workflow id (`soarm_scissors` is `scissor_pick_and_place`); `run.sh` also accepts the bare scene name for replay. Confirm the requested episode exists and has a top-level `actions` dataset.
 
-The workflow declaration supplies its launcher options, such as Newton for the tablecloth scenes. Pass the options the recording was made with, from its run context or the workflow's docs page: `--presets newton` for any other Newton run (replay does not select the recorded backend: pass `--presets <physics_backend>` from the recording's `env_args` or `run.json`), the same `--patient-twin` for endoluminal recordings, `-- --embodiment g1_locomanip_wbc_pink` for a G1 keyboard recording (23-D actions), and `--episode-steps` when the recording ran longer than the scene's default budget.
+The workflow declaration supplies its launcher options, such as Newton for the tablecloth scenes. Pass the options the recording was made with, from its run context or the workflow's docs page: `--presets newton` for any other Newton run (replay does not select the recorded backend: pass the recorded `--presets` value, `physics_preset` in the recording's `env_args` or `run.json`, and omit `--presets` when it is null), the same `--patient-twin` for endoluminal recordings, `-- --embodiment g1_locomanip_wbc_pink` for a G1 keyboard recording (23-D actions), and `--episode-steps` when the recording ran longer than the scene's default budget.
 
 For `endoluminal_navigation` and `endoluminal_navigation_arm`, the launcher selects the recorded catheter backend and patient provenance. An explicit `--catheter-backend numerical|legacy` must match the recording. Metadata-less navigation recordings require explicit `--catheter-backend legacy`. Numerical recordings also require the recorded Numerical Sim revision and complete `initial_state/navigation`; a legacy replay cannot substitute for missing numerical continuation. Conflicting native metadata and `run.json` provenance are errors.
 
@@ -74,11 +74,7 @@ Interpret natural ordinals as zero-based demo numbers: first is `demo_0`, second
 
 ## Replay
 
-```bash
-./run.sh <workflow> --replay "$HDF5_PATH" --episode <index> -- --validate_success_rate
-```
-
-Omit `--episode` to replay every episode. Options after `--` go to `replay_demos.py`; add `--validate_states` there to compare the recorded `states` step by step in a single environment. `run.sh` replays without cameras: Arena's registration callback starts Kit before Isaac Lab can enable camera rendering, so camera sensors would fail. Replay is visible unless `--headless` is given; keep it visible for a visual check. `./run.sh show` prints the `replay_demos.py` command.
+Run the core command shown under Purpose, with the workflow, recording options, and replay index resolved above. Omit `--episode` to replay every episode. Options after `--` go to `replay_demos.py`; add `--validate_states` there to compare the recorded `states` step by step in a single environment. `run.sh` replays without cameras: Arena's registration callback starts Kit before Isaac Lab can enable camera rendering, so camera sensors would fail. Replay is visible unless `--headless` is given; keep it visible for a visual check. `./run.sh show` prints the `replay_demos.py` command.
 
 Keep the visible simulator and command in the foreground; `B` pauses and `N` resumes. Poll yielded execution until `run.sh` exits; do not detach or return while replay is still running. Stop it with Ctrl+C, or with `./stop.sh <workflow>` if it was started in the background.
 
@@ -100,7 +96,7 @@ Replay verifies stored actions in one environment; it does not evaluate a learne
 
 ## Examples
 
-- `Replay the second episode.` → select the current recording, map "second" to `demo_1` and its position in replay order, run `./run.sh <workflow> --replay <recording> --episode <index>`, and observe the visible replay.
+- `Replay the second episode.` → select the current recording, map "second" to `demo_1` and its position in replay order, run the core command with that `--episode` index, and observe the visible replay.
 
 ## Completion gate
 

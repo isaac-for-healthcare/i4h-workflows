@@ -49,14 +49,19 @@ class SolverSettingsWindow:
         self.update()
 
     def reload(self):
+        if not self.settings.live():
+            return
         for key, value in self.settings.values().items():
             self.models[key].set_value(value)
 
     def update(self):
-        if self._revision != self.settings.revision:
-            self.reload()
-            self._revision = self.settings.revision
-        self._readout.text = self.settings.readout()
+        # Kit refreshes this panel while the environment stops, rebuilds and closes; the solver
+        # readout and the active values keep what they showed until the solver is bound again.
+        if self.settings.live():
+            if self._revision != self.settings.revision:
+                self.reload()
+                self._revision = self.settings.revision
+            self._readout.text = self.settings.readout()
         self._timing.text = self.settings.timing.readout()
         self._status.text = self.settings.status
 

@@ -252,3 +252,23 @@ def spawn_pose_facing_rectangle(
     except KeyError as exc:
         raise ValueError("side must be one of '-x', '+x', '-y', '+y'") from exc
     return position, (0.0, 0.0, math.sin(yaw / 2.0), math.cos(yaw / 2.0))
+
+
+def nearest_rectangle_side(
+    *,
+    center_xy: tuple[float, float],
+    half_extents_xy: tuple[float, float],
+    point_xy: tuple[float, float],
+) -> str:
+    """The edge of an axis-aligned rectangle (``-x``, ``+x``, ``-y`` or ``+y``) nearest a point outside it.
+
+    The name is the ``side`` that :func:`spawn_pose_facing_rectangle` takes, so a robot already placed near
+    one edge keeps that edge when it is moved to a set distance from it.
+    """
+    if any(value <= 0.0 for value in half_extents_xy):
+        raise ValueError("half_extents_xy must be positive")
+    dx = (point_xy[0] - center_xy[0]) / half_extents_xy[0]
+    dy = (point_xy[1] - center_xy[1]) / half_extents_xy[1]
+    if abs(dx) >= abs(dy):
+        return "+x" if dx >= 0.0 else "-x"
+    return "+y" if dy >= 0.0 else "-y"

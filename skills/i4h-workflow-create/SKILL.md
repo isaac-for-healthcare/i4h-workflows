@@ -85,7 +85,7 @@ Run only fast static checks:
 When the workflow already exists because it was created without `--validate`, run the equivalent checks directly:
 
 ```bash
-cd "$(git rev-parse --show-toplevel)"
+cd "${I4H_WORKFLOWS:-$(git rev-parse --show-toplevel)}"
 common/.venv/bin/python -m pytest tests/test_<scene_id>_contract.py -q
 arena/.venv/bin/python -m pytest arena/tests/test_scene.py -q
 common/.venv/bin/python -m pytest tests/test_run_workflow.py -q -k <scene_id>

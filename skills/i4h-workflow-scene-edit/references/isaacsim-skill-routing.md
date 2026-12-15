@@ -3,7 +3,7 @@
 Load this reference only when creating or modifying scene content. The official catalog is pinned to the installed Isaac Sim 6.2.0 release and sparsely checked out by `./third_party/setup.sh`:
 
 ```bash
-ISAACSIM_SKILLS="./third_party/IsaacSim-74a9356/skills"
+ISAACSIM_SKILLS="./third_party/$(sed -n 's/^ISAACSIM_SKILLS_DIR="\(.*\)"$/\1/p' third_party/setup.sh)/skills"
 test -f "${ISAACSIM_SKILLS}/SKILLS.md" || ./third_party/setup.sh
 ```
 

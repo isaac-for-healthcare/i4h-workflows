@@ -205,25 +205,16 @@ def test_bridge_points_a_baked_session_at_its_verification(checkout):
         finally:
             assert bridge(checkout, "stop", "baked").returncode == 0
 
-    # A verified bake, with or without its visual checks, and a session that was never baked, get no reminder.
-    (earlier / "verify_bake.json").write_text('{"passed": false, "visual_checks": [{"status": "capture failed"}]}\n')
-    (state / "baked.run-dir").write_text(f"{earlier}\n")
-    try:
-        start = bridge(checkout, "start", "baked")
-        assert start.returncode == 0, start.stderr
-        assert "verify-bake" not in start.stdout
-    finally:
-        assert bridge(checkout, "stop", "baked").returncode == 0
-    (earlier / "verify_bake.json").write_text("{}\n")
-    (state / "baked.run-dir").write_text(f"{earlier}\n")
-    try:
-        start = bridge(checkout, "start", "baked")
-        assert start.returncode == 0, start.stderr
-        assert "verify-bake" not in start.stdout
-    finally:
-        stop = bridge(checkout, "stop", "baked")
-    assert stop.returncode == 0, stop.stderr
-    assert "verify-bake" not in stop.stdout
+    # Failed or empty reports leave the bake pending.
+    for report in ('{"passed": false, "visual_checks": [{"status": "capture failed"}]}\n', "{}\n"):
+        (earlier / "verify_bake.json").write_text(report)
+        (state / "baked.run-dir").write_text(f"{earlier}\n")
+        try:
+            start = bridge(checkout, "start", "baked")
+            assert start.returncode == 0, start.stderr
+            assert f"verify-bake --workflow baked --snapshot {earlier}/live_scene.json" in start.stdout
+        finally:
+            assert bridge(checkout, "stop", "baked").returncode == 0
 
 
 def test_bridge_reminds_of_a_bake_until_a_later_session_verifies_it(checkout):
@@ -261,8 +252,11 @@ def test_bridge_reminds_of_a_bake_until_a_later_session_verifies_it(checkout):
     out = start_and_stop()
     assert "stopped before the camera comparison finished" in out
     assert command in out
-    # A finished report ends the reminder for good.
-    (earlier / "verify_bake.json").write_text('{"passed": true, "visual_checks": []}\n')
+    # A fully verified report ends the reminder for good.
+    (earlier / "verify_bake.json").write_text(
+        '{"passed": true, "verified": true, "bounds_passed": true, '
+        '"visual_checks": [{"status": "verdict", "verdict": "MATCH"}]}\n'
+    )
     assert "verify-bake" not in start_and_stop()
     (earlier / "verify_bake.json").unlink()
     assert "verify-bake" not in start_and_stop()
