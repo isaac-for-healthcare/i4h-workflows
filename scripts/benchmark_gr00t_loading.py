@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import platform
@@ -18,7 +19,18 @@ import time
 from pathlib import Path
 
 
+class BenchmarkInterrupted(BaseException):
+    def __init__(self, signum):
+        self.signum = signum
+
+
+def interrupted(signum, _frame):
+    raise BenchmarkInterrupted(signum)
+
+
 def main():
+    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(signum, interrupted)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stack", choices=["gr00t_n15", "gr00t_n16"], required=True)
     parser.add_argument("--task", required=True)
@@ -87,6 +99,7 @@ def main():
         before = resource.getrusage(resource.RUSAGE_CHILDREN)
         start = time.monotonic()
         ready_s = None
+        interrupted_signal = None
         with log.open("w") as stream:
             process = subprocess.Popen(
                 command, cwd=root, env=env, stdout=stream, stderr=subprocess.STDOUT, start_new_session=True
@@ -97,20 +110,33 @@ def main():
                         ready_s = time.monotonic() - start
                         break
                     time.sleep(0.1)
+            except BenchmarkInterrupted as error:
+                interrupted_signal = error.signum
             finally:
-                if process.poll() is None:
+                # Ignore repeated disconnect/termination signals during bounded cleanup.
+                for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                    signal.signal(signum, signal.SIG_IGN)
+                with contextlib.suppress(ProcessLookupError):
                     os.killpg(process.pid, signal.SIGTERM)
+                try:
                     try:
                         process.wait(timeout=10)
                     except subprocess.TimeoutExpired:
                         os.killpg(process.pid, signal.SIGKILL)
                         process.wait()
+                finally:
+                    # The group may contain descendants even after its leader exits.
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(process.pid, signal.SIGKILL)
+                    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                        signal.signal(signum, interrupted)
         after = resource.getrusage(resource.RUSAGE_CHILDREN)
         row = {
             "warmup": warmup,
             "round": round_index,
             "load_on_device": mode,
             "ready_s": ready_s,
+            "interrupted_signal": interrupted_signal,
             "cpu_s": after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime,
             "exit_status_after_cleanup": process.returncode,
             "command": command,
@@ -119,6 +145,8 @@ def main():
         rows.append(row)
         (args.output_dir / "results.json").write_text(json.dumps(rows, indent=2))
         print(json.dumps(row), flush=True)
+        if interrupted_signal is not None:
+            raise SystemExit(128 + interrupted_signal)
         if ready_s is None:
             raise SystemExit(f"failed/timeout startup preserved in {log}; remaining starts not run")
     summary = {
