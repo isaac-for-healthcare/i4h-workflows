@@ -15,13 +15,13 @@ The script creates `./runs/<scene>/<timestamp>_pd_tuning/`, writes `robot_pd_tun
 Useful variants:
 
 ```bash
-arena/.venv/bin/python arena/scripts/robot_pd_tune.py psm_reach --modes inspect-usd,step-response
+arena/.venv/bin/python arena/scripts/robot_pd_tune.py coupled_poke --modes inspect-usd,step-response
 ```
 
 Options the script does not know go to Isaac Lab's app launcher and Arena's environment builder. For example, select Newton for a supported surgical scene, or watch the run:
 
 ```bash
-arena/.venv/bin/python arena/scripts/robot_pd_tune.py psm_reach --presets newton --viz kit
+arena/.venv/bin/python arena/scripts/robot_pd_tune.py coupled_poke --presets newton --viz kit
 ```
 
 For local-file embodiments, export any asset path first. Example for the local KINOVA L3M asset:
@@ -33,7 +33,7 @@ export KINOVA_L3M_P1_ROOT=/tmp/i4h_kinova_l3m_p1/extracted/L3M_P1_URDF_2025-06-1
 Preview the configuration and Arena arguments without launching Isaac:
 
 ```bash
-python3 arena/scripts/robot_pd_tune.py psm_reach --dry-run
+python3 arena/scripts/robot_pd_tune.py coupled_poke --dry-run
 ```
 
 ## Outputs

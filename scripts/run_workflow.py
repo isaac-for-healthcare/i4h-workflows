@@ -393,6 +393,45 @@ def _take_kit_args(args: list[str]) -> tuple[list[str], list[str]]:
     return rest, values
 
 
+def _validate_replay(path: Path, indices: list[int]) -> None:
+    """Check Isaac Lab's replay contract before reserving a run or starting Kit."""
+    import h5py
+
+    if not path.is_file():
+        raise UsageError(f"no recording at {path}")
+    try:
+        with h5py.File(path, "r") as handle:
+            data = handle.get("data")
+            if not isinstance(data, h5py.Group):
+                raise ValueError("missing /data group")
+            # Match get_episode_names(), even for insertion-ordered /data groups.
+            names = list(data)
+            if not names:
+                raise ValueError("no episodes in /data")
+            for index in indices:
+                if not 0 <= index < len(names):
+                    raise ValueError(f"has {len(names)} episodes; asked for index {index}")
+            if "env_args" not in data.attrs:
+                raise ValueError(
+                    "missing /data env_args metadata; v0.9 workflow recordings need their matching runtime "
+                    "(see TROUBLESHOOTING.md); setting format_version alone does not convert a recording"
+                )
+            metadata = json.loads(data.attrs["env_args"])
+            if not isinstance(metadata, dict):
+                raise ValueError("/data env_args must be a JSON object")
+            for name in names:
+                demo = data[name]
+                if not name.startswith("demo_") or not isinstance(demo, h5py.Group):
+                    raise ValueError(f"/data/{name}: expected a demo_* group")
+                actions = demo.get("actions")
+                if not isinstance(actions, h5py.Dataset):
+                    raise ValueError(f"{demo.name}: missing top-level actions dataset (obs/actions is offline-only)")
+                if actions.ndim != 2 or 0 in actions.shape or actions.dtype.kind not in "fiu":
+                    raise ValueError(f"{actions.name}: expected non-empty numeric actions with shape (T, A)")
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise UsageError(f"cannot read recording {path}: {error}") from error
+
+
 def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
     from i4h_common.catheter_backend import DEFAULT_BACKENDS
 
@@ -406,9 +445,14 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
         if name in RETIRED:
             raise UsageError(f"{name} is no longer supported: {RETIRED[name]}")
     args = _parser().parse_args(argv)
-    native = argparse.ArgumentParser(prog="run.sh", add_help=False, allow_abbrev=False)
+    # Isaac Lab accepts long-option abbreviations. Parse the same spellings so
+    # forwarded recording/episode choices cannot bypass the pre-Kit checks.
+    native = argparse.ArgumentParser(prog="run.sh", add_help=False, allow_abbrev=True)
     native.add_argument("--episode_steps", type=int, action="append", default=[])
-    native_caps = native.parse_known_args(extra)[0].episode_steps
+    native.add_argument("--select_episodes", type=int, nargs="*", action="extend", default=[])
+    native.add_argument("--dataset_file")
+    native_args = native.parse_known_args(extra)[0]
+    native_caps = native_args.episode_steps
     step_caps = [cap for cap in [args.episode_steps, *native_caps] if cap is not None]
     for cap in step_caps:
         if cap < 0:
@@ -454,8 +498,14 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
                     "it may only be lowered (replay may match a longer recording)"
                 )
     spec = workflow.modes.get(mode, {})
-    if mode == "replay" and not _caller_path(args.replay).is_file():
-        raise UsageError(f"no recording at {_caller_path(args.replay)}")
+    if mode == "replay":
+        if native_args.dataset_file is not None:
+            raise UsageError(
+                f"--dataset_file cannot override --replay {_caller_path(args.replay)}; "
+                "select the recording with --replay PATH"
+            )
+        indices = native_args.select_episodes + ([args.episode] if args.episode is not None else [])
+        _validate_replay(_caller_path(args.replay), indices)
     if args.nsys_warmup is not None and not args.nsys_range:
         raise UsageError("--nsys-warmup applies only with --nsys-range")
     if args.nsys_warmup is not None and args.nsys_warmup < 0:
@@ -520,14 +570,16 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
     if len(_patient_paths(args.patient_twin)) > 1 and len(_patient_paths(args.patient_twin)) != (args.num_envs or 1):
         raise UsageError("--patient-twin must be given once or once per environment")
     if catheter_backend == "numerical" and len(_patient_paths(args.patient_twin)) > 1:
-        raise UsageError(
-            "the numerical catheter solver needs one patient twin shared by every environment; "
-            + (
+        if mode == "replay":
+            raise UsageError(
+                "numerical replay needs one patient twin shared by every environment; "
                 "replay with the recording's original shared --patient-twin; omit extra patient overrides"
-                if mode == "replay"
-                else "pass --catheter-backend legacy for a patient per environment"
             )
-        )
+        if workflow.scene == "endoluminal_navigation_arm":
+            raise UsageError(
+                "numerical mounted-arm navigation needs one patient twin shared by every environment; "
+                "pass --catheter-backend legacy for a patient per environment"
+            )
     if workflow.scene == "endoluminal_navigation_arm" and catheter_backend == "numerical" and not args.patient_twin:
         raise UsageError(
             "Numerical mounted-arm navigation requires --patient-twin; "

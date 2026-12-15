@@ -53,7 +53,7 @@ def test_train_block_marks_a_task_trainable(tmp_path):
 
 def test_absent_train_block_means_inference_only(tmp_path):
     body = TASK[: TASK.index("train:")]
-    assert load_taskdef(_write(tmp_path, body, "surgical_reach_psm.yaml")).trainable is False
+    assert load_taskdef(_write(tmp_path, body, "surgical_coupled_poke.yaml")).trainable is False
 
 
 def test_merged_requires_folds_in_embodiment_and_cameras(tmp_path):
@@ -129,9 +129,9 @@ def test_scene_missing_field(tmp_path):
 
 def test_scene_directory_scan(tmp_path):
     _write(tmp_path, SCENE, "soarm_scissors.yaml")
-    _write(tmp_path, SCENE.replace("so101", "dvrk_psm"), "psm_reach.yaml")
+    _write(tmp_path, SCENE.replace("so101", "star_poke"), "coupled_poke.yaml")
     scenes = load_scene_manifest(tmp_path)
-    assert sorted(s.name for s in scenes) == ["psm_reach", "soarm_scissors"]
+    assert sorted(s.name for s in scenes) == ["coupled_poke", "soarm_scissors"]
 
 
 def test_scene_directory_must_exist(tmp_path):
@@ -169,7 +169,7 @@ def test_a_scene_declares_how_its_recordings_are_graded(tmp_path):
     assert spec.annotate.cameras == ("room", "wrist")
     assert spec.annotate.judge == "trajectory"
     assert spec.annotate.state == "" and spec.annotate.min_fraction == 0.0
-    assert load_scene_spec(_write(tmp_path, PHANTOM_SCENE, "psm_reach.yaml")).annotate is None
+    assert load_scene_spec(_write(tmp_path, PHANTOM_SCENE, "coupled_poke.yaml")).annotate is None
 
 
 def test_a_scene_declares_a_state_that_must_hold_for_much_of_the_attempt(tmp_path):

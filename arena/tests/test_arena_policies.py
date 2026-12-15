@@ -5,25 +5,18 @@
 from __future__ import annotations
 
 import argparse
-import dataclasses
 import json
 import math
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import torch
-import yaml
-from isaaclab_arena.cli.dataclass_cli import add_dataclass_cli_args, dataclass_from_cli
 
 from i4h_arena import environments
-from i4h_arena.envcfg._surgical import object_above_root, tcps_reached_commands
-from i4h_arena.policies import _cartesian, lift
-from i4h_arena.policies._cartesian import Arm, ease_pose, nlerp, smoothstep
-from i4h_arena.scenes.base import load_scene
+from i4h_arena.policies import _cartesian
+from i4h_arena.policies._cartesian import ease_pose, nlerp, smoothstep
 
 IDENTITY = torch.tensor([[0.0, 0.0, 0.0, 1.0]])
-WORKFLOWS = Path(__file__).parents[2] / "workflows"
 
 
 def _flags(environment: type) -> argparse.Namespace:
@@ -33,14 +26,12 @@ def _flags(environment: type) -> argparse.Namespace:
 
 
 def test_every_scene_is_an_arena_environment_named_after_it() -> None:
-    assert environments.PsmReach.name == "psm_reach"
-    assert environments.DualPsmReach.name == "dual_psm_reach"
+    assert environments.CoupledPoke.name == "coupled_poke"
     assert environments.UltrasoundProbeReach.name == "ultrasound_probe_reach"
 
 
 def test_scene_flags_reach_the_arena_builder_by_name() -> None:
-    surgical = _flags(environments.PsmNeedle)
-    assert surgical.action_device == "ik_abs"
+    surgical = _flags(environments.CoupledPoke)
     assert surgical.recorder_dataset_export_dir_path is None
     assert surgical.recorder_dataset_filename is None
     assert not hasattr(_flags(environments.SoarmScissors), "action_device")
@@ -58,252 +49,6 @@ def test_eased_motion_ends_exactly_on_the_goal() -> None:
 def test_quaternion_interpolation_takes_the_short_way() -> None:
     halfway = nlerp(IDENTITY, -IDENTITY, torch.tensor([[0.5]]))
     assert torch.allclose(halfway.abs(), IDENTITY)
-
-
-def _scene_entity(**data: torch.Tensor) -> SimpleNamespace:
-    return SimpleNamespace(data=SimpleNamespace(**data))
-
-
-def _surgical_env(tcp_z: float, object_z: float, command_z: float) -> SimpleNamespace:
-    robot = _scene_entity(root_state_w=torch.tensor([[0.0, 0.0, 0.15, 0.0, 0.0, 0.0, 1.0, *([0.0] * 6)]]))
-    frame = _scene_entity(
-        target_pos_w=torch.tensor([[[0.0, 0.0, 0.15 + tcp_z]]]), target_quat_w=IDENTITY.reshape(1, 1, 4)
-    )
-    obj = _scene_entity(root_pos_w=torch.tensor([[0.0, 0.0, 0.15 + object_z]]))
-    command = torch.tensor([[0.0, 0.0, command_z, 0.0, 0.0, 0.0, 1.0]])
-    return SimpleNamespace(
-        num_envs=1,
-        device="cpu",
-        scene={"robot": robot, "ee_frame": frame, "object": obj},
-        command_manager=SimpleNamespace(get_command=lambda _name: command),
-    )
-
-
-def test_reach_succeeds_within_the_radius_of_the_command_in_the_root_frame() -> None:
-    arms = (("ee_pose", "ee_frame", "robot"),)
-    assert tcps_reached_commands(_surgical_env(-0.105, 0.0, -0.1), arms, 0.01).all()
-    assert not tcps_reached_commands(_surgical_env(-0.115, 0.0, -0.1), arms, 0.01).any()
-
-
-def test_lift_succeeds_above_the_height_in_the_root_frame() -> None:
-    assert object_above_root(_surgical_env(0.0, -0.08, 0.0), -0.085).all()
-    assert not object_above_root(_surgical_env(0.0, -0.09, 0.0), -0.085).any()
-
-
-class _TrackingEnv:
-    """A one-env scene at 50 Hz whose tool tip lands exactly on each commanded pose."""
-
-    num_envs = 1
-    device = "cpu"
-    step_dt = 0.02
-
-    def __init__(self) -> None:
-        self.unwrapped = self
-        self.tcp = torch.tensor([[0.0, 0.0, -0.06, 0.0, 0.0, 0.0, 1.0]])
-        root = _scene_entity(root_pos_w=torch.tensor([[0.0, 0.0, 0.15]]), root_quat_w=IDENTITY)
-        obj = _scene_entity(
-            root_pos_w=torch.tensor([[0.01, -0.01, 0.15 - 0.13]]),
-            root_quat_w=IDENTITY,
-            root_lin_vel_w=torch.zeros(1, 3),
-        )
-        self.scene = {"robot": root, "object": obj}
-        self.action_manager = SimpleNamespace(total_action_dim=8)
-
-
-def test_lift_phases_last_as_long_as_the_task_graph_nodes_did(monkeypatch) -> None:
-    env = _TrackingEnv()
-    monkeypatch.setattr(lift, "arms_of", lambda _env: (Arm("robot", "ee_frame", slice(0, 7), jaw=7),))
-    monkeypatch.setattr(lift, "tcp_pose_in_root", lambda _env, _frame, _robot: (env.tcp[:, :3], env.tcp[:, 3:]))
-    policy = lift.CartesianLiftPolicy(lift.CartesianLiftPolicyCfg())
-
-    actions = []
-    for _ in range(180):
-        action = policy.get_action(env, None)
-        actions.append(action.clone())
-        env.tcp = action[:, :7].clone()
-    jaw = torch.cat([action[:, 7] for action in actions])
-    z = torch.cat([action[:, 2] for action in actions])
-
-    # rest 0-24, locate 25, approach 26-75, descend 76-105, grasp 106-125, lift 126-175
-    assert int(torch.nonzero(jaw < 0)[0]) == 106
-    assert torch.isclose(z[75], torch.tensor(-0.13 + 0.05))
-    assert torch.isclose(z[105], torch.tensor(-0.13))
-    assert torch.equal(z[106:126], z[105].expand(20))
-    assert torch.isclose(z[175], torch.tensor(-0.13 + 0.10))
-
-    policy.reset(torch.tensor([0]))
-    assert policy.get_action(env, None)[0, 7] == 1.0
-
-
-def _lift_policy(monkeypatch, env: _TrackingEnv, **cfg) -> lift.CartesianLiftPolicy:
-    monkeypatch.setattr(lift, "arms_of", lambda _env: (Arm("robot", "ee_frame", slice(0, 7), jaw=7),))
-    monkeypatch.setattr(lift, "tcp_pose_in_root", lambda _env, _frame, _robot: (env.tcp[:, :3], env.tcp[:, 3:]))
-    return lift.CartesianLiftPolicy(lift.CartesianLiftPolicyCfg(**cfg))
-
-
-def _run_lift(policy, env: _TrackingEnv, steps: int, *, track: bool = True, script=None) -> torch.Tensor:
-    """Step the policy; the tool tip lands on each command if ``track``; ``script(step, action)`` moves the object."""
-    actions = []
-    for step in range(steps):
-        action = policy.get_action(env, None)
-        actions.append(action.clone())
-        if track:
-            env.tcp = action[:, :7].clone()
-        if script is not None:
-            script(step, action)
-    return torch.cat(actions)
-
-
-def _lift_warnings(caplog, text: str) -> list[str]:
-    return [
-        r.getMessage()
-        for r in caplog.records
-        if r.name == "i4h_arena.policies.lift" and r.levelname == "WARNING" and text in r.getMessage()
-    ]
-
-
-def test_lift_waits_for_an_object_that_is_still_moving_and_says_so(monkeypatch, caplog) -> None:
-    env = _TrackingEnv()
-    obj = env.scene["object"].data
-    obj.root_lin_vel_w = torch.tensor([[0.1, 0.0, 0.0]])
-    policy = _lift_policy(monkeypatch, env)
-
-    def drift(_step, _action):
-        obj.root_pos_w = obj.root_pos_w + torch.tensor([[0.002, 0.0, 0.0]])
-
-    caplog.set_level("WARNING", logger="i4h_arena.policies.lift")
-    actions = _run_lift(policy, env, 240, script=drift)
-
-    # rest 0-24, locate times out at its 50th tick (25-74), approach 75-124, descend 125-154
-    assert int(torch.nonzero(actions[:, 7] < 0)[0]) == 155
-    [warning] = _lift_warnings(caplog, "did not settle")
-    assert "within 1.0 s (speed 0.100 m/s, moved 0.0020 m in the last 0.02 s)" in warning
-
-
-def _lift_workflows() -> list[tuple[str, str, list[str]]]:
-    """(workflow, scene, policy args) for every workflow mode that runs the lift policy."""
-    found = []
-    for path in sorted(WORKFLOWS.glob("*/*.yaml")):
-        spec = yaml.safe_load(path.read_text()) or {}
-        for mode in (spec.get("modes") or {}).values():
-            if (mode or {}).get("policy") == "i4h_arena.policies.lift.CartesianLiftPolicy":
-                found.append((path.stem, spec["scene"], [str(arg) for arg in mode.get("args", [])]))
-    return found
-
-
-def test_the_lift_workflows_are_found() -> None:
-    assert [name for name, _scene, _args in _lift_workflows()] == [
-        "surgical_lift_block",
-        "surgical_lift_needle",
-        "surgical_lift_needle_organs",
-    ]
-
-
-@pytest.mark.parametrize(
-    ("workflow", "scene", "args"), [pytest.param(*found, id=found[0]) for found in _lift_workflows()]
-)
-def test_lift_finishes_inside_the_time_out_when_the_object_never_settles(
-    monkeypatch, workflow: str, scene: str, args: list[str]
-) -> None:
-    # NVBug 7192053: rest 0.5 + settle 2.0 + approach 1.0 + descend 0.6 + grasp 0.4 + lift 1.0 s
-    # was 5.5 s, so a needle that never settled timed out at step 250 before it was lifted.
-    parser = argparse.ArgumentParser()
-    add_dataclass_cli_args(parser, lift.CartesianLiftPolicyCfg)
-    cfg = dataclass_from_cli(lift.CartesianLiftPolicyCfg, parser.parse_known_args(args)[0])
-    lift_scene = load_scene(scene, argparse.Namespace(), register_assets=False)
-    max_steps = lift_scene.spec.max_steps
-    env = _TrackingEnv()
-    env.step_dt = lift_scene.sim_dt * lift_scene.sim_decimation
-    obj = env.scene["object"].data
-    obj.root_lin_vel_w = torch.tensor([[0.1, 0.0, 0.0]])
-    policy = _lift_policy(monkeypatch, env, **dataclasses.asdict(cfg))
-
-    def drift(_step, _action):
-        obj.root_pos_w = obj.root_pos_w + torch.tensor([[0.002, 0.0, 0.0]])
-
-    actions = _run_lift(policy, env, max_steps, script=drift)
-    z = actions[:, 2]
-    grasp = int(torch.nonzero(actions[:, 7] < 0)[0])
-    lifted = torch.nonzero(z >= z[grasp] + cfg.lift_m - 1e-6)
-    # rest 0-24, locate 25-74, approach 75-124, descend 125-154, grasp 155-174, lift 175-224.
-    # Margin policy, not a derived limit: the lift must reach its goal at least 25 steps (0.5 s)
-    # before the time-out, so that an approach or descent that arrives a little late still leaves
-    # the lift time to raise the object above its success height. 1.0 s puts the goal at step 224;
-    # a 1.5 s settle wait puts it at 249 and fails here, although it can still succeed on time.
-    assert len(lifted) > 0 and int(lifted[0]) <= max_steps - 25, workflow
-    assert max_steps * env.step_dt == pytest.approx(lift_scene.envcfg().get_episode_length_s())
-
-
-def test_lift_counts_an_object_that_jitters_in_place_as_settled(monkeypatch, caplog) -> None:
-    # Contact jitter keeps the measured speed at 2 cm/s, but the object stays within 0.4 mm.
-    env = _TrackingEnv()
-    obj = env.scene["object"].data
-    base = obj.root_pos_w.clone()
-    policy = _lift_policy(monkeypatch, env)
-
-    def jitter(step, _action):
-        sign = 1.0 if step % 2 else -1.0
-        obj.root_pos_w = base + torch.tensor([[0.0004 * sign, 0.0, 0.0]])
-        obj.root_lin_vel_w = torch.tensor([[0.02 * sign, 0.0, 0.0]])
-
-    caplog.set_level("WARNING", logger="i4h_arena.policies.lift")
-    actions = _run_lift(policy, env, 210, script=jitter)
-
-    # As for an object at rest: rest 0-24, locate 25, approach 26-75, descend 76-105, grasp from 106.
-    # With only the speed test, the settle wait times out and the jaw closes at step 155 (205 on main).
-    assert (actions[:, 7] < 0).any()
-    assert int(torch.nonzero(actions[:, 7] < 0)[0]) == 106
-    assert _lift_warnings(caplog, "did not settle") == []
-
-
-def test_lift_warns_once_per_episode_when_a_phase_cannot_arrive(monkeypatch, caplog) -> None:
-    env = _TrackingEnv()
-    env.tcp = torch.tensor([[0.0, 0.0, 0.05, 0.0, 0.0, 0.0, 1.0]])  # 13 cm above the standoff, and frozen
-    policy = _lift_policy(monkeypatch, env)
-    caplog.set_level("WARNING", logger="i4h_arena.policies.lift")
-
-    actions = _run_lift(policy, env, 240, track=False)
-    assert not (actions[:, 7] < 0).any()
-    [warning] = _lift_warnings(caplog, "has not arrived")
-    assert warning.startswith("lift: approach has not arrived 1.0 s after its schedule: error 0.131 m")
-    assert "tolerance 0.040 m" in warning
-
-    policy.reset(torch.tensor([0]))
-    _run_lift(policy, env, 240, track=False)
-    assert len(_lift_warnings(caplog, "has not arrived")) == 2
-
-
-@pytest.mark.parametrize("follows", [False, True])
-def test_lift_warns_when_the_object_does_not_follow_the_lift(monkeypatch, caplog, follows: bool) -> None:
-    env = _TrackingEnv()
-    obj = env.scene["object"].data
-    base = obj.root_pos_w.clone()
-    policy = _lift_policy(monkeypatch, env)
-    grasp_z = []
-
-    def carry(step, action):
-        # From the lift on (step 126) a held object rises with the command.
-        if step == 125:
-            grasp_z.append(float(action[0, 2]))
-        if follows and grasp_z:
-            obj.root_pos_w = base + torch.tensor([[0.0, 0.0, float(action[0, 2]) - grasp_z[0]]])
-
-    caplog.set_level("WARNING", logger="i4h_arena.policies.lift")
-    lifted = []
-    for step in range(180):
-        before = len(_lift_warnings(caplog, "grasp is not holding"))
-        _run_lift(policy, env, 1, script=lambda _s, a, step=step: carry(step, a))
-        if len(_lift_warnings(caplog, "grasp is not holding")) > before:
-            lifted.append(step)
-
-    if follows:
-        assert lifted == []
-    else:
-        # lift 126-175: its 25th tick is step 150
-        assert lifted == [150]
-        [warning] = _lift_warnings(caplog, "grasp is not holding")
-        assert "the object rose 0.000 m" in warning
-    assert _lift_warnings(caplog, "") == _lift_warnings(caplog, "grasp is not holding")
 
 
 @pytest.mark.parametrize("width", [7, 14])
@@ -330,9 +75,9 @@ def test_environment_refuses_more_environments_than_its_scene_supports(monkeypat
     )
     monkeypatch.setattr(environments, "load_scene", lambda _name, _args: scene)
     with pytest.raises(ValueError, match="supports 1 environment\\(s\\) per session, not 2"):
-        environments.PsmReach().get_env(argparse.Namespace(num_envs=2))
+        environments.CoupledPoke().get_env(argparse.Namespace(num_envs=2))
     assert built == []  # Refused before the scene is built.
-    environments.PsmReach().get_env(argparse.Namespace(num_envs=1))
+    environments.CoupledPoke().get_env(argparse.Namespace(num_envs=1))
     assert built == [1]
 
 
@@ -345,7 +90,7 @@ def test_environment_times_out_after_the_validated_step_budget(monkeypatch, epis
         configure_env_cfg=configured.append,
     )
     monkeypatch.setattr(environments, "load_scene", lambda _name, _args: scene)
-    arena_env = environments.PsmReach().get_env(argparse.Namespace(episode_steps=episode_steps))
+    arena_env = environments.CoupledPoke().get_env(argparse.Namespace(episode_steps=episode_steps))
     env_cfg = SimpleNamespace(sim=SimpleNamespace(dt=1 / 60), decimation=2, episode_length_s=5.0)
 
     arena_env.env_cfg_callback(env_cfg)
@@ -362,7 +107,7 @@ def _budgeted_env_cfg(monkeypatch, terminations) -> SimpleNamespace:
         configure_env_cfg=lambda _cfg: None,
     )
     monkeypatch.setattr(environments, "load_scene", lambda _name, _args: scene)
-    arena_env = environments.PsmReach().get_env(argparse.Namespace())
+    arena_env = environments.CoupledPoke().get_env(argparse.Namespace())
     env_cfg = SimpleNamespace(
         sim=SimpleNamespace(dt=1 / 60), decimation=2, episode_length_s=5.0, terminations=terminations
     )

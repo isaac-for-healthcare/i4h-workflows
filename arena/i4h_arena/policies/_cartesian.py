@@ -25,8 +25,7 @@ class Arm:
 def arms_of(env) -> tuple[Arm, ...]:
     """The env's absolute-IK arms in action order, each paired with its tool-tip frame.
 
-    Single-arm scenes name their frame ``ee_frame``; the dual-PSM scene names the
-    second ``ee_2_frame``.
+    The first arm uses ``ee_frame`` and a second arm uses ``ee_2_frame``.
     """
     manager = env.action_manager
     arms: list[Arm] = []
