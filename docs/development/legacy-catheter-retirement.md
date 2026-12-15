@@ -1,5 +1,7 @@
 # Legacy catheter retirement qualification
 
+> Historical December 14 qualification at the revisions listed below. Current main integration and repeated evidence are documented in [the December 15 refresh](legacy-catheter-retirement-refresh.md).
+
 Status: implementation and local qualification complete. Required hosted GPU CI is tracked on the current Workflows PR head; all required checks must pass before merge. Two skill signatures remain assigned to a maintainer.
 Do not merge the deletion stage until the Workflows migration passes its correctness gates.
 Performance differences are reported and do not gate retirement. No release tag is rewritten.
