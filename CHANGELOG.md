@@ -6,6 +6,7 @@ Entries describe the repository layout at the time of each release. Links to rem
 
 ## [Unreleased] - Workflows as IsaacLab-Arena Environments
 
+- **Profiling proposals say when a change alters what a workflow means.** `scripts/profile_proposal.py` builds the `I4H profiling proposal:` record and sets `alters_meaning` for a step cap, success rule, physics time step, decimation, solver iteration, policy camera input or HDF5 contract change (`scripts/profile_meaning_settings.json`). The Local Agent refuses a record that understates it and accepts such a change only with `"alters_meaning": true` in the authorization (NVBug 7185605).
 - **Navigation profiling budget.** `scripts/nsys_step_table.py --budget scripts/navigation_step_budget.json` checks captured phase times against GPU-specific limits and reports missing or over-budget phases (NVBug 7203811).
 - **Less host time per catheter navigation step.** The route rail's per-substep feed, about a hundred few-element torch kernels that were two thirds of the step's torch launches, is captured once as a CUDA graph and replayed, bit-for-bit equal to the eager path; with the feed log (`I4H_CATHETER_FEED`) on, or off CUDA, it stays eager.
   The scripted catheter sweep looks its command up on the device instead of selecting rows with masks, which removes 18 host synchronizations per control step.
