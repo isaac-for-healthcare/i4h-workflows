@@ -99,3 +99,28 @@ The viewport and synthetic keyboard callbacks were checked for tool visibility, 
 ```
 
 See the [liver guide](liver_reach_retract.md) for checkpoint evaluation and the [minimal RL example](liver_rl_minimal.md) for training.
+
+## Acknowledgments and citations
+
+The laparoscopic workflows were adapted from the original surgical workflows and the ORBIT-Surgical framework. We thank the [ORBIT-Surgical](https://doi.org/10.1109/ICRA57147.2024.10611637) and [SuFIA-BC](https://doi.org/10.1109/ICRA55743.2025.11127797) teams for their contributions. If you use assets from the original workflows in your research, please cite both papers.
+
+```bibtex
+@inproceedings{ORBIT-Surgical,
+  author={Yu, Qinxi and Moghani, Masoud and Dharmarajan, Karthik and Schorp, Vincent and Panitch, William Chung-Ho and Liu, Jingzhou and Hari, Kush and Huang, Huang and Mittal, Mayank and Goldberg, Ken and Garg, Animesh},
+  booktitle={2024 IEEE International Conference on Robotics and Automation (ICRA)},
+  title={ORBIT-Surgical: An Open-Simulation Framework for Learning Surgical Augmented Dexterity},
+  year={2024},
+  pages={15509-15516},
+  doi={10.1109/ICRA57147.2024.10611637}
+}
+
+@inproceedings{SuFIA-BC,
+  author={Moghani, Masoud and Nelson, Nigel and Ghanem, Mohamed and Diaz-Pinto, Andres and Hari, Kush and Azizian, Mahdi and Goldberg, Ken and Huver, Sean and Garg, Animesh},
+  booktitle={2025 IEEE International Conference on Robotics and Automation (ICRA)},
+  title={SuFIA-BC: Generating High Quality Demonstration Data for Visuomotor Policy Learning in Surgical Subtasks},
+  year={2025},
+  pages={4534--4541},
+  publisher={IEEE},
+  doi={10.1109/ICRA55743.2025.11127797}
+}
+```
