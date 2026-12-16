@@ -780,13 +780,19 @@ class SlangFluoroscopyRenderer:
             worlds_by_display.setdefault(state["display"], []).append(world)
         plain = torch.empty(transmission.shape, dtype=torch.float32, device=transmission.device)
         contrast = torch.empty(boosted.shape, dtype=torch.float32, device=boosted.device)
+        # Without a DSA march the contrast run is the plain transmission: map it once.
+        same = boosted is transmission
         for settings, worlds in worlds_by_display.items():
             if len(worlds) == num_envs:
-                plain, contrast = display_frames(transmission, settings), display_frames(boosted, settings)
+                plain = display_frames(transmission, settings)
+                contrast = plain if same else display_frames(boosted, settings)
                 break
             rows = device_rows(worlds, transmission.device)
             plain[rows] = display_frames(transmission[rows], settings)
-            contrast[rows] = display_frames(boosted[rows], settings)
+            if not same:
+                contrast[rows] = display_frames(boosted[rows], settings)
+        if same:
+            contrast = plain
         self.sync_display_state()
         # Uploaded only when a world's gamma changes: a per-frame upload is a device sync.
         gammas = tuple(state["gamma"] for state in states)
@@ -893,17 +899,27 @@ class SlangFluoroscopyRenderer:
             drr_image, mapped_dsa_image, dsa_gamma = self._map_display(transmission, boosted_transmission, env_mask)
         if self._vessel is None or not self._dsa:
             dsa_image = mapped_dsa_image
+        # No DSA march and no subtraction: the contrast run is the plain image, so its own cine
+        # stream would only re-filter and re-noise a copy that no policy or recorder reads.
+        dsa_is_plain = boosted_transmission is transmission and dsa_image is mapped_dsa_image
         grayscale = torch.round(255.0 * drr_image).clamp(0.0, 255.0)
-        dsa_grayscale = torch.round(255.0 * dsa_image).clamp(0.0, 255.0)
+        dsa_grayscale = None if dsa_is_plain else torch.round(255.0 * dsa_image).clamp(0.0, 255.0)
         if self._cinematic is not None:
             with nvtx_range("fluoroscopy.cine"):
                 grayscale = self._cinematic(grayscale, key="drr", env_mask=env_mask)
-                dsa_grayscale = self._cinematic(dsa_grayscale, key="dsa", env_mask=env_mask)
+                if dsa_is_plain:
+                    # Advance its noise as if drawn, so every later plain frame is unchanged.
+                    self._cinematic.skip_draw(tuple(grayscale.shape[1:]), dtype=grayscale.dtype, env_mask=env_mask)
+                else:
+                    dsa_grayscale = self._cinematic(dsa_grayscale, key="dsa", env_mask=env_mask)
+        if dsa_grayscale is None:
+            dsa_grayscale = grayscale
         dsa_grayscale = torch.round(255.0 * (dsa_grayscale / 255.0).pow(dsa_gamma))
         rgb = grayscale.to(torch.uint8)[..., None].expand(-1, -1, -1, 3).contiguous()
         dsa_rgb = dsa_grayscale.to(torch.uint8)[..., None].expand(-1, -1, -1, 3).contiguous()
-        guidance = vessel_overlay(rgb, vessel_alpha) if vessel_alpha is not None else rgb.clone()
-        dsa_guidance = dsa_rgb.clone()
+        # The outputs are copied into the sensor's buffers, so the guidance frames need no copies.
+        guidance = vessel_overlay(rgb, vessel_alpha) if vessel_alpha is not None else rgb
+        dsa_guidance = dsa_rgb
         # No frame is read back for the overlays: the layers drawn above are composited here.
         with nvtx_range("fluoroscopy.composite"):
             rgb, guidance, dsa_rgb, dsa_guidance = self._composite_overlays(

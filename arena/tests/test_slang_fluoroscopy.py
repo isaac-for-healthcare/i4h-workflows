@@ -1769,7 +1769,8 @@ def test_sensor_selected_reset_forgets_real_shared_renderer_history(tmp_path, mo
         sensor.reset(env_mask=wp.array([False, True, False], dtype=wp.bool, device="cpu"))
     # Inspect before another frame: history is invalid only for the selected world.
     after = renderer.continuation_arrays(3)
-    flags = [k for k in after if "valid" in k]
+    # Streams that ran: without a DSA march the contrast stream is the plain one and keeps no history.
+    flags = [k for k in after if "valid" in k and before[k].any()]
     assert flags
     for k in flags:
         assert bool(after[k][0]) and not bool(after[k][1]) and bool(after[k][2])

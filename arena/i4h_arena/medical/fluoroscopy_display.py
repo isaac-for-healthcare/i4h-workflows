@@ -184,6 +184,8 @@ class CinematicStyle:
         self._valid: dict[str, torch.Tensor] = {}
         self._generators = []
         self._rng_states = None
+        #: Philox offset one CUDA ``randn`` of a frame shape and dtype advances a generator by, learned from a draw.
+        self._draw_offset: dict[tuple, int] = {}
         self._seed, self._device = seed, device
         # None marks a shape seen once: its eager call has let cuDNN pick algorithms to capture.
         self._filter_graphs: dict[tuple, _FiltersGraph | None] = {}
@@ -266,10 +268,38 @@ class CinematicStyle:
             # RNG state belongs to an episode, so restoring one world cannot rewind a peer.
             generator.set_state(torch.from_numpy(self._rng_states[world].copy()))
             # Drawn straight into the row: the same values as assigning a drawn frame, one copy fewer.
+            on_cuda = frame.device.type == "cuda"
+            before = generator.get_offset() if on_cuda else 0
             torch.randn(frame.shape[1:], generator=generator, device=frame.device, dtype=frame.dtype, out=noise[world])
+            if on_cuda:
+                self._draw_offset[(tuple(frame.shape[1:]), frame.dtype)] = generator.get_offset() - before
             self._rng_states[world] = generator.get_state().numpy()
         styled = ((persisted + 0.012 * noise).clamp(0.0, 1.0) * self._vignette).pow(1.06).clamp(0.0, 1.0)
         return torch.round(255.0 * styled)
+
+
+    def skip_draw(self, shape: tuple[int, ...], *, dtype: torch.dtype = torch.float32, env_mask=None) -> None:
+        """Advance the selected worlds' RNG exactly as one ``__call__`` of a ``shape`` frame would.
+
+        For a stream whose frame nobody reads: every later draw stays the one it would have been.
+        On CUDA the Philox offset moves by what a draw of that shape took, learned from the stream
+        drawn just before it in the same frame; a CPU generator has no offset, so it draws and drops.
+        """
+        shape = tuple(int(size) for size in shape)
+        increment = self._draw_offset.get((shape, dtype)) if self._device.type == "cuda" else None
+        selected = host_env_mask(env_mask, len(self._generators))
+        scratch = None
+        for world, generator in enumerate(self._generators):
+            if selected is not None and not selected[world]:
+                continue
+            generator.set_state(torch.from_numpy(self._rng_states[world].copy()))
+            if increment is not None:
+                generator.set_offset(generator.get_offset() + increment)
+            else:
+                if scratch is None:
+                    scratch = torch.empty(shape, device=self._device, dtype=dtype)
+                torch.randn(shape, generator=generator, device=self._device, dtype=dtype, out=scratch)
+            self._rng_states[world] = generator.get_state().numpy()
 
 
 def vessel_overlay(rgb: torch.Tensor, alpha: torch.Tensor) -> torch.Tensor:
