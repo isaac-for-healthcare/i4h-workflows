@@ -71,7 +71,7 @@ SO-ARM Starter, Telesurgery, the standalone Robotic Surgery and Robotic Ultrasou
 | --- | --- | --- | --- | --- | --- |
 | ![Fluoroscopy scene](docs/workflows/images/thumbnail-fluoroscopy_catheter_navigation.webp) | [`endoluminal_navigation`](docs/workflows/endoluminal-robotics.md) | Navigate a catheter with live fluoroscopy. | XPBD catheter + orbital C-arm | GR00T N1.7 training required | — |
 | ![Fluoroscopy scene](docs/workflows/images/thumbnail-fluoroscopy_catheter_navigation.webp) | [`endoluminal_navigation_arm`](docs/workflows/endoluminal-robotics.md) | Navigate a catheter carried on a Franka Panda flange with live fluoroscopy. | Franka Panda + XPBD catheter + orbital C-arm | GR00T N1.7 training required | — |
-| [![Curved catheter tip in a fixed aorta fluoroscopy view](docs/workflows/images/thumbnail-endoluminal_aorta_fluoroscopy.webp)](docs/workflows/endoluminal-robotics.md#static-numerical-aorta) | [`endoluminal_aorta_fluoroscopy`](docs/workflows/endoluminal-robotics.md#static-numerical-aorta) | Exercise the numerical static-aorta catheter under fixed fluoroscopy. | Numerical Sim catheter + fixed fluoroscopy detector | — | — |
+| [![Aortic arch with a green catheter overlay](docs/workflows/images/thumbnail-endoluminal_aorta_fluoroscopy.webp)](docs/workflows/endoluminal-robotics.md#static-numerical-aorta) | [`endoluminal_aorta_fluoroscopy`](docs/workflows/endoluminal-robotics.md#static-numerical-aorta) | Exercise the numerical static-aorta catheter under fixed fluoroscopy. | Numerical Sim catheter + fixed fluoroscopy detector | — | — |
 
 ### [Hospital Automation Robotics](docs/workflows/hospital-automation-robotics.md)
 
