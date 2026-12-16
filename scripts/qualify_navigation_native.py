@@ -369,8 +369,10 @@ def main():
                     ids = None if args.resume_world is None else [args.resume_world]
                     peers = np.setdiff1d(np.arange(args.worlds), ids) if ids is not None else []
                     if args.loaded_destination:
-                        for _ in range(args.warmup):
-                            env.step(action)
+                        loading_action = action.clone()
+                        loading_action[:, 2] = 0.8
+                        for _ in range(max(args.warmup, 30)):
+                            env.step(loading_action)
                         load = env.capture_complete_state()["numerical"].get("proxy_feedback_v1")
                         if load is None or not np.isfinite(load).all() or not np.any(load):
                             raise ValueError("loaded destination requires finite nonzero proxy reactions")
@@ -454,6 +456,11 @@ def main():
                     return
                 for _ in range(args.warmup):
                     env.step(action)
+                if args.loaded_destination:
+                    loading_action = action.clone()
+                    loading_action[:, 2] = 0.8
+                    for _ in range(30):
+                        env.step(loading_action)
 
                 drive = env.action_manager.get_term("catheter")
                 if hasattr(drive, "_approach"):
