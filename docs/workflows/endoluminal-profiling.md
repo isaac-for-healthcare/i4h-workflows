@@ -1,6 +1,6 @@
 # Profiling Catheter Navigation with Nsight Systems
 
-Use the shared `--nsys-range` profiler for numerical navigation. See [Endoluminal Robotics](endoluminal-robotics.md) for workflow setup and [the profiling skill](../../skills/i4h-workflow-profile/SKILL.md) for report analysis. See [performance qualification](performance-qualification.md) for the navigation phase budget.
+Use the shared `--nsys-range` profiler for numerical navigation. See [Endoluminal Robotics](endoluminal-robotics.md) for workflow setup and [the profiling skill](../../skills/i4h-workflow-profile/SKILL.md) for report analysis.
 
 For the fluoroscopy frame time alone, no profiler is needed: every patient-CT run, which renders with Slang, prints a `[fluoroscopy] frame time on <device>` line; procedural runs without a twin print none ([Fluoroscopy device](endoluminal-robotics.md#fluoroscopy-device)).
 
@@ -59,3 +59,5 @@ python3 scripts/nsys_step_table.py "$RUN_DIR"
 ```
 
 The helper exports `profile.nsys-rep` into `nsys/stats_*.csv` and writes `nsys/step_table.json`, dividing phase totals by completed captured `env.step` instances for per-control-step costs. Rendering need not happen every step. Compare matched solver, patient, environment count, warmup, recording, and rendering settings. Keep reports in the run directory.
+
+For a matching A40 or GB300 capture, add `--budget scripts/navigation_step_budget.json` to check the [navigation phase budget](../../scripts/navigation_step_budget.json).
