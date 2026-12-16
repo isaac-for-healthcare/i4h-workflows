@@ -48,6 +48,22 @@ def _affine(value: Any, name: str, *, rigid: bool = False) -> np.ndarray:
     return matrix
 
 
+#: ``np.linalg.inv`` of a twin's ``world_from_patient_m @ _MM_TO_M``, keyed by the forward matrix's
+#: bytes. The twin is frozen, so it cannot cache its own inverse; the fluoroscopy renderer
+#: transforms three points per environment per frame, and the inverse dominated that cost.
+_WORLD_TO_PATIENT_MM: dict[bytes, np.ndarray] = {}
+
+
+def _world_to_patient_mm_matrix(world_from_patient_m: np.ndarray) -> np.ndarray:
+    key = np.ascontiguousarray(world_from_patient_m, dtype=np.float64).tobytes()
+    inverse = _WORLD_TO_PATIENT_MM.get(key)
+    if inverse is None:
+        inverse = np.linalg.inv(world_from_patient_m @ _MM_TO_M)
+        inverse.setflags(write=False)
+        _WORLD_TO_PATIENT_MM[key] = inverse
+    return inverse
+
+
 def _homogeneous(points: np.ndarray, matrix: np.ndarray, name: str) -> np.ndarray:
     points = np.asarray(points, dtype=np.float64)
     if points.ndim < 1 or points.shape[-1] != 3:
@@ -156,7 +172,7 @@ class PatientTwin:
         return _homogeneous(points_patient_mm, self.world_from_patient_m @ _MM_TO_M, "points_patient_mm")
 
     def world_to_patient_mm(self, points_world_m: np.ndarray) -> np.ndarray:
-        return _homogeneous(points_world_m, np.linalg.inv(self.world_from_patient_m @ _MM_TO_M), "points_world_m")
+        return _homogeneous(points_world_m, _world_to_patient_mm_matrix(self.world_from_patient_m), "points_world_m")
 
     def voxels_to_world(self, points_voxel: np.ndarray) -> np.ndarray:
         return _homogeneous(points_voxel, self.voxel_to_world_m, "points_voxel")

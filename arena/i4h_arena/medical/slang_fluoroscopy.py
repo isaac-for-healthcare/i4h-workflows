@@ -300,20 +300,24 @@ def _matrix_to_zxy(matrix: np.ndarray) -> tuple[float, float, float]:
     return rx, ry, rz
 
 
-def solve_projection_geometry(
-    patient: PatientVolume,
-    carm: CArmState,
-    *,
-    width: int,
-    height: int,
-    env_index: int = 0,
+def _cross3(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """``np.cross`` of two 3-vectors, without its axis handling; the same IEEE operations."""
+    return np.array((a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]))
+
+
+def _isclose(a: float, b: float, *, rtol: float, atol: float) -> bool:
+    """``np.isclose`` for two finite scalars: ``|a - b| <= atol + rtol * |b|``."""
+    return abs(a - b) <= atol + rtol * abs(b)
+
+
+def _solved_projection(
+    source: np.ndarray,
+    detector: np.ndarray,
+    axis_end: np.ndarray,
+    center_xyz_mm: np.ndarray,
+    pixel_spacing_mm: float,
 ) -> ProjectionGeometry:
-    """Convert Isaac C-arm prim poses into the renderer's centred volume coordinates."""
-    source = patient.world_to_volume_mm(carm.source_world_m[env_index])
-    detector = patient.world_to_volume_mm(carm.detector_center_world_m[env_index])
-    axis_end = patient.world_to_volume_mm(
-        carm.detector_center_world_m[env_index] + carm.detector_x_axis_world[env_index]
-    )
+    """One environment's projection from its source, detector centre and axis end in volume millimetres."""
     z_axis = detector - source
     sdd = float(np.linalg.norm(z_axis))
     if sdd < 1e-6:
@@ -325,27 +329,71 @@ def solve_projection_geometry(
         candidate = np.eye(3)[int(np.argmin(np.abs(z_axis)))]
         x_axis = candidate - z_axis * float(np.dot(candidate, z_axis))
     x_axis /= np.linalg.norm(x_axis)
-    y_axis = np.cross(z_axis, x_axis)
+    y_axis = _cross3(z_axis, x_axis)
     y_axis /= np.linalg.norm(y_axis)
-    x_axis = np.cross(y_axis, z_axis)
+    x_axis = _cross3(y_axis, z_axis)
     local_to_volume = np.column_stack((x_axis, y_axis, z_axis))
 
     sid = 0.5 * sdd
     isocenter = source + sid * z_axis
-    translation = isocenter - patient.center_xyz_mm
-    pixel_spacing_x = 1000.0 * float(carm.detector_size_m[0]) / float(width)
-    pixel_spacing_y = 1000.0 * float(carm.detector_size_m[1]) / float(height)
-    if not np.isclose(pixel_spacing_x, pixel_spacing_y, rtol=1e-3, atol=1e-6):
-        raise ValueError("the upstream xray_simulator renderer currently requires square detector pixels")
+    translation = isocenter - center_xyz_mm
     return ProjectionGeometry(
         rotation_zxy_rad=_matrix_to_zxy(local_to_volume),
         translation_xyz_mm=tuple(float(value) for value in translation),
         source_to_detector_mm=sdd,
         source_to_isocenter_mm=sid,
-        pixel_spacing_mm=0.5 * (pixel_spacing_x + pixel_spacing_y),
+        pixel_spacing_mm=pixel_spacing_mm,
         local_to_volume=local_to_volume,
         isocenter_volume_mm=isocenter,
     )
+
+
+def _square_pixel_spacing_mm(carm: CArmState, *, width: int, height: int) -> float:
+    pixel_spacing_x = 1000.0 * float(carm.detector_size_m[0]) / float(width)
+    pixel_spacing_y = 1000.0 * float(carm.detector_size_m[1]) / float(height)
+    if not _isclose(pixel_spacing_x, pixel_spacing_y, rtol=1e-3, atol=1e-6):
+        raise ValueError("the upstream xray_simulator renderer currently requires square detector pixels")
+    return 0.5 * (pixel_spacing_x + pixel_spacing_y)
+
+
+def solve_projection_geometry(
+    patient: PatientVolume,
+    carm: CArmState,
+    *,
+    width: int,
+    height: int,
+    env_index: int = 0,
+) -> ProjectionGeometry:
+    """Convert Isaac C-arm prim poses into the renderer's centred volume coordinates."""
+    return solve_projection_geometries(patient, carm, [env_index], width=width, height=height)[0]
+
+
+def solve_projection_geometries(
+    patient: PatientVolume,
+    carm: CArmState,
+    env_indices: Sequence[int],
+    *,
+    width: int,
+    height: int,
+) -> list[ProjectionGeometry]:
+    """:func:`solve_projection_geometry` for several environments of one patient.
+
+    The three world points of every environment are moved into volume millimetres in one
+    transform each, and the per-environment frame is built by the same operations as for one
+    environment, so each result equals the single-environment solve bit for bit.
+    """
+    rows = np.asarray(env_indices, dtype=np.int64)
+    pixel_spacing_mm = _square_pixel_spacing_mm(carm, width=width, height=height)
+    if not len(rows):
+        return []
+    detector_world = np.asarray(carm.detector_center_world_m)[rows]
+    sources = patient.world_to_volume_mm(np.asarray(carm.source_world_m)[rows])
+    detectors = patient.world_to_volume_mm(detector_world)
+    axis_ends = patient.world_to_volume_mm(detector_world + np.asarray(carm.detector_x_axis_world)[rows])
+    center = patient.center_xyz_mm
+    return [
+        _solved_projection(sources[i], detectors[i], axis_ends[i], center, pixel_spacing_mm) for i in range(len(rows))
+    ]
 
 
 _OVERLAY_PALETTES: dict[str, torch.Tensor] = {}
@@ -569,6 +617,9 @@ class SlangFluoroscopyRenderer:
         self._marches: dict[int, tuple[np.ndarray, np.ndarray, torch.Tensor]] = {}
         # The last frame's projections: (detector size, (N, 9) C-arm poses, owners, projections).
         self._projections: tuple[tuple[float, float], np.ndarray, list, list[ProjectionGeometry]] | None = None
+        #: Detector rays per projection, keyed by the projection object's id and holding the object
+        #: itself so a reused id cannot match; an unchanged pose keeps its projection, and so its rays.
+        self._rays_cache: dict[int, tuple[ProjectionGeometry, DetectorRays]] = {}
         if self._dsa and vessel_contrast:
             # Nothing to build: the mask is the carved volume this renderer already produces, so
             # subtraction needs no second pass over the anatomy.
@@ -992,10 +1043,38 @@ class SlangFluoroscopyRenderer:
             moved = np.any(poses != last[1], axis=1)
             stale = [env for env in range(num_envs) if moved[env] or owners[env] is not last[2][env]]
             projections = list(last[3])
+        by_owner: dict[int, tuple[SlangFluoroscopyRenderer, list[int]]] = {}
         for env_index in stale:
-            projections[env_index] = self._projection_for(carm, env_index)
+            owner = owners[env_index]
+            by_owner.setdefault(id(owner), (owner, []))[1].append(env_index)
+        for owner, envs in by_owner.values():
+            for env_index, projection in zip(envs, self._projections_of(owner, carm, envs)):
+                projections[env_index] = projection
         self._projections = (detector, poses, owners, projections)
         return projections
+
+    def _rays_for(self, projections: list[ProjectionGeometry]) -> list[DetectorRays]:
+        """Each projection's detector rays, rebuilt only for projections that changed since the last call."""
+        cache = self._rays_cache
+        rays = []
+        fresh: dict[int, tuple[ProjectionGeometry, DetectorRays]] = {}
+        for projection in projections:
+            hit = cache.get(id(projection))
+            if hit is None or hit[0] is not projection:
+                hit = (projection, projection.rays(width=self.width, height=self.height))
+            fresh[id(projection)] = hit
+            rays.append(hit[1])
+        self._rays_cache = fresh
+        return rays
+
+    def _projections_of(self, owner: SlangFluoroscopyRenderer, carm: CArmState, env_indices: list[int]) -> list[ProjectionGeometry]:
+        """Projections of several environments that share ``owner``'s patient."""
+        solved = solve_projection_geometries(owner._patient, carm, env_indices, width=self.width, height=self.height)
+        reference = owner._projection.source_to_detector_mm
+        for current in solved:
+            if not _isclose(current.source_to_detector_mm, reference, rtol=1e-5, atol=0.1):
+                raise ValueError("changing source-detector distance requires rebuilding the fluoroscopy sensor")
+        return solved
 
     def _projection_for(self, carm: CArmState | None, env_index: int) -> ProjectionGeometry:
         owner = self._owner(env_index)
@@ -1057,10 +1136,11 @@ class SlangFluoroscopyRenderer:
         # One pose per environment, and the kernel is launched per environment, so the geometry
         # has to be solved against each projection in turn.
         line_integral = torch.zeros((num_envs, self.height, self.width), device=self._device)
+        rays = self._rays_for(projections)
         for env_index in range(num_envs):
             line_integral[env_index] = self._vessel.line_integral(
                 _select_env(state, env_index),
-                projections[env_index].rays(width=self.width, height=self.height),
+                rays[env_index],
                 as_torch=True,
             )[0].to(self._device)
         return torch.exp(-line_integral)
@@ -1150,7 +1230,7 @@ class SlangFluoroscopyRenderer:
             self._volume_points(positions_world_m),
             valid_nodes,
             1000.0 * float(catheter.radius_m),
-            [projection.rays(width=self.width, height=self.height) for projection in projections],
+            self._rays_for(projections),
             as_torch=True,
         ).to(self._device)
         return torch.exp(-line_integral)
