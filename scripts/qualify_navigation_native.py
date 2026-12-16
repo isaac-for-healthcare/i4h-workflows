@@ -500,6 +500,31 @@ def main():
                     trajectory.append(env.scene["catheter"].data.positions_world_m.cpu().numpy().copy())
                     if "robot" in env.scene.articulations:
                         robot_trajectory.append(env.scene["robot"].data.joint_pos.torch.cpu().numpy().copy())
+                # A one-episode snapshot is serialized independently of batch size.
+                flat = {
+                    f"{family}__{key}": value
+                    for family in ("numerical", "host")
+                    for key, value in saved[family].items()
+                }
+                flat["identity"] = saved["identity"]
+                selected = args.worlds // 2
+
+                def add_observations(value, prefix="observation"):
+                    for key, item in value.items():
+                        name = f"{prefix}__{key}"
+                        if isinstance(item, dict):
+                            add_observations(item, name)
+                        else:
+                            flat[name] = item[selected : selected + 1]
+
+                add_observations(expected_observation)
+                flat["trajectory"] = np.stack([value[selected : selected + 1] for value in trajectory])
+                for key, values in command_trajectory.items():
+                    flat[key] = np.stack([value[selected : selected + 1] for value in values])
+                flat["actions"] = actions.cpu().numpy()[:, selected : selected + 1]
+                if robot_trajectory:
+                    flat["robot_trajectory"] = np.stack([value[selected : selected + 1] for value in robot_trajectory])
+                np.savez_compressed(args.output.with_suffix(".npz"), **flat)
                 if args.moving_arm:
                     displacement = torch.linalg.vector_norm(drive._flange_pose_world()[0] - initial_flange, dim=-1)
                     excursion = (env.scene["robot"].data.joint_pos.torch - initial_joints).abs().amax(dim=-1)
@@ -662,31 +687,6 @@ def main():
                     viewport.schedule_capture(FileCapture(str(args.output.with_suffix(".viewport.png"))))
                     for _ in range(8):
                         app.update()
-                # A one-episode snapshot is serialized independently of batch size.
-                flat = {
-                    f"{family}__{key}": value
-                    for family in ("numerical", "host")
-                    for key, value in saved[family].items()
-                }
-                flat["identity"] = saved["identity"]
-                selected = args.worlds // 2
-
-                def add_observations(value, prefix="observation"):
-                    for key, item in value.items():
-                        name = f"{prefix}__{key}"
-                        if isinstance(item, dict):
-                            add_observations(item, name)
-                        else:
-                            flat[name] = item[selected : selected + 1]
-
-                add_observations(expected_observation)
-                flat["trajectory"] = np.stack([value[selected : selected + 1] for value in trajectory])
-                for key, values in command_trajectory.items():
-                    flat[key] = np.stack([value[selected : selected + 1] for value in values])
-                flat["actions"] = actions.cpu().numpy()[:, selected : selected + 1]
-                if robot_trajectory:
-                    flat["robot_trajectory"] = np.stack([value[selected : selected + 1] for value in robot_trajectory])
-                np.savez_compressed(args.output.with_suffix(".npz"), **flat)
                 result["passed"] = True
         finally:
             env.close()
