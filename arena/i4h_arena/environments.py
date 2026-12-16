@@ -6,16 +6,16 @@ Arena's runners load one external environment per run, named by its class path a
 selected by its scene name::
 
     python -m isaaclab_arena.evaluation.policy_runner --policy_type zero_action --num_steps 100 \\
-        --external_environment_class_path i4h_arena.environments:CoupledPoke coupled_poke
+        --external_environment_class_path i4h_arena.environments:SoarmScissors soarm_scissors
 
 Isaac Lab's scripts reach the same classes through Arena's registration callback::
 
     python third_party/IsaacLab-0e073af/scripts/tools/replay_demos.py \\
         --external_callback isaaclab_arena.environments.isaaclab_interop.environment_registration_callback \\
-        --external_environment_class_path i4h_arena.environments:CoupledPoke --task coupled_poke \\
+        --external_environment_class_path i4h_arena.environments:SoarmScissors --task soarm_scissors \\
         --dataset_file demos.hdf5
 
-The class for scene ``coupled_poke`` is ``CoupledPoke``: the scene name in CamelCase.
+The class for scene ``soarm_scissors`` is ``SoarmScissors``: the scene name in CamelCase.
 """
 
 from __future__ import annotations

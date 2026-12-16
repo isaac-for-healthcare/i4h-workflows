@@ -339,7 +339,7 @@ test("orientation does not satisfy maintained rollout, setup or training entrypo
   const hooks = await gate();
   await load(hooks, "ses_a", "i4h-workflow");
   for (const [command, required] of [
-    ["./run.sh surgical_coupled_poke --rule-based --episodes 2", "i4h-workflow-validate"],
+    ["./run.sh scissor_pick_and_place --rule-based --episodes 2", "i4h-workflow-validate"],
     ["./run.sh soarm_scissors --replay /tmp/demo.hdf5", "i4h-workflow-dataset-replay"],
     ["./setup.sh", "i4h-workflow-setup"], ["./train.sh rl liver", "i4h-workflow-train-rl"],
   ]) {

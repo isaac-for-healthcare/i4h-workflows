@@ -59,7 +59,7 @@ test("inspection, capture planning, tests and new artifacts stay available", asy
   await write(hooks,"bash",{command:"python scripts/nsys_step_table.py runs/baseline"});
   await write(hooks,"bash",{command:"python -m pytest tests/test_run_workflow.py"});
   await write(hooks,"write",{filePath:"runs/new/proposal.json"});
-  await write(hooks,"bash",{command:"./run.sh show surgical_coupled_poke --rule-based"});
+  await write(hooks,"bash",{command:"./run.sh show scissor_pick_and_place --rule-based"});
 });
 
 test("a new proposal or revocation invalidates the old approval", async () => {
