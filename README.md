@@ -425,6 +425,8 @@ VLM filtering grades each episode against the `annotate` block of the scene mani
 
 ## Profile a Workflow
 
+Browse the [profiling reports](docs/profiling/README.md) or see [catheter navigation on the RTX PRO 6000 Blackwell](docs/profiling/endoluminal_navigation/2026-12-16-rtx-pro-6000/README.md) for a comparison of throughput with and without fluoroscopy rendering across 1 to 512 parallel environments.
+
 With an AI agent, through the [`i4h-workflow-profile`](skills/i4h-workflow-profile/SKILL.md) skill:
 
 ```text
