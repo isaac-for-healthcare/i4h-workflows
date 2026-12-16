@@ -102,7 +102,7 @@ See the [liver guide](liver_reach_retract.md) for checkpoint evaluation and the 
 
 ## Acknowledgments and citations
 
-The laparoscopic workflows reuse assets from the original surgical workflows. We thank the [ORBIT-Surgical](https://doi.org/10.1109/ICRA57147.2024.10611637) and [SuFIA-BC](https://doi.org/10.1109/ICRA55743.2025.11127797) teams for their contributions. If you use these assets in your research, please cite both papers.
+The laparoscopic workflows build on the original surgical workflows, which originated from the ORBIT-Surgical framework. We thank the [ORBIT-Surgical](https://doi.org/10.1109/ICRA57147.2024.10611637) and [SuFIA-BC](https://doi.org/10.1109/ICRA55743.2025.11127797) teams for their contributions. If you use assets from the original workflows in your research, please cite both papers.
 
 ```bibtex
 @inproceedings{ORBIT-Surgical,
