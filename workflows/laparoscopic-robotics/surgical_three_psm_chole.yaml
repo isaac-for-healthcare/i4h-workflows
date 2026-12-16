@@ -5,5 +5,5 @@ scene: three_psm_chole
 presets: [newton]
 modes:
   teleop:
-    devices: [three_psm_keyboard]
+    devices: [three_psm_keyboard, three_psm_minimou, three_psm_minimou_dual]
     args: [--no-reset_sim_buffer_each_episode]

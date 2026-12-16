@@ -3,6 +3,7 @@
 """Arena adapter for the numerical three-PSM chole scene."""
 
 import copy
+import weakref
 
 from i4h_isaaclab.three_psm.config import NAMES, configuration, settings
 from i4h_isaaclab.three_psm.env import ActionsCfg, ObservationsCfg, RewardsCfg, TerminationsCfg, ThreePSMEnv
@@ -16,7 +17,7 @@ from isaaclab_arena.tasks.task_termination_cfg import TaskTerminationCfg
 from isaaclab_arena.utils.physics_backend import PhysicsBackend
 
 from i4h_arena.assets.config_asset import ConfigAsset
-from i4h_arena.scenes.three_psm_chole import without_cavity
+from i4h_arena.devices.three_psm_panel import show_anatomy
 
 
 class ThreePSM(EmbodimentBase):
@@ -60,12 +61,32 @@ class ThreePSMArenaEnv(ThreePSMEnv, IsaacLabArenaManagerBasedRLEnv):
         self._geometry = None
         super().__init__(*args, **kwargs)
         if self.sim.has_gui:
+            import carb.settings
             from i4h_isaaclab.three_psm.kit_geometry import KitGeometry
 
+            from i4h_arena.assets.three_psm_chole import apply_instrument_steel
+
             self._geometry = KitGeometry(self)
+            apply_instrument_steel(self._geometry, NAMES)
+            settings = carb.settings.get_settings()
+            camera_light = {
+                "/rtx/viewLighting/lightType": 1,  # Spot
+                "/rtx/viewLighting/intensity": 1000.0,
+                "/rtx/useViewLightingMode": True,
+                "/rtx/reflections/enabled": True,
+            }
+            self._lighting = {key: settings.get(key) for key in camera_light}
+            for key, value in camera_light.items():
+                settings.set(key, value)
+            if getattr(self.cfg, "teleop_devices", None) is not None:
+                for device in self.cfg.teleop_devices.devices.values():
+                    device._view_ref = weakref.ref(self._geometry)
+            show_anatomy(self._geometry)
             self._geometry.publish()
 
     def step(self, action):
+        if self._geometry is not None and self._geometry.one_way != self.one_way:
+            self.set_one_way(self._geometry.one_way)
         result = super().step(action)
         if self._geometry is not None:
             self._geometry.publish()
@@ -73,6 +94,14 @@ class ThreePSMArenaEnv(ThreePSMEnv, IsaacLabArenaManagerBasedRLEnv):
 
     def close(self):
         if self._geometry is not None:
+            import carb.settings
+
+            settings = carb.settings.get_settings()
+            for key, value in self._lighting.items():
+                if value is None:
+                    settings.destroy_item(key)
+                else:
+                    settings.set(key, value)
             self._geometry.close()
             self._geometry = None
         return super().close()
@@ -85,7 +114,6 @@ class ThreePSMBuilder(ArenaEnvBuilder):
 
 def make_environment():
     authored, _ = configuration(settings())
-    without_cavity(authored.sim.physics.solver_cfg.case)
 
     def configure(cfg):
         for field in ("one_way", "tool_orientations", "component_pose", "decimation", "episode_length_s"):

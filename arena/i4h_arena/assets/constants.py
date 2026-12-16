@@ -25,7 +25,6 @@ MAIN_BACKGROUND_USD = ASSET_PATH + "Props/Rheo/main_new_light.usd"
 TROCAR_ASSEMBLY_SCENE_USD = ASSET_PATH + "Props/Lightwheel/scene03.usd"
 
 # Robots
-STAR_USD = ASSET_PATH + "Robots/STAR/star.usd"
 DVRK_ECM_USD = ASSET_PATH + "Robots/dVRK/ECM/ecm.usd"
 DVRK_PSM_USD = ASSET_PATH + "Robots/dVRK/PSM/psm.usd"
 UNITREE_G1_29DOF_BASE_FIX_USD = (

@@ -126,7 +126,7 @@ The scene manifest's `annotate` block tells the VLM annotator what success looks
 
 ## Policies
 
-A rule-based controller is an Arena policy that computes each action from the environment's observations and state, on the schedule the procedure needs: STAR tissue indentation and liver retraction, a probe sweep, the scissor keyframes, the catheter sweeps, and a hold policy that keeps every robot still for viewing a scene.
+A rule-based controller is an Arena policy that computes each action from the environment's observations and state, on the schedule the procedure needs: liver retraction, a probe sweep, the scissor keyframes, the catheter sweeps, and a hold policy that keeps every robot still for viewing a scene.
 
 A trained checkpoint runs behind its stack's server. The Arena client policy builds the checkpoint's request from the environment's observations, converts units where the checkpoint was trained in another calibration, and replays each returned action chunk for its open-loop horizon. Arena's runner hands the policy the environment's task description as its prompt, so each scene's task description is the instruction its checkpoints were trained on.
 
