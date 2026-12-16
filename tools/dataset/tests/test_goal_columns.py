@@ -124,6 +124,7 @@ def test_launcher_sidecar_for_external_recording_is_automatically_resolved(tmp_p
     sys.modules[spec.name] = launcher
     spec.loader.exec_module(launcher)
     monkeypatch.setattr(launcher, "installed_numerical_revision", lambda: "candidate-revision")
+    monkeypatch.setattr(launcher, "installed_workflows_source", lambda: "a" * 64)
     twin = tmp_path / "patient.yaml"
     twin.write_text("patient_id: test\n")
     recording = tmp_path / "external/recording.hdf5"

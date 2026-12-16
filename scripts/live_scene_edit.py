@@ -17,18 +17,26 @@ in the open viewport before the next change starts.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import inspect
 import json
 import math
 import os
 import re
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 
 WORKFLOWS_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORKFLOWS_ROOT / "arena"))
 
-from i4h_arena.assets.authoring_catalog import AUTHORING_ASSETS, authoring_asset
+from i4h_arena.assets.authoring_catalog import (
+    AUTHORING_ASSETS,
+    authoring_asset,
+    nearest_rectangle_side,
+    spawn_pose_facing_rectangle,
+)
 
 
 def _rotation_matrix_xyz(rotation_deg: tuple[float, float, float]) -> tuple[tuple[float, ...], ...]:
@@ -253,9 +261,15 @@ def _add_known_asset_code(args: argparse.Namespace) -> str:
     )
     args.physics = preset.physics
     args.mass = preset.mass_kg
-    asset_code = _add_usd_code(args, finish=not preset.attached_cameras)
+    robot_pose = ""
+    if preset.embodiment is not None:
+        robot_pose = f"""
+from i4h_arena.authoring_joints import initialize_robot_preview
+initialize_robot_preview(stage.GetPrimAtPath(path), {args.asset!r})
+"""
+    asset_code = _add_usd_code(args, finish=not (preset.attached_cameras or robot_pose)) + robot_pose
     if not preset.attached_cameras:
-        return asset_code
+        return asset_code + (_visible_tail(args.prim_path, steps=args.steps) if robot_pose else "")
     return asset_code + _attached_cameras_code(args, preset) + _visible_tail(args.prim_path, steps=args.steps)
 
 
@@ -282,6 +296,61 @@ if not prim or not prim.IsValid():
     raise RuntimeError("missing prim: " + path)
 xform = UsdGeom.XformCommonAPI(prim)
 {chr(10).join(assignments)}
+""" + _visible_tail(args.prim_path, steps=args.steps)
+
+
+def _place_facing_code(args: argparse.Namespace) -> str:
+    """Move a +X-forward robot to a set distance from the nearest edge of a target's live bounds, facing its centre.
+
+    The pose math is the catalog's own (``spawn_pose_facing_rectangle``, ``nearest_rectangle_side``), sent to
+    Kit as source so that the live edit and the code that bakes it agree. The robot keeps its base height and
+    stays upright: only its translation and yaw change.
+    """
+    helpers = "\n\n".join(
+        textwrap.dedent(inspect.getsource(function))
+        for function in (nearest_rectangle_side, spawn_pose_facing_rectangle)
+    )
+    return f"""
+import math
+import omni.usd
+from isaacsim.core.experimental.utils import app as app_utils
+from pxr import Gf, Usd, UsdGeom
+
+{helpers}
+
+stage = omni.usd.get_context().get_stage()
+path = {args.prim_path!r}
+target_path = {args.target!r}
+robot = stage.GetPrimAtPath(path)
+target = stage.GetPrimAtPath(target_path)
+for name, prim in ((path, robot), (target_path, target)):
+    if not prim or not prim.IsValid():
+        raise RuntimeError("missing prim: " + name)
+now = Usd.TimeCode.Default()
+bounds = UsdGeom.BBoxCache(now, [UsdGeom.Tokens.default_, UsdGeom.Tokens.render], useExtentsHint=True)
+box = bounds.ComputeWorldBound(target).ComputeAlignedRange()
+low, high = box.GetMin(), box.GetMax()
+center = ((low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0)
+half = ((high[0] - low[0]) / 2.0, (high[1] - low[1]) / 2.0)
+parent_to_world = UsdGeom.Xformable(robot.GetParent()).ComputeLocalToWorldTransform(now)
+if abs(parent_to_world.ExtractRotationQuat().GetReal()) < 0.999999:
+    raise RuntimeError("place-facing needs an unrotated parent for " + path)
+base = UsdGeom.Xformable(robot).ComputeLocalToWorldTransform(now).ExtractTranslation()
+side = {args.side!r} or nearest_rectangle_side(center_xy=center, half_extents_xy=half, point_xy=(base[0], base[1]))
+position, rotation = spawn_pose_facing_rectangle(
+    center_xy=center,
+    half_extents_xy=half,
+    edge_distance_m={args.edge_distance!r},
+    base_z_m=float(base[2]),
+    side=side,
+)
+yaw_deg = math.degrees(2.0 * math.atan2(rotation[2], rotation[3]))
+xform = UsdGeom.XformCommonAPI(robot)
+xform.SetTranslate(parent_to_world.GetInverse().Transform(Gf.Vec3d(*position)))
+xform.SetRotate(Gf.Vec3f(0.0, 0.0, yaw_deg), UsdGeom.XformCommonAPI.RotationOrderXYZ)
+print("place_facing side=" + side + " edge_distance_m={args.edge_distance!r} yaw_deg=" + str(round(yaw_deg, 3)))
+print("place_facing base_world=" + str(tuple(round(v, 4) for v in position)) + " rotation_xyzw=" + str(rotation))
+print("place_facing target_center_xy=" + str(center) + " target_half_extents_xy=" + str(half))
 """ + _visible_tail(args.prim_path, steps=args.steps)
 
 
@@ -445,6 +514,7 @@ def _export_scene_code(args: argparse.Namespace) -> str:
     # Where an attached camera may be: a live session holds the live preview or a reopened embodiment;
     # verify-bake's reopened scene must spawn the registered embodiment, so it passes ("runtime",).
     attached_keys = tuple(getattr(args, "attached_paths", ("live", "runtime")))
+    verification = bool(getattr(args, "verification", False))
     return (
         """
 import json
@@ -458,6 +528,15 @@ attached_by_preset = """
 attached_keys = """
         + repr(attached_keys)
         + """
+robot_names = """
+        + repr({name: preset.embodiment.robot_name for name, preset in AUTHORING_ASSETS.items() if preset.embodiment})
+        + """
+verification = """
+        + repr(verification)
+        + """
+
+from i4h_arena.authoring_joints import authoring_execution_state, world_pose
+execution_state = authoring_execution_state(require_paused=True)
 
 
 def camera_optics(camera):
@@ -521,6 +600,14 @@ for relative_path, marker in sorted(seed_by_path.items()):
         float(quat.GetReal()),
     ]
     item["scale"] = [float(value) for value in transform.GetScale()]
+    item.update(world_pose(prim))
+    if marker["kind"] == "known_asset" and marker.get("preset") in robot_names:
+        from i4h_arena.authoring_joints import robot_joint_positions
+        item["joint_positions"] = robot_joint_positions(prim, robot_names[marker["preset"]])
+        if verification:
+            item["configured_joint_positions"] = robot_joint_positions(
+                prim, robot_names[marker["preset"]], initial=True
+            )
     if marker["kind"] == "camera":
         item.update(camera_optics(UsdGeom.Camera(prim)))
     attached = []
@@ -533,6 +620,7 @@ for relative_path, marker in sorted(seed_by_path.items()):
             if camera_prim and camera_prim.IsValid() and camera_prim.GetTypeName() == "Camera":
                 record = {"alias": camera_paths["alias"], "prim_path": str(camera_prim.GetPath())}
                 record.update(camera_optics(UsdGeom.Camera(camera_prim)))
+                record.update(world_pose(camera_prim))
                 break
         attached.append(record)
     if attached:
@@ -545,8 +633,12 @@ payload = {
         + """,
     "environment_root": root_path,
     "items": items,
+    "execution_state": execution_state,
     "last_live_edit_ns": """
         + repr(_last_live_edit())
+        + """,
+    "last_content_edit_ns": """
+        + repr(_last_content_edit())
         + """,
 }
 if "world" in baseline:
@@ -580,6 +672,27 @@ VLCHECK_SUFFIX = ".vlcheck.json"
 
 def _vlcheck_record(image: Path) -> Path:
     return image.with_name(image.name + VLCHECK_SUFFIX)
+
+
+def _viewport_framing(image: Path, *, checked: bool = True) -> dict | None:
+    """Framing tied to these image bytes, from a checked record or Kit's fresh capture sidecar."""
+    path = _vlcheck_record(image) if checked else image.with_name(image.name + ".viewport.json")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        framing = data.get("viewport") if checked else data
+        if (
+            not isinstance(framing, dict)
+            or not isinstance(framing.get("camera"), str)
+            or not framing["camera"]
+            or not isinstance(framing.get("resolution"), list)
+            or len(framing["resolution"]) != 2
+            or any(type(value) is not int or value <= 0 for value in framing["resolution"])
+            or framing.get("image_sha256") != hashlib.sha256(image.read_bytes()).hexdigest()
+        ):
+            return None
+        return framing
+    except (OSError, ValueError, AttributeError):
+        return None
 
 
 def _vlcheck(images: list[Path], prompt: str) -> dict[str, str]:
@@ -621,6 +734,8 @@ def _visual_check(args: argparse.Namespace) -> int:
         "rubric": args.check,
         **_vlcheck([image], args.check),
     }
+    if args.command == "capture-viewport":
+        record["viewport"] = _viewport_framing(image, checked=False)
     _vlcheck_record(image).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     if record["status"] == "deferred":
         print(f"visual validation deferred: {record['error']}; report it as deferred, never as verified")
@@ -639,12 +754,50 @@ def _live_edit_stamp() -> Path:
     return _bridge_state() / "live_edit.stamp"
 
 
-def _mark_live_edit(args: argparse.Namespace) -> None:
+def _content_edit_stamp() -> Path:
+    """Touched by every live edit that can change what a camera shows: assets, primitives, transforms, scale and
+    removals. A new camera from the viewport is a live edit but leaves every other camera's image as it was."""
+    return _bridge_state() / "live_content_edit.stamp"
+
+
+def _touch(*stamps: Path) -> None:
     if os.environ.get("I4H_LOCAL_AGENT") != "1":
         return
-    stamp = _live_edit_stamp()
-    stamp.parent.mkdir(parents=True, exist_ok=True)
-    stamp.touch()
+    for stamp in stamps:
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        stamp.touch()
+
+
+def _mark_live_edit(args: argparse.Namespace) -> None:
+    _touch(_live_edit_stamp(), _content_edit_stamp())
+
+
+ENVIRONMENT_PRIM = re.compile(r"^/World/envs/env_0/[^/]")
+
+
+def _require_environment_prim(args: argparse.Namespace) -> None:
+    """Under the Local Agent, add prims only under the supported env_0 root: export-scene, and so the bake, reads only
+    that root, and a prim beside it is lost at bake without a word (NVBug 7184853)."""
+    if os.environ.get("I4H_LOCAL_AGENT") != "1" or ENVIRONMENT_PRIM.match(args.prim_path):
+        return
+    name = args.prim_path.rstrip("/").rsplit("/", 1)[-1] or "<Name>"
+    raise SystemExit(
+        f"{args.command}: {args.prim_path} is outside the environment root /World/envs/env_0, which is all "
+        "export-scene bakes, so it would be lost at bake. Nothing was added. Use "
+        f"--prim-path /World/envs/env_0/{name}."
+    )
+
+
+def _mark_prim_added(args: argparse.Namespace) -> None:
+    _require_environment_prim(args)
+    _mark_live_edit(args)
+
+
+def _mark_camera_added(args: argparse.Namespace) -> None:
+    """A camera added from the viewport needs a visual check of its own, but does not void earlier checks of
+    other cameras: it changes no geometry they see (NVBug 7184853)."""
+    _require_environment_prim(args)
+    _touch(_live_edit_stamp())
 
 
 def _visual_check_dir(args: argparse.Namespace) -> Path:
@@ -672,18 +825,37 @@ def _last_live_edit() -> int:
         return 0
 
 
-def _camera_checks(run_dir: Path) -> list[tuple[int, str, Path]]:
-    """(record mtime, camera prim, image) of each ``capture-camera --check`` record whose image exists."""
+def _last_content_edit() -> int:
+    """When the Local Agent last changed what a camera shows in the live stage (ns), or 0 when no such edit."""
+    try:
+        return _content_edit_stamp().stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
+def _capture_checks(run_dir: Path) -> list[tuple[int, str | None, Path]]:
+    """(mtime, camera prim or None for a viewport, image) of usable checked captures."""
     checks = []
     for record in _vlcheck_records(run_dir):
         try:
             data = json.loads(record.read_text(encoding="utf-8"))
+            if not isinstance(data, dict) or "camera" not in data:
+                continue
+            camera = data["camera"]
+            if camera is not None and (not isinstance(camera, str) or not camera):
+                continue
+            if not data.get("rubric") or data.get("status") not in {"verdict", "deferred"}:
+                continue
             mtime = record.stat().st_mtime_ns
-        except (OSError, ValueError):
+            image = Path(data.get("image") or "")
+            if not image.is_file() or not image.stat().st_size:
+                continue
+            # A fresh sidecar cannot make an old viewport image current.
+            if camera is None:
+                mtime = min(mtime, image.stat().st_mtime_ns)
+        except (OSError, ValueError, TypeError):
             continue
-        image = Path(data.get("image") or "")
-        if data.get("camera") and image.is_file():
-            checks.append((mtime, data["camera"].rstrip("/"), image))
+        checks.append((mtime, camera.rstrip("/") if camera else None, image))
     return checks
 
 
@@ -694,7 +866,24 @@ def _require_visual_check(args: argparse.Namespace) -> None:
     run_dir = _visual_check_dir(args)
     records = _vlcheck_records(run_dir)
     last_edit = _last_live_edit()
-    if not any(record.stat().st_mtime_ns >= last_edit for record in records):
+
+    def usable(record: Path) -> bool:
+        try:
+            data = json.loads(record.read_text(encoding="utf-8"))
+            image = Path(data["image"])
+            return (
+                record.stat().st_mtime_ns >= last_edit
+                and image.is_file()
+                and image.stat().st_mtime_ns >= last_edit
+                and bool(data.get("rubric"))
+                and (
+                    data.get("status") == "deferred" or (data.get("status") == "verdict" and bool(data.get("verdict")))
+                )
+            )
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+
+    if not any(usable(record) for record in records):
         found = "only checks older than the last live edit" if records else "no visual check"
         raise SystemExit(
             f"export-scene: {found} in {run_dir}. Capture the live scene into this run directory with "
@@ -796,8 +985,9 @@ def _require_attached_cameras(args: argparse.Namespace) -> int:
             "After the fix, check the camera with `capture-camera --check` and export again."
         )
     if os.environ.get("I4H_LOCAL_AGENT") == "1":
-        last_edit = _last_live_edit()
-        checked = {camera for mtime, camera, _ in _camera_checks(_visual_check_dir(args)) if mtime >= last_edit}
+        # An attached camera's check stays valid until an edit changes what it shows; a new room camera does not.
+        last_edit = _last_content_edit()
+        checked = {camera for mtime, camera, _ in _capture_checks(_visual_check_dir(args)) if mtime >= last_edit}
         unchecked = [
             f"{item['relative_prim_path']}:{camera['alias']} ({camera['prim_path']})"
             for item, camera in attached
@@ -835,8 +1025,41 @@ def _differs(live: float | list[float], baked: float | list[float] | None, relat
     )
 
 
+def compare_world_poses(expected: dict, actual: dict, name: str, position_m: float, rotation_deg: float) -> list[str]:
+    """Compare measured world poses, rejecting absent/invalid evidence rather than assuming a match."""
+    differences = []
+    for key, size in (("world_position_m", 3), ("world_rotation_xyzw", 4)):
+        live, reopened = expected.get(key), actual.get(key)
+        if any(
+            not isinstance(value, list)
+            or len(value) != size
+            or any(not isinstance(x, int | float) or not math.isfinite(x) for x in value)
+            for value in (live, reopened)
+        ):
+            differences.append(f"{name}: missing or invalid {key}; export a fresh paused snapshot")
+            continue
+        if size == 3:
+            differs = math.dist(live, reopened) > position_m
+        else:
+            differs = (
+                sum(x * x for x in live) < 1e-12
+                or sum(x * x for x in reopened) < 1e-12
+                or _quaternion_angle_deg(live, reopened) > rotation_deg
+            )
+        if differs:
+            differences.append(f"{name}: {key} {reopened}, live {live}")
+    return differences
+
+
 def compare_snapshots(
-    expected: dict, actual: dict, *, position_m: float = 0.005, rotation_deg: float = 1.0, relative: float = 0.01
+    expected: dict,
+    actual: dict,
+    *,
+    position_m: float = 0.005,
+    rotation_deg: float = 1.0,
+    relative: float = 0.01,
+    joint_position: float = 0.001,
+    configured_joints: bool = False,
 ) -> list[str]:
     """Differences between the exported live scene and the reopened, baked one, one line each."""
     reopened = {item["relative_prim_path"]: item for item in actual.get("items", [])}
@@ -848,12 +1071,35 @@ def compare_snapshots(
         if other is None:
             mismatches.append(f"{path}: missing from the reopened scene")
             continue
-        offset = max(abs(a - b) for a, b in zip(item["position_m"], other["position_m"], strict=True))
-        if offset > position_m:
-            mismatches.append(f"{path}: position {other['position_m']} m, live {item['position_m']} m")
-        angle = _quaternion_angle_deg(item["rotation_xyzw"], other["rotation_xyzw"])
-        if angle > rotation_deg:
-            mismatches.append(f"{path}: rotation differs by {angle:.1f} deg (xyzw {other['rotation_xyzw']})")
+        if not configured_joints:
+            offset = max(abs(a - b) for a, b in zip(item["position_m"], other["position_m"], strict=True))
+            if offset > position_m:
+                mismatches.append(f"{path}: position {other['position_m']} m, live {item['position_m']} m")
+            angle = _quaternion_angle_deg(item["rotation_xyzw"], other["rotation_xyzw"])
+            if angle > rotation_deg:
+                mismatches.append(f"{path}: rotation differs by {angle:.1f} deg (xyzw {other['rotation_xyzw']})")
+        preset = AUTHORING_ASSETS.get(item.get("preset")) if item["kind"] == "known_asset" else None
+        if preset is not None and preset.embodiment is not None:
+            live_joints, baked_joints = (
+                item.get("joint_positions"),
+                other.get("configured_joint_positions" if configured_joints else "joint_positions"),
+            )
+            if not live_joints:
+                mismatches.append(f"{path}: live snapshot lacks joint_positions; export a fresh snapshot")
+            elif not baked_joints:
+                mismatches.append(f"{path}: reopened robot lacks joint_positions")
+            else:
+                for name in sorted(live_joints.keys() - baked_joints.keys()):
+                    mismatches.append(f"{path}: joint {name} missing from the reopened robot")
+                for name in sorted(baked_joints.keys() - live_joints.keys()):
+                    mismatches.append(f"{path}: unexpected joint {name} in the reopened robot")
+                for name in sorted(live_joints.keys() & baked_joints.keys()):
+                    live, baked = live_joints[name], baked_joints[name]
+                    if not math.isfinite(live) or not math.isfinite(baked) or abs(live - baked) > joint_position:
+                        mismatches.append(f"{path}: joint {name} position {baked}, live {live} (radians/metres)")
+        if configured_joints:
+            continue
+        mismatches.extend(compare_world_poses(item, other, path, position_m, rotation_deg))
         for key in ("scale", *CAMERA_OPTICS):
             if key in item and _differs(item[key], other.get(key), relative):
                 mismatches.append(f"{path}: {key} {other.get(key)}, live {item[key]}")
@@ -866,6 +1112,9 @@ def compare_snapshots(
                     "(bake the registered embodiment and declare the camera in the scene manifest)"
                 )
                 continue
+            mismatches.extend(
+                compare_world_poses(camera, baked_camera, f"{path}:{camera['alias']}", position_m, rotation_deg)
+            )
             for key in CAMERA_OPTICS:
                 if key in camera and _differs(camera[key], baked_camera.get(key), relative):
                     mismatches.append(
@@ -891,6 +1140,7 @@ def _verify_bake_code(args: argparse.Namespace) -> str:
         output_path=str(reopened),
         # A camera at the live preview's path means the G1 was baked as a plain USD, not as the embodiment.
         attached_paths=("runtime",),
+        verification=True,
     )
     return _export_scene_code(export)
 
@@ -915,8 +1165,8 @@ def declared_cameras(expected: dict, actual: dict) -> list[dict[str, str | None]
     return cameras
 
 
-def _live_capture(run_dir: Path, camera: str, last_edit: int) -> tuple[Path | None, bool]:
-    """The newest ``capture-camera --check`` of a live camera in the bake's run directory, and whether it is stale.
+def _live_capture(run_dir: Path, camera: str | None, last_edit: int) -> tuple[Path | None, bool]:
+    """The newest checked capture of a camera (None for the viewport), and whether it is stale.
 
     A capture older than the bake's last live edit shows the scene before that edit, not the one that was baked;
     prefer a newer one, and flag an older one so its MISMATCH is not read as the bake's.
@@ -924,8 +1174,8 @@ def _live_capture(run_dir: Path, camera: str, last_edit: int) -> tuple[Path | No
     captures = sorted(
         (
             (mtime >= last_edit, mtime, image)
-            for mtime, prim, image in _camera_checks(run_dir)
-            if prim == camera.rstrip("/")
+            for mtime, prim, image in _capture_checks(run_dir)
+            if prim == (camera.rstrip("/") if camera is not None else None)
         ),
         key=lambda capture: capture[:2],
     )
@@ -936,14 +1186,14 @@ def _live_capture(run_dir: Path, camera: str, last_edit: int) -> tuple[Path | No
 
 
 PAIR_PROMPT = (
-    "{rubric}\n\nImage 1 is camera {name} in the live session the bake was made from. Image 2 is the same camera "
+    "{rubric}\n\nImage 1 is the {name} view in the live session the bake was made from. Image 2 is that view "
     "in the scene reopened from the baked source. Answer the question for each image, then say MATCH if both show "
     "the same objects in the same places, or MISMATCH and name each difference."
 )
 
 
 def _compare_captures(args: argparse.Namespace, expected: dict, actual: dict) -> list[dict]:
-    """Capture each declared camera in the reopened scene and judge it beside its live capture (NVBug 7184853).
+    """Compare declared cameras, or the viewport when none are declared, with live captures (NVBug 7184853).
 
     One Kit call per camera, so a capture that fails or writes nothing voids only that camera's check.
     """
@@ -951,32 +1201,63 @@ def _compare_captures(args: argparse.Namespace, expected: dict, actual: dict) ->
     captures = run_dir / "verify_bake"
     # The last live edit before the export, as the snapshot recorded it: the shared stamp has moved on if the
     # reopened session or another scene was edited since. Edits are stamped only under the Local Agent.
-    last_edit = expected.get("last_live_edit_ns")
+    # A camera's capture is stale only after an edit that changes what it shows (last_content_edit_ns); older
+    # snapshots recorded only the last live edit of any kind.
+    last_edit = expected.get("last_content_edit_ns", expected.get("last_live_edit_ns"))
     if not isinstance(last_edit, int):
-        last_edit = _last_live_edit()
+        last_edit = _last_content_edit()
     checks = []
-    for camera in declared_cameras(expected, actual):
+    cameras = declared_cameras(expected, actual)
+    viewport = not cameras
+    if viewport:
+        cameras = [{"name": "viewport", "live": None, "reopened": None}]
+    for camera in cameras:
         check = {"camera": camera["name"], "live_prim": camera["live"], "reopened_prim": camera["reopened"]}
-        live_image, stale = _live_capture(run_dir, camera["live"], last_edit)
+        live_image, stale = _live_capture(run_dir, None if viewport else camera["live"] or "", last_edit)
+        framing = _viewport_framing(live_image) if viewport and live_image else None
         check["live_image"] = str(live_image or "")
         if stale:
             check["live_capture_stale"] = True
         if not live_image:
             check.update(
-                status="no live capture", verdict="", error=f"no capture-camera --check of {check['live_prim']}"
+                status="no live capture",
+                verdict="",
+                error="no capture-viewport --check"
+                if viewport
+                else f"no capture-camera --check of {check['live_prim']}",
             )
-        elif not camera["reopened"]:
+        elif not viewport and not camera["reopened"]:
             check.update(status="no reopened camera", verdict="", error="missing from the reopened scene")
+        elif viewport and framing is None:
+            check.update(
+                status="no viewport framing",
+                verdict="",
+                error="recapture the live viewport with capture-viewport --check to record its framing",
+            )
         else:
             image = captures / (re.sub(r"[^A-Za-z0-9_.-]+", "_", camera["name"]) + ".png")
             check["reopened_image"] = str(image)
-            capture = argparse.Namespace(prim_path=camera["reopened"], output_path=str(image), steps=args.steps)
+            capture = argparse.Namespace(
+                prim_path=camera["reopened"], output_path=str(image), steps=args.steps, framing=framing
+            )
             try:
-                _send(_capture_camera_code(capture), args.timeout)
+                code = _capture_viewport_code(capture) if viewport else _capture_camera_code(capture)
+                # Rendering must not advance physics between the state measurement and the image evidence.
+                state = actual.get("execution_state")
+                guard = (
+                    (
+                        "from i4h_arena.authoring_joints import authoring_execution_state\n"
+                        f"if authoring_execution_state(require_paused=True) != {state!r}:\n"
+                        "    raise RuntimeError('scene advanced during bake verification; recapture paused scene')\n"
+                    )
+                    if state is not None
+                    else ""
+                )
+                _send(guard + code + "\n" + guard, args.timeout)
             except subprocess.CalledProcessError as error:
                 check.update(status="capture failed", verdict="", error=f"Kit capture exited {error.returncode}")
             else:
-                if not image.is_file():
+                if not image.is_file() or not image.stat().st_size:
                     check.update(status="capture failed", verdict="", error=f"Kit wrote no {image}")
                 else:
                     prompt = PAIR_PROMPT.format(rubric=args.check, name=check["camera"])
@@ -992,13 +1273,34 @@ def _verify_bake(args: argparse.Namespace) -> int:
     reopened, report = _verify_bake_paths(args)
     expected = json.loads(Path(args.snapshot).read_text(encoding="utf-8"))
     actual = json.loads(reopened.read_text(encoding="utf-8"))
-    mismatches = compare_snapshots(expected, actual, position_m=args.position_tolerance)
+    mismatches = compare_snapshots(
+        expected, actual, position_m=args.position_tolerance, joint_position=args.joint_position_tolerance
+    )
+    configured_mismatches = compare_snapshots(
+        expected,
+        actual,
+        position_m=args.position_tolerance,
+        joint_position=args.joint_position_tolerance,
+        configured_joints=True,
+    )
+    # Configuration and actual pose are independent requirements. Neither may mask the other.
+    for label, snapshot_data in (("live", expected), ("reopened", actual)):
+        state = snapshot_data.get("execution_state")
+        if not isinstance(state, dict) or state.get("timeline_paused") is not True:
+            mismatches.append(f"{label}: missing paused execution state; export a fresh paused snapshot")
+    measured_mismatches = mismatches
+    mismatches = list(dict.fromkeys(measured_mismatches + configured_mismatches))
     result = {
+        "measured_pose_mismatches": measured_mismatches,
+        "configured_pose_mismatches": configured_mismatches,
+        "live_execution_state": expected.get("execution_state"),
+        "reopened_execution_state": actual.get("execution_state"),
         "snapshot": str(Path(args.snapshot).resolve()),
         "reopened": str(reopened),
         "items_checked": len(expected.get("items", [])),
         "mismatches": mismatches,
-        "passed": not mismatches,
+        "bounds_passed": not mismatches,
+        "passed": not mismatches and not args.check,
     }
     if args.check:
         result["rubric"] = args.check
@@ -1007,6 +1309,18 @@ def _verify_bake(args: argparse.Namespace) -> int:
     report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     if args.check:
         result["visual_checks"] = _compare_captures(args, expected, actual)
+        result["verified"] = (
+            not mismatches
+            and bool(result["visual_checks"])
+            and all(
+                check.get("status") == "verdict"
+                and not check.get("live_capture_stale")
+                and re.search(r"\bMATCH\b", check.get("verdict", ""))
+                and not re.search(r"\bMISMATCH\b", check.get("verdict", ""))
+                for check in result["visual_checks"]
+            )
+        )
+        result["passed"] = result["verified"]
         report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     for line in mismatches:
         print("bake_mismatch " + line)
@@ -1018,10 +1332,10 @@ def _verify_bake(args: argparse.Namespace) -> int:
         else:
             print(f"bake_visual {check['camera']} {check['status']}: {check['error']}; report it as unverified")
     print(
-        f"verify_bake {'passed' if not mismatches else 'FAILED'} items={result['items_checked']} "
+        f"verify_bake {'passed' if result['passed'] else 'FAILED'} items={result['items_checked']} "
         f"mismatches={len(mismatches)} report={report}"
     )
-    return 0 if not mismatches else 1
+    return 0 if result["passed"] else 1
 
 
 def _activate_camera_code(args: argparse.Namespace) -> str:
@@ -1080,17 +1394,46 @@ print(
 
 def _capture_viewport_code(args: argparse.Namespace) -> str:
     return f"""
+import hashlib
+import json
 import os
+import omni.usd
 from isaacsim.core.experimental.utils import app as app_utils
 from omni.kit.viewport.utility import get_active_viewport
 from omni.kit.widget.viewport.capture import FileCapture
+from pxr import Usd, UsdGeom
 output_path = {args.output_path!r}
 parent = os.path.dirname(output_path)
 if parent:
     os.makedirs(parent, exist_ok=True)
 previous_mtime = os.stat(output_path).st_mtime_ns if os.path.exists(output_path) else None
 viewport = get_active_viewport()
+stage = omni.usd.get_context().get_stage()
+framing = {getattr(args, 'framing', None)!r}
+if framing is not None:
+    saved = Usd.Stage.CreateInMemory()
+    if not saved.GetRootLayer().ImportFromString(framing["camera"]):
+        raise RuntimeError("invalid saved viewport camera")
+    source = UsdGeom.Camera(saved.GetPrimAtPath("/Camera"))
+    if not source:
+        raise RuntimeError("saved viewport framing has no camera")
+    # A session-layer UI camera does not alter a baked asset or require a saved scene camera.
+    with Usd.EditContext(stage, stage.GetSessionLayer()):
+        camera = UsdGeom.Camera.Define(stage, "/OmniverseKit_Persp")
+        camera.SetFromCamera(source.GetCamera(Usd.TimeCode.Default()), Usd.TimeCode.Default())
+    viewport.camera_path = "/OmniverseKit_Persp"
+    viewport.fill_frame = False
+    viewport.resolution = tuple(framing["resolution"])
 app_utils.update_app(steps={args.steps})
+source = UsdGeom.Camera(stage.GetPrimAtPath(viewport.camera_path))
+if not source:
+    raise RuntimeError("active viewport has no camera")
+# GetCamera records the world transform, including the live camera's parent transforms.
+saved = Usd.Stage.CreateInMemory()
+UsdGeom.Camera.Define(saved, "/Camera").SetFromCamera(
+    source.GetCamera(Usd.TimeCode.Default()), Usd.TimeCode.Default()
+)
+framing = {{"camera": saved.GetRootLayer().ExportToString(), "resolution": [int(v) for v in viewport.resolution]}}
 viewport.schedule_capture(FileCapture(output_path))
 app_utils.update_app(steps={args.steps})
 if not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
@@ -1098,6 +1441,10 @@ if not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
 current_mtime = os.stat(output_path).st_mtime_ns
 if previous_mtime is not None and current_mtime == previous_mtime:
     raise RuntimeError("viewport capture did not update the existing file: " + output_path)
+with open(output_path, "rb") as stream:
+    framing["image_sha256"] = hashlib.sha256(stream.read()).hexdigest()
+with open(output_path + ".viewport.json", "w", encoding="utf-8") as stream:
+    json.dump(framing, stream)
 print(
     "live_edit_complete captured_viewport="
     + str(viewport.camera_path)
@@ -1164,8 +1511,8 @@ def _vec2(raw: str) -> tuple[float, float]:
 
 def _positive_float(raw: str) -> float:
     value = float(raw)
-    if value <= 0.0:
-        raise argparse.ArgumentTypeError("expected a positive number")
+    if not math.isfinite(value) or value <= 0.0:
+        raise argparse.ArgumentTypeError("expected a finite positive number")
     return value
 
 
@@ -1184,7 +1531,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_usd.add_argument("--name")
     add_usd.add_argument("--physics", choices=("static", "rigid"), default="static")
     add_usd.add_argument("--mass", type=_positive_float)
-    add_usd.set_defaults(code_builder=_add_usd_code, before=_mark_live_edit)
+    add_usd.set_defaults(code_builder=_add_usd_code, before=_mark_prim_added)
 
     known = subparsers.add_parser("add-known-asset", help="add one asset with its canonical scale")
     known.add_argument("--asset", choices=sorted(AUTHORING_ASSETS), required=True)
@@ -1192,7 +1539,7 @@ def build_parser() -> argparse.ArgumentParser:
     known.add_argument("--position", type=_vec3, default=(0.0, 0.0, 0.0))
     known.add_argument("--rotation", type=_vec3)
     known.add_argument("--name")
-    known.set_defaults(code_builder=_add_known_asset_code, before=_mark_live_edit)
+    known.set_defaults(code_builder=_add_known_asset_code, before=_mark_prim_added)
 
     transform = subparsers.add_parser("set-transform", help="change one live prim transform")
     transform.add_argument("--prim-path", required=True)
@@ -1200,6 +1547,22 @@ def build_parser() -> argparse.ArgumentParser:
     transform.add_argument("--rotation", type=_vec3)
     transform.add_argument("--scale", type=_vec3)
     transform.set_defaults(code_builder=_transform_code, before=_mark_live_edit)
+
+    facing = subparsers.add_parser(
+        "place-facing",
+        help="move a robot to a set distance from the nearest edge of a target's bounds, upright and facing its centre",
+    )
+    facing.add_argument("--prim-path", required=True, help="the robot, e.g. /World/envs/env_0/Robot")
+    facing.add_argument("--target", required=True, help="the prim to face, e.g. /World/envs/env_0/SurgicalTable")
+    facing.add_argument(
+        "--edge-distance", type=float, required=True, help="metres from the target's nearest edge to the robot base"
+    )
+    facing.add_argument(
+        "--side",
+        choices=("-x", "+x", "-y", "+y"),
+        help="the target edge to stand at; default: the edge nearest the robot now",
+    )
+    facing.set_defaults(code_builder=_place_facing_code, before=_mark_live_edit)
 
     scale_by = subparsers.add_parser("scale-by", help="multiply one live prim's current scale")
     scale_by.add_argument("--prim-path", required=True)
@@ -1219,7 +1582,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_cube.add_argument("--name")
     add_cube.add_argument("--physics", choices=("static", "rigid"), default="static")
     add_cube.add_argument("--mass", type=_positive_float)
-    add_cube.set_defaults(code_builder=_add_cube_code, before=_mark_live_edit)
+    add_cube.set_defaults(code_builder=_add_cube_code, before=_mark_prim_added)
 
     set_view = subparsers.add_parser("set-view", help="move and activate the perspective camera")
     set_view.add_argument("--eye", type=_vec3, required=True)
@@ -1236,7 +1599,7 @@ def build_parser() -> argparse.ArgumentParser:
     camera.add_argument("--alias")
     camera.add_argument("--width", type=int, default=640)
     camera.add_argument("--height", type=int, default=480)
-    camera.set_defaults(code_builder=_camera_from_view_code, before=_mark_live_edit)
+    camera.set_defaults(code_builder=_camera_from_view_code, before=_mark_camera_added)
 
     export_scene = subparsers.add_parser(
         "export-scene",
@@ -1260,6 +1623,12 @@ def build_parser() -> argparse.ArgumentParser:
     verify.add_argument("--workflow", required=True)
     verify.add_argument("--snapshot", required=True, help="the live_scene.json that export-scene wrote at bake time")
     verify.add_argument("--position-tolerance", type=_positive_float, default=0.005, help="metres")
+    verify.add_argument(
+        "--joint-position-tolerance",
+        type=_positive_float,
+        default=0.001,
+        help="absolute joint error, radians for revolute joints and metres for prismatic joints",
+    )
     verify.add_argument(
         "--check",
         metavar="RUBRIC",
@@ -1303,6 +1672,12 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if getattr(args, "size_xyz", None) is not None and any(value <= 0.0 for value in args.size_xyz):
         raise SystemExit("--size-xyz requires three positive values")
+    if (
+        os.environ.get("I4H_LOCAL_AGENT") == "1"
+        and args.command in {"capture-camera", "capture-viewport", "verify-bake"}
+        and not args.check
+    ):
+        raise SystemExit(f"{args.command}: Local Agent requires --check '<bounded rubric>'; no operation ran")
     before = getattr(args, "before", None)
     if before is not None:
         before(args)

@@ -1,0 +1,13 @@
+{
+  "_doc": "Navigation demo phase limits in ms/control step (docs/workflows/performance-qualification.md), set to twice the recorded rc5 values. Apply only to the source workload below. Checked by scripts/nsys_step_table.py <run-dir> --budget scripts/navigation_step_budget.json.",
+  "gpus": {
+    "A40": {
+      "source": "v0.10.0-rc5 ebb1151d, NVIDIA A40, driver 595.99.02, 1 env, s0011, numerical, CUDA fluoroscopy 1024 px, 172 captured steps",
+      "phases": {"env.step": 95.4, "record": 2.0, "fluoroscopy.update": 24.8}
+    },
+    "GB300": {
+      "source": "v0.10.0-rc5 ebb1151d, DGX Station NVIDIA GB300, driver 595.99.02, 1 env, s0011, numerical, CUDA fluoroscopy 1024 px, 172 captured steps",
+      "phases": {"env.step": 88.6, "record": 3.6, "fluoroscopy.update": 19.0}
+    }
+  }
+}

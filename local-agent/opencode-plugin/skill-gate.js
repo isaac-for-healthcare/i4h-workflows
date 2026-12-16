@@ -1,28 +1,17 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 //
-// OpenCode plugin that makes the Local Agent load a repository skill before it works (NVBug 7184853).
-//
-// The routing gate in agent-guidance.md was prose only, and the model skipped it: whole sessions ran
-// shell commands, reads and edits without one `skill` call. This plugin refuses a file, shell or
-// subagent tool call in a session that has not loaded a skill yet. The refusal reaches the model as
-// that tool call's error, so it can load the skill and try again.
-//
-// One skill load covers the session, not each prompt: reloading a long SKILL.md on every turn of a
-// `--continue` chain would fill the context. Each `opencode run --continue` is a new process, so the
-// first gated call of a session this process has not seen looks for a completed skill call in the
-// session's stored messages; parallel calls share that one lookup. A skill call opens the gate only
-// once it has run (tool.execute.after), so a call with a wrong skill name does not, and only for a
-// skill in agent-guidance.md's routing table (or an i4h- skill if the table cannot be read): OpenCode
-// also offers the user's own skills, which say nothing about this repository. Compaction drops the
-// loaded skill from the context, so it re-arms the gate. A subagent session (one with a parent) is let
-// through: the parent's `task` call that created it already passed the gate. The exact request
-// "Stop all" needs no skill, as agent-guidance.md says. I4H_AGENT_SKILL_GATE=0 turns the gate off.
-//
-// Hooks from @opencode-ai/plugin 1.19.3: tool.execute.before, tool.execute.after (OpenCode runs it
-// only when the tool returned, not when it threw), chat.message, experimental.session.compacting.
+// Operation prerequisites for the Local Agent (NVBug 7184853). Orientation permits
+// inspection; an operation's owning skill must be loaded before that operation.
+// This does not classify natural-language requests. Multiple skills can coexist.
+// Completed loads are restored across processes; compaction requires reloading.
+// Children inherit completed parent loads, never a blanket tool exemption.
 
 import { readFileSync } from "node:fs";
+
+import { executionPolicy, toolPaths } from "./execution-policy.js";
+import { profileApproval } from "./profile-approval.js";
+import { shellCommands, isInspection } from "./shell-commands.js";
 
 // Tools that read, change or run something in the checkout, or start a subagent.
 const GATED_TOOLS = new Set([
@@ -67,15 +56,69 @@ function refusal(tool, table, other) {
   ].join("\n");
 }
 
-export const I4hSkillGate = async ({ client } = {}) => {
-  if ((process.env.I4H_AGENT_SKILL_GATE ?? "1") === "0") {
-    return {};
+// Match maintained entrypoints and source ownership, not the user's vocabulary.
+function operationSkills(tool, args) {
+  const required = [];
+  const command = String(args.command ?? "").replace(/\\\n/g, "");
+  const segments = shellCommands(command);
+  if (tool === "bash") {
+    for (const words of segments) {
+      if (isInspection(words)) continue;
+      for (let index = 0; index < words.length; index++) {
+        const name = words[index].replace(/^.*\//, "");
+        const args = words.slice(index + 1);
+        if (/(?:^|\/)scripts\/e2e\/run\.sh$/.test(words[index])) {
+          required.push("i4h-workflow-e2e");
+          continue;
+        }
+        if (["live_scene_edit.py", "authoring_info.py", "isaacsim_send.py"].includes(name) ||
+            /(?:^|\/)local-agent\/bridge\.sh$/.test(words[index])) required.push("i4h-workflow-scene-edit");
+        if (name === "setup.sh") required.push("i4h-workflow-setup");
+        if (name === "train.sh") required.push(args[0] === "rl" ? "i4h-workflow-train-rl" : "i4h-workflow-finetune");
+        if (name === "run.sh" && !["list", "show", "--help", "-h"].includes(args[0])) {
+          const modeIndex = args.indexOf("--mode");
+          const mode = args.find((arg) => arg.startsWith("--mode="))?.slice(7) ?? (modeIndex >= 0 ? args[modeIndex + 1] : undefined);
+          required.push(mode === "replay" || args.some((arg) => /^--replay(?:=|$)/.test(arg)) ? "i4h-workflow-dataset-replay" :
+            mode === "teleop" || args.some((arg) => /^--teleop(?:=|$)/.test(arg)) ? "i4h-workflow-dataset-teleop" :
+            ["policy", "rule-based", "demo"].includes(mode) || args.some((arg) => /^--(?:policy|rule-based|episodes)(?:=|$)/.test(arg)) ?
+              "i4h-workflow-validate" : "i4h-workflow-scene-edit");
+        }
+        if (name === "create_blank_environment.py") required.push("i4h-workflow-create");
+        if ((name === "nsys" && args[0] === "profile") || name === "nsys_step_table.py") required.push("i4h-workflow-profile");
+      }
+    }
   }
+  if (["edit", "write", "patch", "apply_patch", "multiedit", "bash"].includes(tool)) {
+    const targets = tool === "bash" ? segments.filter((words) => !isInspection(words)).map((words) => words.join(" ")) : toolPaths(args);
+    if (targets.some((target) => /(?:arena\/i4h_arena\/(?:scenes|policies|environments|envcfg|embodiments|devices|assets)|workflows\/[^\s]+\.yaml|tasks\/[^\s]+\.(?:yaml|py))/.test(target)))
+      required.push("i4h-workflow-scene-edit");
+  }
+  return [...new Set(required)];
+}
+
+export const I4hSkillGate = async ({ client } = {}) => {
+  const history = new Map();
+  const messages = (args) => {
+    const id = args.path.id;
+    if (!history.has(id)) history.set(id, Promise.resolve(client?.session?.messages?.(args)));
+    return history.get(id);
+  };
+  const dependencies = { client: { session: { messages, get: (args) => client?.session?.get?.(args) } } };
+  const execution = await executionPolicy(dependencies);
+  const approval = await profileApproval(dependencies);
+  const safety = Object.fromEntries([...new Set([...Object.keys(execution), ...Object.keys(approval)])]
+    .map((hook) => [hook, async (...args) => {
+      await execution[hook]?.(...args);
+      await approval[hook]?.(...args);
+    }]));
+  if ((process.env.I4H_AGENT_SKILL_GATE ?? "1") === "0") return safety;
   const table = routingTable();
   const repoSkills = new Set(table.map(([, skill]) => skill));
   const isRepoSkill = (name) =>
     typeof name === "string" && (repoSkills.size ? repoSkills.has(name) : name.startsWith("i4h-"));
-  const loaded = new Set();
+  const loaded = new Map();
+  const compacted = new Set();
+  const skillsFor = (id) => loaded.get(id) ?? new Set();
   // The last skill outside the repository a session loaded, named in the refusal.
   const otherSkill = new Map();
   const stopAll = new Set();
@@ -85,47 +128,54 @@ export const I4hSkillGate = async ({ client } = {}) => {
 
   // Whether an earlier process of this session loaded a skill since the session's last compaction.
   async function loadedBefore(sessionID) {
-    let messages = [];
+    let storedMessages = [];
     try {
-      const response = await client?.session?.messages?.({ path: { id: sessionID } });
-      messages = (response?.data ?? response) || [];
+      const response = await messages({ path: { id: sessionID } });
+      storedMessages = (response?.data ?? response) || [];
     } catch {
-      return false;
+      return new Set();
     }
-    let found = false;
-    for (const { info, parts = [] } of Array.isArray(messages) ? messages : []) {
+    let found = new Set();
+    for (const { info, parts = [] } of Array.isArray(storedMessages) ? storedMessages : []) {
       // A compaction's summary message has summary: true; user messages carry a summary object (diffs).
       if (info?.summary === true || parts.some((part) => part?.type === "compaction")) {
-        found = false;
+        found.clear();
+        compacted.add(sessionID);
       }
       const ran = (part) =>
         part?.type === "tool" &&
         part.tool === "skill" &&
         part.state?.status === "completed" &&
         isRepoSkill(part.state?.input?.name);
-      if (parts.some(ran)) {
-        found = true;
-      }
+      for (const part of parts.filter(ran)) found.add(part.state.input.name);
     }
     return found;
   }
 
-  async function isChild(sessionID) {
-    if (!children.has(sessionID)) {
-      let parent = false;
+  async function sessionSkills(id) {
+    if (!restoring.has(id)) restoring.set(id, loadedBefore(id));
+    const restored = await restoring.get(id);
+    const skills = new Set([...restored, ...skillsFor(id)]);
+    // Parent lookup fails closed; no inheritance of future or failed loads.
+    if (!children.has(id)) {
       try {
-        const session = await client?.session?.get?.({ path: { id: sessionID } });
-        parent = Boolean((session?.data ?? session)?.parentID);
-      } catch {
-        parent = false;
-      }
-      children.set(sessionID, parent);
+        const response = await client?.session?.get?.({ path: { id } });
+        children.set(id, (response?.data ?? response)?.parentID ?? null);
+      } catch { children.set(id, null); }
     }
-    return children.get(sessionID);
+    const parent = children.get(id);
+    if (parent && parent !== id && !compacted.has(id)) {
+      const inherited = loaded.has(parent) ? skillsFor(parent) : await loadedBefore(parent);
+      for (const skill of inherited) skills.add(skill);
+    }
+    loaded.set(id, skills);
+    return skills;
   }
 
   return {
+    ...safety,
     "chat.message": async (input, output) => {
+      await safety["chat.message"](input, output);
       const text = (output?.parts ?? [])
         .filter((part) => part?.type === "text" && !part.synthetic)
         .map((part) => part.text ?? "")
@@ -136,33 +186,34 @@ export const I4hSkillGate = async ({ client } = {}) => {
         stopAll.delete(input.sessionID);
       }
     },
-    "tool.execute.before": async (input) => {
+    "tool.execute.before": async (input, output) => {
       const id = input.sessionID;
-      if (!GATED_TOOLS.has(input.tool) || loaded.has(id) || stopAll.has(id)) {
-        return;
+      if (!GATED_TOOLS.has(input.tool)) return;
+      const skills = await sessionSkills(id);
+      const stoppingBridge = stopAll.has(id) && input.tool === "bash" &&
+        /^\s*(?:\.\/)?local-agent\/bridge\.sh\s+stop\s+[a-z0-9_-]+\s*$/.test(output?.args?.command ?? "");
+      const required = operationSkills(input.tool, output?.args ?? {}).filter((skill) => !skills.has(skill));
+      if (required.length && !stoppingBridge) {
+        throw new Error(`i4h skill gate: this ${input.tool} operation requires ${required.join(", ")}; ` +
+          "general orientation and other task skills do not satisfy this prerequisite. Load it and retry.");
       }
-      if (!restoring.has(id)) {
-        restoring.set(id, loadedBefore(id));
+      if (!skills.size && !stopAll.has(id)) {
+        throw new Error(refusal(input.tool, table, otherSkill.get(id)));
       }
-      if (await restoring.get(id)) {
-        loaded.add(id);
-        return;
-      }
-      // A skill call that completed while this one waited for the lookup.
-      if (loaded.has(id) || (await isChild(id))) {
-        return;
-      }
-      throw new Error(refusal(input.tool, table, otherSkill.get(id)));
+      await safety["tool.execute.before"](input, output);
     },
     // Only a repository skill call that ran counts: an unknown skill name or a denied permission throws
     // first, and a skill of the user's own OpenCode setup says nothing about this repository.
-    "tool.execute.after": async (input) => {
+    "tool.execute.after": async (input, output) => {
+      await safety["tool.execute.after"](input, output);
       if (input.tool !== "skill") {
         return;
       }
       const name = input.args?.name;
       if (isRepoSkill(name)) {
-        loaded.add(input.sessionID);
+        const skills = skillsFor(input.sessionID);
+        skills.add(name);
+        loaded.set(input.sessionID, skills);
         otherSkill.delete(input.sessionID);
       } else {
         otherSkill.set(input.sessionID, String(name));
@@ -170,8 +221,9 @@ export const I4hSkillGate = async ({ client } = {}) => {
     },
     "experimental.session.compacting": async (input) => {
       loaded.delete(input.sessionID);
+      compacted.add(input.sessionID);
       // The stored skill call is now before the compaction, so it no longer counts.
-      restoring.set(input.sessionID, Promise.resolve(false));
+      restoring.set(input.sessionID, Promise.resolve(new Set()));
     },
   };
 };

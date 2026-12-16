@@ -12,6 +12,7 @@ import traceback
 from multiprocessing.connection import Listener
 from pathlib import Path
 
+from i4h_common.catheter_backend import backend_argument
 from i4h_rl.artifacts import scene_patient_twin
 from i4h_rl.profile import CATHETER_BACKENDS
 from i4h_rl.sim_bridge import bridge_authkey, to_numpy_tree
@@ -62,7 +63,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--fluoro-device", choices=("cuda", "vulkan"), default="vulkan")
     parser.add_argument("--fluoro-resolution", type=int, default=None)
     parser.add_argument("--fluoro-hardware-sampling", action="store_true", default=False)
-    parser.add_argument("--catheter-backend", choices=CATHETER_BACKENDS, default=None)
+    parser.add_argument("--catheter-backend", choices=CATHETER_BACKENDS, type=backend_argument, default=None)
     parser.add_argument(
         "--hu-to-mu",
         choices=("interventional", "linear"),
@@ -97,8 +98,9 @@ def _scene_args(args: argparse.Namespace) -> argparse.Namespace:
         fluoro_resolution=args.fluoro_resolution,
         fluoro_hardware_sampling=args.fluoro_hardware_sampling,
         # The policy reads only the plain fluoroscopy image, so the second (DSA) march
-        # would only feed outputs nothing here reads.
+        # and the guidance strokes would only feed outputs nothing here reads.
         fluoro_dsa=False,
+        fluoro_guidance=False,
         vessel_contrast=False,
         hu_to_mu=args.hu_to_mu,
         catheter_backend=args.catheter_backend,

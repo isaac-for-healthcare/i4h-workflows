@@ -17,8 +17,7 @@ torch = pytest.importorskip("torch")
 
 # Below the skip guard on purpose: these helpers are torch-typed, so a machine
 # without torch has to skip rather than error at collection.
-from i4h_arena.medical.newton_catheter_physics import (  # noqa: E402
-    CatheterRodHandle,
+from i4h_arena.medical.catheter_spec import (  # noqa: E402
     CatheterRodSpec,
     relative_darboux,
     rest_darboux_along_polyline,
@@ -179,7 +178,7 @@ def test_free_distal_window_defaults_to_the_tip():
     spec = CatheterRodSpec()
 
     assert spec.track_free_distal_length_m is None
-    assert CatheterRodHandle(spec)._track_free_distal_edges() is None
+    assert spec.distal_free_edges()[0] == 8
 
 
 def test_free_distal_window_converts_length_to_whole_edges():
@@ -187,14 +186,14 @@ def test_free_distal_window_converts_length_to_whole_edges():
     spec = CatheterRodSpec(length_m=0.5263, num_segments=120, track_free_distal_length_m=0.18)
 
     # 0.18 / (0.5263 / 120) = 41.04 edges.
-    assert CatheterRodHandle(spec)._track_free_distal_edges() == 41
+    assert spec.distal_free_edges()[0] == 41
 
 
 def test_free_distal_window_cannot_exceed_the_rod():
     """A window longer than the shaft leaves the whole shaft free, not more."""
     spec = CatheterRodSpec(length_m=0.5263, num_segments=120, track_free_distal_length_m=10.0)
 
-    assert CatheterRodHandle(spec)._track_free_distal_edges() == 120
+    assert spec.distal_free_edges()[0] == 120
 
 
 def test_free_distal_window_rejects_a_non_positive_length():
@@ -207,7 +206,7 @@ def test_feed_span_defaults_to_the_adjacent_node():
     spec = CatheterRodSpec()
 
     assert spec.proximal_feed_span_m is None
-    assert CatheterRodHandle(spec)._proximal_feed_span() == 1
+    assert spec.proximal_feed_nodes()[0] == 1
 
 
 def test_feed_span_converts_length_to_whole_nodes():
@@ -215,20 +214,20 @@ def test_feed_span_converts_length_to_whole_nodes():
     spec = CatheterRodSpec(length_m=0.5263, num_segments=120, proximal_feed_span_m=0.035)
 
     # 0.035 / (0.5263 / 120) = 7.98 segments.
-    assert CatheterRodHandle(spec)._proximal_feed_span() == 8
+    assert spec.proximal_feed_nodes()[0] == 8
 
 
 def test_feed_span_below_one_segment_still_clears_the_adjacent_node():
     """A fold at the root must not be able to aim the push that deepens it."""
     spec = CatheterRodSpec(length_m=0.5263, num_segments=120, proximal_feed_span_m=0.0001)
 
-    assert CatheterRodHandle(spec)._proximal_feed_span() == 1
+    assert spec.proximal_feed_nodes()[0] == 1
 
 
 def test_feed_span_cannot_run_past_the_rod():
     spec = CatheterRodSpec(length_m=0.5263, num_segments=120, proximal_feed_span_m=10.0)
 
-    assert CatheterRodHandle(spec)._proximal_feed_span() == 120
+    assert spec.proximal_feed_nodes()[0] == 120
 
 
 def test_feed_span_rejects_a_non_positive_length():

@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import logging
 
-import numpy as np
 import torch
 import warp as wp
 
@@ -64,40 +63,6 @@ def resolve_fields(container, groups):
     return resolved
 
 
-def legacy_rod_arrays(handle):
-    """Owned state read on the next step; scratch rebuilt by the solver is omitted.
-
-    Physics' ``RodStateSnapshot`` walks the solver instead of listing arrays,
-    but restores whole arrays and attribute bindings for every world at once.
-    A selected reset must leave the other worlds' rows untouched mid-episode,
-    so this lists the per-world rows. test_navigation_settling checks that the
-    list reproduces the next step exactly, with and without track guidance.
-    """
-    rod = handle.rod
-    ws = rod._bws if rod._bws is not None else rod._ws
-    arrays = [
-        rows(getattr(ws, name), rod.num_envs)
-        for name in (
-            "positions",
-            "predicted_positions",
-            "velocities",
-            "forces",
-            "orientations",
-            "predicted_orientations",
-            "prev_orientations",
-            "angular_velocities",
-            "torques",
-            "lambda_sum",
-            "rest_darboux",
-        )
-    ]
-    vessel = handle.vessel
-    if vessel is not None:
-        arrays += [rows(getattr(vessel.rod, name), rod.num_envs) for name in ("x", "p", "v", "q", "u", "omega")]
-        arrays += [rows(getattr(vessel, name), rod.num_envs) for name in ("_contact_depth", "_contact_count")]
-    return arrays
-
-
 def rigid_arrays(state, control, rigid, envs):
     arrays = []
     for container, groups in ((state, STATE_FIELDS), (control, CONTROL_FIELDS)):
@@ -111,71 +76,28 @@ def rigid_arrays(state, control, rigid, envs):
 
 class NavigationStart:
     def __init__(self, env):
-        self.numerical = hasattr(env, "i4h")
         self.env = env
-        if self.numerical:
-            self.binding = env.i4h.physics
-            self.identity = self.binding
-        else:
-            from .newton_catheter_physics import require_active_handle
-
-            self.handle = require_active_handle()
-            self.identity = self.handle.rod
+        self.binding = env.i4h.physics
+        self.identity = self.binding
         self.saved = None
-        self.legacy_rigid_state = None
 
     def positions(self):
-        if self.numerical:
-            self.env.i4h.sync_views()
-            wp.synchronize_device(self.binding.scene.device)
-            return self.binding.scene.q.numpy().reshape(self.env.num_envs, -1, 3)
-        wp.synchronize_device(self.handle.rod.position_array.device)
-        arrays = [self.handle.rod.position_array.numpy()]
-        if self.handle.vessel is not None:
-            arrays.append(self.handle.vessel.rod.x.numpy())
-        return np.concatenate([a.reshape(self.env.num_envs, -1, 3) for a in arrays], axis=1)
+        self.env.i4h.sync_views()
+        wp.synchronize_device(self.binding.scene.device)
+        return self.binding.scene.q.numpy().reshape(self.env.num_envs, -1, 3)
 
     def capture(self):
         env = self.env
         arrays = []
-        if self.numerical:
-            self.saved = (self.binding.model.state(), self.binding.model.control())
-            env.i4h.save(*self.saved)
-            env.i4h.sync_views()
-            coupled = self.binding.coupled
-            if coupled is not None:
-                arrays += rigid_arrays(self.binding.state, self.binding.control, coupled.rigid, env.num_envs)
-                feedback = getattr(coupled, "feedback_state", None)
-                if feedback is not None:
-                    arrays += [rows(array, env.num_envs) for array in feedback().values()]
-        else:
-            from isaaclab_newton.physics import NewtonManager
-
-            arrays += legacy_rod_arrays(self.handle)
-            if self.handle.spec.rigid_bodies_enabled:
-                from catheter_vasculature_solver.isaaclab_integration.coupled_manager import (
-                    NewtonCoupledMJWarpXPBDRodManager,
-                )
-
-                manager = NewtonCoupledMJWarpXPBDRodManager
-                rigid = manager._rigid_solver
-                arrays += rigid_arrays(None, NewtonManager.get_control(), rigid, env.num_envs)
-                current = NewtonManager.get_state_0()
-                self.legacy_rigid_state = {
-                    name: rows(value, env.num_envs).clone() for name, value in resolve_fields(current, STATE_FIELDS)
-                }
-                coupler = manager._coupler
-                if coupler is not None:
-                    arrays += [
-                        rows(getattr(coupler, name), env.num_envs)
-                        for name in (
-                            "_coupling_forces",
-                            "_previous",
-                            "_env_forces",
-                            "_env_previous",
-                            "_proximal_wrench",
-                        )
-                    ]
+        self.saved = (self.binding.model.state(), self.binding.model.control())
+        env.i4h.save(*self.saved)
+        env.i4h.sync_views()
+        coupled = self.binding.coupled
+        if coupled is not None:
+            arrays += rigid_arrays(self.binding.state, self.binding.control, coupled.rigid, env.num_envs)
+            feedback = getattr(coupled, "feedback_state", None)
+            if feedback is not None:
+                arrays += [rows(array, env.num_envs) for array in feedback().values()]
         # Include the host route limiter and authored-roll latch, including the
         # external-pose numerical workflow that does not own these in Warp State.
         # Terms without a route have no rail; that absence is not a rename.
@@ -217,32 +139,9 @@ class NavigationStart:
         self.arrays.restore(ids)
         for rail in self.rails:
             rail.request_seed()
-        if self.legacy_rigid_state is not None:
-            from isaaclab_newton.physics import NewtonManager
-
-            # Newton swaps its current/next buffers. Restore the canonical
-            # current state to both, independently of the swap parity.
-            for state in (NewtonManager.get_state_0(), NewtonManager.get_state_1()):
-                for name, saved in self.legacy_rigid_state.items():
-                    rows(getattr(state, name), env.num_envs)[ids] = saved[ids]
-        if self.numerical:
-            env.i4h.order_inputs()
-            env.i4h.restore(*self.saved, env_ids=ids)
-            env.i4h.sync_views()
-        else:
-            from isaaclab_newton.physics import NewtonManager
-
-            from .catheter_initialization import publish_reset_state
-
-            wp.synchronize_device(self.handle.rod.position_array.device)
-            publish_reset_state(
-                self.handle.rod,
-                self.handle.particle_range,
-                (NewtonManager.get_state_0(), NewtonManager.get_state_1()),
-                ids,
-            )
-            if self.handle.vessel is not None:
-                self.handle.vessel.update_surface()
+        env.i4h.order_inputs()
+        env.i4h.restore(*self.saved, env_ids=ids)
+        env.i4h.sync_views()
         env.scene["catheter"]._refresh_positions()
 
 

@@ -11,6 +11,37 @@ import torch
 from i4h_arena.medical import navigation_continuation as continuation
 
 
+def test_recording_reconstructs_effective_coupling_after_launch_overrides_are_removed(monkeypatch):
+    from i4h_arena.medical import fluoroscopy_continuation, navigation_parameters
+    from i4h_arena.medical.catheter_spec import CatheterRodSpec, numerical_coupling_settings
+
+    spec = CatheterRodSpec()
+    effective = numerical_coupling_settings(
+        spec,
+        {
+            "I4H_CATHETER_COUPLING": "proxy",
+            "I4H_CATHETER_COUPLING_ITERATIONS": "3",
+            "I4H_CATHETER_COUPLING_RELAXATION": "aitken",
+        },
+    )
+    for variable in ("I4H_CATHETER_COUPLING", "I4H_CATHETER_COUPLING_ITERATIONS", "I4H_CATHETER_COUPLING_RELAXATION"):
+        monkeypatch.delenv(variable, raising=False)
+    env = SimpleNamespace(
+        cfg=SimpleNamespace(
+            navigation_rod_spec=spec,
+            sim=SimpleNamespace(physics=SimpleNamespace(solver_cfg=SimpleNamespace(mounts=None, **effective))),
+        ),
+        i4h=SimpleNamespace(physics=SimpleNamespace(iterations=1), systems=[], scene=object()),
+        scene={"fluoroscopy": SimpleNamespace(cfg=object())},
+    )
+    monkeypatch.setattr(navigation_parameters, "capture", lambda *args: {})
+    monkeypatch.setattr(fluoroscopy_continuation, "configuration", lambda *args: {})
+    values = continuation.episode_configuration(env, 0)
+    values.pop("patient_twin_sha256")
+    replay_spec = CatheterRodSpec(**values)
+    assert numerical_coupling_settings(replay_spec, {}) == effective
+
+
 def test_invalid_snapshot_does_not_forward_or_mutate_host(monkeypatch):
     value = torch.tensor([[1.0, 2.0], [3.0, 4.0]])
     calls = []

@@ -27,7 +27,7 @@ import numpy as np
 import pytest
 import yaml
 
-from i4h_arena.medical.newton_catheter_physics import tip_bend_rest_component
+from i4h_arena.medical.catheter_spec import tip_bend_rest_component
 
 ARENA = Path(__file__).parents[1] / "i4h_arena"
 PLAIN_CATHETER = ARENA / "embodiments" / "catheter.py"
@@ -161,26 +161,51 @@ def test_the_scene_advertises_the_widened_action(manifest_path: Path) -> None:
 # --------------------------------------------------------------------------- #
 @pytest.fixture(scope="module")
 def kernels():
-    """The solver's tip-bend kernels, skipped where the solver is not installed."""
-    pytest.importorskip("warp")
-    solver = pytest.importorskip("catheter_vasculature_solver.cath_rod_solver")
-    return solver
+    from i4h_endoluminal.systems.rods.catheter_control import advance_targets
+
+    return advance_targets
 
 
-def _contain(kernels, baseline_np: np.ndarray, angles_np: np.ndarray, edges: int, tip: int) -> np.ndarray:
-    """Run the batched kernel and return ``(envs, edges, 3)`` rest curvature."""
+def _contain(kernels, baseline_np, angles_np, edges, tip):
+    """Use the native controller's absolute bend offsets over immutable rest data."""
     import warp as wp
 
-    envs = angles_np.size
-    baseline = wp.array(baseline_np.reshape(-1, 3), dtype=wp.vec3, device="cpu")
-    rest = wp.zeros(envs * edges, dtype=wp.vec3, device="cpu")
+    E = len(angles_np)
+    actions = wp.zeros((E, 3), dtype=float, device="cpu")
+    rates = wp.ones((E, 3), dtype=float, device="cpu")
+    lower = wp.full((E, 3), -10.0, dtype=float, device="cpu")
+    upper = wp.full((E, 3), 10.0, dtype=float, device="cpu")
+    absolute = wp.array(np.column_stack((np.zeros((E, 2)), angles_np)), dtype=wp.vec3, device="cpu")
+    variant = wp.zeros(E, dtype=wp.int32, device="cpu")
+    arc = wp.zeros((1, 1), dtype=float, device="cpu")
+    count = wp.zeros(1, dtype=wp.int32, device="cpu")
+    targets = wp.zeros(E, dtype=wp.vec3, device="cpu")
+    offset = wp.zeros((E, edges), dtype=wp.vec3, device="cpu")
     wp.launch(
-        kernels._update_tip_rest_darboux_batched_kernel,  # noqa: SLF001
-        dim=(envs, edges),
-        inputs=[rest, baseline, edges, tip, wp.array(angles_np, dtype=wp.float32, device="cpu")],
+        kernels,
+        dim=E,
+        inputs=[
+            actions,
+            rates,
+            lower,
+            upper,
+            1.0,
+            wp.vec3(1.0, 0.0, 0.0),
+            tip,
+            edges,
+            1,
+            0,
+            1,
+            absolute,
+            variant,
+            arc,
+            count,
+            0,
+        ],
+        outputs=[targets, offset],
         device="cpu",
     )
-    return rest.numpy().reshape(envs, edges, 3)
+    return baseline_np + offset.numpy()
 
 
 def _ramped_baseline(envs: int, edges: int) -> np.ndarray:

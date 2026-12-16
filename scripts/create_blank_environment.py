@@ -110,6 +110,9 @@ from typing import Any
 
 from i4h_arena.scenes.base import Scene
 
+# Paste the authored_items_python value from authoring_info.py snapshot here.
+AUTHORED_ITEMS: tuple[dict[str, Any], ...] = ()
+
 
 class {class_name}Scene(Scene):
     name = "{scene_id}"
@@ -123,12 +126,16 @@ class {class_name}Scene(Scene):
         )
         from isaaclab_arena.scene.scene import Scene as ArenaScene
 
+        from i4h_arena.assets.authored_scene import build_authored_content
         from i4h_arena.assets.{scene_id} import make_assets
 
+        authored_assets, embodiment = build_authored_content(
+            AUTHORED_ITEMS, enable_cameras=bool(getattr(self.args, "enable_cameras", True))
+        )
         return IsaacLabArenaEnvironment(
             name=self.name,
-            embodiment=None,
-            scene=ArenaScene(assets=make_assets()),
+            embodiment=embodiment,
+            scene=ArenaScene(assets=[*make_assets(), *authored_assets]),
             task=None,
         )
 '''

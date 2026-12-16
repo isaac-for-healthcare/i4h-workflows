@@ -48,8 +48,10 @@ class EndoluminalNavigationScene(Scene):
 
     @classmethod
     def add_cli_args(cls, parser: Any) -> None:
-        from i4h_common.catheter_backend import BACKENDS, DEFAULT_BACKENDS
+        from i4h_common.catheter_backend import BACKENDS, DEFAULT_BACKENDS, backend_argument
 
+        parser.add_argument("--navigation_replay_file", default=None, help="Recorded numerical episode configuration.")
+        parser.add_argument("--navigation_replay_episode", type=int, default=None)
         parser.add_argument("--fluoro_device", choices=("cuda", "vulkan"), default=None)
         parser.add_argument("--vessel_contrast", action="store_true", default=False)
         parser.add_argument(
@@ -67,11 +69,19 @@ class EndoluminalNavigationScene(Scene):
             "guidance views lose their vessel contrast.",
         )
         parser.add_argument(
+            "--no_fluoro_guidance",
+            dest="fluoro_guidance",
+            action="store_false",
+            default=True,
+            help="Skip the catheter guidance strokes (Slang). The plain fluoroscopy and DSA images are unchanged.",
+        )
+        parser.add_argument(
             "--catheter_backend",
             choices=BACKENDS,
+            type=backend_argument,
             default=None,
             help=f"Catheter and vessel solver (default: {DEFAULT_BACKENDS[cls.name]}; "
-            "numerical arm requires --patient_twin; use legacy for per-environment anatomy).",
+            "one shared patient or a patient per environment).",
         )
         parser.add_argument(
             "--patient_twin",
@@ -124,14 +134,28 @@ class EndoluminalNavigationScene(Scene):
         Overridden by the arm-borne variant, which swaps in a drive carried on a
         robot flange and takes the scene onto the coupled MJWarp + rod solver.
         """
-        from i4h_arena.embodiments.catheter import CatheterEmbodiment
+        from i4h_arena.envcfg.endoluminal_navigation.numerical import NumericalCatheterEmbodiment
 
-        embodiment = CatheterEmbodiment
-        if self._catheter_backend == "numerical":
-            from i4h_arena.envcfg.endoluminal_navigation.numerical import NumericalCatheterEmbodiment
+        embodiment = NumericalCatheterEmbodiment
+        return self._configure_replay_embodiment(
+            embodiment(patient_twin_manifest=getattr(self.args, "patient_twin", None))
+        )
 
-            embodiment = NumericalCatheterEmbodiment
-        return embodiment(patient_twin_manifest=getattr(self.args, "patient_twin", None))
+    def _configure_replay_embodiment(self, embodiment):
+        path = getattr(self.args, "navigation_replay_file", None)
+        if path:
+            import copy
+
+            from i4h_arena.medical.catheter_spec import CatheterRodSpec, validate_replay_iterations
+            from i4h_common.navigation_replay import episode_configuration
+
+            values = episode_configuration(path, getattr(self.args, "navigation_replay_episode", None))
+            values.pop("patient_twin_sha256", None)
+            recorded_spec = CatheterRodSpec(**values)
+            validate_replay_iterations(recorded_spec)
+            embodiment.rod_spec = recorded_spec
+            embodiment.scene_config.catheter.rod_spec = copy.deepcopy(embodiment.rod_spec)
+        return embodiment
 
     def _make_task(self, embodiment: Any) -> Any:
         """Bind the navigation goal to the route the embodiment seeded its rod on.
@@ -169,18 +193,31 @@ class EndoluminalNavigationScene(Scene):
             getattr(self.args, "patient_twin", None), getattr(self.args, "num_envs", 1)
         )
         self._embodiment = self._make_embodiment()
+        recorded_sensor = self._embodiment.rod_spec.fluoroscopy_settings or {}
         assets = make_assets(
-            fluoro_backend=resolve_fluoroscopy_backend(
+            fluoro_backend=recorded_sensor.get("backend")
+            or resolve_fluoroscopy_backend(
                 getattr(self.args, "fluoro_backend", None), getattr(self.args, "patient_twin", None)
             ),
             fluoro_device=getattr(self.args, "fluoro_device", None) or "vulkan",
             fluoro_resolution=getattr(self.args, "fluoro_resolution", None),
             patient_twin_manifest=getattr(self.args, "patient_twin", None),
-            hu_to_mu_preset=getattr(self.args, "hu_to_mu", None),
-            vessel_contrast=getattr(self.args, "vessel_contrast", None),
-            fluoro_hardware_sampling=bool(getattr(self.args, "fluoro_hardware_sampling", False)),
-            fluoro_dsa=bool(getattr(self.args, "fluoro_dsa", True)),
+            hu_to_mu_preset=recorded_sensor.get("hu_to_mu_preset", getattr(self.args, "hu_to_mu", None)),
+            vessel_contrast=recorded_sensor.get("vessel_contrast", getattr(self.args, "vessel_contrast", None)),
+            fluoro_hardware_sampling=recorded_sensor.get(
+                "hardware_sampling", bool(getattr(self.args, "fluoro_hardware_sampling", False))
+            ),
+            fluoro_dsa=recorded_sensor.get("dsa", bool(getattr(self.args, "fluoro_dsa", True))),
+            fluoro_guidance=bool(getattr(self.args, "fluoro_guidance", True)),
         )
+        if recorded_sensor:
+            from i4h_arena.medical.fluoroscopy_continuation import restore_configuration
+
+            for asset in assets:
+                name, cfg = asset.get_object_cfg()
+                if name == "fluoroscopy":
+                    restore_configuration(cfg, recorded_sensor)
+                    break
         if self._catheter_backend == "numerical":
             import copy
 
@@ -206,14 +243,9 @@ class EndoluminalNavigationScene(Scene):
             default_physics_backend=PhysicsBackend.NEWTON,
         )
 
-        if self._catheter_backend == "numerical":
-            from i4h_arena.envcfg.endoluminal_navigation.numerical import NumericalNavigationEnv
+        from i4h_arena.envcfg.endoluminal_navigation.numerical import NumericalNavigationEnv
 
-            environment.env_entry_point = NumericalNavigationEnv
-        else:
-            from i4h_arena.envcfg.endoluminal_navigation.legacy import LegacyNavigationEnv
-
-            environment.env_entry_point = LegacyNavigationEnv
+        environment.env_entry_point = NumericalNavigationEnv
         return environment
 
     def configure_env_cfg(self, env_cfg: Any) -> None:

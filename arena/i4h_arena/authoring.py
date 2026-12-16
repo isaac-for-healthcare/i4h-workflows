@@ -90,6 +90,21 @@ def normalize_snapshot(raw: object, workflow: str) -> dict[str, Any]:
             if not math.isfinite(item["mass_kg"]) or item["mass_kg"] <= 0.0:
                 raise ValueError(f"snapshot item {name!r} mass_kg must be positive")
 
+        if "joint_positions" in item:
+            if kind != "known_asset" or authoring_asset(item.get("preset", "")).embodiment is None:
+                raise ValueError(f"snapshot item {name!r} joint_positions requires a registered robot")
+            joints = item["joint_positions"]
+            if not isinstance(joints, dict) or not joints:
+                raise ValueError(f"snapshot item {name!r} joint_positions must be a nonempty mapping")
+            if any(not isinstance(key, str) or not key for key in joints):
+                raise ValueError(f"snapshot item {name!r} has an invalid joint name")
+            if any(
+                isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value)
+                for value in joints.values()
+            ):
+                raise ValueError(f"snapshot item {name!r} joint_positions must contain finite numbers")
+            item["joint_positions"] = {key: float(value) for key, value in sorted(joints.items())}
+
         if kind == "known_asset":
             preset_name = str(item.get("preset", ""))
             if preset_name not in AUTHORING_ASSETS:

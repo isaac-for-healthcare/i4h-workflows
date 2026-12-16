@@ -55,13 +55,9 @@ SO-ARM Starter, Telesurgery, the standalone Robotic Surgery and Robotic Ultrasou
 
 | Preview | Workflow | Purpose | Robot | Policy readiness | Rule-based |
 | --- | --- | --- | --- | --- | --- |
-| ![PSM block lift scene](docs/workflows/images/thumbnail-surgical_lift_block.webp) | [`surgical_lift_block`](docs/workflows/laparoscopic-robotics.md) | Grasp and lift a peg-transfer block. | dVRK PSM | — | ✓ |
-| ![PSM needle lift scene](docs/workflows/images/thumbnail-surgical_lift_needle.webp) | [`surgical_lift_needle`](docs/workflows/laparoscopic-robotics.md) | Grasp and lift a suture needle. | dVRK PSM | — | ✓ |
-| ![PSM organ-bed needle scene](docs/workflows/images/thumbnail-surgical_lift_needle_organs.webp) | [`surgical_lift_needle_organs`](docs/workflows/laparoscopic-robotics.md) | Lift a suture needle from an organ bed. | dVRK PSM | — | ✓ |
-| ![Dual PSM reach scene](docs/workflows/images/thumbnail-surgical_reach_dual_psm.webp) | [`surgical_reach_dual_psm`](docs/workflows/laparoscopic-robotics.md) | Reach two targets with two arms. | dual dVRK PSM | — | ✓ |
-| ![PSM reach scene](docs/workflows/images/thumbnail-surgical_reach_psm.webp) | [`surgical_reach_psm`](docs/workflows/laparoscopic-robotics.md) | Reach a target with one PSM arm. | dVRK PSM | — | ✓ |
-| | [`surgical_three_psm_chole`](docs/workflows/laparoscopic-robotics.md#three-psm-chole-exploration) | Interactive three-arm chole scene with graspers and a diathermy hook. | three dVRK PSM arms | — | — |
-| ![STAR reach scene](docs/workflows/images/thumbnail-surgical_reach_star.webp) | [`surgical_reach_star`](docs/workflows/laparoscopic-robotics.md) | Reach a target with a STAR arm. | STAR | — | ✓ |
+| [![Three-arm chole scene](docs/workflows/images/three-psm-chole-overview.png)](docs/workflows/laparoscopic-robotics.md#three-psm-chole-exploration) | [`surgical_three_psm_chole`](docs/workflows/laparoscopic-robotics.md#three-psm-chole-exploration) | Interactive three-arm chole scene with graspers and a diathermy hook. | three dVRK PSM arms | — | — |
+| | [`surgical_coupled_poke`](docs/workflows/laparoscopic-robotics.md#coupled-poke) | Indent a deformable tissue block. | STAR | — | ✓ |
+| | [`surgical_coupled_poke_chole`](docs/workflows/laparoscopic-robotics.md#coupled-poke) | Indent enlarged liver anatomy. | STAR | — | ✓ |
 | | [`liver_reach_retract`](docs/workflows/liver_reach_retract.md) | Reach, acquire, retract, hold and release a pinned liver patch. | Virtual grasper | RL training required | ✓ |
 
 ### [Ultrasound Robotics](docs/workflows/ultrasound-robotics.md)
@@ -90,7 +86,7 @@ SO-ARM Starter, Telesurgery, the standalone Robotic Surgery and Robotic Ultrasou
 | [![G1 tablecloth scene](docs/workflows/images/thumbnail-spread_tablecloth_g1.webp)](docs/workflows/images/spread_tablecloth_g1.webp) | [`spread_tablecloth_g1`](docs/workflows/tablecloth.md) | Tablecloth spreading via XR hand tracking. | Unitree G1 + Inspire hands | — | — |
 | [![H2 tablecloth scene](docs/workflows/images/thumbnail-spread_tablecloth_h2.webp)](docs/workflows/images/spread_tablecloth_h2.webp) | [`spread_tablecloth_h2`](docs/workflows/tablecloth.md) | Tablecloth spreading via XR hand tracking. | Unitree H2 + Sharpa hands | — | — |
 
-PhysX is the default physics backend except for the tablecloth workflows, which use coupled Newton cloth physics. The laparoscopic workflows also support Newton physics. `assemble_trocar` also provides an RLinf PPO post-training profile.
+The laparoscopic workflows use i4h Numerical Sim with Newton. Endoluminal and tablecloth workflows also use Newton. Other workflows default to PhysX. `assemble_trocar` also provides an RLinf PPO post-training profile.
 
 ## Use with an AI Agent
 
@@ -119,9 +115,9 @@ Evaluate trocar assembly in policy mode for 1 episode.
 Evaluate locomanip tray pick and place in policy mode for 1 episode.
 Evaluate locomanip push cart in policy mode for 1 episode.
 
-Run surgical_reach_psm in rule-based mode for 1 episode.
-Run surgical_reach_psm in rule-based mode for 1 episode with Newton physics.
-Run surgical_lift_needle in rule-based mode for 1 episode.
+Run surgical_coupled_poke in rule-based mode for 1 episode.
+Run surgical_coupled_poke in rule-based mode for 1 episode with Newton physics.
+Run surgical_coupled_poke_chole in rule-based mode for 1 episode.
 ```
 
 ### Author New Workflow with an AI Agent
@@ -281,8 +277,8 @@ Run a workflow with `./run.sh <workflow>` and a mode. Every workflow runs as an 
 # Evaluate the GR00T N1.5 checkpoint headless and record the episodes.
 ./run.sh scissor_pick_and_place --policy --episodes 3 --headless --record
 
-# Reach a target with a dVRK PSM on Newton physics.
-./run.sh surgical_reach_psm --rule-based --presets newton
+# Indent a tissue block with a STAR probe on Newton.
+./run.sh surgical_coupled_poke --rule-based --presets newton
 ```
 
 Teleoperation with `--teleop` runs without dataset capture. Add `--record` to save successful demonstrations to `demos.hdf5` in the run directory, or `--record <path>.hdf5` to choose a file. `--episodes N` stops after N successful episodes with or without recording; otherwise teleop stays open until stopped.
@@ -438,17 +434,17 @@ VLM filtering grades each episode against the `annotate` block of the scene mani
 With an AI agent, through the [`i4h-workflow-profile`](skills/i4h-workflow-profile/SKILL.md) skill:
 
 ```text
-Profile surgical_reach_psm in rule-based mode with Nsight and tell me where the step time goes.
+Profile surgical_coupled_poke in rule-based mode with Nsight and tell me where the step time goes.
 ```
 
 From the command line, with [Nsight Systems](https://developer.nvidia.com/nsight-systems) 2024.5 or newer:
 
 ```bash
-RUN_DIR="$PWD/runs/surgical_reach_psm/$(date +%Y%m%d_%H%M%S)"
+RUN_DIR="$PWD/runs/surgical_coupled_poke/$(date +%Y%m%d_%H%M%S)"
 mkdir -p "$RUN_DIR"
 nsys profile --output "$RUN_DIR/profile" --trace=cuda,nvtx \
   --capture-range=cudaProfilerApi --capture-range-end=stop \
-  ./run.sh surgical_reach_psm --rule-based --headless --episodes 1 --run-dir "$RUN_DIR" --nsys-range
+  ./run.sh surgical_coupled_poke --rule-based --headless --episodes 1 --run-dir "$RUN_DIR" --nsys-range
 ```
 
 `--nsys-range` opens the capture after `--nsys-warmup` steps (default 20), so the report holds only warm steps. `profile.json` beside the report records the workflow, mode and requested warmup, including runs without recording. This metadata describes the requested run; confirm the capture opened in the console output. Each step's policy inference is marked as `tick`, its environment step as `env.step`, and Isaac Lab's recorder inside that step as `record`. Teleop and replay run Isaac Lab's own tools and cannot be captured this way. The skill's [analysis reference](skills/i4h-workflow-profile/references/nsys-analysis.md) turns the report into a per-step cost table.
