@@ -55,7 +55,7 @@ SO-ARM Starter, Telesurgery, the standalone Robotic Surgery and Robotic Ultrasou
 
 | Preview | Workflow | Purpose | Robot | Policy readiness | Rule-based |
 | --- | --- | --- | --- | --- | --- |
-| [![Liver retraction](docs/workflows/images/three-psm-retraction.png)](docs/workflows/laparoscopic-robotics.md#three-psm-chole-exploration)<br>[![Three PSM arms](docs/workflows/images/three-psm-arms.png)](docs/workflows/laparoscopic-robotics.md#three-psm-chole-exploration) | [`surgical_three_psm_chole`](docs/workflows/laparoscopic-robotics.md#three-psm-chole-exploration) | Control two graspers and a diathermy hook with a keyboard or MiniMou devices. | three dVRK PSM arms | — | — |
+| [![Liver retraction](docs/workflows/images/three-psm-retraction.png)](docs/workflows/laparoscopic-robotics.md#three-psm-chole-exploration) | [`surgical_three_psm_chole`](docs/workflows/laparoscopic-robotics.md#three-psm-chole-exploration) | Control two graspers and a diathermy hook with a keyboard or MiniMou devices. | three dVRK PSM arms | — | — |
 | [![Virtual grasper retracting a liver patch](docs/workflows/images/thumbnail-liver_reach_retract.webp)](docs/workflows/liver_reach_retract.md) | [`liver_reach_retract`](docs/workflows/liver_reach_retract.md) | Reach, acquire, retract, hold and release a pinned liver patch. | Virtual grasper | RL training required | ✓ |
 
 ### [Ultrasound Robotics](docs/workflows/ultrasound-robotics.md)
