@@ -48,4 +48,53 @@ def episode_configuration(path, episode=None):
                 raise ValueError(
                     "replay patient anatomy differs from selected episode; restore its original patient bundle"
                 )
+        import os
+
+        validate_coupling_overrides(config, os.environ)
         return config
+
+
+def validate_coupling_overrides(config, environ):
+    """Reject conflicting launch overrides before constructing any simulator."""
+    fields = (
+        ("coupling_solver", "I4H_CATHETER_COUPLING", ("sequential", "proxy")),
+        ("coupling_iterations", "I4H_CATHETER_COUPLING_ITERATIONS", None),
+        ("coupling_relaxation", "I4H_CATHETER_COUPLING_RELAXATION", ("fixed", "aitken")),
+    )
+    for field, variable, choices in fields:
+        if variable not in environ:
+            continue
+        raw = environ[variable]
+        try:
+            value = int(raw) if choices is None else raw
+        except (ValueError, TypeError) as error:
+            raise ValueError(f"invalid {variable}={raw!r}; use recorded {field}={config.get(field)!r}") from error
+        if (choices is None and value < 1) or (choices is not None and value not in choices):
+            raise ValueError(f"invalid {variable}={raw!r}; use recorded {field}={config.get(field)!r}")
+        if field not in config or value != config[field]:
+            raise ValueError(
+                f"{variable}={raw!r} conflicts with recorded {field}={config.get(field)!r}; "
+                f"unset {variable} or set it to the recorded value"
+            )
+
+
+def configure_recorded_terminations(terminations, recorded):
+    """Match the recorded manager layout without changing any active criterion.
+
+    Lab recording removes time_out; replay keeps its configured names inert.
+    Optional provenance preserves schema-2 arrays and older recording layouts.
+    """
+    if recorded is None:
+        return
+    terms = terminations if isinstance(terminations, dict) else vars(terminations)
+    if (
+        not isinstance(recorded, list)
+        or not all(isinstance(name, str) for name in recorded)
+        or len(set(recorded)) != len(recorded)
+    ):
+        raise ValueError("invalid recorded termination names")
+    if any(name not in terms or terms[name] is None for name in recorded):
+        raise ValueError("recorded termination names differ from replay configuration")
+    for name in terms:
+        if name not in recorded:
+            terms[name] = None

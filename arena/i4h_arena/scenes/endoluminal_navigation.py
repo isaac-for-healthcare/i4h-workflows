@@ -254,6 +254,15 @@ class EndoluminalNavigationScene(Scene):
 
         from i4h_arena.devices.catheter import CatheterKeyboardCfg
 
+        replay_file = getattr(self.args, "navigation_replay_file", None)
+        if replay_file:
+            from i4h_common.catheter_backend import recording_provenance
+            from i4h_common.navigation_replay import configure_recorded_terminations
+
+            configure_recorded_terminations(
+                env_cfg.terminations, recording_provenance(replay_file).get("termination_terms")
+            )
+
         env_cfg.navigation_backend = self._catheter_backend
         env_cfg.navigation_patient_twin = getattr(self.args, "patient_twin", None)
         # A wider three-quarter view keeps the detector, arc, support, patient, and table

@@ -159,7 +159,24 @@ SKIP = (".venv", "third_party", "runs")
 
 
 def ours(path: Path) -> bool:
-    return not any(part in SKIP for part in path.parts)
+    """Include new project files, but exclude files owned by nested repositories."""
+    root = ROOT.resolve()
+    path = path.resolve()
+    try:
+        relative = path.relative_to(root)
+    except ValueError:
+        return False
+    if any(part in SKIP for part in relative.parts):
+        return False
+    if path == root:
+        return True
+    for directory in path.parents:
+        if directory == root:
+            return True
+        # Both ordinary checkouts and worktrees/submodules establish ownership.
+        if (directory / ".git").exists():
+            return False
+    return False
 
 
 def _python_files(directory: Path) -> list[Path]:
@@ -698,3 +715,33 @@ def test_every_task_manifest_loads(path):
     from i4h_common.taskdef import load_taskdef
 
     assert load_taskdef(path).summary
+
+
+@pytest.mark.parametrize("marker_kind", ["directory", "file"])
+def test_layering_respects_nested_repository_ownership(tmp_path, monkeypatch, marker_kind):
+    """Nested checkouts are foreign; new untracked project code remains covered."""
+    monkeypatch.setitem(globals(), "ROOT", tmp_path)
+    # The owning checkout may itself be a worktree with a .git file.
+    (tmp_path / ".git").write_text("gitdir: /owning/worktree\n")
+    project = tmp_path / "common" / "new_package"
+    project.mkdir(parents=True)
+    owned = project / "__init__.py"
+    owned.write_text("value = 1\n")
+    nested = tmp_path / "common" / "independent_checkout"
+    nested.mkdir()
+    marker = nested / ".git"
+    if marker_kind == "directory":
+        marker.mkdir()
+    else:
+        marker.write_text("gitdir: /another/worktree\n")
+    foreign = nested / "__init__.py"
+    foreign.write_text("foreign_value = 1\n")
+
+    assert ours(owned)
+    assert not ours(foreign)
+    assert set(_python_files(tmp_path / "common")) == {owned}
+    with pytest.raises(AssertionError, match="new_package") as error:
+        test_init_files_contain_no_code()
+    assert "independent_checkout" not in str(error.value)
+    owned.write_text("")
+    test_init_files_contain_no_code()

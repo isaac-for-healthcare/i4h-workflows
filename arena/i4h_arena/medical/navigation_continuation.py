@@ -260,10 +260,9 @@ def host_arrays(env):
                 result[f"{label}{name}"] = getattr(owner, name)
     coupled = env.i4h.physics.coupled
     if coupled is not None:
-        feedback = getattr(coupled, "feedback_state", None)
-        if feedback is not None:
-            for name, array in feedback().items():
-                result[f"feedback_{name}"] = wp.to_torch(array).view(env.num_envs, -1, *array.shape[1:])
+        # Physics portable continuation owns proxy loads and remaps their body
+        # and per-world Aitken mapping identities. Raw arrays remain only in
+        # same-allocation settling snapshots (navigation_settling.py).
         rigid = coupled.rigid
         for name in ("qacc_warmstart", "qfrc_applied", "xfrc_applied", "ctrl", "act", "time"):
             result[f"mj_{name}"] = wp.to_torch(getattr(rigid.mjw_data, name))
@@ -274,6 +273,11 @@ def host_arrays(env):
             for name, value in resolve_fields(container, groups):
                 result[f"{family}_{name}"] = wp.to_torch(value).view(env.num_envs, -1, *value.numpy().shape[1:])
         robot = env.scene["robot"]
+        # Lab reset_to seeds commands from measured joints. The next scene
+        # write submits these buffers over Newton's restored controls.
+        command = robot.actuators.target_command
+        result["robot_target_pos"] = command.position.torch
+        result["robot_target_vel"] = command.velocity.torch
         result["robot_joint_pos"] = robot.data.joint_pos.torch
         result["robot_joint_vel"] = robot.data.joint_vel.torch
     tracker = env.progress_tracker
@@ -368,6 +372,8 @@ def validate(env, bundle, env_ids=None):
     for key, destination in destinations.items():
         like = destination.detach().cpu().numpy() if isinstance(destination, torch.Tensor) else destination
         source = np.asarray(bundle["host"][key])
+        if key in {"robot_target_pos", "robot_target_vel"} and not np.isfinite(source).all():
+            raise ValueError(f"navigation host nonfinite actuator command: {key}")
         if source.dtype != like.dtype or source.shape != (len(ids), *like.shape[1:]):
             raise ValueError(f"navigation host shape/dtype mismatch: {key}")
     display = bundle["host"].get("fluoroscopy_renderer_display")

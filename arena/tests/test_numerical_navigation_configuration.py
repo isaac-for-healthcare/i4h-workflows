@@ -347,3 +347,25 @@ def test_free_numerical_default_reaches_the_solver_and_asset(write_patient_bundl
         monkeypatch.setenv("I4H_CATHETER_CONTACT_ITERATIONS", "32")
         assert component_configuration(embodiment.rod_spec).sim["iterations"] == 32
         monkeypatch.delenv("I4H_CATHETER_CONTACT_ITERATIONS")
+
+
+def test_selected_patient_keeps_recorded_rest_shape_under_different_launch_override(monkeypatch):
+    from dataclasses import replace
+
+    import numpy as np
+
+    from i4h_arena.envcfg.endoluminal_navigation.numerical import component_configuration, resolved_geometry_spec
+    from i4h_arena.medical.catheter_spec import CatheterRodSpec
+
+    spec = CatheterRodSpec(
+        num_segments=12,
+        length_m=0.3,
+        vessel_enabled=False,
+        initial_path_world_m=((0.0, 0.0, 0.0), (0.15, 0.0, 0.0), (0.15, 0.2, 0.0)),
+    )
+    monkeypatch.setenv("I4H_CATHETER_REST_CURVATURE", "0.5")
+    expected = component_configuration(spec).assets["catheter"]["rest_curvature"]
+    assert np.any(expected)
+    recorded = replace(resolved_geometry_spec(spec), model_parameters={})
+    monkeypatch.setenv("I4H_CATHETER_REST_CURVATURE", "0")
+    np.testing.assert_array_equal(component_configuration(recorded).assets["catheter"]["rest_curvature"], expected)

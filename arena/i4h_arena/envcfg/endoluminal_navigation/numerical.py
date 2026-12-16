@@ -170,10 +170,23 @@ def anatomy_period(anatomies):
     return count
 
 
+def resolved_geometry_spec(spec):
+    """Freeze the launch override in the spec recorded with each patient's geometry."""
+    from dataclasses import replace
+
+    from i4h_arena.medical.catheter_spec import rest_curvature_override
+
+    # Schema-2 reconstruction already supplies the recorded material settings.
+    scale = rest_curvature_override() if spec.model_parameters is None else None
+    if scale is None:
+        return spec
+    return replace(spec, rest_curvature_from_path=scale > 0, rest_curvature_scale=scale)
+
+
 def catheter_placement(spec, settings, origin, direction, path, length_m=None):
     """The catheter's startup placement and rest curvature in one patient."""
     from i4h_arena.medical.catheter_initialization import rod_frames_along_polyline
-    from i4h_arena.medical.catheter_spec import rest_curvature_override, seeded_rest_curvature_scale
+    from i4h_arena.medical.catheter_spec import seeded_rest_curvature_scale
     from i4h_common.centerline import sample_polyline
 
     length_m = spec.length_m if length_m is None else length_m
@@ -186,7 +199,7 @@ def catheter_placement(spec, settings, origin, direction, path, length_m=None):
     scale = seeded_rest_curvature_scale(
         from_path=spec.rest_curvature_from_path,
         spec_scale=spec.rest_curvature_scale,
-        override=rest_curvature_override(),
+        override=None,
     )
     if scale is not None and path is not None:
         # Match the legacy dimensionless Im(conj(q0)*q1), retaining an unseeded tip.
@@ -237,6 +250,10 @@ def patient_lumen(manifest, spec):
 
 def component_configuration(spec):
     """Map the existing patient/rod description to accepted native mechanics."""
+    return _component_configuration(resolved_geometry_spec(spec))
+
+
+def _component_configuration(spec):
     from i4h_endoluminal.loaders import LOADERS
     from i4h_endoluminal.systems import SYSTEMS
 
@@ -530,7 +547,8 @@ class NumericalCatheterEmbodiment(CatheterEmbodiment):
     def tune_env_cfg(self, cfg):
         cfg.sim.dt, cfg.decimation, cfg.sim.render_interval = 1 / 120, 4, 4
         cfg.scene.replicate_physics, cfg.scene.env_spacing = True, 0.0
-        component = I4hComponent(component_configuration(self.rod_spec))
+        geometry = resolved_geometry_spec(self.rod_spec)
+        component = I4hComponent(_component_configuration(geometry))
         if self.rod_spec.rigid_bodies_enabled:
             from isaaclab_newton.physics import MJWarpSolverCfg, NewtonCfg
 
@@ -556,7 +574,7 @@ class NumericalCatheterEmbodiment(CatheterEmbodiment):
             if self.per_env_anatomy:
                 self._place_each_arm_at_its_patient(cfg)
         component.configure(cfg.sim, rigid=self.rod_spec.rigid_bodies_enabled)
-        cfg.navigation_rod_spec = copy.deepcopy(self.rod_spec)
+        cfg.navigation_rod_spec = copy.deepcopy(geometry)
         cfg.compute_final_obs = True
         return cfg
 

@@ -551,6 +551,9 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
                             "selected navigation episodes contain different patients/configurations; "
                             "replay one with --episode N"
                         )
+                from i4h_common.navigation_replay import validate_coupling_overrides
+
+                validate_coupling_overrides(recorded_episode, os.environ)
                 sensor_settings = recorded_episode.get("fluoroscopy_settings") or {}
                 for requested, field in ((args.fluoro_backend, "backend"), (args.hu_to_mu, "hu_to_mu_preset")):
                     if requested is not None and sensor_settings and requested != sensor_settings.get(field):

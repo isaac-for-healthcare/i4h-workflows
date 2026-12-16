@@ -209,6 +209,7 @@ class NavigationProvenanceRecorder(RecorderTerm):
             numerical_sim_revision=revision,
             workflows_source_sha256=source_hash,
             continuation_schema_version=CONTINUATION_SCHEMA,
+            termination_terms=getattr(getattr(self._env, "termination_manager", None), "active_terms", None),
             fluoro_device=self._env.scene["fluoroscopy"].cfg.slang_device_type,
             fluoro_resolution=int(self._env.scene["fluoroscopy"].cfg.width),
             patient_twin=patients[0] if patients else None,

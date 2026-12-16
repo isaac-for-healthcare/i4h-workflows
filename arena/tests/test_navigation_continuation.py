@@ -184,7 +184,7 @@ def test_coupling_configuration_is_part_of_continuation_identity(monkeypatch, na
     assert not np.array_equal(initial, continuation.configuration_identity(env))
 
 
-def test_feedback_names_cannot_overwrite_host_action_state(monkeypatch):
+def test_portable_host_arrays_exclude_physics_owned_proxy_feedback(monkeypatch):
     import warp as wp
 
     from i4h_arena.medical import fluoroscopy_sources
@@ -225,7 +225,12 @@ def test_feedback_names_cannot_overwrite_host_action_state(monkeypatch):
             "catheter": SimpleNamespace(_data=data),
             "fluoroscopy": sensor,
             "robot": SimpleNamespace(
-                data=SimpleNamespace(joint_pos=SimpleNamespace(torch=t), joint_vel=SimpleNamespace(torch=t))
+                actuators=SimpleNamespace(
+                    target_command=SimpleNamespace(
+                        position=SimpleNamespace(torch=t + 1), velocity=SimpleNamespace(torch=t + 2)
+                    )
+                ),
+                data=SimpleNamespace(joint_pos=SimpleNamespace(torch=t), joint_vel=SimpleNamespace(torch=t)),
             ),
         },
         i4h=SimpleNamespace(
@@ -239,4 +244,101 @@ def test_feedback_names_cannot_overwrite_host_action_state(monkeypatch):
     monkeypatch.setattr(fluoroscopy_sources, "bind_fluoroscopy_sources", lambda env: None)
     arrays = continuation.host_arrays(env)
     assert arrays["action"] is t
-    torch.testing.assert_close(arrays["feedback_action"], torch.ones((2, 1)))
+    torch.testing.assert_close(arrays["robot_target_pos"], t + 1)
+    torch.testing.assert_close(arrays["robot_target_vel"], t + 2)
+    assert not any(name.startswith("feedback_") for name in arrays)
+
+
+@pytest.fixture
+def driver():
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).parents[2] / "scripts/qualify_navigation_native.py"
+    spec = importlib.util.spec_from_file_location("qualify_portable_navigation", path)
+    driver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(driver)
+    return driver
+
+
+def test_persisted_numerical_recording_keeps_portable_feedback_and_host_state(tmp_path, driver):
+    snapshot = {
+        "identity": np.array([[1, 2, 3]], np.uint8),
+        "numerical": {
+            "proxy_feedback_v1": np.arange(12, dtype=np.float32).reshape(1, 2, 6),
+            "proxy_feedback_layout_v1": np.array([[4, 5, 6]], np.uint8),
+        },
+        "host": {
+            "episode_length": np.array([3], np.int64),
+            "robot": np.arange(7, dtype=np.float32).reshape(1, 7),
+            "controller": np.array([[0.2, 0.4]], np.float32),
+        },
+    }
+    scene = {"articulation": {"robot": {"joint_velocity": torch.arange(7, dtype=torch.float32)}}}
+    restored = driver.write_recording(snapshot, tmp_path / "recording.hdf5", scene)
+    initial = driver.read_initial_state(tmp_path / "recording.hdf5", "cpu")
+    torch.testing.assert_close(initial["articulation"]["robot"]["joint_velocity"], torch.arange(7.0)[None])
+    driver.equal(snapshot, restored)
+    driver.equal(snapshot, driver.read_recording(tmp_path / "recording.hdf5"))
+    assert restored["numerical"]["proxy_feedback_v1"].dtype == np.float32
+    assert restored["numerical"]["proxy_feedback_layout_v1"].dtype == np.uint8
+
+
+def test_selected_proxy_recording_reconstructs_only_its_patient_and_mount(tmp_path, driver):
+    from i4h_arena.medical.catheter_spec import CatheterEnvAnatomy, CatheterRodSpec
+    from i4h_common.navigation_replay import episode_configuration
+
+    patients = []
+    for i, length in enumerate((0.3, 0.4)):
+        manifest = tmp_path / f"patient_{i}.yaml"
+        manifest.write_text(f"patient_id: patient_{i}")
+        patients.append(
+            CatheterEnvAnatomy(str(manifest), (i, 0, 0), (1, 0, 0), length, ((i, 0, 0), (i + length, 0, 0)))
+        )
+    offsets = [((x, 0, 0), (0, 0, 0, 1)) for x in (0.01, 0.03)]
+    solver = SimpleNamespace(mounts={"catheter": {"offset": {"per_env": offsets}}}, coupling_solver="proxy")
+    rod = CatheterRodSpec(num_envs=2, env_anatomies=tuple(patients), rigid_bodies_enabled=True, vessel_enabled=False)
+    env = SimpleNamespace(
+        num_envs=2,
+        cfg=SimpleNamespace(navigation_rod_spec=rod, sim=SimpleNamespace(physics=SimpleNamespace(solver_cfg=solver))),
+        i4h=SimpleNamespace(physics=SimpleNamespace(iterations=8), systems=[], scene=object()),
+        scene={"fluoroscopy": SimpleNamespace(cfg=SimpleNamespace(to_dict=lambda: {"backend": "synthetic"}))},
+    )
+    recording = tmp_path / "selected.hdf5"
+    driver.write_recording({"host": {"episode_configuration": continuation.configuration_rows(env)[1:]}}, recording)
+    (tmp_path / "patient_0.yaml").unlink()
+    selected = episode_configuration(recording)
+    assert selected["length_m"] == 0.4
+    assert selected["mount_offset_override"] == [list(row) for row in offsets[1]]
+    assert selected["coupling_solver"] == "proxy"
+    assert selected["patient_twin_manifest"] == patients[1].patient_twin_manifest
+
+
+@pytest.mark.parametrize("key", ["robot_target_pos", "robot_target_vel"])
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -float("inf")])
+def test_nonfinite_actuator_restore_rejected_before_any_write(monkeypatch, key, bad):
+    value = torch.tensor([[1.0, 2.0], [3.0, 4.0]])
+    before = value.clone()
+    calls = []
+
+    def forward():
+        calls.append("forward")
+        raise AssertionError("restore reached a mutating host boundary")
+
+    env = SimpleNamespace(
+        num_envs=2,
+        device="cpu",
+        i4h=SimpleNamespace(validate_continuation=lambda payload, ids: None, physics=SimpleNamespace(coupled=None)),
+        sim=SimpleNamespace(forward=forward),
+    )
+    monkeypatch.setattr(continuation, "configuration_identity", lambda env: np.array([1, 2, 3], np.uint8))
+    monkeypatch.setattr(continuation, "host_arrays", lambda env: {key: value})
+    bundle = dict(
+        identity=np.array([[1, 2, 3]], np.uint8),
+        numerical={},
+        host={key: np.array([[bad, 8.0]], np.float32), "progress_events": np.zeros((1, 65536), np.uint8)},
+    )
+    with pytest.raises(ValueError, match="nonfinite actuator"):
+        continuation.restore(env, bundle, [1])
+    assert not calls
+    assert torch.equal(value, before)
