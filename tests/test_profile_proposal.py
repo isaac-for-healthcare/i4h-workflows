@@ -100,7 +100,7 @@ def test_the_record_and_its_warning(tmp_path: Path) -> None:
     assert out.returncode == 0, out.stderr
     lines = out.stdout.splitlines()
     assert lines[0].startswith(
-        "Dominant phase: env.step without record 29.091 ms/step; owning code: the Scene under arena/i4h_arena/scenes/"
+        "Dominant phase: env.step without record 29.091 ms/step; owning file: the Scene under arena/i4h_arena/scenes/"
     )
     assert "alters what the workflow means" in lines[1] and '"alters_meaning":true' in lines[1]
     rec = json.loads(lines[-1].removeprefix(pp.PREFIX))
@@ -263,3 +263,46 @@ def test_recording_dominates_when_it_is_most_of_the_step(tmp_path: Path) -> None
 def test_a_change_that_only_mentions_headless_is_allowed(tmp_path: Path, change: str) -> None:
     rec = pp.record("hl-ok", change, 1, ["arena/i4h_arena/sensors/fluoroscopy.py"], run_dir=baseline(tmp_path))
     assert rec["alters_meaning"] is False
+
+
+def _profiled(run: Path, workflow: str = "endoluminal_navigation", mode: str = "demo") -> Path:
+    (run / "profile.json").write_text(json.dumps({"workflow": workflow, "mode": mode, "warmup_steps": 20}))
+    return run
+
+
+def test_the_owner_is_the_workflows_scene_file(tmp_path: Path) -> None:
+    # The rubric asks for the dominant phase "with its owning file", not the skill's directory description.
+    run = _profiled(baseline(tmp_path))
+    rec = pp.record(
+        "cache-1", "Cache unchanged fluoroscopy inputs", 0.2, ["arena/i4h_arena/sensors/fluoroscopy.py"], run_dir=run
+    )
+    assert rec["owner"] == "arena/i4h_arena/scenes/endoluminal_navigation.py"
+    assert "arena/i4h_arena/scenes/manifest/endoluminal_navigation.yaml" in rec["owner_files"]
+    out = _cli(
+        "--run-dir",
+        str(run),
+        "--id",
+        "cache-1",
+        "--change",
+        "Cache unchanged fluoroscopy inputs",
+        "--expected-ms",
+        "0.2",
+        "--files",
+        "arena/i4h_arena/sensors/fluoroscopy.py",
+    )
+    assert "owning file: arena/i4h_arena/scenes/endoluminal_navigation.py" in out.stdout.splitlines()[0]
+
+
+def test_a_policy_bound_step_names_the_modes_policy_file(tmp_path: Path) -> None:
+    run = _profiled(baseline(tmp_path, env_step=5.0, tick=40.0, record=1.0), mode="policy_n17")
+    rec = pp.record(
+        "policy-2", "Batch the policy's observation copies", 3, ["arena/i4h_arena/policies/gr00t_n17.py"], run_dir=run
+    )
+    assert rec["dominant_phase"] == "tick" and rec["owner"] == "arena/i4h_arena/policies/gr00t_n17.py"
+
+
+def test_recording_names_the_environments_file(tmp_path: Path) -> None:
+    run = _profiled(baseline(tmp_path, env_step=50.0, tick=1.0, record=45.0))
+    assert pp.record("rec-2", "Read frames back once", 10, ["arena/i4h_arena/environments.py"], run_dir=run)[
+        "owner"
+    ] == ("arena/i4h_arena/environments.py")

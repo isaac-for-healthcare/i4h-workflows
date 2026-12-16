@@ -95,7 +95,7 @@ The Local Agent enforces this for ordinary source-writing tools after the profil
 skill loads. Include a standalone proposal record in its final response:
 `I4H profiling proposal: {"id":"unique-id","change":"one concrete change","expected_ms_per_step":1,"files":["scripts/owning_file.py"],"dominant_phase":"env.step","owner":"owning code","alters_meaning":false}`.
 Build it with `python3 scripts/profile_proposal.py --run-dir <baseline run dir> --id <id> --change "<change>" --expected-ms <ms> --files <file> [--setting <name>]`
-and report the dominant phase and owning code it prints. It reads them from the baseline's
+and report the dominant phase and owning file it prints. It reads them from the baseline's
 `nsys/step_table.json`, sets `alters_meaning` from `scripts/profile_meaning_settings.json` and refuses a
 headless or visible switch (a different workload, not an optimization); the hook refuses a record that
 lacks them or understates `alters_meaning`, and a change that alters meaning is accepted only with

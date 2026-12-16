@@ -78,6 +78,50 @@ def not_optimization(change: str, table: list[dict] | None = None) -> dict | Non
     return None
 
 
+def _workflow(name: str, root: Path = ROOT) -> tuple[str, dict[str, str]]:
+    """A workflow's scene and each mode's policy, read from ``workflows/<specialty>/<name>.yaml`` (stdlib only)."""
+    paths = sorted(root.glob(f"workflows/*/{name}.yaml"))
+    if not paths:
+        return "", {}
+    scene, policies, mode = "", {}, None
+    for line in paths[0].read_text().splitlines():
+        if m := re.match(r"^scene:\s*([\w.-]+)", line):
+            scene = m.group(1)
+        elif m := re.match(r"^  ([\w-]+):\s*$", line):
+            mode = m.group(1)
+        elif mode and (m := re.match(r"^    policy:\s*([\w.]+)", line)):
+            policies[mode] = m.group(1)
+        elif mode and (m := re.match(r"^    server:\s*\{.*stack:\s*([\w-]+)", line)):
+            policies.setdefault(mode, f"tasks.{m.group(1)}")
+    return scene, policies
+
+
+def owner_files(phase: str, run_dir: Path, root: Path = ROOT) -> list[str]:
+    """The files that own a phase of the profiled workflow (SKILL.md, Map phases to owners), existing ones only.
+    The workflow and mode come from the run directory's ``profile.json`` (written by ``run.sh --nsys-range``)."""
+    try:
+        meta = json.loads((Path(run_dir) / "profile.json").read_text())
+    except (OSError, ValueError):
+        return []
+    scene, policies = _workflow(str(meta.get("workflow") or ""), root)
+    base = phase.removesuffix(" without record")
+    if base == "env.step" and scene:
+        found = [
+            f"arena/i4h_arena/scenes/{scene}.py",
+            f"arena/i4h_arena/scenes/manifest/{scene}.yaml",
+            f"arena/i4h_arena/envcfg/{scene}",
+            f"arena/i4h_arena/envcfg/{scene}.py",
+        ]
+    elif base == "tick" and (policy := policies.get(str(meta.get("mode") or ""))):
+        parts = policy.split(".")
+        found = [f"tasks/{parts[1]}"] if parts[0] == "tasks" else ["/".join(["arena", *parts[:-1]]) + ".py"]
+    elif base == "record":
+        found = ["arena/i4h_arena/environments.py"]
+    else:
+        found = []
+    return [f for f in found if (root / f).exists()]
+
+
 def dominant(run_dir: Path, owners: dict | None = None) -> dict:
     """The baseline's dominant step phase from ``nsys/step_table.json``: phase, ms per step, share, owning code."""
     owners = owners if owners is not None else load(key="owners")
@@ -91,11 +135,14 @@ def dominant(run_dir: Path, owners: dict | None = None) -> dict:
     if not phases:
         raise ValueError(f"{path} has no {', '.join(owners)} phase")
     top = max(phases, key=lambda p: p.get("ms_per_step") or 0)
+    files = owner_files(top["phase"], run_dir)
     return {
         "phase": top["phase"],
         "ms_per_step": round(float(top["ms_per_step"]), 3),
         "share_of_step": round(float(top.get("share_of_step") or 0), 3),
-        "owner": owners[top["phase"].removesuffix(" without record")],
+        # the owning file when the workflow resolves it, else the skill's description of the owning code
+        "owner": files[0] if files else owners[top["phase"].removesuffix(" without record")],
+        "owner_files": files,
     }
 
 
@@ -129,6 +176,7 @@ def record(
         "dominant_phase": top["phase"],
         "dominant_ms_per_step": top["ms_per_step"],
         "owner": top["owner"],
+        "owner_files": top["owner_files"],
         "alters_meaning": bool(found),
     }
     if found:
@@ -150,9 +198,10 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as e:
         print(f"profile_proposal: {e}", file=sys.stderr)
         return 2
+    also = [f for f in rec["owner_files"] if f != rec["owner"]]
     print(
-        f"Dominant phase: {rec['dominant_phase']} {rec['dominant_ms_per_step']} ms/step; "
-        f"owning code: {rec['owner']}"
+        f"Dominant phase: {rec['dominant_phase']} {rec['dominant_ms_per_step']} ms/step; owning file: {rec['owner']}"
+        + (f" (also {', '.join(also)})" if also else "")
     )
     if rec["alters_meaning"]:
         print(
