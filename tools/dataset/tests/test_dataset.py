@@ -8,13 +8,19 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import h5py
 import numpy as np
 import pytest
 
 from i4h_common.config import available_robots, get_robot_config
 from i4h_tools.dataset.cli import (
+    G1_POLICY_JOINT_ORDER,
+    G1_SIM_JOINT_ORDER,
     G1_WBC_ACTION_NAMES,
     _column_names,
+    _g1_columns_in_sim_order,
+    _g1_policy_order_names,
+    _g1_to_policy_joint_order,
     _g1_wbc_policy_actions,
     _require_declarable_modality,
     _to_policy_joint_coordinates,
@@ -775,3 +781,44 @@ def test_convert_passes_the_x265_settings_to_hevc_only(tmp_path, monkeypatch) ->
         (video,) = target.glob("videos/**/*.mp4")
         assert _decoded(video)[:2] == (codec, 20)
     assert calls == [("hevc", {"x265-params": "pools=none:frame-threads=4"})]
+
+
+def test_g1_joint_orders_cover_the_same_43_joints() -> None:
+    assert len(G1_SIM_JOINT_ORDER) == len(G1_POLICY_JOINT_ORDER) == 43
+    assert set(G1_SIM_JOINT_ORDER) == set(G1_POLICY_JOINT_ORDER)
+
+
+def test_g1_sim_order_columns_land_in_the_modality_slices() -> None:
+    """A native recording's columns are permuted so the modality.json slices hold the named groups (NVBug 7186514)."""
+    sim = np.array([[G1_SIM_JOINT_ORDER.index(name) for name in G1_SIM_JOINT_ORDER]], dtype=np.float32)  # value = sim index
+    tail = np.arange(7, dtype=np.float32)[None] + 100
+    mapped = _g1_to_policy_joint_order(np.concatenate([sim, tail], axis=1))
+    for column, joint in enumerate(G1_POLICY_JOINT_ORDER):
+        assert mapped[0, column] == G1_SIM_JOINT_ORDER.index(joint)
+    left_arm = [G1_SIM_JOINT_ORDER[int(i)] for i in mapped[0, 15:22]]
+    assert left_arm[0] == "left_shoulder_pitch_joint"
+    assert all(name.startswith("left_") and "hand" not in name for name in left_arm)
+    assert np.array_equal(mapped[0, 43:], tail[0])
+
+
+def test_g1_joint_order_leaves_other_widths_alone() -> None:
+    values = np.zeros((4, 23), dtype=np.float32)
+    assert _g1_to_policy_joint_order(values) is values
+
+
+def test_g1_policy_order_names_follow_the_columns() -> None:
+    config = get_robot_config("g1")
+    names = _g1_policy_order_names(config, [f"{joint}.pos" for joint in config.joint_names])
+    assert names == [f"{joint}.pos" for joint in G1_POLICY_JOINT_ORDER]
+
+
+def test_g1_columns_in_sim_order_follows_the_camera_or_the_flag(tmp_path) -> None:
+    with h5py.File(tmp_path / "rec.hdf5", "w") as handle:
+        native = handle.create_group("native")
+        native.create_dataset("obs/robot_head_cam", data=np.zeros((1, 2, 2, 3), dtype=np.uint8))
+        legacy = handle.create_group("legacy")
+        legacy.create_dataset("obs/head", data=np.zeros((1, 2, 2, 3), dtype=np.uint8))
+        assert _g1_columns_in_sim_order(native, "auto")
+        assert not _g1_columns_in_sim_order(legacy, "auto")
+        assert _g1_columns_in_sim_order(legacy, "sim")
+        assert not _g1_columns_in_sim_order(native, "policy")

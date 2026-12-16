@@ -205,6 +205,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="map a 23D G1 Pink teleop command plus 43D measured state to the 50D G1 policy action contract",
     )
 
+    convert_cmd.add_argument(
+        "--g1-joint-order",
+        choices=("auto", "sim", "policy"),
+        default="auto",
+        help=(
+            "joint order of the recorded G1 columns: 'sim' (Arena's simulator order, permuted to "
+            "GR00T grouped order), 'policy' (already grouped, copied as is), or 'auto' (sim for "
+            "recordings with a robot_head_cam observation, i.e. the native Arena runtime)"
+        ),
+    )
+
     inspect_cmd = sub.add_parser("inspect", help="summarise a recording")
     inspect_cmd.add_argument("input", type=Path)
     inspect_cmd.add_argument("--segments", action="store_true", help="show per-node frame ranges")
@@ -283,6 +294,132 @@ def _recorded_embodiment(handle: h5py.File) -> str | None:
     return None
 
 
+#: Arena's G1 records ``obs/joint_pos`` and the first 43 action columns in simulator joint order
+#: (IsaacLab-Arena ``43dof_joint_space.yaml``: left and right interleaved, hands last). The
+#: GR00T G1 checkpoints and Arena's ``Gr00tG1WbcAdapter`` use grouped order
+#: (``gr00t_43dof_joint_space.yaml``: legs, waist, left arm, right arm, hands), and the G1
+#: modality slices below assume it, so a native recording is permuted by joint name.
+G1_SIM_JOINT_ORDER = (
+    "left_hip_pitch_joint",
+    "right_hip_pitch_joint",
+    "waist_yaw_joint",
+    "left_hip_roll_joint",
+    "right_hip_roll_joint",
+    "waist_roll_joint",
+    "left_hip_yaw_joint",
+    "right_hip_yaw_joint",
+    "waist_pitch_joint",
+    "left_knee_joint",
+    "right_knee_joint",
+    "left_shoulder_pitch_joint",
+    "right_shoulder_pitch_joint",
+    "left_ankle_pitch_joint",
+    "right_ankle_pitch_joint",
+    "left_shoulder_roll_joint",
+    "right_shoulder_roll_joint",
+    "left_ankle_roll_joint",
+    "right_ankle_roll_joint",
+    "left_shoulder_yaw_joint",
+    "right_shoulder_yaw_joint",
+    "left_elbow_joint",
+    "right_elbow_joint",
+    "left_wrist_roll_joint",
+    "right_wrist_roll_joint",
+    "left_wrist_pitch_joint",
+    "right_wrist_pitch_joint",
+    "left_wrist_yaw_joint",
+    "right_wrist_yaw_joint",
+    "left_hand_index_0_joint",
+    "left_hand_middle_0_joint",
+    "left_hand_thumb_0_joint",
+    "right_hand_index_0_joint",
+    "right_hand_middle_0_joint",
+    "right_hand_thumb_0_joint",
+    "left_hand_index_1_joint",
+    "left_hand_middle_1_joint",
+    "left_hand_thumb_1_joint",
+    "right_hand_index_1_joint",
+    "right_hand_middle_1_joint",
+    "right_hand_thumb_1_joint",
+    "left_hand_thumb_2_joint",
+    "right_hand_thumb_2_joint",
+)
+
+G1_POLICY_JOINT_ORDER = (
+    "left_hip_pitch_joint",
+    "left_hip_roll_joint",
+    "left_hip_yaw_joint",
+    "left_knee_joint",
+    "left_ankle_pitch_joint",
+    "left_ankle_roll_joint",
+    "right_hip_pitch_joint",
+    "right_hip_roll_joint",
+    "right_hip_yaw_joint",
+    "right_knee_joint",
+    "right_ankle_pitch_joint",
+    "right_ankle_roll_joint",
+    "waist_yaw_joint",
+    "waist_roll_joint",
+    "waist_pitch_joint",
+    "left_shoulder_pitch_joint",
+    "left_shoulder_roll_joint",
+    "left_shoulder_yaw_joint",
+    "left_elbow_joint",
+    "left_wrist_roll_joint",
+    "left_wrist_pitch_joint",
+    "left_wrist_yaw_joint",
+    "right_shoulder_pitch_joint",
+    "right_shoulder_roll_joint",
+    "right_shoulder_yaw_joint",
+    "right_elbow_joint",
+    "right_wrist_roll_joint",
+    "right_wrist_pitch_joint",
+    "right_wrist_yaw_joint",
+    "left_hand_index_0_joint",
+    "left_hand_index_1_joint",
+    "left_hand_middle_0_joint",
+    "left_hand_middle_1_joint",
+    "left_hand_thumb_0_joint",
+    "left_hand_thumb_1_joint",
+    "left_hand_thumb_2_joint",
+    "right_hand_index_0_joint",
+    "right_hand_index_1_joint",
+    "right_hand_middle_0_joint",
+    "right_hand_middle_1_joint",
+    "right_hand_thumb_0_joint",
+    "right_hand_thumb_1_joint",
+    "right_hand_thumb_2_joint",
+)
+
+_G1_SIM_TO_POLICY = np.array([G1_SIM_JOINT_ORDER.index(name) for name in G1_POLICY_JOINT_ORDER])
+
+#: Camera name that marks a recording made by the native Arena runtime, whose joint columns are in
+#: simulator order. Recordings from the pre-v0.10 i4h runtime name the head camera ``head``.
+G1_NATIVE_ARENA_CAMERA = "robot_head_cam"
+
+
+def _g1_columns_in_sim_order(demo: h5py.Group, mode: str) -> bool:
+    """Whether this G1 recording's joint columns are in simulator order and need permuting."""
+    if mode == "auto":
+        return G1_NATIVE_ARENA_CAMERA in camera_keys(demo)
+    return mode == "sim"
+
+
+def _g1_to_policy_joint_order(values: np.ndarray) -> np.ndarray:
+    """Permute the 43 joint columns from simulator to GR00T grouped order; keep any WBC tail."""
+    if values.shape[-1] not in (43, 50):
+        return values
+    return np.concatenate([values[..., _G1_SIM_TO_POLICY], values[..., 43:]], axis=-1)
+
+
+def _g1_policy_order_names(config, names: list[str]) -> list[str]:
+    """Relabel descriptor-ordered G1 column names to match :func:`_g1_to_policy_joint_order`."""
+    if len(names) not in (43, 50):
+        return names
+    by_joint = dict(zip(config.joint_names, names[:43]))
+    return [by_joint[joint] for joint in G1_POLICY_JOINT_ORDER] + list(names[43:])
+
+
 G1_WBC_ACTION_NAMES = (
     "navigate_command.x",
     "navigate_command.y",
@@ -317,6 +454,11 @@ def _column_names(config, kind: str, width: int) -> list[str]:
         width,
     )
     return [f"{kind}_{index}" for index in range(width)]
+
+
+def _policy_order_names(config, kind: str, width: int, reorder_g1: bool) -> list[str]:
+    names = _column_names(config, kind, width)
+    return _g1_policy_order_names(config, names) if reorder_g1 else names
 
 
 def _g1_wbc_policy_actions(actions: np.ndarray, states: np.ndarray | None) -> np.ndarray:
@@ -681,6 +823,7 @@ def convert(
     successful_only: bool = False,
     task: str = "",
     g1_wbc_policy_actions: bool = False,
+    g1_joint_order: str = "auto",
     patient_twin: Path | Sequence[Path] | None = None,
 ) -> int:
     """Write one LeRobot dataset from one or more recordings.
@@ -810,6 +953,12 @@ def convert(
         if route is not None and sample_states is not None:
             sample_states = _with_goal_columns(names[0], data[names[0]], sample_states, route)
         sample_actions = _to_policy_joint_coordinates(sample_actions, config)
+        reorder_g1 = robot == "g1" and _g1_columns_in_sim_order(data[names[0]], g1_joint_order)
+        if reorder_g1:
+            logger.info("%s: permuting G1 joint columns from simulator to GR00T grouped order", source)
+            sample_actions = _g1_to_policy_joint_order(sample_actions)
+            if sample_states is not None:
+                sample_states = _g1_to_policy_joint_order(sample_states)
         action_width = int(sample_actions.shape[-1])
         state_width = int(sample_states.shape[-1]) if sample_states is not None else action_width
         _require_declarable_modality(
@@ -823,12 +972,12 @@ def convert(
             "observation.state": {
                 "dtype": "float32",
                 "shape": (state_width,),
-                "names": _column_names(config, "state", state_width),
+                "names": _policy_order_names(config, "state", state_width, reorder_g1),
             },
             "action": {
                 "dtype": "float32",
                 "shape": (action_width,),
-                "names": _column_names(config, "action", action_width),
+                "names": _policy_order_names(config, "action", action_width, reorder_g1),
             },
         }
         for camera in cameras:
@@ -869,6 +1018,16 @@ def convert(
                 if route is not None and states is not None:
                     states = _with_goal_columns(name, data[name], states, route)
                 actions = _to_policy_joint_coordinates(actions, config)
+                if robot == "g1" and _g1_columns_in_sim_order(data[name], g1_joint_order) != reorder_g1:
+                    raise ValueError(
+                        f"{source}:{name}: joint order differs from the first episode's; convert recordings "
+                        "made by the native Arena runtime and by the older i4h runtime separately, or pass "
+                        "--g1-joint-order explicitly"
+                    )
+                if reorder_g1:
+                    actions = _g1_to_policy_joint_order(actions)
+                    if states is not None:
+                        states = _g1_to_policy_joint_order(states)
                 actions = actions[skip_frames:]
                 states = states[skip_frames:] if states is not None else actions
                 if actions.shape[-1] != action_width:
@@ -956,6 +1115,7 @@ def main(argv: list[str] | None = None) -> int:
         successful_only=args.successful_only,
         task=args.task,
         g1_wbc_policy_actions=args.g1_wbc_policy_actions,
+        g1_joint_order=args.g1_joint_order,
         patient_twin=args.patient_twin,
     )
     print(f"wrote {written} episodes to {args.output}")
