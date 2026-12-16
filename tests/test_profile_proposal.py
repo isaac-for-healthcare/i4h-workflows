@@ -137,6 +137,8 @@ def test_a_speed_only_record_has_alters_meaning_false(tmp_path: Path) -> None:
         "Run endoluminal_navigation profiling/evaluation headless when viewport rendering is not needed",
         "Turn the visible viewport off during the demo",
         "Use --headless for the demo",
+        "Switch to headless runs",
+        "Run the demo headless instead of visible",
     ],
 )
 def test_a_headless_or_visible_switch_is_refused(tmp_path: Path, change: str) -> None:
@@ -258,7 +260,12 @@ def test_recording_dominates_when_it_is_most_of_the_step(tmp_path: Path) -> None
 
 
 @pytest.mark.parametrize(
-    "change", ["Cache fluoroscopy buffers for headless runs", "Skip a redundant copy in headless mode"]
+    "change",
+    [
+        "Cache fluoroscopy buffers for headless runs",
+        "Skip a redundant copy in headless mode",
+        "Run the demo while caching buffers for headless runs",
+    ],
 )
 def test_a_change_that_only_mentions_headless_is_allowed(tmp_path: Path, change: str) -> None:
     rec = pp.record("hl-ok", change, 1, ["arena/i4h_arena/sensors/fluoroscopy.py"], run_dir=baseline(tmp_path))
