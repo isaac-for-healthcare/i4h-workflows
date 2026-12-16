@@ -17,7 +17,7 @@ command -v uv >/dev/null 2>&1 || { echo "uv is required" >&2; exit 1; }
 command -v git >/dev/null 2>&1 || { echo "git is required for third_party checkouts" >&2; exit 1; }
 
 LIGHT=(common rl)
-TASKS=(tasks/gr00t_n15 tasks/gr00t_n16 tasks/gr00t_n17 tasks/openpi_pi0)
+TASKS=(tasks/gr00t_n15 tasks/gr00t_n16 tasks/gr00t_n17 tasks/gr00t_n17_tactile tasks/openpi_pi0)
 TOOLS=(tools/mimic tools/dataset tools/cosmos tools/annotator tools/patient_twin)
 all_projects=("${LIGHT[@]}" "${TASKS[@]}" "${TOOLS[@]}" arena)
 ordered=("${all_projects[@]}")
@@ -233,7 +233,7 @@ for project in "${ordered[@]}"; do
   # the committed lock and never writes it. Refresh these locks with uv 0.11.8.
   extra=()
   case "$project" in
-    tasks/gr00t_n15|tasks/gr00t_n16|tasks/gr00t_n17) extra+=(--frozen) ;;
+    tasks/gr00t_n15|tasks/gr00t_n16|tasks/gr00t_n17|tasks/gr00t_n17_tactile) extra+=(--frozen) ;;
     *) extra+=(--locked) ;;
   esac
   grep -q '^dev = ' "$project/pyproject.toml" 2>/dev/null && extra+=(--extra dev)
