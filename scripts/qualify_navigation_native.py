@@ -376,7 +376,8 @@ def main():
                         load = env.capture_complete_state()["numerical"].get("proxy_feedback_v1")
                         if load is None or not np.isfinite(load).all() or not np.any(load):
                             raise ValueError("loaded destination requires finite nonzero proxy reactions")
-                        result["destination_load_norm"] = float(np.linalg.norm(load))
+                        result["destination_force_norm_max_N"] = float(np.linalg.norm(load[..., :3], axis=-1).max())
+                        result["destination_torque_norm_max_Nm"] = float(np.linalg.norm(load[..., 3:], axis=-1).max())
                     before_restore = env.capture_complete_state() if len(peers) else None
                     if replay_file:
                         initial = read_initial_state(replay_file, env.device)
@@ -575,7 +576,8 @@ def main():
                         assert np.isfinite(reactions).all() and np.all(
                             np.any(reactions != 0, axis=tuple(range(2, reactions.ndim)))
                         ), "nonzero proxy reactions required"
-                        result["proxy_reaction_norm_by_step"] = np.linalg.norm(reactions, axis=-1).tolist()
+                        result["proxy_force_norm_by_step_N"] = np.linalg.norm(reactions[..., :3], axis=-1).tolist()
+                    result["proxy_torque_norm_by_step_Nm"] = np.linalg.norm(reactions[..., 3:], axis=-1).tolist()
                 env.restore_complete_state(before)
                 equal(before, env.capture_complete_state())
                 result["exact_state_roundtrip"] = True
