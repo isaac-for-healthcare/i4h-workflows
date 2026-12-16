@@ -102,7 +102,7 @@ Licensed under Apache 2.0 (https://github.com/isaac-for-healthcare/i4h-sensor-si
 
 i4h-digital-twin (https://github.com/isaac-for-healthcare/i4h-digital-twin)
 Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
-Licensed under Apache 2.0 (https://github.com/isaac-for-healthcare/i4h-digital-twin/blob/70ba6ebf74e05c8c0c77fa1ef386d71e3058baa6/LICENSE)
+Licensed under Apache 2.0 (https://github.com/isaac-for-healthcare/i4h-digital-twin/blob/d9b6e1736048a98da85e525716649ac7d1eacd6c/LICENSE)
 
 third_party/setup.sh (i4h-workflows dependency setup helper)
 Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
