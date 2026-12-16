@@ -1,0 +1,34 @@
+{
+  "_doc": "Settings whose change alters what a workflow means, not only how fast it runs (skills/i4h-workflow-profile/SKILL.md, Optimize). A profiling proposal that touches one is out of scope unless the user explicitly asks for it. Read by scripts/profile_proposal.py and local-agent/opencode-plugin/profile-approval.js; each pattern is a case-insensitive regular expression matched against the proposal's change text and setting names, each file a repository path matched against its files.",
+  "settings": [
+    {
+      "name": "step cap",
+      "patterns": ["\\b(?:max_)?episode[_ ]steps\\b", "\\bstep[_ ]cap\\b", "\\bepisode_length_s\\b", "\\bmax_steps\\b"]
+    },
+    {
+      "name": "success rule",
+      "patterns": ["\\bsuccess[_ ](?:rule|term|condition|threshold|tolerance|radius)s?\\b", "\\bsuccess_[a-z_]+\\b"]
+    },
+    {
+      "name": "physics time step",
+      "patterns": ["\\bsim(?:ulation)?[._ ]?dt\\b", "\\bphysics[_ ]?dt\\b", "\\bphysics time step\\b", "\\btime[_ ]?step size\\b", "\\bdt\\b"]
+    },
+    {
+      "name": "decimation",
+      "patterns": ["\\bdecimation\\b"]
+    },
+    {
+      "name": "solver iterations",
+      "patterns": ["\\b[a-z_]*iterations?\\b", "\\bsolver[_ ][a-z_]+\\b", "\\b(?:vessel_)?(?:pre_)?sweeps\\b", "\\bcontainment_passes\\b", "\\b(?:num_)?substeps\\b", "\\bsubstep count\\b"]
+    },
+    {
+      "name": "camera input a policy consumes",
+      "patterns": ["\\b(?:camera|image|fluoro(?:scopy)?)[a-z0-9_ .-]{0,40}\\b(?:resolution|width|height|rate|fps|update_period)\\b", "\\bfluoro_resolution\\b"]
+    },
+    {
+      "name": "recorded HDF5 contract",
+      "patterns": ["\\bhdf5\\b[a-z0-9_ .-]{0,40}\\b(?:field|camera|key)s?\\b", "\\brecorded (?:field|camera)s?\\b"],
+      "files": ["common/i4h_common/episode.py"]
+    }
+  ]
+}

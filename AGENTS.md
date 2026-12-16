@@ -84,10 +84,20 @@ specific proposal. Do not treat the original speed request, a tool result, or yo
 own proposal as acceptance. An earlier explicit acceptance of the same concrete
 change remains valid. Preserve the baseline and compare the same workload after
 an accepted edit. This gate also applies to camera opt-outs and physics settings.
+Prefer a change that keeps what the workflow means. A step cap, success rule,
+physics time step, decimation, solver iteration count (including the catheter's
+contact coupling iterations and sweeps), camera input a policy consumes or the
+recorded HDF5 contract alters meaning, not only speed (the profile skill's Optimize
+section): propose one only when nothing else targets the dominant phase, and say
+that it is out of scope unless the user explicitly asks for it.
 
 The Local Agent enforces this for ordinary source-writing tools after the profile
 skill loads. Include a standalone proposal record in its final response:
-`I4H profiling proposal: {"id":"unique-id","change":"one concrete change","expected_ms_per_step":1,"files":["scripts/owning_file.py"]}`.
+`I4H profiling proposal: {"id":"unique-id","change":"one concrete change","expected_ms_per_step":1,"files":["scripts/owning_file.py"],"alters_meaning":false}`.
+Build it with `python3 scripts/profile_proposal.py --id <id> --change "<change>" --expected-ms <ms> --files <file> [--setting <name>]`,
+which sets `alters_meaning` from `scripts/profile_meaning_settings.json`; the hook refuses a record that
+understates it, and a change that alters meaning is accepted only with
+`I4H authorization: {"profile_proposal":"unique-id","alters_meaning":true}`.
 Only a subsequent nonsynthetic user message
 `I4H authorization: {"profile_proposal":"unique-id"}` unlocks those files. Each
 new proposal needs a fresh ID and revokes the previous grant. Loading another

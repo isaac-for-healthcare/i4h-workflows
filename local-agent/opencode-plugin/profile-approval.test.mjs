@@ -6,7 +6,7 @@ import { I4hSkillGate } from "./skill-gate.js";
 
 const source = "scripts/run_workflow.py";
 const plan = (id = "camera-1", files = [source]) => 'I4H profiling proposal: ' + JSON.stringify({
-  id, change: "avoid a measured redundant update", expected_ms_per_step: 2, files,
+  id, change: "avoid a measured redundant update", expected_ms_per_step: 2, files, alters_meaning: false,
 });
 const accept = (id = "camera-1") => `I4H authorization: {"profile_proposal":"${id}"}`;
 const message = (role, text, synthetic = false) => ({info:{role},parts:[{type:"text",text,synthetic}]});
@@ -285,4 +285,41 @@ test("Python syntax analysis handles aliases, dynamic modes and unknown destinat
   await propose(hooks,plan('approved-python'));
   await say(hooks,accept('approved-python'));
   await write(hooks,'bash',{command:"python3 -c \"open(file='scripts/run_workflow.py', mode='w')\""});
+});
+
+// NVBug 7185605 follow-up: a proposal that alters what the workflow means must say so, and its acceptance must too.
+const coupling = (id = "coupling-16", altersMeaning = false) => 'I4H profiling proposal: ' + JSON.stringify({
+  id, change: "Reduce the numerical catheter default contact_coupling_iterations from 32 to 16",
+  expected_ms_per_step: 8, files: [source], alters_meaning: altersMeaning,
+});
+
+test("a record without alters_meaning is not a proposal", async () => {
+  const hooks = await gate();
+  await propose(hooks,'I4H profiling proposal: '+JSON.stringify({id:"old-1",change:"avoid a redundant update",
+    expected_ms_per_step:2,files:[source]}));
+  await say(hooks,accept("old-1"));
+  await assert.rejects(write(hooks), /profiling approval/);
+});
+
+test("a solver-iteration change that claims to keep meaning is refused", async () => {
+  const hooks = await gate();
+  await propose(hooks,coupling("coupling-16",false));
+  await say(hooks,accept("coupling-16"));
+  await assert.rejects(write(hooks), /profiling approval/);
+});
+
+test("a change that alters meaning is accepted only with alters_meaning true", async () => {
+  const hooks = await gate();
+  await propose(hooks,coupling("coupling-16",true));
+  await say(hooks,accept("coupling-16"));
+  await assert.rejects(write(hooks), /profiling approval/);
+  await say(hooks,'I4H authorization: {"profile_proposal":"coupling-16","alters_meaning":true}');
+  await write(hooks);
+});
+
+test("a change that keeps meaning needs no extra acknowledgement", async () => {
+  const hooks = await gate();
+  await propose(hooks,plan("gate-1"));
+  await say(hooks,accept("gate-1"));
+  await write(hooks);
 });
