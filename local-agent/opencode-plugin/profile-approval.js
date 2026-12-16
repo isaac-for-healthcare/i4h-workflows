@@ -14,11 +14,18 @@ const ROOT = resolve(new URL("../../", import.meta.url).pathname);
 
 // Settings whose change alters what a workflow means (profile SKILL.md, Optimize), shared with
 // scripts/profile_proposal.py. Unreadable = every proposal counts as one that alters meaning.
-function meaningTable() {
-  try { return JSON.parse(readFileSync(resolve(ROOT, "scripts/profile_meaning_settings.json"), "utf8")).settings; }
+function settingsFile() {
+  try { return JSON.parse(readFileSync(resolve(ROOT, "scripts/profile_meaning_settings.json"), "utf8")); }
   catch { return null; }
 }
-const MEANING = meaningTable();
+const SETTINGS = settingsFile();
+const MEANING = SETTINGS?.settings ?? null;
+const NOT_OPTIMIZATIONS = SETTINGS?.not_optimizations ?? null;
+// A run setting such as a headless switch is a different workload, not an optimization (SKILL.md:72).
+export function notOptimization(change, table = NOT_OPTIMIZATIONS) {
+  if (!Array.isArray(table)) return {name: "unknown (scripts/profile_meaning_settings.json unreadable)"};
+  return table.find((entry) => (entry.patterns ?? []).some((p) => new RegExp(p, "i").test(String(change)))) ?? null;
+}
 export function meaningChanges(change, files = [], table = MEANING) {
   if (!Array.isArray(table)) return ["unknown (scripts/profile_meaning_settings.json unreadable)"];
   const names = [];
@@ -167,7 +174,10 @@ export async function profileApproval({ client } = {}) {
           !Number.isFinite(value.expected_ms_per_step) || value.expected_ms_per_step <= 0 ||
           !Array.isArray(value.files) || !value.files.length ||
           !value.files.every((path) => typeof path === "string" && sourcePath(path)) ||
-          typeof value.alters_meaning !== "boolean") continue;
+          typeof value.alters_meaning !== "boolean" ||
+          typeof value.dominant_phase !== "string" || !value.dominant_phase.trim() ||
+          typeof value.owner !== "string" || !value.owner.trim() ||
+          notOptimization(value.change)) continue;
       // A change that alters what the workflow means must say so (scripts/profile_proposal.py builds the record).
       const meaning = meaningChanges(value.change, value.files);
       if (meaning.length && value.alters_meaning !== true) continue;
@@ -273,9 +283,11 @@ export async function profileApproval({ client } = {}) {
       if (state.approved !== state.proposal?.id || !targets.every((path) => state.proposal.files.has(path)))
         throw new Error('i4h profiling approval: this source change did not run. Report the measured baseline and ' +
           'one concrete optimization with its expected saving in ms/step, then end the turn. Include a standalone ' +
-          'I4H profiling proposal: {"id":"unique-id","change":"one change","expected_ms_per_step":1,"files":["owning/file"],"alters_meaning":false}, ' +
-          'built with python3 scripts/profile_proposal.py (it sets alters_meaning for a step cap, success rule, time step, ' +
-          'decimation, solver iteration, policy camera or HDF5 contract change). ' +
+          'I4H profiling proposal: {"id":"unique-id","change":"one change","expected_ms_per_step":1,"files":["owning/file"],' +
+          '"dominant_phase":"env.step","owner":"owning code","alters_meaning":false}, built with python3 ' +
+          'scripts/profile_proposal.py --run-dir <baseline run dir> (it reads the dominant phase and its owner, sets ' +
+          'alters_meaning for a step cap, success rule, time step, decimation, solver iteration, policy camera or HDF5 ' +
+          'contract change, and refuses a headless or visible switch). ' +
           'Only a later user message I4H authorization: {"profile_proposal":"unique-id"} accepts those files ' +
           '(with "alters_meaning":true for a change that alters meaning). ' +
           'A speed request, assistant/tool text, or skill load is not acceptance. Unrelated source edits in this ' +

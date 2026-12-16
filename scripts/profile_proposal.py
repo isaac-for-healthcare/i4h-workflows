@@ -3,20 +3,26 @@
 # SPDX-License-Identifier: Apache-2.0
 """Build the ``I4H profiling proposal:`` record for one optimization (NVBug 7185605).
 
-The profile skill proposes one change and stops until the user accepts it (AGENTS.md). Some changes alter what
-the workflow means, not only how fast it runs: a step cap, a success rule, the physics time step, decimation,
-solver iterations, a camera input a policy consumes or the recorded HDF5 contract
-(skills/i4h-workflow-profile/SKILL.md, Optimize). This script classifies the change against
-``scripts/profile_meaning_settings.json`` and prints the record with ``alters_meaning`` set, so the proposal says
-so instead of leaving it to the reader:
+The profile skill proposes one change aimed at the dominant phase and stops until the user accepts it (AGENTS.md).
+This script makes the proposal say what the skill asks of it instead of leaving it to the reader:
 
-    python3 scripts/profile_proposal.py --id <id> --change "<one change>" --expected-ms <ms/step> \\
-        --files <owning file> [...] [--setting <name> ...]
+- the dominant phase of the baseline, its ms per step and its owning code, read from the per-step table that
+  ``scripts/nsys_step_table.py`` wrote into ``--run-dir`` (``nsys/step_table.json``) and the skill's phase-to-owner
+  table (skills/i4h-workflow-profile/SKILL.md, Map phases to owners);
+- whether the change alters what the workflow means, not only how fast it runs: a step cap, a success rule, the
+  physics time step, decimation, solver iterations, a camera input a policy consumes or the recorded HDF5 contract
+  (SKILL.md, Optimize), classified against ``scripts/profile_meaning_settings.json``.
+
+A headless or visible switch is a different workload, not an optimization (SKILL.md: never compare a visible capture
+with a headless one); the script refuses it. ::
+
+    python3 scripts/profile_proposal.py --run-dir <baseline run dir> --id <id> --change "<one change>" \\
+        --expected-ms <ms/step> --files <owning file> [...] [--setting <name> ...]
 
 ``--setting`` names the configuration fields the change sets (for example ``contact_coupling_iterations``).
 A change that alters meaning gets a sentence saying so and needs the user's explicit request; the Local Agent's
 profile-approval hook refuses a record whose ``alters_meaning`` disagrees with this classification. Exit 2 on a
-malformed proposal. Standard library only.
+malformed or refused proposal. Standard library only.
 """
 
 from __future__ import annotations
@@ -33,8 +39,8 @@ ID = re.compile(r"^[a-zA-Z0-9_-]{1,80}$")
 PREFIX = "I4H profiling proposal: "
 
 
-def load(path: Path = SETTINGS) -> list[dict]:
-    return json.loads(path.read_text())["settings"]
+def load(path: Path = SETTINGS, key: str = "settings"):
+    return json.loads(path.read_text())[key]
 
 
 def meaning_changes(
@@ -51,7 +57,40 @@ def meaning_changes(
     return names
 
 
-def record(pid: str, change: str, expected_ms: float, files: list[str], settings: list[str] = ()) -> dict:
+def not_optimization(change: str, table: list[dict] | None = None) -> dict | None:
+    """The run-setting entry a change matches (a headless switch, ...), or None."""
+    for entry in table if table is not None else load(key="not_optimizations"):
+        if any(re.search(p, change, re.IGNORECASE) for p in entry.get("patterns", [])):
+            return entry
+    return None
+
+
+def dominant(run_dir: Path, owners: dict | None = None) -> dict:
+    """The baseline's dominant step phase from ``nsys/step_table.json``: phase, ms per step, share, owning code."""
+    owners = owners if owners is not None else load(key="owners")
+    path = Path(run_dir) / "nsys" / "step_table.json"
+    if not path.is_file():
+        raise ValueError(f"--run-dir: no {path}; run python3 scripts/nsys_step_table.py <run-dir> first")
+    phases = [p for p in json.loads(path.read_text()).get("phases") or [] if p.get("phase") in owners]
+    if not phases:
+        raise ValueError(f"{path} has no {', '.join(owners)} phase")
+    top = max(phases, key=lambda p: p.get("ms_per_step") or 0)
+    return {
+        "phase": top["phase"],
+        "ms_per_step": round(float(top["ms_per_step"]), 3),
+        "share_of_step": round(float(top.get("share_of_step") or 0), 3),
+        "owner": owners[top["phase"]],
+    }
+
+
+def record(
+    pid: str,
+    change: str,
+    expected_ms: float,
+    files: list[str],
+    settings: list[str] = (),
+    run_dir: Path | None = None,
+) -> dict:
     if not ID.match(pid or ""):
         raise ValueError("--id: 1-80 letters, digits, '_' or '-'")
     if not change.strip():
@@ -60,12 +99,20 @@ def record(pid: str, change: str, expected_ms: float, files: list[str], settings
         raise ValueError("--expected-ms: the expected saving in ms per step, above 0")
     if not files:
         raise ValueError("--files: the owning source files the change edits")
+    if run_dir is None:
+        raise ValueError("--run-dir: the baseline capture's run directory")
+    if bad := not_optimization(change):
+        raise ValueError(f"{bad['name']} is not an optimization: {bad['why']}")
+    top = dominant(run_dir)
     found = meaning_changes(change, files, settings)
     out = {
         "id": pid,
         "change": change.strip(),
         "expected_ms_per_step": expected_ms,
         "files": files,
+        "dominant_phase": top["phase"],
+        "dominant_ms_per_step": top["ms_per_step"],
+        "owner": top["owner"],
         "alters_meaning": bool(found),
     }
     if found:
@@ -75,6 +122,7 @@ def record(pid: str, change: str, expected_ms: float, files: list[str], settings
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--run-dir", required=True, type=Path)
     p.add_argument("--id", required=True)
     p.add_argument("--change", required=True)
     p.add_argument("--expected-ms", type=float, required=True)
@@ -82,10 +130,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--setting", action="append", default=[])
     a = p.parse_args(argv)
     try:
-        rec = record(a.id, a.change, a.expected_ms, a.files, a.setting)
+        rec = record(a.id, a.change, a.expected_ms, a.files, a.setting, a.run_dir)
     except ValueError as e:
         print(f"profile_proposal: {e}", file=sys.stderr)
         return 2
+    print(
+        f"Dominant phase: {rec['dominant_phase']} {rec['dominant_ms_per_step']} ms/step; "
+        f"owning code: {rec['owner']}"
+    )
     if rec["alters_meaning"]:
         print(
             f"This change alters what the workflow means, not only its speed ({', '.join(rec['meaning'])}); "

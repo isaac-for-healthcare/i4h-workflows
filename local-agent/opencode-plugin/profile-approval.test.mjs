@@ -6,7 +6,8 @@ import { I4hSkillGate } from "./skill-gate.js";
 
 const source = "scripts/run_workflow.py";
 const plan = (id = "camera-1", files = [source]) => 'I4H profiling proposal: ' + JSON.stringify({
-  id, change: "avoid a measured redundant update", expected_ms_per_step: 2, files, alters_meaning: false,
+  id, change: "avoid a measured redundant update", expected_ms_per_step: 2, files,
+  dominant_phase: "env.step", owner: "arena/i4h_arena/sensors/", alters_meaning: false,
 });
 const accept = (id = "camera-1") => `I4H authorization: {"profile_proposal":"${id}"}`;
 const message = (role, text, synthetic = false) => ({info:{role},parts:[{type:"text",text,synthetic}]});
@@ -290,7 +291,8 @@ test("Python syntax analysis handles aliases, dynamic modes and unknown destinat
 // NVBug 7185605 follow-up: a proposal that alters what the workflow means must say so, and its acceptance must too.
 const coupling = (id = "coupling-16", altersMeaning = false) => 'I4H profiling proposal: ' + JSON.stringify({
   id, change: "Reduce the numerical catheter default contact_coupling_iterations from 32 to 16",
-  expected_ms_per_step: 8, files: [source], alters_meaning: altersMeaning,
+  expected_ms_per_step: 8, files: [source], dominant_phase: "env.step", owner: "arena/i4h_arena/scenes/",
+  alters_meaning: altersMeaning,
 });
 
 test("a record without alters_meaning is not a proposal", async () => {
@@ -322,4 +324,21 @@ test("a change that keeps meaning needs no extra acknowledgement", async () => {
   await propose(hooks,plan("gate-1"));
   await say(hooks,accept("gate-1"));
   await write(hooks);
+});
+
+test("a record without the dominant phase and its owner is not a proposal", async () => {
+  const hooks = await gate();
+  await propose(hooks,'I4H profiling proposal: '+JSON.stringify({id:"noowner-1",change:"avoid a redundant update",
+    expected_ms_per_step:2,files:[source],alters_meaning:false}));
+  await say(hooks,accept("noowner-1"));
+  await assert.rejects(write(hooks), /profiling approval/);
+});
+
+test("a headless switch is not an optimization", async () => {
+  const hooks = await gate();
+  await propose(hooks,'I4H profiling proposal: '+JSON.stringify({id:"headless-1",
+    change:"Run endoluminal_navigation profiling headless when viewport rendering is not needed",
+    expected_ms_per_step:19.5,files:[source],dominant_phase:"env.step",owner:"arena/i4h_arena/scenes/",alters_meaning:false}));
+  await say(hooks,accept("headless-1"));
+  await assert.rejects(write(hooks), /profiling approval/);
 });

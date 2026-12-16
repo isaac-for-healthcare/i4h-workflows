@@ -21,6 +21,20 @@ spec = importlib.util.spec_from_file_location("profile_proposal", ROOT / "script
 pp = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pp)
 
+
+def baseline(tmp_path: Path, env_step: float = 29.683, tick: float = 0.125, record: float = 0.592) -> Path:
+    """A run directory with the per-step table scripts/nsys_step_table.py writes."""
+    (tmp_path / "nsys").mkdir()
+    phases = [
+        {"phase": "tick", "ms_per_step": tick, "share_of_step": tick / 30},
+        {"phase": "env.step", "ms_per_step": env_step, "share_of_step": env_step / 30},
+        {"phase": "record", "ms_per_step": record, "share_of_step": record / 30},
+        {"phase": "env.step without record", "ms_per_step": env_step - record, "share_of_step": 0.9},
+    ]
+    (tmp_path / "nsys" / "step_table.json").write_text(json.dumps({"run_dir": str(tmp_path), "phases": phases}))
+    return tmp_path
+
+
 CASES = [
     (
         "Reduce the numerical catheter default contact_coupling_iterations from 32 to 16",
@@ -63,49 +77,106 @@ def test_every_numerical_iteration_count_alters_meaning() -> None:
         assert pp.meaning_changes(f"Change {name}", ["arena/x.py"]) == ["solver iterations"], name
 
 
-def test_the_record_and_its_warning() -> None:
-    out = subprocess.run(
-        [
-            sys.executable,
-            str(ROOT / "scripts/profile_proposal.py"),
-            "--id",
-            "coupling-16",
-            "--change",
-            "Reduce contact_coupling_iterations from 32 to 16",
-            "--expected-ms",
-            "8",
-            "--files",
-            "arena/i4h_arena/medical/newton_catheter_physics.py",
-        ],
-        capture_output=True,
-        text=True,
-        check=True,
+def _cli(*argv: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, str(ROOT / "scripts/profile_proposal.py"), *argv], capture_output=True, text=True
     )
+
+
+def test_the_record_and_its_warning(tmp_path: Path) -> None:
+    run = baseline(tmp_path)
+    out = _cli(
+        "--run-dir",
+        str(run),
+        "--id",
+        "coupling-16",
+        "--change",
+        "Reduce contact_coupling_iterations from 32 to 16",
+        "--expected-ms",
+        "8",
+        "--files",
+        "arena/i4h_arena/medical/newton_catheter_physics.py",
+    )
+    assert out.returncode == 0, out.stderr
     lines = out.stdout.splitlines()
-    assert "alters what the workflow means" in lines[0]
-    assert '"alters_meaning":true' in lines[0]
+    assert lines[0].startswith(
+        "Dominant phase: env.step 29.683 ms/step; owning code: the Scene under arena/i4h_arena/scenes/"
+    )
+    assert "alters what the workflow means" in lines[1] and '"alters_meaning":true' in lines[1]
     rec = json.loads(lines[-1].removeprefix(pp.PREFIX))
     assert (
         rec["alters_meaning"] is True and rec["meaning"] == ["solver iterations"] and rec["expected_ms_per_step"] == 8
     )
+    assert rec["dominant_phase"] == "env.step" and rec["dominant_ms_per_step"] == 29.683
+    assert rec["owner"] == pp.load(key="owners")["env.step"]
 
 
-def test_a_speed_only_record_has_alters_meaning_false() -> None:
-    rec = pp.record("gate-1", "Gate camera renders to the steps that read them", 2, ["scripts/run_workflow.py"])
+def test_the_dominant_phase_follows_the_table(tmp_path: Path) -> None:
+    # A policy-bound step: tick dominates, so the owner is the policy, not the scene.
+    run = baseline(tmp_path, env_step=5.0, tick=40.0, record=1.0)
+    rec = pp.record(
+        "policy-1", "Batch the policy's observation copies", 3, ["arena/i4h_arena/policies/x.py"], run_dir=run
+    )
+    assert rec["dominant_phase"] == "tick" and rec["owner"] == pp.load(key="owners")["tick"]
+
+
+def test_a_speed_only_record_has_alters_meaning_false(tmp_path: Path) -> None:
+    rec = pp.record(
+        "gate-1",
+        "Gate camera renders to the steps that read them",
+        2,
+        ["scripts/run_workflow.py"],
+        run_dir=baseline(tmp_path),
+    )
     assert rec["alters_meaning"] is False and "meaning" not in rec
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        "Run endoluminal_navigation profiling/evaluation headless when viewport rendering is not needed",
+        "Turn the visible viewport off during the demo",
+        "Use --headless for the demo",
+    ],
+)
+def test_a_headless_or_visible_switch_is_refused(tmp_path: Path, change: str) -> None:
+    out = _cli(
+        "--run-dir",
+        str(baseline(tmp_path)),
+        "--id",
+        "hl-1",
+        "--change",
+        change,
+        "--expected-ms",
+        "19.5",
+        "--files",
+        "scripts/run_workflow.py",
+    )
+    assert out.returncode == 2 and "is not an optimization" in out.stderr and not out.stdout
+
+
+def test_a_run_dir_without_a_step_table_exits_2(tmp_path: Path) -> None:
+    out = _cli(
+        "--run-dir",
+        str(tmp_path),
+        "--id",
+        "p-1",
+        "--change",
+        "Gate renders",
+        "--expected-ms",
+        "1",
+        "--files",
+        "scripts/run_workflow.py",
+    )
+    assert out.returncode == 2 and "nsys_step_table.py" in out.stderr
+
+
 @pytest.mark.parametrize("args", [["--id", "bad id"], ["--expected-ms", "0"], ["--change", " "]])
-def test_a_malformed_proposal_exits_2(args: list[str]) -> None:
-    base = {"--id": "p-1", "--change": "Gate renders", "--expected-ms": "1"}
+def test_a_malformed_proposal_exits_2(tmp_path: Path, args: list[str]) -> None:
+    base = {"--run-dir": str(baseline(tmp_path)), "--id": "p-1", "--change": "Gate renders", "--expected-ms": "1"}
     base.update(dict(zip(args[::2], args[1::2], strict=False)))
     argv = [x for kv in base.items() for x in kv] + ["--files", "scripts/run_workflow.py"]
-    assert (
-        subprocess.run(
-            [sys.executable, str(ROOT / "scripts/profile_proposal.py"), *argv], capture_output=True
-        ).returncode
-        == 2
-    )
+    assert _cli(*argv).returncode == 2
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs Node.js 18 or newer")
@@ -118,3 +189,15 @@ def test_the_hook_classifies_like_the_script() -> None:
     )
     out = subprocess.run(["node", "--input-type=module", "-e", js], capture_output=True, text=True, check=True)
     assert json.loads(out.stdout) == [pp.meaning_changes(c, f) for c, f, _ in CASES]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs Node.js 18 or newer")
+def test_the_hook_refuses_the_same_run_settings_as_the_script() -> None:
+    plugin = ROOT / "local-agent/opencode-plugin/profile-approval.js"
+    changes = ["Run the demo headless", "Turn the visible viewport off", "Cache the fluoroscopy env mask"]
+    js = (
+        f"import({json.dumps(plugin.as_uri())}).then(m => console.log(JSON.stringify("
+        f"{json.dumps(changes)}.map((c) => Boolean(m.notOptimization(c))))))"
+    )
+    out = subprocess.run(["node", "--input-type=module", "-e", js], capture_output=True, text=True, check=True)
+    assert json.loads(out.stdout) == [pp.not_optimization(c) is not None for c in changes] == [True, True, False]
