@@ -102,10 +102,10 @@ def test_annotator_alias_hides_uv_command(tmp_path: Path) -> None:
     ("command", "selection"),
     [
         (["./run.sh", "list"], "common"),
-        (["./run.sh", "show", "surgical_coupled_poke", "--rule-based"], "common"),
+        (["./run.sh", "show", "scissor_pick_and_place", "--rule-based"], "common"),
         (["./run.sh", "--help"], "common"),
         (["./stop.sh", "all"], "common"),
-        (["./run.sh", "surgical_coupled_poke", "--rule-based"], "common arena"),
+        (["./run.sh", "scissor_pick_and_place", "--rule-based"], "common arena"),
     ],
 )
 def test_listing_and_stopping_set_up_only_the_common_environment(

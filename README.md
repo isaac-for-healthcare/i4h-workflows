@@ -55,10 +55,8 @@ SO-ARM Starter, Telesurgery, the standalone Robotic Surgery and Robotic Ultrasou
 
 | Preview | Workflow | Purpose | Robot | Policy readiness | Rule-based |
 | --- | --- | --- | --- | --- | --- |
-| [![Three-arm chole scene](docs/workflows/images/three-psm-chole-overview.png)](docs/workflows/laparoscopic-robotics.md#three-psm-chole-exploration) | [`surgical_three_psm_chole`](docs/workflows/laparoscopic-robotics.md#three-psm-chole-exploration) | Interactive three-arm chole scene with graspers and a diathermy hook. | three dVRK PSM arms | — | — |
-| | [`surgical_coupled_poke`](docs/workflows/laparoscopic-robotics.md#coupled-poke) | Indent a deformable tissue block. | STAR | — | ✓ |
-| | [`surgical_coupled_poke_chole`](docs/workflows/laparoscopic-robotics.md#coupled-poke) | Indent enlarged liver anatomy. | STAR | — | ✓ |
-| | [`liver_reach_retract`](docs/workflows/liver_reach_retract.md) | Reach, acquire, retract, hold and release a pinned liver patch. | Virtual grasper | RL training required | ✓ |
+| [![Liver retraction](docs/workflows/images/three-psm-retraction.png)](docs/workflows/laparoscopic-robotics.md#three-psm-chole-exploration) | [`surgical_three_psm_chole`](docs/workflows/laparoscopic-robotics.md#three-psm-chole-exploration) | Control two graspers and a diathermy hook with a keyboard or MiniMou devices. | three dVRK PSM arms | — | — |
+| [![Virtual grasper retracting a liver patch](docs/workflows/images/thumbnail-liver_reach_retract.webp)](docs/workflows/liver_reach_retract.md) | [`liver_reach_retract`](docs/workflows/liver_reach_retract.md) | Reach, acquire, retract, hold and release a pinned liver patch. | Virtual grasper | RL training required | ✓ |
 
 ### [Ultrasound Robotics](docs/workflows/ultrasound-robotics.md)
 
@@ -73,7 +71,7 @@ SO-ARM Starter, Telesurgery, the standalone Robotic Surgery and Robotic Ultrasou
 | --- | --- | --- | --- | --- | --- |
 | ![Fluoroscopy scene](docs/workflows/images/thumbnail-fluoroscopy_catheter_navigation.webp) | [`endoluminal_navigation`](docs/workflows/endoluminal-robotics.md) | Navigate a catheter with live fluoroscopy. | XPBD catheter + orbital C-arm | GR00T N1.7 training required | — |
 | ![Fluoroscopy scene](docs/workflows/images/thumbnail-fluoroscopy_catheter_navigation.webp) | [`endoluminal_navigation_arm`](docs/workflows/endoluminal-robotics.md) | Navigate a catheter carried on a Franka Panda flange with live fluoroscopy. | Franka Panda + XPBD catheter + orbital C-arm | GR00T N1.7 training required | — |
-| | [`endoluminal_aorta_fluoroscopy`](docs/workflows/endoluminal-robotics.md#static-numerical-aorta) | Exercise the numerical static-aorta catheter under fixed fluoroscopy. | Numerical Sim catheter + fixed fluoroscopy detector | — | — |
+| [![Aortic arch with a green catheter overlay](docs/workflows/images/thumbnail-endoluminal_aorta_fluoroscopy.webp)](docs/workflows/endoluminal-robotics.md#static-numerical-aorta) | [`endoluminal_aorta_fluoroscopy`](docs/workflows/endoluminal-robotics.md#static-numerical-aorta) | Exercise the numerical static-aorta catheter under fixed fluoroscopy. | Numerical Sim catheter + fixed fluoroscopy detector | — | — |
 
 ### [Hospital Automation Robotics](docs/workflows/hospital-automation-robotics.md)
 
@@ -114,10 +112,6 @@ Evaluate ultrasound_liver_scan in policy mode for 1 episode.
 Evaluate trocar assembly in policy mode for 1 episode.
 Evaluate locomanip tray pick and place in policy mode for 1 episode.
 Evaluate locomanip push cart in policy mode for 1 episode.
-
-Run surgical_coupled_poke in rule-based mode for 1 episode.
-Run surgical_coupled_poke in rule-based mode for 1 episode with Newton physics.
-Run surgical_coupled_poke_chole in rule-based mode for 1 episode.
 ```
 
 ### Author New Workflow with an AI Agent
@@ -277,8 +271,8 @@ Run a workflow with `./run.sh <workflow>` and a mode. Every workflow runs as an 
 # Evaluate the GR00T N1.5 checkpoint headless and record the episodes.
 ./run.sh scissor_pick_and_place --policy --episodes 3 --headless --record
 
-# Indent a tissue block with a STAR probe on Newton.
-./run.sh surgical_coupled_poke --rule-based --presets newton
+# Explore the chole scene with three PSM arms.
+./run.sh surgical_three_psm_chole --teleop
 ```
 
 Teleoperation with `--teleop` runs without dataset capture. Add `--record` to save successful demonstrations to `demos.hdf5` in the run directory, or `--record <path>.hdf5` to choose a file. `--episodes N` stops after N successful episodes with or without recording; otherwise teleop stays open until stopped.
@@ -434,17 +428,17 @@ VLM filtering grades each episode against the `annotate` block of the scene mani
 With an AI agent, through the [`i4h-workflow-profile`](skills/i4h-workflow-profile/SKILL.md) skill:
 
 ```text
-Profile surgical_coupled_poke in rule-based mode with Nsight and tell me where the step time goes.
+Profile scissor_pick_and_place in rule-based mode with Nsight and tell me where the step time goes.
 ```
 
 From the command line, with [Nsight Systems](https://developer.nvidia.com/nsight-systems) 2024.5 or newer:
 
 ```bash
-RUN_DIR="$PWD/runs/surgical_coupled_poke/$(date +%Y%m%d_%H%M%S)"
+RUN_DIR="$PWD/runs/scissor_pick_and_place/$(date +%Y%m%d_%H%M%S)"
 mkdir -p "$RUN_DIR"
 nsys profile --output "$RUN_DIR/profile" --trace=cuda,nvtx \
   --capture-range=cudaProfilerApi --capture-range-end=stop \
-  ./run.sh surgical_coupled_poke --rule-based --headless --episodes 1 --run-dir "$RUN_DIR" --nsys-range
+  ./run.sh scissor_pick_and_place --rule-based --headless --episodes 1 --run-dir "$RUN_DIR" --nsys-range
 ```
 
 `--nsys-range` opens the capture after `--nsys-warmup` steps (default 20), so the report holds only warm steps. `profile.json` beside the report records the workflow, mode and requested warmup, including runs without recording. This metadata describes the requested run; confirm the capture opened in the console output. Each step's policy inference is marked as `tick`, its environment step as `env.step`, and Isaac Lab's recorder inside that step as `record`. Teleop and replay run Isaac Lab's own tools and cannot be captured this way. The skill's [analysis reference](skills/i4h-workflow-profile/references/nsys-analysis.md) turns the report into a per-step cost table.

@@ -26,12 +26,12 @@ def _flags(environment: type) -> argparse.Namespace:
 
 
 def test_every_scene_is_an_arena_environment_named_after_it() -> None:
-    assert environments.CoupledPoke.name == "coupled_poke"
+    assert environments.ThreePsmChole.name == "three_psm_chole"
     assert environments.UltrasoundProbeReach.name == "ultrasound_probe_reach"
 
 
 def test_scene_flags_reach_the_arena_builder_by_name() -> None:
-    surgical = _flags(environments.CoupledPoke)
+    surgical = _flags(environments.ThreePsmChole)
     assert surgical.recorder_dataset_export_dir_path is None
     assert surgical.recorder_dataset_filename is None
     assert not hasattr(_flags(environments.SoarmScissors), "action_device")
@@ -75,9 +75,9 @@ def test_environment_refuses_more_environments_than_its_scene_supports(monkeypat
     )
     monkeypatch.setattr(environments, "load_scene", lambda _name, _args: scene)
     with pytest.raises(ValueError, match="supports 1 environment\\(s\\) per session, not 2"):
-        environments.CoupledPoke().get_env(argparse.Namespace(num_envs=2))
+        environments.ThreePsmChole().get_env(argparse.Namespace(num_envs=2))
     assert built == []  # Refused before the scene is built.
-    environments.CoupledPoke().get_env(argparse.Namespace(num_envs=1))
+    environments.ThreePsmChole().get_env(argparse.Namespace(num_envs=1))
     assert built == [1]
 
 
@@ -90,7 +90,7 @@ def test_environment_times_out_after_the_validated_step_budget(monkeypatch, epis
         configure_env_cfg=configured.append,
     )
     monkeypatch.setattr(environments, "load_scene", lambda _name, _args: scene)
-    arena_env = environments.CoupledPoke().get_env(argparse.Namespace(episode_steps=episode_steps))
+    arena_env = environments.ThreePsmChole().get_env(argparse.Namespace(episode_steps=episode_steps))
     env_cfg = SimpleNamespace(sim=SimpleNamespace(dt=1 / 60), decimation=2, episode_length_s=5.0)
 
     arena_env.env_cfg_callback(env_cfg)
@@ -107,7 +107,7 @@ def _budgeted_env_cfg(monkeypatch, terminations) -> SimpleNamespace:
         configure_env_cfg=lambda _cfg: None,
     )
     monkeypatch.setattr(environments, "load_scene", lambda _name, _args: scene)
-    arena_env = environments.CoupledPoke().get_env(argparse.Namespace())
+    arena_env = environments.ThreePsmChole().get_env(argparse.Namespace())
     env_cfg = SimpleNamespace(
         sim=SimpleNamespace(dt=1 / 60), decimation=2, episode_length_s=5.0, terminations=terminations
     )

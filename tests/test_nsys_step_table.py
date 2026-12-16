@@ -59,14 +59,14 @@ def test_record_is_per_step_and_one_step_is_too_few(tmp_path, capsys) -> None:
         {"env.step": (9_100_000, 1, 0), "tick": (2_000_000, 1, 0), "record": (6_988_321, 4, 300_000)},
     )
     (run_dir / "profile.json").write_text(
-        '{"workflow": "surgical_coupled_poke", "mode": "rule-based", "warmup_steps": 50}'
+        '{"workflow": "scissor_pick_and_place", "mode": "rule-based", "warmup_steps": 50}'
     )
 
     assert module.main([str(run_dir)]) == 3
 
     out = capsys.readouterr().out
     assert "captured steps (:env.step instances): 1" in out
-    assert "workflow: surgical_coupled_poke  mode: rule-based  warmup: 50" in out
+    assert "workflow: scissor_pick_and_place  mode: rule-based  warmup: 50" in out
     record = next(line for line in out.splitlines() if line.startswith("record "))
     assert record.split()[1] == "6.988"
     assert "insufficient capture: 1 captured steps" in out

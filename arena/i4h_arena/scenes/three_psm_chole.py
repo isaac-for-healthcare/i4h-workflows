@@ -8,13 +8,6 @@ from i4h_arena.scenes.base import Scene, arena_builder_cfg
 from i4h_common.paths import numerical_source
 
 
-def without_cavity(case):
-    """Remove cavity geometry and every collision system referring to it."""
-    case["assets"].pop("cavity", None)
-    case["systems"] = [system for system in case["systems"] if system.get("mesh") != "cavity"]
-    return case
-
-
 class ThreePsmCholeScene(Scene):
     name = "three_psm_chole"
 
@@ -47,5 +40,13 @@ class ThreePsmCholeScene(Scene):
         from isaaclab.devices.device_base import DevicesCfg
 
         from i4h_arena.devices.three_psm_keyboard import ThreePSMKeyboardCfg
+        from i4h_arena.devices.three_psm_minimou import ThreePSMMiniMouCfg
 
-        cfg.teleop_devices = DevicesCfg(devices={"three_psm_keyboard": ThreePSMKeyboardCfg(sim_device=cfg.sim.device)})
+        device = cfg.sim.device
+        cfg.teleop_devices = DevicesCfg(
+            devices={
+                "three_psm_keyboard": ThreePSMKeyboardCfg(sim_device=device),
+                "three_psm_minimou": ThreePSMMiniMouCfg(sim_device=device),
+                "three_psm_minimou_dual": ThreePSMMiniMouCfg(sim_device=device, dual=True),
+            }
+        )
