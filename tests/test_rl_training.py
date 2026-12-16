@@ -21,11 +21,9 @@ ROOT = Path(__file__).resolve().parent.parent
 RL_ROOT = ROOT / "rl"
 sys.path.insert(0, str(RL_ROOT))
 
-from i4h_rl.adapters.assemble_trocar import ACTION_KEYS  # noqa: E402
-from i4h_rl.adapters.assemble_trocar import _register_gr00t_converters, convert_gr00t_to_workflow_action
-from i4h_rl.artifacts import checkpoint_iteration  # noqa: E402
-from i4h_rl.artifacts import resolve_input_path, resolve_output_path
-from i4h_rl.backends.rlinf import (  # noqa: E402
+from i4h_rl.adapters.assemble_trocar import ACTION_KEYS, _register_gr00t_converters, convert_gr00t_to_workflow_action
+from i4h_rl.artifacts import checkpoint_iteration, resolve_input_path, resolve_output_path
+from i4h_rl.backends.rlinf import (
     _gpu_assignment,
     _sim_ready_timeout,
     checkpoint_bundle,
@@ -36,11 +34,9 @@ from i4h_rl.backends.rlinf import (  # noqa: E402
     weights,
 )
 from i4h_rl.backends.rsl_rl import _runtime_env as rsl_rl_runtime_env
-from i4h_rl.contract import validate_workflow_contract  # noqa: E402
-from i4h_rl.profile import RLProfile  # noqa: E402
-from i4h_rl.profile import ProfileError, available_profiles, load_profile
-from i4h_rl.sim_bridge import to_numpy_tree  # noqa: E402
-from i4h_rl.sim_bridge import RemoteIsaacEnv, to_torch_tree
+from i4h_rl.contract import validate_workflow_contract
+from i4h_rl.profile import ProfileError, RLProfile, available_profiles, load_profile
+from i4h_rl.sim_bridge import RemoteIsaacEnv, to_numpy_tree, to_torch_tree
 
 
 @pytest.fixture
