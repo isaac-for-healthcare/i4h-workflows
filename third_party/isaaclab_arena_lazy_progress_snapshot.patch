@@ -1,0 +1,89 @@
+--- a/isaaclab_arena/environments/isaaclab_arena_manager_based_env.py
++++ b/isaaclab_arena/environments/isaaclab_arena_manager_based_env.py
+@@ -6,7 +6,7 @@
+ from __future__ import annotations
+ 
+ import torch
+-from collections.abc import Sequence
++from collections.abc import Iterator, Mapping, Sequence
+ from typing import TYPE_CHECKING
+ 
+ from isaaclab.envs import ManagerBasedRLEnv, ManagerBasedRLMimicEnv
+@@ -38,6 +38,48 @@
+     return any(isinstance(value, RecorderTermCfg) for value in vars(recorder_cfg).values())
+ 
+ 
++class _ProgressSnapshot(Mapping):
++    """``ProgressTracker.get_progress_snapshot()`` of one control step, built on its first read.
++
++    Building it reads the tracker's tensors to the host and makes one ``ProgressState`` per env, and most
++    steps nobody reads it. The environment freezes it before a reset changes the tracker, so a read after a
++    partial reset still sees the state the step published, and expires it when the next step publishes a
++    new one: a snapshot still unread then can no longer be built for its own step, so reading it raises.
++    """
++
++    __slots__ = ("_tracker", "_snapshot")
++
++    def __init__(self, tracker: ProgressTracker):
++        self._tracker = tracker
++        self._snapshot: dict | None = None
++
++    def freeze(self) -> None:
++        if self._snapshot is None:
++            if self._tracker is None:
++                raise RuntimeError("task progress snapshot read after a later step replaced it; read it in its own step")
++            self._snapshot = self._tracker.get_progress_snapshot()
++            self._tracker = None
++
++    def expire(self) -> None:
++        self._tracker = None
++
++    def __getitem__(self, key):
++        self.freeze()
++        return self._snapshot[key]
++
++    def __iter__(self) -> Iterator:
++        self.freeze()
++        return iter(self._snapshot)
++
++    def __len__(self) -> int:
++        self.freeze()
++        return len(self._snapshot)
++
++    def __reduce__(self):
++        self.freeze()
++        return (dict, (dict(self._snapshot),))
++
++
+ class IsaacLabArenaManagerBasedRLEnv(ManagerBasedRLEnv):
+     """Arena extension to ManagerBasedRLEnv that adds additional Arena-specific functionality."""
+ 
+@@ -172,9 +214,19 @@
+     def update_task_progress(self) -> None:
+         """Advance task progress at most once per control step and publish it in ``extras["progress_tracking"]``."""
+         if self._progress_tracker is not None and self._task_progress_step != self.common_step_counter:
++            previous = getattr(self, "_progress_snapshot", None)
++            if previous is not None:
++                previous.expire()
+             self._progress_tracker.step(self, step_index=self.episode_length_buf)
+             self._task_progress_step = self.common_step_counter
+-            self.extras["progress_tracking"] = self._progress_tracker.get_progress_snapshot()
++            # Built on its first read; the tracker changes only here and on reset, which freezes it first.
++            self._progress_snapshot = _ProgressSnapshot(self._progress_tracker)
++            self.extras["progress_tracking"] = self._progress_snapshot
++
++    def _freeze_progress_snapshot(self) -> None:
++        snapshot = getattr(self, "_progress_snapshot", None)
++        if snapshot is not None:
++            snapshot.freeze()
+ 
+     def get_language_instruction(self) -> str | None:
+         """Return the language instruction that is passed to the policy."""
+@@ -265,6 +317,7 @@
+         # Keep the global step marker: queries after a partial reset must not advance
+         # the surviving episodes a second time during the same control step.
+         if self._progress_tracker is not None:
++            self._freeze_progress_snapshot()
+             self._progress_tracker.reset(episode_start_env_ids)
+         self.episode_recorder_manager.reset(episode_start_env_ids)
+         self._object_initial_rest_pose_recorder.reset(episode_start_env_ids)
