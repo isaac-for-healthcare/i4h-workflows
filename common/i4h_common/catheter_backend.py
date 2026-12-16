@@ -20,6 +20,7 @@ PROVENANCE_KEYS = (
     "patient_twin_sha256s",
     "fluoro_device",
     "fluoro_resolution",
+    "termination_terms",
 )
 
 

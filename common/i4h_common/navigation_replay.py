@@ -76,3 +76,25 @@ def validate_coupling_overrides(config, environ):
                 f"{variable}={raw!r} conflicts with recorded {field}={config.get(field)!r}; "
                 f"unset {variable} or set it to the recorded value"
             )
+
+
+def configure_recorded_terminations(terminations, recorded):
+    """Match the recorded manager layout without changing any active criterion.
+
+    Lab recording removes time_out; replay keeps its configured names inert.
+    Optional provenance preserves schema-2 arrays and older recording layouts.
+    """
+    if recorded is None:
+        return
+    terms = terminations if isinstance(terminations, dict) else vars(terminations)
+    if (
+        not isinstance(recorded, list)
+        or not all(isinstance(name, str) for name in recorded)
+        or len(set(recorded)) != len(recorded)
+    ):
+        raise ValueError("invalid recorded termination names")
+    if any(name not in terms or terms[name] is None for name in recorded):
+        raise ValueError("recorded termination names differ from replay configuration")
+    for name in terms:
+        if name not in recorded:
+            terms[name] = None

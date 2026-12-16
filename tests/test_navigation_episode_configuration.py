@@ -97,3 +97,18 @@ def test_replay_coupling_override_contract(field, variable, matching, conflictin
     for value in (conflicting, invalid):
         with pytest.raises(ValueError, match=variable):
             validate_coupling_overrides(config, {variable: value})
+
+
+def test_recorded_termination_layout_retains_criteria_and_older_schema():
+    from i4h_common.navigation_replay import configure_recorded_terminations
+
+    success, timeout = object(), object()
+    terms = {"success": success, "time_out": timeout}
+    configure_recorded_terminations(terms, None)
+    assert terms == {"success": success, "time_out": timeout}
+    for invalid in (["unknown"], ["success", "success"], "success"):
+        with pytest.raises(ValueError):
+            configure_recorded_terminations(terms, invalid)
+        assert terms == {"success": success, "time_out": timeout}
+    configure_recorded_terminations(terms, ["success"])
+    assert terms == {"success": success, "time_out": None}

@@ -32,13 +32,16 @@ def comparison_error(reference, observed, step, quantity):
     return float(np.max(difference))
 
 
-def validate_references(archive, steps, catheter_shape, robot_shape=None):
+def validate_references(archive, steps, catheter_shape, robot_shape=None, catheter_dtype=None, robot_dtype=None):
     for key, shape in (("trajectory", catheter_shape), ("robot_trajectory", robot_shape)):
         if shape is None:
             continue
         if key not in archive:
             raise ValueError(f"missing {key} reference")
         value = archive[key]
+        expected_dtype = catheter_dtype if key == "trajectory" else robot_dtype
+        if expected_dtype is not None and value.dtype != expected_dtype:
+            raise ValueError(f"invalid {key} reference dtype: {value.dtype}; expected {expected_dtype}")
         if value.shape != (steps, *shape) or value.dtype.kind != "f" or steps < 1:
             raise ValueError(f"invalid {key} reference shape/dtype/length: {value.shape}, {value.dtype}")
         for step, row in enumerate(value):
@@ -344,7 +347,14 @@ def main():
                         catheter_shape = (1, *catheter_shape[1:])
                         if robot_shape is not None:
                             robot_shape = (1, *robot_shape[1:])
-                    validate_references(archive, args.continuation_steps, catheter_shape, robot_shape)
+                    validate_references(
+                        archive,
+                        args.continuation_steps,
+                        catheter_shape,
+                        robot_shape,
+                        env.scene["catheter"].data.positions_world_m.cpu().numpy().dtype,
+                        None if robot_shape is None else env.scene["robot"].data.joint_pos.torch.cpu().numpy().dtype,
+                    )
                     extra_references = robot_commands(env)
                     for key, value in extra_references.items():
                         shape = (1, *value.shape[1:]) if args.resume_world is not None else value.shape

@@ -99,3 +99,11 @@ def test_mounted_arm_requires_robot_reference_but_armless_does_not():
     driver.validate_references(archive, 4, (1, 8, 3))
     with pytest.raises(ValueError, match="missing robot_trajectory"):
         driver.validate_references(archive, 4, (1, 8, 3), (1, 2))
+
+
+def test_reference_dtype_is_rejected_before_restoration():
+    import numpy as np
+
+    archive = {"trajectory": np.zeros((4, 1, 8, 3), np.float64)}
+    with pytest.raises(ValueError, match="reference dtype"):
+        driver.validate_references(archive, 4, (1, 8, 3), catheter_dtype=np.dtype("float32"))
