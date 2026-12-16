@@ -316,19 +316,6 @@ def main():
                     drive = env.action_manager.get_term("catheter")
                     if not hasattr(drive, "_approach"):
                         raise ValueError("--moving-arm requires a mounted arm")
-                    # The normal holder approach and IK servo execute this fixture.
-                    if not args.resume:
-                        pos, quat = drive._flange_pose_world()
-                        frame = drive._proximal_frame()
-                        if frame is None:
-                            raise ValueError("moving fixture requires the patient's insertion frame")
-                        tangent = frame[2]
-                        tangent = tangent / torch.linalg.vector_norm(tangent, dim=-1, keepdim=True)
-                        drive._approach.reset()
-                        drive._approach.latch(pos, quat, pos + 0.002 * tangent, quat)
-                        env.step(action)
-                    initial_flange = drive._flange_pose_world()[0].clone()
-                    initial_joints = env.scene["robot"].data.joint_pos.torch.clone()
                     for index in range(args.continuation_steps):
                         actions[index, :, :3] *= 1.0 if (index // 15) % 2 == 0 else -1.0
 
@@ -479,6 +466,21 @@ def main():
                     loading_action[:, 2] = 0.8
                     for _ in range(30):
                         env.step(loading_action)
+
+                if args.moving_arm:
+                    drive = env.action_manager.get_term("catheter")
+                    pos, quat = drive._flange_pose_world()
+                    frame = drive._proximal_frame()
+                    if frame is None:
+                        raise ValueError("moving fixture requires the patient's insertion frame")
+                    tangent = frame[2]
+                    tangent = tangent / torch.linalg.vector_norm(tangent, dim=-1, keepdim=True)
+                    drive._approach.reset()
+                    drive._approach.latch(pos, quat, pos + 0.002 * tangent, quat)
+                    initial_flange = pos.clone()
+                    initial_joints = env.scene["robot"].data.joint_pos.torch.clone()
+                    env.step(action)
+                    assert not drive._approach.parked.any(), "checkpoint must be during arm motion"
 
                 drive = env.action_manager.get_term("catheter")
                 if hasattr(drive, "_approach"):
