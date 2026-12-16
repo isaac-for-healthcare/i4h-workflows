@@ -449,3 +449,28 @@ def test_only_successful_snapshots_write_the_adapter_receipt(tmp_path, monkeypat
     assert receipt.exists() == (operation == "success")
     if receipt.exists():
         assert receipt.read_text() == "fast_room\n"
+
+
+def test_snapshot_keeps_joint_positions_in_baked_source(tmp_path, capsys):
+    module = _load_script("authoring_info.py")
+    raw = _snapshot()
+    raw["items"][1]["joint_positions"] = {"left_knee_joint": 0.25, "right_knee_joint": 0.35}
+    path = tmp_path / "live_scene.json"
+    path.write_text(json.dumps(raw))
+    assert module.main(["snapshot", "fast_room", str(path)]) == 0
+    source = ast.literal_eval(json.loads(capsys.readouterr().out)["authored_items_python"])
+    robot = next(item for item in source if item["name"] == "robot")
+    assert robot["joint_positions"] == raw["items"][1]["joint_positions"]
+
+
+@pytest.mark.parametrize(
+    "joints", [{}, [], {"": 0.1}, {"joint": float("nan")}, {"joint": float("inf")}, {"joint": True}, {"joint": "0.5"}]
+)
+def test_snapshot_rejects_invalid_joint_positions(tmp_path, joints):
+    module = _load_script("authoring_info.py")
+    raw = _snapshot()
+    raw["items"][1]["joint_positions"] = joints
+    path = tmp_path / "live_scene.json"
+    path.write_text(json.dumps(raw))
+    with pytest.raises(ValueError):
+        module.main(["snapshot", "fast_room", str(path)])

@@ -12,20 +12,21 @@ from i4h_arena.medical.liver import LiverObjective, encode_observation, normaliz
 class Fixture:
     def __init__(self, worlds=2, objective="full_cycle"):
         wp.init()
-        wp.set_device("cpu")
         E = worlds
         self.task = LiverObjective(E, "cpu", objective)
         self.task.workspace[:] = torch.tensor([[[-1.0, -1.0, -1.0], [1.0, 1.0, 1.0]]])
         self.p = SimpleNamespace(
             binding=SimpleNamespace(scene=SimpleNamespace(device="cpu")),
-            geometry=wp.zeros((E, 4), dtype=wp.vec3),
-            counts=wp.zeros((E, 6), dtype=int),
-            latched=wp.zeros(E, dtype=int),
-            mechanism_counts=wp.zeros((E, 4), dtype=int),
-            gap=wp.full(E, 0.01),
-            ic=SimpleNamespace(actions=wp.zeros((E, 1, 10)), root=wp.zeros((E, 1), dtype=wp.vec3)),
+            geometry=wp.zeros((E, 4), dtype=wp.vec3, device="cpu"),
+            counts=wp.zeros((E, 6), dtype=int, device="cpu"),
+            latched=wp.zeros(E, dtype=int, device="cpu"),
+            mechanism_counts=wp.zeros((E, 4), dtype=int, device="cpu"),
+            gap=wp.full(E, 0.01, device="cpu"),
+            ic=SimpleNamespace(
+                actions=wp.zeros((E, 1, 10), device="cpu"), root=wp.zeros((E, 1), dtype=wp.vec3, device="cpu")
+            ),
         )
-        self.q = wp.zeros((E, 3), dtype=wp.vec3)
+        self.q = wp.zeros((E, 3), dtype=wp.vec3, device="cpu")
 
     def sample(self, n=1):
         for _ in range(n):
@@ -171,3 +172,26 @@ def test_empty_capture_and_terminal_metrics_preserve_final_and_maximum():
     wp.to_torch(f.p.geometry)[:, 0, 1] = 0.019
     rows = f.task.results([0], [252, 257], wp.to_torch(f.p.geometry))
     assert rows[0]["max_lift_m"] > rows[0]["actual_lift_m"]
+
+
+@pytest.mark.parametrize("default_device", ["cpu", "cuda:0"])
+def test_fixture_keeps_cpu_arrays_without_changing_the_default_device(default_device):
+    if default_device.startswith("cuda") and not wp.is_cuda_available():
+        pytest.skip("CUDA unavailable")
+    with wp.ScopedDevice(default_device):
+        before = wp.get_device()
+        f = Fixture()
+        f.acquire()
+        assert wp.get_device() == before
+        for array in (
+            f.p.geometry,
+            f.p.counts,
+            f.p.latched,
+            f.p.mechanism_counts,
+            f.p.gap,
+            f.p.ic.actions,
+            f.p.ic.root,
+            f.q,
+        ):
+            assert array.device == wp.get_device("cpu")
+        assert torch.all(f.task.s[:, 4] == 1)

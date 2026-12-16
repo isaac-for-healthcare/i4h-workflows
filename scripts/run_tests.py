@@ -145,8 +145,8 @@ class WorkflowSmoke:
 
 
 GPU_SMOKES = (
-    WorkflowSmoke("surgical_reach_psm", "rule-based"),
-    WorkflowSmoke("surgical_lift_needle", "rule-based"),
+    WorkflowSmoke("surgical_coupled_poke", "rule-based"),
+    WorkflowSmoke("surgical_coupled_poke_chole", "rule-based"),
     # run.sh serves the checkpoint and starts the rollout once the server listens. The
     # checkpoint completes about three quarters of its episodes in this scene, and no seed
     # repeats a rollout: the action head samples fresh noise and the cameras render
@@ -157,7 +157,8 @@ GPU_SMOKES = (
     WorkflowSmoke("ultrasound_liver_scan", "rule-based"),
     WorkflowSmoke("scissor_pick_and_place", "rule-based"),
     WorkflowSmoke("endoluminal_navigation", "demo", scored=False),
-    WorkflowSmoke("endoluminal_navigation", "demo", scored=False, args=("--catheter-backend", "legacy")),
+    WorkflowSmoke("endoluminal_navigation_arm", "demo", scored=False),
+    WorkflowSmoke("endoluminal_aorta_fluoroscopy", "demo", scored=False),
 )
 
 

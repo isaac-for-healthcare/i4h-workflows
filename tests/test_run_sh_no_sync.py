@@ -15,7 +15,7 @@ RUN_SH = WORKFLOWS_ROOT / "run.sh"
 
 def test_every_arena_launch_skips_the_sync() -> None:
     # A sync resolves every path source of arena/pyproject.toml, so one missing
-    # component checkout (xray-simulator, catheter-vasculature-solver) would stop
+    # component checkout (xray-simulator, numerical_sim) would stop
     # workflows that never import it (NVBug 7047868).
     source = RUN_SH.read_text()
     launches = [line for line in source.splitlines() if re.search(r"uv run --project arena\b", line)]

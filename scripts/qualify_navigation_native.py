@@ -72,21 +72,25 @@ def source_revisions(driver_path):
     )
 
 
-def read_recording(path):
+def read_initial_state(path, device):
     """Read the same initial-state payload used by numerical demo replay."""
     from isaaclab.utils.datasets import HDF5DatasetFileHandler
-
-    from i4h_arena.medical.navigation_continuation import numpy_bundle
 
     handler = HDF5DatasetFileHandler()
     handler.open(str(path))
     try:
-        return numpy_bundle(handler.load_episode("demo_0", device="cpu").get_initial_state()["navigation"])
+        return handler.load_episode("demo_0", device=device).get_initial_state()
     finally:
         handler.close()
 
 
-def write_recording(snapshot, path):
+def read_recording(path):
+    from i4h_arena.medical.navigation_continuation import numpy_bundle
+
+    return numpy_bundle(read_initial_state(path, "cpu")["navigation"])
+
+
+def write_recording(snapshot, path, scene_state=None):
     """Persist one selected episode with Lab's normal HDF5 dataset schema."""
     import torch
     from isaaclab.utils.datasets import EpisodeData, HDF5DatasetFileHandler
@@ -99,7 +103,7 @@ def write_recording(snapshot, path):
         return torch.from_numpy(np.asarray(value[0]).copy())
 
     episode = EpisodeData()
-    episode.add("initial_state/navigation", row(snapshot))
+    episode.add("initial_state", {**(scene_state or {}), "navigation": row(snapshot)})
     episode.pre_export()
     handler = HDF5DatasetFileHandler()
     handler.create(str(path), env_name="numerical_navigation_qualification")
@@ -113,8 +117,10 @@ def write_recording(snapshot, path):
 def main():
     parser = argparse.ArgumentParser(__doc__)
     parser.add_argument("--workflow", default="endoluminal_navigation")
-    parser.add_argument("--worlds", type=int, choices=(1, 8, 16), default=1)
-    parser.add_argument("--patient-twin")
+    parser.add_argument("--worlds", type=int, choices=(1, 2, 4, 8, 16), default=1)
+    parser.add_argument("--patient-twin", action="append")
+    parser.add_argument("--fluoro-device", choices=("auto", "cuda", "vulkan"), default="auto")
+    parser.add_argument("--vessel-contrast", action="store_true")
     parser.add_argument("--visible", action="store_true")
     parser.add_argument("--resume", type=Path)
     parser.add_argument(
@@ -126,6 +132,26 @@ def main():
     args = parser.parse_args()
     if args.resume_world is not None and (args.resume is None or not 0 <= args.resume_world < args.worlds):
         parser.error("--resume-world requires --resume and an index inside --worlds")
+    if args.patient_twin and len(args.patient_twin) not in (1, args.worlds):
+        parser.error("patient-twin must be given once or once per environment")
+    if args.patient_twin and len(args.patient_twin) == 1:
+        args.patient_twin = args.patient_twin[0]
+    # A standalone replay must reconstruct the selected patient's padded
+    # geometry, material parameters and mount, just like run_workflow.py.
+    replay_file = None
+    if args.resume and args.resume.suffix == ".hdf5" and args.worlds == 1:
+        from i4h_common.navigation_replay import episode_configuration
+
+        replay_file = str(args.resume.resolve())
+        patient = episode_configuration(replay_file)["patient_twin_manifest"]
+        if args.patient_twin and str(Path(args.patient_twin).resolve()) != patient:
+            parser.error("--patient-twin differs from the recorded episode")
+        args.patient_twin = patient
+    fluoro_device = None
+    if args.patient_twin:
+        from native_fluoro_bootstrap import resolve_device
+
+        fluoro_device = resolve_device(args.fluoro_device)
     os.environ["I4H_WORKFLOWS"] = str(Path(__file__).resolve().parents[1])
     os.environ.setdefault("OMNI_KIT_ACCEPT_EULA", "YES")
     from isaaclab.app import AppLauncher
@@ -142,7 +168,10 @@ def main():
         solve_relations=False,
         catheter_backend="numerical",
         patient_twin=args.patient_twin,
+        navigation_replay_file=replay_file,
         fluoro_backend=None,
+        fluoro_device=fluoro_device,
+        vessel_contrast=args.vessel_contrast,
         episode_steps=600,
     )
     app = AppLauncher(cli).app
@@ -157,6 +186,8 @@ def main():
         patient=args.patient_twin,
         visible=args.visible,
         resume_world=args.resume_world,
+        fluoro_device=fluoro_device,
+        vessel_contrast=args.vessel_contrast,
         warmup_control_steps=0 if args.resume else args.warmup,
         **source_revisions(__file__),
     )
@@ -203,7 +234,12 @@ def main():
                     ids = None if args.resume_world is None else [args.resume_world]
                     peers = np.setdiff1d(np.arange(args.worlds), ids) if ids is not None else []
                     before_restore = env.capture_complete_state() if len(peers) else None
-                    env.restore_complete_state(bundle, ids)
+                    if replay_file:
+                        initial = read_initial_state(replay_file, env.device)
+                        env.reset_to(initial, torch.tensor([0], device=env.device), is_relative=True)
+                        result["scene_reset_to"] = True
+                    else:
+                        env.restore_complete_state(bundle, ids)
                     equal(bundle, env.capture_complete_state(ids))
                     if before_restore is not None:
                         after_restore = env.capture_complete_state()
@@ -270,7 +306,14 @@ def main():
                     ), "proxy checkpoint must carry a finite nonzero load"
                     result["proxy_pending_force_norm_max"] = float(np.linalg.norm(pending[..., :3], axis=-1).max())
                     result["proxy_pending_torque_norm_max"] = float(np.linalg.norm(pending[..., 3:], axis=-1).max())
-                equal(saved, write_recording(saved, args.output.with_suffix(".hdf5")))
+
+                def selected_row(value):
+                    if isinstance(value, dict):
+                        return {key: selected_row(item) for key, item in value.items()}
+                    return value[args.worlds // 2].detach().cpu().clone()
+
+                scene_state = selected_row(env.scene.get_state(is_relative=True))
+                equal(saved, write_recording(saved, args.output.with_suffix(".hdf5"), scene_state))
                 result["persisted_recording_roundtrip"] = True
                 sensor_cfg = env.scene["fluoroscopy"].cfg
                 gamma = sensor_cfg.dsa_gamma

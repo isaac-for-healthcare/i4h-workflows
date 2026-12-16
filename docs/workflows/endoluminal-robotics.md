@@ -10,7 +10,7 @@ Workflows for navigation and intervention through luminal anatomy.
 | `endoluminal_navigation_arm` | The same navigation with the catheter drive carried on a Franka Panda flange. | IsaacLab-Arena environment `EndoluminalNavigationArm` (`endoluminal_navigation_arm`): the same commands |
 | `endoluminal_aorta_fluoroscopy` | A catheter in a static Numerical Sim aorta under a fixed XY fluoroscopy detector. | IsaacLab-Arena environment `EndoluminalAortaFluoroscopy` (`endoluminal_aorta_fluoroscopy`): unscored scripted sweep ([commands](#static-numerical-aorta)) |
 
-The two navigation environments drive the same catheter to the same goal and accept the same four velocity channels; the arm holds the drive unit rather than being commanded through it. The arm scene spawns a rigid articulation, so it runs the coupled MJWarp + XPBD solver instead of the rod-only one, which costs throughput.
+The two navigation environments drive the same catheter to the same goal and accept the same four velocity channels; the arm holds the drive unit rather than being commanded through it. The arm scene spawns a rigid articulation, so it runs the numerical solver with two-way MJWarp coupling instead of the rod-only one, which costs throughput.
 
 ## Demonstrations
 
@@ -41,22 +41,21 @@ Run both navigation workflows with `./run.sh` from the repository root. It runs 
 
 ### Catheter solver
 
-`endoluminal_navigation` simulates the catheter and the vessel wall with the Numerical Sim solver from [i4h-physics-simulation](https://github.com/isaac-for-healthcare/i4h-physics-simulation), selected by `--catheter-backend numerical`, the default. `--catheter-backend legacy` selects the earlier Newton XPBD rod that this workflow carried itself.
+Both navigation workflows use the Numerical Sim solver from [i4h-physics-simulation](https://github.com/isaac-for-healthcare/i4h-physics-simulation). `--catheter-backend numerical` remains a compatibility alias. The legacy backend is retired and rejected before launch.
 
-`endoluminal_navigation_arm` defaults to the legacy rod. With `--catheter-backend numerical --patient-twin <manifest>`, reset aligns the hand to the legacy introducer pose before restoring the vessel-aligned rod. The mount includes the full hand-to-root translation and rotation for the existing 11 cm sheath and 45° tilt, computed from each patient’s authored root and tangent. It solves the home joints and horizontal cart placement while preserving the cart height, heading and table clearance. The controller holds that aligned flange pose rather than running the legacy approach motion. This numerical arm case uses 8 constraint iterations; navigation-policy qualification remains pending.
+Mounted navigation aligns each arm/cart and flange to its own patient, retaining the 11 cm sheath and 45 degree introducer tilt. It also supports the procedural demonstration without a patient twin. Numerical mounted navigation uses eight constraint iterations; compatible checkpoint qualification is reported separately.
 
-- A replay uses the backend its recording was made with. A recording without backend metadata needs an explicit `--catheter-backend legacy`.
-- Numerical replay is strictly locked to the recorded Numerical Sim revision, Workflows source, mount geometry, sensor configuration and anatomy. Restore the matching checkout and dependency pins to replay it after an update. Use legacy when recordings must remain usable across source updates; anatomy and solver compatibility still apply.
-- New numerical proxy recordings include Physics-owned `proxy_feedback_v1` loads and their layout identity. Physics remaps these loads through destination Newton bodies and coupling mappings during portable replay, including changed batch sizes. Host state retains robot/controller/sensor/task/provenance data. Raw proxy arrays are retained only for same-allocation settling snapshots. Replay older recordings with their original revisions.
-- Numerical mounted-arm runs require a shared patient twin; use legacy for the procedural scene. The fixed legacy sheath geometry does not provide a patient-specific skin-clearance guarantee: the older schema-1 bundle placed the grip below the skin. That limitation is not repaired by aligning the two solvers. Current patient loading requires schema 2 and rejects schema 1 with a rebuild hint.
-- A patient per environment, given by repeating `--patient-twin`, needs `--catheter-backend legacy`. The numerical solver shares one patient twin across every environment, and `run.sh` stops with that message otherwise.
-- Online RL training (`rl/`) runs on the solver its profile names in `simulation.catheter_backend`, which is `legacy` for both navigation profiles. For these profiles, collect legacy demonstrations, evaluate the IL baseline with legacy, and validate both RL and exported checkpoints with `--catheter-backend legacy`. Armless runs otherwise default to numerical.
+- Give `--patient-twin` once to share one patient, or once per environment to preserve the supplied patient order. Patients may have different topology and catheter lengths; the batch shares a catheter segment count and padded storage capacities.
+- Schema-2 proxy recordings keep pending loads in Physics (`proxy_feedback_v1`) with the selected patient’s mount offsets. Replay maps them to the destination bodies and coupling mappings. Workflows stores the arm actuator targets alongside the robot state. Use the original revisions for older recordings.
+- Fresh recordings store numerical continuation schema 2: episode-specific patient identity, physical configuration, padded layout, numerical/controller state and renderer history. Select an episode from a mixed-patient recording with `--replay <file> --episode N`; it reconstructs that episode alone with its recorded padded layout.
+- Replay requires the original Numerical Sim revision, Workflows source, configuration and anatomy. Legacy, metadata-less and older numerical recordings require their original compatible release. Workflows `c9d00786` with its physics `v0.10.0-rc5` pin is the last supported legacy reference. Offline HDF5 inspection, annotation and conversion remain available.
+- Both maintained navigation RL profiles select numerical. Evaluate checkpoints on their compatible solver and image configuration; matching action dimensions alone does not qualify older checkpoints.
 
-The [physics reference](#unified-simulation-loop) below describes the legacy rod. The numerical solver is configured from the same rod and patient description in `arena/i4h_arena/envcfg/endoluminal_navigation/numerical.py`. To see where a step's time goes on either solver, see [Profiling with Nsight Systems](endoluminal-profiling.md).
+The numerical solver is configured in `arena/i4h_arena/envcfg/endoluminal_navigation/numerical.py` from the shared `CatheterRodSpec`. See [Profiling with Nsight Systems](endoluminal-profiling.md) for phase attribution.
 
 For numerical iteration experiments, these environment variables override the embodiment's `CatheterRodSpec` values:
 
-Free numerical navigation uses 16 contact coupling iterations with one vessel sweep, one pre-sweep and one containment pass. Mounted numerical navigation retains four vessel sweeps, four pre-sweeps and two containment passes with its eight contact coupling iterations. Legacy navigation, including the mounted arm and current RL profiles, retains the shared default of 32 contact coupling iterations. The free-catheter reduction was measured on s0011 only; it does not qualify other anatomies or reduced mounted-arm budgets. Physics-owner sign-off and additional anatomy qualification remain required before broad reliance on the reduced budget.
+Free numerical navigation uses 16 contact coupling iterations with one vessel sweep, one pre-sweep and one containment pass. Mounted numerical navigation retains four vessel sweeps, four pre-sweeps and two containment passes with its eight contact coupling iterations. The free-catheter reduction was measured on s0011 only; it does not qualify other anatomies or reduced mounted-arm budgets. Physics-owner sign-off and additional anatomy qualification remain required before broad reliance on the reduced budget.
 
 | Environment variable | Spec field | Accepted values |
 | --- | --- | --- |
@@ -65,9 +64,9 @@ Free numerical navigation uses 16 contact coupling iterations with one vessel sw
 | `I4H_CATHETER_VESSEL_PRE_SWEEPS` | `vessel_pre_sweeps` | Integer ≥ 0 |
 | `I4H_CATHETER_CONTAINMENT_PASSES` | `containment_passes` | Integer ≥ 1 |
 
-`I4H_CATHETER_CONTACT_ITERATIONS` affects **both legacy and numerical** runs. A value exported for legacy tuning also replaces the numerical embodiment's contact count, including the arm's value of 8. Unset it to restore the selected embodiment's default. Overrides are applied when building the solver; the asset's `rod_spec` retains its authored values. Invalid numerical overrides raise an error naming the variable.
+`I4H_CATHETER_CONTACT_ITERATIONS` overrides the selected numerical embodiment's contact count, including the arm's value of 8. Unset it to restore the authored default. Overrides apply when building the solver; invalid numerical overrides raise an error naming the variable.
 
-`scripts/profile_navigation_backends.py` saves the effective counts from the built solver configuration in each result's `numerical_iterations` object. Numerical runs without a vessel use one contact iteration and report `null` for the absent vessel and containment systems; legacy runs report `numerical_iterations: null`.
+`scripts/profile_navigation_backends.py` saves the effective counts from the built solver configuration in each result's `numerical_iterations` object. Numerical runs without a vessel use one contact iteration and report `null` for the absent vessel and containment systems. Historical legacy comparisons require a compatible older checkout selected with `--repo-root`.
 
 ### Procedural demonstration
 
@@ -140,8 +139,8 @@ for subject in s0058 s0223 s0250; do
 done
 ```
 
-NV-Segment leaves the `s0058` aorta centerline in two pieces, of 164 and 15 nodes, 66.4 mm apart at the nearest, farther than the legacy solver stitches across (30 mm). Without the flag the builder refuses that twin ("Navigation centerline for aorta is disconnected (2 components)"). With it, the build prints a warning and records the count as `quality.centerline_components` in `patient_twin.yaml`.
-For `s0058`, whose pieces are too far apart to stitch, both catheter solvers then build the vessel wall from the piece the catheter route runs through and log a WARNING giving how many nodes they leave out and how far away they are. The numerical solver never stitches, so on a twin whose pieces lie within 30 mm it also leaves out nodes the legacy solver keeps. `s0223` and `s0250` give one piece each, so the flag changes nothing for them. These counts come from an NV-Segment-CTMR output per subject saved in October 2026, and a fresh inference with the command above at twin `a01431d` gave the same counts; check `quality.centerline_components` in your own build.
+NV-Segment leaves the `s0058` aorta centerline in two pieces, of 164 and 15 nodes, 66.4 mm apart at the nearest. Without the flag the builder refuses that twin ("Navigation centerline for aorta is disconnected (2 components)"). With it, the build prints a warning and records the count as `quality.centerline_components` in `patient_twin.yaml`.
+The numerical solver builds the vessel wall from the connected piece the catheter route runs through and logs a warning giving how many nodes it leaves out and how far away they are. It never stitches disconnected pieces. `s0223` and `s0250` give one piece each, so the flag changes nothing for them. These counts come from an NV-Segment-CTMR output per subject saved in October 2026, and a fresh inference with the command above at twin `a01431d` gave the same counts; check `quality.centerline_components` in your own build.
 
 Pass the generated manifest to any command with `--patient-twin`:
 
@@ -259,7 +258,7 @@ Replay a recording with Isaac Lab's `replay_demos.py`, against the patient twin 
 
 Use the same software revision, patient twin and host to record and replay a scripted demo. At each step, the catheter tip must stay within **0.1 mm** of its recorded position. A larger deviation indicates a replay regression. A replay that is not bit-exact can still meet this tolerance. Contact can increase small differences in GPU calculations.
 
-The numerical solver restores the complete initial state from the recording. A legacy recording does not include the catheter state. For legacy replay, the simulation prepares the [settled start](#settled-episode-starts) again. With a mounted arm, Isaac Lab loads the recorded arm state and Newton resets the solver. Then `LegacyNavigationEnv.reset_to` restores the settled catheter state and the position and velocity targets for each arm joint.
+Schema-2 numerical replay validates the episode's source, configuration, anatomy, shapes and dtypes before restoring its complete initial state. Selected replay preserves the recording's padded storage layout even when other patients are unavailable. Renderer/RNG and C-arm history are restored per environment. Legacy and older numerical recordings require their original compatible release.
 
 Before each step, `run.sh` samples the catheter tip position. At the end of each episode, it compares these positions with `diagnostics/tip_world_m` in the recording. The following example shows how `run.sh` reports the maximum deviation.
 
@@ -296,7 +295,7 @@ No catheter-navigation SFT checkpoint is published, so train your own checkpoint
   --patient-twin ./data/patient_twins/s0011_aorta/patient_twin.yaml
 ```
 
-For an RL checkpoint, add `--catheter-backend legacy`: RL post-training runs on the legacy solver (see [Catheter solver](#catheter-solver)).
+Both navigation RL profiles use numerical; checkpoint artifacts from an older solver require their compatible release and separate qualification.
 
 `run.sh` serves the checkpoint with GR00T's inference server (`python -m i4h_tasks.gr00t_n17.serve catheter_navigation`), starts the rollout once the server listens, and stops the server afterwards. The server log is `server.log` in the run directory. To use a server that is already running, pass `--policy-endpoint HOST:PORT` instead of `--checkpoint`.
 
@@ -312,7 +311,7 @@ Teleoperation -> HDF5 recordings -> LeRobot dataset -> GR00T N1.7 IL checkpoint
     -> RL evaluation -> GR00T export -> GR00T N1.7 evaluation in Isaac Sim
 ```
 
-The current RL post-training profiles explicitly use **legacy**. Keep the solver consistent through demonstration collection, IL baseline evaluation, RL and exported-policy evaluation. Pass `--catheter-backend legacy` to `run.sh` at every collection and evaluation stage, including armless runs. Matching action dimensions does not imply matching dynamics. End-to-end provenance enforcement is a separate [follow-up](../development/pr322-provenance-follow-up.md); these instructions are a manual requirement today.
+The current RL post-training profiles explicitly use **numerical**. Keep solver, anatomy and image configuration consistent through demonstration collection, IL baseline evaluation, RL and exported-policy evaluation. Matching action dimensions does not imply matching dynamics. End-to-end policy provenance enforcement remains a separate [follow-up](../development/pr322-provenance-follow-up.md).
 
 ### Model inputs and actions
 
@@ -347,14 +346,16 @@ Performance measurements alone do not qualify this migration. Checkpoint success
 
 The RL simulator never marches the DSA contrast volume: the policy reads only the plain fluoroscopy image, which is bit-identical without that march, while the DSA and guidance views it does not read lose their vessel contrast. Other runs keep the DSA march unless the scene is given `--no_fluoro_dsa`.
 
+It also skips the catheter guidance strokes, which only the guidance views carry. They are rasterized on the host one environment at a time, about 50 ms per frame at 64 environments, and the plain and DSA images are bit-identical without them. Other runs keep them unless the scene is given `--no_fluoro_guidance`.
+
 Both navigation profiles also set `simulation.fluoro_hardware_sampling: true`, which marches the patient CT with hardware texture filtering. At a 1024-pixel detector this moved about 2% of pixels by at most 4/255 (64.5 dB PSNR); it was not measured at 256. Collect demonstrations and evaluate checkpoints for these profiles with `run.sh ... --fluoro-resolution 256 --fluoro-hardware-sampling`, which recordings carry in their provenance and replay restores. Set the profile value to `false` for a checkpoint trained without it.
 
 ### 1. Collect and convert demonstrations
 
-Use a patient twin so recording, goal labels, and reward all refer to the same route. For current RL post-training, collect demonstrations with `--catheter-backend legacy` and evaluate the IL baseline with that same backend. For the intended Franka deployment, collect and validate in `endoluminal_navigation_arm`, which uses the coupled MJWarp + XPBD solver. Its four command channels match the armless scene, but the carrier arm changes the simulated dynamics.
+Use a patient twin so recording, goal labels, and reward all refer to the same route. For current RL post-training, collect demonstrations with `--catheter-backend numerical` and evaluate the IL baseline with that same backend. For the intended Franka deployment, collect and validate in `endoluminal_navigation_arm`, which uses the numerical solver with two-way MJWarp coupling. Its four command channels match the armless scene, but the carrier arm changes the simulated dynamics.
 
 ```bash
-./run.sh endoluminal_navigation_arm --teleop --episodes 10 --catheter-backend legacy \
+./run.sh endoluminal_navigation_arm --teleop --episodes 10 --catheter-backend numerical \
   --patient-twin /absolute/path/to/patient_twin.yaml \
   --record "$(pwd)/runs/endoluminal_navigation_arm/teleop.hdf5"
 ```
@@ -406,7 +407,7 @@ GR00T-H brings no fluoroscopy or catheter prior, and nothing yet shows that it n
 A same-host comparison found no GR00T-H penalty: on one NVIDIA RTX PRO 6000 Blackwell Workstation Edition, 200-step fine-tunes on one small catheter dataset at batch size 32 took a median 0.26 s per optimizer step from either base (three runs each), and the trainer reported 2.88 steps/s from GR00T-H against 3.10 from the base, the difference being GR00T-H's longer start-up. A GR00T-H fine-tune peaked at about 36 GB of GPU memory, against about 40 GB for the base on the same host, so the memory advice above covers it.
 Roll the checkpoint out with the [policy rollout command](#policy-rollout). RLinf post-training from a GR00T-H checkpoint has not been tested; RLinf loads GR00T-H's per-embodiment state-dropout values but does not apply them, which makes no difference for the catheter, whose state GR00T-H never drops.
 
-Select an actual saved checkpoint directory and establish a baseline with the [policy rollout command](#policy-rollout), using `--catheter-backend legacy` and the arm environment for arm deployment. Compare success, final route distance, and wall behavior across repeated episodes. A lower IL loss means closer agreement with demonstration commands; it does not establish navigation success.
+Select an actual saved checkpoint directory and establish a baseline with the [policy rollout command](#policy-rollout), using `--catheter-backend numerical` and the arm environment for arm deployment. Compare success, final route distance, and wall behavior across repeated episodes. A lower IL loss means closer agreement with demonstration commands; it does not establish navigation success.
 
 ### 3. Post-train with RLinf PPO
 
@@ -551,182 +552,20 @@ For a real procedure, target offset and route distances require a registered ana
 
 ## Unified Simulation Loop
 
-This section and the physics reference after it describe the legacy rod solver (`--catheter-backend legacy`); see [Catheter solver](#catheter-solver).
+The patient twin, Numerical Sim and fluoroscopy renderer share one world coordinate chain. Arena's policy runner or Isaac Lab's recorder is the only caller of `env.step`.
 
-The loop is unified in the sense that three separately maintained packages act on one anatomical domain, through one coordinate chain, advanced by one owner of time. No stage re-derives the anatomy for its own use.
+| Owner | State and role |
+| --- | --- |
+| `PatientTwin` | CT, centerline graph/radii, route and patient-to-world transform |
+| `i4h_physics` / `i4h_endoluminal` | Per-environment catheter/wall state, material rest data, controls and containment |
+| `i4h_isaaclab` | Shared-model integration and mounted rigid/rod coupling |
+| `xray_simulator` | Patient attenuation, catheter image, vessel deformation/contrast and renderer history |
 
-| Stage | Artifact it owns | Role in the loop |
-| --- | --- | --- |
-| `patient_digital_twin`, through `PatientTwin` | `volume.npy`, `volume.yaml`, centerline graph, vessel mask, anatomy USD | HU field, insertion path, and the transforms every other stage is expressed in |
-| `catheter_vasculature_solver.CathRodSolver` | node positions and orientations in solver-local metres | Advances the rod under Cosserat stretch and Darboux constraints, plus its projections |
-| `xray_simulator` Slang DiffDRR, with `CatheterAttenuation` | the detector image | Marches CT attenuation and catheter attenuation into one Beer-Lambert exponent |
+Control runs at 30 Hz over four 120 Hz physics steps. The fluoroscopy sensor refreshes at 15 Hz. Viewport rendering runs at 30 Hz. These rates and the validated workflow step budgets are unchanged.
 
-The runner, Arena's policy runner or Isaac Lab's recording tool, is the only caller of `env.step`. Isaac Lab's recorder reads the joint state and the fluoroscopy frame before each step, beside the action applied in it, and the fluoroscopy window invalidates its read cache whenever the environment's step counter advances. That is what makes a recorded step self-consistent: the image, the action, and the joint state describe the same simulator state rather than three states a frame apart.
+The explicit numerical configuration orders particle prediction, wall constraints, catheter material/elastic solve, catheter controls and graph containment. Mounted navigation uses the shared-model two-way coupling interface. Rod variants retain their own rest lengths and masses; padded wall nodes/edges remain inactive. Per-environment controller targets and selected reset/continuation preserve other environments.
 
-Notation used below:
-
-```text
-x_i, q_i    node position (solver-local metres) and orientation (unit quaternion), i = 0..N
-l, N, r     segment rest length, segment count, rod radius
-mu          attenuation field [1/mm] on the twin's ZYX voxel grid, trilinearly sampled
-gamma(s)    centerline by arclength, [0, L_path] -> world metres
-s           insertion arclength of the rod's proximal end
-A           affine transform, volume millimetres -> world metres
-theta       C-arm orbit angle
-h           XPBD substep; dt_phys physics step; dt_ctrl control step
-```
-
-### Rates, and what runs in lockstep
-
-| Period | Value | Set by |
-| --- | --- | --- |
-| Control step `dt_ctrl` | 1/30 s | `env_cfg.decimation = 4` over `sim.dt` |
-| Physics step `dt_phys` | 1/120 s | `env_cfg.sim.dt` |
-| XPBD substep `h` | 1/120 s | One rod substep per physics step: `NewtonCfg.num_substeps` and `XPBDRodSolverCfg.num_substeps` both default to 1 |
-| Fluoroscopy frame | 1/15 s | `FluoroscopySensorCfg.update_period` |
-| Viewport render | 1/30 s | `env_cfg.sim.render_interval = 4` |
-
-The nesting is exact rather than approximate: one action is clamped once per control step and then applied on all four physics steps of that step, and each physics step advances the rod by one XPBD substep inside Newton. Four substeps therefore separate two consecutive actions. Imaging is not part of that chain — the sensor is pulled, not pushed, so when the 1/15 s period has elapsed it takes a fresh `CatheterState` snapshot and a fresh `CArmState` at that instant. A frame is never composed from a stale polyline and a current C-arm pose, and no frame is rendered twice.
-
-One control step is the composition
-
-```text
-I_k = Psi . R_theta_k . T . (Phi^dt_phys)^4  (X_{k-1}, s_{k-1}, u_k)
-```
-
-with `Phi` the physics advance, `T` the geometry handoff, `R_theta` the fused projection, and `Psi` the display mapping. `Psi` is the only stage whose settings a live operator can change, which is why it is also the only stage excluded from the recorded `attenuation` channel.
-
-```text
-UNIFIED_SIM_LOOP(mu, gamma, A)                     # the runner owns env.step
-  precompute   mu, gamma, A                        # patient twin, offline
-  initialise   X_0 = (x_0, q_0, v = 0, w = 0)
-               s_0 = 0,  theta_0 = 45 deg
-  for k = 1, 2, ...
-      u_k = (v_ins, tau, bend_rate, orbit_rate)    # keyboard/UI -> action tensor
-      for j = 1..4                                 # decimation, one XPBD substep each
-          (X, s) <- Phi^dt_phys(X, s, u_k)
-          theta  <- clip(theta + orbit_rate*dt_phys, -30 deg, +90 deg)
-      S_k <- T(x)                                  # spans in volume millimetres
-      if the sensor period has elapsed
-          I_k <- Psi( R_theta( mu (+) S_k ) )
-      display and record (u_k, joint state, I_k) of the same step
-```
-
-### Precompute: the patient twin
-
-`./tools/patient_twin/run.sh` exports unchanged HU intensities on the native scan
-grid, with its complete affine and array order in `volume.yaml`. When the workflow loads the bundle, `xray_simulator` converts HU to attenuation in 1/mm using its named
-piecewise-linear mapping, clamped outside its outer knots:
-
-```text
-mu(HU) = mu_j + (HU - HU_j) * (mu_{j+1} - mu_j) / (HU_{j+1} - HU_j)     HU in [HU_j, HU_{j+1}]
-mu(HU) = mu_0                                                          HU <= HU_0
-mu(HU) = mu_M                                                          HU >= HU_M
-```
-
-Navigation defaults to `interventional`, preserving the original pipeline's contrast.
-`./run.sh endoluminal_navigation ... --hu-to-mu linear` selects the sensor library's
-linear curve with knots `(-1000, 0)` and `(3000, 0.02)`. The interventional knots are
-`(-1000, 0)`, `(-300, 0)`, `(100, 0.0008)`, `(300, 0.0028)`, `(500, 0.0060)`,
-`(900, 0.0090)`, `(1500, 0.0120)`, `(3000, 0.0200)`, `(8000, 0.0440)`.
-HU pre-clipping is disabled, matching the patient library's previous defaults;
-endpoint clamping remains part of each mapping. The original HU bundle stays
-unchanged.
-
-Three frames meet in the manifest, and the composition is what keeps the renderer, the solver, and the USD stage from disagreeing:
-
-```text
-scan -> patient mm      P = patient_mm_from_scan        # RAS -> LPS flip and scan units, applied once on load
-voxel -> patient mm     V = P . voxel_to_scan           # spacing, origin, direction cosines (LPS)
-patient mm -> world m   W . S,  S = diag(1e-3,1e-3,1e-3,1)
-voxel -> world m        A_voxel = W . S . V
-world m -> patient mm   (W . S)^-1                      # the handoff T; the renderer's volume frame is patient mm
-```
-
-The centerline arrives as a graph rather than a path. `ordered_centerline_path` recovers the primary vessel by running Dijkstra between degree-one endpoints with edge weights `|p_a - p_b| / sqrt(mean radius)`, which biases the path into large vessels rather than into whatever branch happens to be longest, starts from the most caudal endpoint, smooths the result with a `[1/4, 1/2, 1/4]` stencil, and resamples it uniformly at 7.5 mm. Arclength is the cumulative chord length of that polyline. The rod's initial length is `L_path - 0.12 m` (`route_initial_catheter_length_m`), so every twin leaves the same 120 mm of route to insert within the 600-step budget; a route shorter than that allowance is seeded nearly whole.
-
-For the `s0011` twin this yields a 431x311x311 grid at 1.5 mm isotropic spacing (646.5 x 466.5 x 466.5 mm), `mu` in `[0, 0.0234]` 1/mm, a 439 mm route and so a rod of about 319 mm, divided into `N = 120` segments (`DEFAULT_NUM_SEGMENTS`) so `l` is about 2.7 mm, and `r = 0.5 mm`.
-
-### Control
-
-Keyboard and UI input becomes one action tensor per control step: three components for the catheter and one for the C-arm. `CatheterVelocityAction` clamps insertion to +/-0.060 m/s, axial rotation to +/-1.5 rad/s, and the tip bend rate to +/-1.5 rad/s, integrating the last into a tip bend angle held within +/-1.5 rad. The panel's velocity slider spans 1 to 60 mm/s and defaults to 9 mm/s, because a sustained 30 mm/s feed drives the shaft through the wall on this scene. `CArmOrbitAction` clamps the orbit rate to +/-0.6 rad/s and integrates it into an angle bounded to `[-30, +90]` degrees, starting at 45.
-Each action term, including the arm-driven catheter's, refuses a non-finite action before the physics step, naming the episode step, environment and action, so a bad command stops the run at its step.
-
-### Physics advance
-
-With a patient twin only the proximal end is prescribed; the rest of the rod is solved:
-
-```text
-Phi^dt_phys(X, s, u)                                # CatheterVelocityAction.apply_actions
-  s <- clip(s + v_ins*dt_phys, ...)                 # RouteRailedIntroducer: arc length is the state
-  x_0, q_0 <- gamma(s), twist(tau)                  # place_proximal; the root has zero inverse mass
-  beta <- clip(beta + bend_rate*dt_phys, -1.5, 1.5) # set_tip_bend
-  X <- S^h(X)                                       # one XPBD substep inside Newton
-```
-
-The rod's shape is seeded from the centerline once, at reset, and is not resampled afterwards. The drive integrates insertion into the root's arc length along the route and places the root there, so it stays on the vessel however long insertion is held and a command the route cannot take is not recorded as insertion.
-
-Track guidance holds the shaft that has already been traversed onto the route, and leaves a free distal window of 1.5 times the 120 mm insertion allowance. Inside that window the shaft and tip are governed by the constraint solve and by containment against the twin's deformable vessel wall. Axial rotation turns the material frames, and with them the plane the tip bend curls in. Without a twin there is no route or vessel: the root is fed along its own tangent and the rod moves freely.
-
-### One XPBD substep
-
-```text
-S^h(X)                                              # XPBDRodSolver._substep
-1 predict      v <- (1 - d)(v + h(M^-1 f + g)),  x* <- x + h v
-               w <- (1 - d)(w + h I^-1 tau),     q* <- normalize(q + (h/2)(w,0) . q)
-               x*_i <- x_i, v_i <- 0  where  1/m_i = 0          # kinematic nodes
-2 pre-project  x* <- Pi_M(x*)                       if enabled  # off in this workflow
-3 compliance   a_str = 1e-10                                    # near-inextensible
-               a_bend = 1/(E b_x l h^2 + eps), 1/(E b_y l h^2 + eps)
-               a_twist = 1/(G b_z l h^2 + eps)
-4 solve        x*, q* <- C(x*, q* ; a)
-5 post-project x* <- Pi_A(x*)  then  Pi_M(x*)       if enabled
-6 integrate    v <- (x* - x)/h,  x <- x*
-               w <- 2 Im(q* . q^-1)/h,  q <- q*
-```
-
-`g` is zeroed for this scene, since a catheter inside a vessel is not a falling rod. The material defaults are `E = 1e9` Pa, `nu = 0.3` so `G = E/(2(1+nu)) = 3.85e8` Pa, bend multiplier `b_x = b_y = 0.1`, twist multiplier `b_z = 0.4`, and `d = 0.01` per substep. Compliance is inversely proportional to `h^2`, so it is the substep and not the control rate that sets the effective stiffness. The damping is per substep, so 0.01 at 120 Hz removes roughly 70% of residual velocity per second, which is the role the standalone viewport gives its per-frame 0.82 dissipation factor.
-
-The steerable tip is a rest shape rather than a force. Every physics step, `set_tip_bend(beta)` writes a rest Darboux vector `(sin(beta/(2 n_tip - 1)), 0, 0)` onto each of the last `n_tip` edges, so the bend constraint drives the tip polyline toward a turn of `beta` about the tip's local X axis and the solver resists straightening it. `beta` is the tip bend angle integrated from the `Z`/`C` rate command, and `n_tip` covers `tip_length_m = 25 mm` rounded up to whole segments, `ceil(25 / (319 / 120)) = 10` at the `s0011` segment length of about 2.7 mm. Axial rotation aims the bend at a branch.
-
-### The Cosserat constraint solve
-
-```text
-C(x*, q* ; a)                                       # per edge i, 6 rows
-  r_0 = R(q*_i)(0, 0, +l_i/2)
-  r_1 = R(q*_{i+1})(0, 0, -l_i/2)
-  C_str = (x*_i + r_0) - (x*_{i+1} + r_1)                       # stretch and shear
-  C_dar = Im(q*_i^-1 . q*_{i+1}) - u_rest_i                     # bend and twist
-  dC_str/dx = [ +I3, -I3 ],   dC_str/dtheta = [ [r_0]x, -[r_1]x ]
-  W = diag( w_i I3,  R I~^-1 R^T )
-  ( J W J^T + diag(a) ) dlambda = -C - diag(a) lambda           # 6x6 block tridiagonal
-  lambda <- lambda + dlambda
-  x*_i  <- x*_i + W_x J_x^T dlambda
-  q*_i  <- normalize( q*_i + (1/2)(W_theta J_theta^T dlambda, 0) . q*_i )
-```
-
-The system is block-tridiagonal because each edge couples only its two adjacent nodes, so it is solved directly by a block Thomas recursion over 6x6 blocks rather than by Gauss-Seidel sweeps. A direct solve is what lets a near-inextensible rod hold its length in a handful of substeps; an iterative solve at the same budget visibly stretches under a push.
-
-### Projections
-
-Both projections are implemented in the solver package and both are position-level, applied to predicted positions before the substep integrates:
-
-```text
-Pi_M(x*)  vessel containment                        # BVH signed-distance query
-  phi = sigma |x*_i - c|,  n = sigma (x*_i - c)/|x*_i - c|      # c = closest surface point
-  if phi > phi*                                                # phi* = -r, a clearance shell
-      p = x*_i - n (phi - phi*)
-      if <p - x_i, n> > 0:  p <- p - n <p - x_i, n>             # forbid outward motion
-      x*_i <- p
-  repeated collision_iterations times; wall friction may then damp tangential velocity
-  on the contact band, which is off by default
-
-Pi_A(x*)  track guidance                            # non-tip nodes only
-  t = clamp( <x*_i - a, d>, 0, L_track )
-  x*_i <- x*_i + kappa ( a + t d - x*_i ),  kappa = 0.65
-```
-
-In this workflow the static-mesh form of `Pi_M` stays off (`collision_enabled=False`). With a patient twin, containment instead runs against a deformable vessel built from the twin's centerline and lumen radii, inside the rod solver's own kernels, alternating with the elastic solve for `contact_coupling_iterations = 32` rounds per substep. Running both would apply two independent wall constraints to the same catheter. `Pi_A` runs as track guidance on the shaft already traversed, leaving the free distal window described under [Physics advance](#physics-advance). Without a twin, neither runs.
+For the solver's equations, storage ownership and package APIs, see [Numerical Sim documentation](https://github.com/isaac-for-healthcare/i4h-physics-simulation/blob/main/numerical_sim/DOCUMENTATION.md). Historical legacy equations and implementation details remain in the [compatible release guide](https://github.com/isaac-for-healthcare/i4h-workflows/blob/c9d00786/docs/workflows/endoluminal-robotics.md#unified-simulation-loop).
 
 ### Geometry handoff
 
@@ -867,11 +706,11 @@ Ray marching uses `FluoroscopySensorCfg.step_mm = 1.0` against the twin's 1.5 mm
 
 `./run.sh endoluminal_aorta_fluoroscopy --mode demo` runs the preserved 115-command normalized catheter sweep through Arena's policy runner. Its declaration selects Newton and a fixed synthetic XY detector. This diagnostic sweep is unscored; it does not establish navigation success. The scene uses the same Numerical Sim dependency and custom-host entry-point support as the liver workflow.
 
-`endoluminal_navigation` runs on this same Numerical Sim solver by default; see [Catheter solver](#catheter-solver) for when they need the legacy one.
+`endoluminal_navigation` runs on this same Numerical Sim solver by default; see [Catheter solver](#catheter-solver) for compatibility and replay requirements.
 
 ### Settled episode starts
 
-Numerical and legacy navigation (with or without the arm) settle once on the first
+Numerical navigation (with or without the arm) settle once on the first
 whole-batch reset after construction. Controls remain at their reset values while
 the catheter and vessel relax; material rest curvature is unchanged. Preparation
 requires two consecutive one-second windows below 10 micrometres (0.01 mm)
@@ -895,9 +734,7 @@ reset. A solver rebuild invalidates the cached start and requires a
 whole-batch reset. Recreate the scene after changing physical parameters or
 anatomy; the snapshot represents the configuration that was settled. Numerical replay still restores the recording's
 complete state after the ordinary reset, rather than substituting the settled
-start. A legacy recording has no catheter state to restore, so a legacy replay
-restores the settled start once more after Isaac Lab has written the recorded
-arm state (see [Recording and replay](#recording-and-replay)). The separate static-aorta diagnostic retains its existing initialization.
+start. Older recordings require their original release. The separate static-aorta diagnostic retains its existing initialization.
 
 Use this together with the physics checkout containing
 `i4h_endoluminal.settling`; the existing editable `i4h-endoluminal` dependency
@@ -928,13 +765,11 @@ accumulated twist are what the root achieved, as insertion reports the feed the
 route allowed. Numerical controls cache route lengths/frames before stepping; host route drivers use the same frame and speed
 conventions without adding a cross-package dependency.
 
-With a route, both numerical and legacy arm workflows keep the root and guide
-fixed to the patient. Arm displacement does not tow the wire off its guide.
-Numerical `mount_position_error` and `mount_rotation_error` state products report
-holder error in component axes; the legacy action exposes equivalent position
-and axis-angle error tensors relative to its commanded flange pose in world
-axes. These have units metres and radians, respectively. Scenes without a
-route retain their previous flange-relative feed.
+With a route, the arm workflow keeps the root and guide fixed to the patient.
+Arm displacement does not tow the wire off its guide. Numerical
+`mount_position_error` and `mount_rotation_error` state products report holder
+error in component axes, in metres and radians, respectively. Scenes without
+a route retain their flange-relative feed.
 
 Insertion targets stop at the route endpoints and reverse immediately. Arm
 routes also retain their configured roller travel limit. Host
@@ -953,8 +788,7 @@ The numerical arm's coupling is configured on `CatheterRodSpec`:
 `coupling_iterations` (repeated solves per physics step, default 2) and
 `coupling_relaxation` (`fixed`, the default, or `aitken`, which uses separate
 weights per environment). Invalid values are rejected when the spec is built.
-Keep `--catheter-backend numerical` explicit; these settings do not change the
-workflow's solver default.
+`--catheter-backend numerical` is optional; both navigation workflows use it by default.
 
 For experiments without editing the scene, `I4H_CATHETER_COUPLING`,
 `I4H_CATHETER_COUPLING_ITERATIONS` and `I4H_CATHETER_COUPLING_RELAXATION`
@@ -964,20 +798,16 @@ settings require the integrated physics changes from PRs #18 and #49, a
 compatible Newton/Warp environment, and a fresh scene after configuration
 changes. Dependency pins are not changed by this trial.
 
-Routed numerical and legacy workflows retain patient-owned root commands.
-Legacy `drive_root_sync` and `drive_proxy_mass` are rejected for these routes;
-freely carried catheters can use body-owned control in a separate configuration.
-Routed legacy feedback explicitly translates the moment from the actual root,
-matching numerical feedback. This preserves the full reported root wrench as
-an equivalent arm load; it does not introduce a separate model of how hardware
-and the patient share that load.
+Routed workflows retain patient-owned root commands. Freely carried catheters
+can use body-owned control in a separate configuration. Numerical feedback
+preserves the full reported root wrench as an equivalent arm load; it does not
+introduce a separate model of how hardware and the patient share that load.
 
 Proxy feedback is saved with selected settled resets and continuation snapshots.
 Changing coupling settings invalidates a continuation's configuration identity.
 The iterated solver remains an opt-in candidate until navigation, difficult
-coupling loads and performance pass their qualification gates. Legacy remains
-available for comparison and older recordings; its removal and the numerical
-arm default change are gated separately.
+coupling loads and performance pass their qualification gates. Legacy comparison
+and legacy recordings require their original compatible release.
 
 ### Coupling configuration and routed rotation readback
 

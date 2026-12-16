@@ -1,0 +1,32 @@
+diff --git a/gr00t/policy/gr00t_policy.py b/gr00t/policy/gr00t_policy.py
+index 6acf96f8..1a85b712 100644
+--- a/gr00t/policy/gr00t_policy.py
++++ b/gr00t/policy/gr00t_policy.py
+@@ -27,13 +27,9 @@ LOAD_ON_DEVICE_ENV = "I4H_GR00T_LOAD_ON_DEVICE"
+ def load_on_device(device: Union[int, str, torch.device]) -> Optional[torch.device]:
+     """The GPU to build and load the model on directly, or None to load it on the CPU first.
+ 
+-    Loading on the CPU and then converting and copying the weights tensor by tensor
+-    with model.to() took 25-126 s, varying several-fold per start, on DGX Station
+-    (GB300, aarch64), against 16-21 s on x86 (NVBug 7083331). Building the modules
+-    on the GPU and reading the shards straight into its memory leaves model.to()
+-    nothing to do. It keeps about 2 GiB more GPU memory reserved (1.9 GiB for the
+-    tray checkpoint on x86), so it is the default only on an aarch64 host with a
+-    discrete GPU; I4H_GR00T_LOAD_ON_DEVICE=1 or 0 chooses it anywhere.
++    QA measured the automatic on-device path 2-6x slower on DGX Station
++    (GB300, aarch64). Keep CPU-first loading by default on every platform;
++    I4H_GR00T_LOAD_ON_DEVICE=1 opts into the GPU path for controlled comparisons.
+     """
+     target = torch.device(device)
+     if target.type != "cuda":
+@@ -48,8 +44,8 @@ def load_on_device(device: Union[int, str, torch.device]) -> Optional[torch.devi
+         return None
+     if choice:
+         raise ValueError(f"{LOAD_ON_DEVICE_ENV} must be 1 or 0, got {choice!r}")
+-    if platform.machine() == "aarch64" and not torch.cuda.get_device_properties(target).is_integrated:
+-        return target
++    # NVBug 7083331: QA measured direct GPU loading 2-6x slower on GB300.
++    # Keep it opt-in until repeated Station loads and policy outputs qualify it.
+     return None
+ 
+ 

@@ -43,13 +43,14 @@ def test_help_states_defaults_and_refused_suites(monkeypatch) -> None:
 
 def test_gpu_smoke_workflows() -> None:
     assert [(smoke.workflow, smoke.mode) for smoke in run_tests.GPU_SMOKES] == [
-        ("surgical_reach_psm", "rule-based"),
-        ("surgical_lift_needle", "rule-based"),
+        ("surgical_coupled_poke", "rule-based"),
+        ("surgical_coupled_poke_chole", "rule-based"),
         ("assemble_trocar", "policy"),
         ("ultrasound_liver_scan", "rule-based"),
         ("scissor_pick_and_place", "rule-based"),
         ("endoluminal_navigation", "demo"),
-        ("endoluminal_navigation", "demo"),
+        ("endoluminal_navigation_arm", "demo"),
+        ("endoluminal_aorta_fluoroscopy", "demo"),
     ]
 
 
@@ -112,10 +113,10 @@ def test_a_workflow_smoke_records_one_headless_episode_through_run_sh(tmp_path, 
     monkeypatch.setattr(run_tests.subprocess, "Popen", _FakeRun(calls))
     monkeypatch.setattr(run_tests.tempfile, "mkdtemp", lambda **kwargs: str(tmp_path))
 
-    assert run_tests._run_workflow_smoke(_smoke("surgical_reach_psm"), timeout=30)
+    assert run_tests._run_workflow_smoke(_smoke("surgical_coupled_poke"), timeout=30)
     command = calls[0]
     assert command[0].endswith("run.sh")
-    assert command[1:4] == ["surgical_reach_psm", "--mode", "rule-based"]
+    assert command[1:4] == ["surgical_coupled_poke", "--mode", "rule-based"]
     assert command[command.index("--episodes") + 1] == "1"
     assert command[command.index("--seed") + 1] == "0"
     assert "--headless" in command
@@ -166,7 +167,7 @@ def test_a_workflow_smoke_requires_an_episode_result(tmp_path, monkeypatch) -> N
     monkeypatch.setattr(run_tests.subprocess, "Popen", _FakeRun([], success=None))
     monkeypatch.setattr(run_tests.tempfile, "mkdtemp", lambda **kwargs: str(tmp_path))
 
-    assert not run_tests._run_workflow_smoke(_smoke("surgical_lift_needle"), timeout=30)
+    assert not run_tests._run_workflow_smoke(_smoke("surgical_coupled_poke_chole"), timeout=30)
 
 
 def test_a_workflow_smoke_that_hangs_is_stopped_like_ctrl_c(tmp_path, monkeypatch) -> None:
@@ -174,7 +175,7 @@ def test_a_workflow_smoke_that_hangs_is_stopped_like_ctrl_c(tmp_path, monkeypatc
     monkeypatch.setattr(run_tests.subprocess, "Popen", _FakeRun(calls, hang=True))
     monkeypatch.setattr(run_tests.tempfile, "mkdtemp", lambda **kwargs: str(tmp_path))
 
-    assert not run_tests._run_workflow_smoke(_smoke("surgical_reach_psm"), timeout=30)
+    assert not run_tests._run_workflow_smoke(_smoke("surgical_coupled_poke"), timeout=30)
     assert calls[-1] == ["terminate"]
 
 

@@ -27,13 +27,15 @@ POLICY_ARENA_REV="c7edf3a9d5d8276565208f72422f8f8a0806d6cf"
 POLICY_ARENA_DIR="IsaacLab-Arena-c7edf3a"
 ISAACSIM_SKILLS_REV="74a9356b20250dd60337d90b4b4d913c9454d32b"
 ISAACSIM_SKILLS_DIR="IsaacSim-74a9356"
-# Physics (eb90380) integrates patient-fixed routing, explicit coupling ownership and settled-reset
-# continuation on Newton 1.9.0 / Warp 1.19 / MuJoCo Core-Warp 4.1.
+# Physics (dd4dc91) preserves validated rod rest lengths (NVBug 7247751) while sharing
+# material across anatomy variants (#95); it also includes the VBD reproduction criterion (#96).
+# Patient-fixed routing, coupling ownership, settled reset and per-env anatomy (#93) remain
+# on Newton 1.9.0 / Warp 1.19 / MuJoCo Core-Warp 4.1.
 # The sensor simulation (v0.10.0-rc5) and patient twin (v0.10.0-rc4) pins keep the matching vessel territory sidecar
 # contract; the twin includes the --allow-disconnected-centerline build opt-out (twin #51,
 # NVBug 7198901). Override *_REF for qualification;
 # release defaults always name an immutable physics commit.
-I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-60e822b7ff150fbdb34620c7c2ae5b7ae363e11b}"
+I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-c406875fa9ca31fa7b139f1b16939a8254e6c4f0}"
 I4H_PHYSICS_SIM_DIR="i4h-physics-simulation"
 I4H_SENSOR_SIM_REF="${I4H_SENSOR_SIM_REF:-25ed548696dd1a69b51eba63fe34be8c48ce6635}"
 I4H_SENSOR_SIM_DIR="i4h-sensor-simulation"
@@ -247,50 +249,28 @@ for retired in i4h-physics-simulation-internal i4h-sensor-simulation-internal i4
   fi
 done
 
-# A ref that resolves cleanly can still be the wrong solver. The catheter scenes need a
-# coupled-arm contract that i4h-physics-simulation has carried only since v0.9.0,
-# so an older pin or a bisect ref can land a tree without it, and then setup succeeds and
-# the run fails much later as a missing attribute during solver initialization -- which
-# reads like a scene bug. Fail here instead, while the ref that produced the tree is still
-# in hand and before Isaac Sim or RLinf has started.
-#
-# A presence check on the source rather than a signature check: these are Warp solver methods
-# whose call sites are built at runtime, so there is nothing importable to introspect without
-# standing up the solver, and `proximal_reaction` may be a property rather than a def. A ref
-# that lacks the contract does not mention the names at all, which is the case worth catching.
-if [[ -d "${THIRD_PARTY_DIR}/${I4H_PHYSICS_SIM_DIR}/.git" ]]; then
-  missing_solver_api=()
-  for symbol in register_rod set_root_pose_gpu proximal_reaction; do
-    grep -rqw --include='*.py' "${symbol}" "${THIRD_PARTY_DIR}/${I4H_PHYSICS_SIM_DIR}" \
-      || missing_solver_api+=("${symbol}")
-  done
-  if [[ "${#missing_solver_api[@]}" -gt 0 ]]; then
-    echo "[${LOG_PREFIX}] i4h-physics-simulation @ ${I4H_PHYSICS_SIM_REF} does not carry the" >&2
-    echo "[${LOG_PREFIX}] coupled-arm solver contract: ${missing_solver_api[*]}" >&2
-    echo "[${LOG_PREFIX}] The catheter arm scenes need physics simulation v0.9.0 or later. Unset" >&2
-    echo "[${LOG_PREFIX}] I4H_PHYSICS_SIM_REF to use the release default, or set it to a commit that" >&2
-    echo "[${LOG_PREFIX}] carries the contract." >&2
-    exit 1
-  fi
-  echo "[${LOG_PREFIX}] i4h-physics-simulation carries the coupled-arm solver contract"
+# Reject physics revisions that cannot construct numerical navigation before simulator startup.
+# This versioned capability declaration belongs to the numerical package; no legacy
+# source tree or importable simulator installation is needed for setup.
+physics_checkout="${THIRD_PARTY_DIR}/${I4H_PHYSICS_SIM_DIR}"
+if git -C "${physics_checkout}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  python3 - "${physics_checkout}" <<'PY_CAPABILITIES'
+import json
+import sys
+from pathlib import Path
 
-  # Same reasoning for --patient-twin given once per environment, which needs the solver's
-  # per-env anatomy batch: one vessel tree, route and catheter length per environment.
-  missing_solver_api=()
-  for symbol in from_trees from_envs env_segment_lengths; do
-    grep -rqw --include='*.py' "${symbol}" "${THIRD_PARTY_DIR}/${I4H_PHYSICS_SIM_DIR}" \
-      || missing_solver_api+=("${symbol}")
-  done
-  if [[ "${#missing_solver_api[@]}" -gt 0 ]]; then
-    echo "[${LOG_PREFIX}] i4h-physics-simulation @ ${I4H_PHYSICS_SIM_REF} does not carry the" >&2
-    echo "[${LOG_PREFIX}] per-environment anatomy solver contract: ${missing_solver_api[*]}" >&2
-    echo "[${LOG_PREFIX}] Unset I4H_PHYSICS_SIM_REF to use the pinned default, or set it to a commit" >&2
-    echo "[${LOG_PREFIX}] that carries the contract." >&2
-    exit 1
-  fi
-  echo "[${LOG_PREFIX}] i4h-physics-simulation carries the per-environment anatomy solver contract"
-  # The pinned physics revision reads Model.body_label and accepts E+1 masks;
-  # the previous host-side ModelBuilder lookup patch is no longer needed.
+manifest = Path(sys.argv[1]) / "numerical_sim/endoluminal/src/i4h_endoluminal/navigation_capabilities.json"
+required = {"rod_anatomy_variants", "variant_rest_lengths", "explicit_lumen_padding",
+            "per_environment_mount_offsets", "portable_world_continuation"}
+try:
+    data = json.loads(manifest.read_text())
+    if data.get("schema_version") != 1 or not required <= set(data.get("capabilities", [])):
+        raise ValueError("missing numerical navigation capabilities")
+except (OSError, ValueError, TypeError) as error:
+    raise SystemExit(f"[i4h-workflows third_party setup] incompatible physics revision: {error}. "
+                     "Unset I4H_PHYSICS_SIM_REF to use the pinned numerical navigation release.") from error
+print("[i4h-workflows third_party setup] numerical navigation capabilities verified")
+PY_CAPABILITIES
 fi
 
 if [[ -d "${THIRD_PARTY_DIR}/${ISAACLAB_DIR}/.git" ]]; then
@@ -405,6 +385,12 @@ if [[ -d "${THIRD_PARTY_DIR}/${ISAACLAB_ARENA_DIR}/.git" ]]; then
   apply_patch_once "IsaacLab-Arena fresh physics scene per episode hook" \
     "${THIRD_PARTY_DIR}/${ISAACLAB_ARENA_DIR}" \
     "${THIRD_PARTY_DIR}/isaaclab_arena_fresh_physics_per_episode.patch"
+
+  # The progress snapshot after every step read five GPU values per env, each a wait for the GPU:
+  # 330 waits a step at 64 envs. It now copies each tensor to the host once.
+  apply_patch_once "IsaacLab-Arena progress snapshot host reads" \
+    "${THIRD_PARTY_DIR}/${ISAACLAB_ARENA_DIR}" \
+    "${THIRD_PARTY_DIR}/isaaclab_arena_progress_snapshot_host_reads.patch"
 fi
 
 if [[ -d "${THIRD_PARTY_DIR}/${LEROBOT_DIR}/.git" ]]; then
@@ -417,7 +403,9 @@ if [[ -d "${THIRD_PARTY_DIR}/${GR00T_15_DIR}/.git" ]]; then
   # The load patch edits the model loading the future-tokens patch added, so once both are
   # applied only the load patch reverses cleanly; it stands for the pair.
   if git -C "${THIRD_PARTY_DIR}/${GR00T_15_DIR}" apply --check -R \
-    "${THIRD_PARTY_DIR}/gr00t_n15_load_on_device.patch" >/dev/null 2>&1; then
+    "${THIRD_PARTY_DIR}/gr00t_n15_load_on_device.patch" >/dev/null 2>&1 || \
+    git -C "${THIRD_PARTY_DIR}/${GR00T_15_DIR}" apply --check -R \
+    "${THIRD_PARTY_DIR}/gr00t_n15_load_opt_in.patch" >/dev/null 2>&1; then
     echo "[${LOG_PREFIX}] Isaac-GR00T N1.5 action-head future tokens and load-on-device patches already applied"
   else
     apply_patch_once "Isaac-GR00T N1.5 action-head future tokens" \
@@ -427,12 +415,21 @@ if [[ -d "${THIRD_PARTY_DIR}/${GR00T_15_DIR}/.git" ]]; then
       "${THIRD_PARTY_DIR}/${GR00T_15_DIR}" \
       "${THIRD_PARTY_DIR}/gr00t_n15_load_on_device.patch"
   fi
+  apply_patch_once "Isaac-GR00T N1.5 GPU loading opt-in (NVBug 7083331)" \
+    "${THIRD_PARTY_DIR}/${GR00T_15_DIR}" \
+    "${THIRD_PARTY_DIR}/gr00t_n15_load_opt_in.patch"
 fi
 
 if [[ -d "${THIRD_PARTY_DIR}/${GR00T_16_DIR}/.git" ]]; then
-  apply_patch_once "Isaac-GR00T N1.6 load-on-device" \
+  if ! git -C "${THIRD_PARTY_DIR}/${GR00T_16_DIR}" apply --check -R \
+    "${THIRD_PARTY_DIR}/gr00t_n16_load_opt_in.patch" >/dev/null 2>&1; then
+    apply_patch_once "Isaac-GR00T N1.6 load-on-device" \
     "${THIRD_PARTY_DIR}/${GR00T_16_DIR}" \
     "${THIRD_PARTY_DIR}/gr00t_n16_load_on_device.patch"
+  fi
+  apply_patch_once "Isaac-GR00T N1.6 GPU loading opt-in (NVBug 7083331)" \
+    "${THIRD_PARTY_DIR}/${GR00T_16_DIR}" \
+    "${THIRD_PARTY_DIR}/gr00t_n16_load_opt_in.patch"
 fi
 
 if [[ -d "${THIRD_PARTY_DIR}/${RLINF_DIR}/.git" ]]; then

@@ -13,8 +13,8 @@ import torch
 from i4h_arena.medical.carm import CArmState, PerPatientCArmStateProvider
 from i4h_arena.medical.catheter import CatheterState
 from i4h_arena.medical.catheter_drive import LumenClamp, RouteRailedIntroducer
+from i4h_arena.medical.catheter_spec import CatheterEnvAnatomy, CatheterRodSpec
 from i4h_arena.medical.navigation_reward import _route_tensors, _segment_radii, project_to_route
-from i4h_arena.medical.newton_catheter_physics import CatheterEnvAnatomy, CatheterRodSpec
 from i4h_arena.medical.patient_assignment import normalize_patient_twins
 from i4h_arena.medical.route_progress import is_per_env_routes, route_for_env
 
@@ -195,6 +195,34 @@ def test_spec_tip_has_to_fit_the_shortest_catheter():
 
     with pytest.raises(ValueError, match="tip_length_m"):
         CatheterRodSpec(num_envs=2, tip_length_m=0.05, env_anatomies=anatomies)
+
+
+def test_anatomies_serialize_into_hydra_composition():
+    from isaaclab.utils import configclass
+    from omegaconf import OmegaConf
+
+    anatomies = (_anatomy(SHORT, SHORT_RADII, 0.08, "a.yaml"), _anatomy(LONG, LONG_RADII, 0.12, "b.yaml"))
+
+    @configclass
+    class Holder:
+        rod_spec: CatheterRodSpec = CatheterRodSpec(num_envs=2, tip_length_m=0.02, env_anatomies=anatomies)
+
+    composed = OmegaConf.to_container(OmegaConf.create(Holder().to_dict()))
+    second = composed["rod_spec"]["env_anatomies"][1]
+    assert second["patient_twin_manifest"] == "b.yaml" and second["length_m"] == 0.12
+    np.testing.assert_allclose(second["initial_path_world_m"], LONG)
+
+
+def test_a_shared_patient_reports_containment_in_every_environment():
+    from i4h_arena.medical.numerical_catheter import NumericalCatheterAsset
+
+    # The sensor's spec copy keeps num_envs at 1 when every env shares the patient.
+    spec = CatheterRodSpec(tip_length_m=0.02, length_m=0.08, initial_path_world_m=SHORT, lumen_radii_m=SHORT_RADII)
+    sensor = SimpleNamespace(cfg=SimpleNamespace(rod_spec=spec))
+    points = spec.initial_positions()
+
+    first = NumericalCatheterAsset.report_containment(sensor, points, 0)
+    assert first and NumericalCatheterAsset.report_containment(sensor, points, 1) == first
 
 
 class _Provider:

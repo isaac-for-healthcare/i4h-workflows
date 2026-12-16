@@ -1,0 +1,82 @@
+{
+  "_doc": "Settings whose change alters what a workflow means, not only how fast it runs (skills/i4h-workflow-profile/SKILL.md, Optimize). A profiling proposal that touches one is out of scope unless the user explicitly asks for it. Read by scripts/profile_proposal.py and local-agent/opencode-plugin/profile-approval.js; each pattern is a case-insensitive regular expression matched against the proposal's change text and setting names, each file a repository path matched against its files. `owners` maps each step phase to its owning code (SKILL.md, Map phases to owners); `not_optimizations` are run settings a proposal must not offer as an optimization.",
+  "settings": [
+    {
+      "name": "step cap",
+      "patterns": [
+        "\\b(?:max_)?episode[_ ]steps\\b",
+        "\\bstep[_ ]cap\\b",
+        "\\bepisode_length_s\\b",
+        "\\bmax_steps\\b"
+      ]
+    },
+    {
+      "name": "success rule",
+      "patterns": [
+        "\\bsuccess[_ ](?:rule|term|condition|threshold|tolerance|radius)s?\\b",
+        "\\bsuccess_[a-z_]+\\b"
+      ]
+    },
+    {
+      "name": "physics time step",
+      "patterns": [
+        "\\bsim(?:ulation)?[._ ]?dt\\b",
+        "\\bphysics[_ ]?dt\\b",
+        "\\bphysics time step\\b",
+        "\\btime[_ ]?step size\\b",
+        "\\bdt\\b"
+      ]
+    },
+    {
+      "name": "decimation",
+      "patterns": [
+        "\\bdecimation\\b"
+      ]
+    },
+    {
+      "name": "solver iterations",
+      "patterns": [
+        "\\b[a-z0-9_]*iterations?\\b",
+        "\\bsolver[_ ][a-z0-9_]+\\b",
+        "\\b[a-z0-9_]*sweeps\\b",
+        "\\b[a-z0-9_]*containment_passes\\b",
+        "\\b[a-z0-9_]*substeps\\b",
+        "\\bsubstep count\\b"
+      ]
+    },
+    {
+      "name": "camera input a policy consumes",
+      "patterns": [
+        "\\b(?:camera|image|fluoro(?:scopy)?)[a-z0-9_ .-]{0,40}\\b(?:resolution|width|height|rate|fps|update_period)\\b",
+        "\\bfluoro_resolution\\b"
+      ]
+    },
+    {
+      "name": "recorded HDF5 contract",
+      "patterns": [
+        "\\bhdf5\\b[a-z0-9_ .-]{0,40}\\b(?:field|camera|key)s?\\b",
+        "\\brecorded (?:field|camera)s?\\b"
+      ],
+      "files": [
+        "common/i4h_common/episode.py"
+      ]
+    }
+  ],
+  "owners": {
+    "tick": "the --policy_type ./run.sh show prints: a policy under arena/i4h_arena/policies/ or the stack under tasks/<stack>/ that serves it",
+    "env.step": "the Scene under arena/i4h_arena/scenes/, its manifest and config under arena/i4h_arena/envcfg/, and sensors under arena/i4h_arena/sensors/",
+    "record": "the recorder terms the environment declares, under arena/i4h_arena/environments.py, arena/i4h_arena/envcfg/ and arena/i4h_arena/medical/"
+  },
+  "not_optimizations": [
+    {
+      "name": "headless or visible switch",
+      "patterns": [
+        "\\b(?:run|runs|running|switch|switching|use|using|make|launch|profile|evaluate)\\b[^.\\n]{0,60}(?<!for )(?<!in )(?<!during )(?<!with )\\bheadless\\b",
+        "--headless\\b",
+        "\\b(?:visible|viewport)\\b[a-z ]{0,30}\\b(?:off|disabled?|instead|skip)\\b",
+        "\\bno[_ -]?(?:viewport|render(?:ing)?)\\b"
+      ],
+      "why": "a headless and a visible run are different workloads, never compared (skills/i4h-workflow-profile/SKILL.md, Fix every input that changes per-step cost); propose a change to code this repository owns"
+    }
+  ]
+}

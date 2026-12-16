@@ -11,6 +11,37 @@ import torch
 from i4h_arena.medical import navigation_continuation as continuation
 
 
+def test_recording_reconstructs_effective_coupling_after_launch_overrides_are_removed(monkeypatch):
+    from i4h_arena.medical import fluoroscopy_continuation, navigation_parameters
+    from i4h_arena.medical.catheter_spec import CatheterRodSpec, numerical_coupling_settings
+
+    spec = CatheterRodSpec()
+    effective = numerical_coupling_settings(
+        spec,
+        {
+            "I4H_CATHETER_COUPLING": "proxy",
+            "I4H_CATHETER_COUPLING_ITERATIONS": "3",
+            "I4H_CATHETER_COUPLING_RELAXATION": "aitken",
+        },
+    )
+    for variable in ("I4H_CATHETER_COUPLING", "I4H_CATHETER_COUPLING_ITERATIONS", "I4H_CATHETER_COUPLING_RELAXATION"):
+        monkeypatch.delenv(variable, raising=False)
+    env = SimpleNamespace(
+        cfg=SimpleNamespace(
+            navigation_rod_spec=spec,
+            sim=SimpleNamespace(physics=SimpleNamespace(solver_cfg=SimpleNamespace(mounts=None, **effective))),
+        ),
+        i4h=SimpleNamespace(physics=SimpleNamespace(iterations=1), systems=[], scene=object()),
+        scene={"fluoroscopy": SimpleNamespace(cfg=object())},
+    )
+    monkeypatch.setattr(navigation_parameters, "capture", lambda *args: {})
+    monkeypatch.setattr(fluoroscopy_continuation, "configuration", lambda *args: {})
+    values = continuation.episode_configuration(env, 0)
+    values.pop("patient_twin_sha256")
+    replay_spec = CatheterRodSpec(**values)
+    assert numerical_coupling_settings(replay_spec, {}) == effective
+
+
 def test_invalid_snapshot_does_not_forward_or_mutate_host(monkeypatch):
     value = torch.tensor([[1.0, 2.0], [3.0, 4.0]])
     calls = []
@@ -194,7 +225,12 @@ def test_portable_host_arrays_exclude_physics_owned_proxy_feedback(monkeypatch):
             "catheter": SimpleNamespace(_data=data),
             "fluoroscopy": sensor,
             "robot": SimpleNamespace(
-                data=SimpleNamespace(joint_pos=SimpleNamespace(torch=t), joint_vel=SimpleNamespace(torch=t))
+                actuators=SimpleNamespace(
+                    target_command=SimpleNamespace(
+                        position=SimpleNamespace(torch=t + 1), velocity=SimpleNamespace(torch=t + 2)
+                    )
+                ),
+                data=SimpleNamespace(joint_pos=SimpleNamespace(torch=t), joint_vel=SimpleNamespace(torch=t)),
             ),
         },
         i4h=SimpleNamespace(
@@ -208,10 +244,13 @@ def test_portable_host_arrays_exclude_physics_owned_proxy_feedback(monkeypatch):
     monkeypatch.setattr(fluoroscopy_sources, "bind_fluoroscopy_sources", lambda env: None)
     arrays = continuation.host_arrays(env)
     assert arrays["action"] is t
+    torch.testing.assert_close(arrays["robot_target_pos"], t + 1)
+    torch.testing.assert_close(arrays["robot_target_vel"], t + 2)
     assert not any(name.startswith("feedback_") for name in arrays)
 
 
-def test_persisted_numerical_recording_keeps_portable_feedback_and_host_state(tmp_path):
+@pytest.fixture
+def driver():
     import importlib.util
     from pathlib import Path
 
@@ -219,6 +258,10 @@ def test_persisted_numerical_recording_keeps_portable_feedback_and_host_state(tm
     spec = importlib.util.spec_from_file_location("qualify_portable_navigation", path)
     driver = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(driver)
+    return driver
+
+
+def test_persisted_numerical_recording_keeps_portable_feedback_and_host_state(tmp_path, driver):
     snapshot = {
         "identity": np.array([[1, 2, 3]], np.uint8),
         "numerical": {
@@ -231,8 +274,41 @@ def test_persisted_numerical_recording_keeps_portable_feedback_and_host_state(tm
             "controller": np.array([[0.2, 0.4]], np.float32),
         },
     }
-    restored = driver.write_recording(snapshot, tmp_path / "recording.hdf5")
+    scene = {"articulation": {"robot": {"joint_velocity": torch.arange(7, dtype=torch.float32)}}}
+    restored = driver.write_recording(snapshot, tmp_path / "recording.hdf5", scene)
+    initial = driver.read_initial_state(tmp_path / "recording.hdf5", "cpu")
+    torch.testing.assert_close(initial["articulation"]["robot"]["joint_velocity"], torch.arange(7.0)[None])
     driver.equal(snapshot, restored)
     driver.equal(snapshot, driver.read_recording(tmp_path / "recording.hdf5"))
     assert restored["numerical"]["proxy_feedback_v1"].dtype == np.float32
     assert restored["numerical"]["proxy_feedback_layout_v1"].dtype == np.uint8
+
+
+def test_selected_proxy_recording_reconstructs_only_its_patient_and_mount(tmp_path, driver):
+    from i4h_arena.medical.catheter_spec import CatheterEnvAnatomy, CatheterRodSpec
+    from i4h_common.navigation_replay import episode_configuration
+
+    patients = []
+    for i, length in enumerate((0.3, 0.4)):
+        manifest = tmp_path / f"patient_{i}.yaml"
+        manifest.write_text(f"patient_id: patient_{i}")
+        patients.append(
+            CatheterEnvAnatomy(str(manifest), (i, 0, 0), (1, 0, 0), length, ((i, 0, 0), (i + length, 0, 0)))
+        )
+    offsets = [((x, 0, 0), (0, 0, 0, 1)) for x in (0.01, 0.03)]
+    solver = SimpleNamespace(mounts={"catheter": {"offset": {"per_env": offsets}}}, coupling_solver="proxy")
+    rod = CatheterRodSpec(num_envs=2, env_anatomies=tuple(patients), rigid_bodies_enabled=True, vessel_enabled=False)
+    env = SimpleNamespace(
+        num_envs=2,
+        cfg=SimpleNamespace(navigation_rod_spec=rod, sim=SimpleNamespace(physics=SimpleNamespace(solver_cfg=solver))),
+        i4h=SimpleNamespace(physics=SimpleNamespace(iterations=8), systems=[], scene=object()),
+        scene={"fluoroscopy": SimpleNamespace(cfg=SimpleNamespace(to_dict=lambda: {"backend": "synthetic"}))},
+    )
+    recording = tmp_path / "selected.hdf5"
+    driver.write_recording({"host": {"episode_configuration": continuation.configuration_rows(env)[1:]}}, recording)
+    (tmp_path / "patient_0.yaml").unlink()
+    selected = episode_configuration(recording)
+    assert selected["length_m"] == 0.4
+    assert selected["mount_offset_override"] == [list(row) for row in offsets[1]]
+    assert selected["coupling_solver"] == "proxy"
+    assert selected["patient_twin_manifest"] == patients[1].patient_twin_manifest

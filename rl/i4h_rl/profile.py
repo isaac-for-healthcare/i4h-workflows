@@ -224,6 +224,13 @@ class RLProfile:
             raise ProfileError(f"{path}: navigation profiles require explicit simulation.catheter_backend")
         if not navigation_scene and catheter_backend is not None:
             raise ProfileError(f"{path}: simulation.catheter_backend applies only to navigation scenes")
+        if navigation_scene and catheter_backend == "legacy":
+            from i4h_common.catheter_backend import resolve_backend
+
+            try:
+                resolve_backend(catheter_backend, scene=raw["scene"])
+            except ValueError as error:
+                raise ProfileError(f"{path}: {error}") from error
 
         resources_raw = raw.get("resources")
         resources = None

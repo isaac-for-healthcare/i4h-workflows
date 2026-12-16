@@ -56,11 +56,9 @@ class EndoluminalNavigationArmScene(EndoluminalNavigationScene):
         Its seven joints reach the recorded state, which is why the manifest is
         sixteen wide where the observation is fifteen.
         """
-        from i4h_arena.embodiments.franka_catheter import FrankaCatheterEmbodiment
+        from i4h_arena.envcfg.endoluminal_navigation.numerical import NumericalFrankaCatheterEmbodiment
 
-        embodiment = FrankaCatheterEmbodiment
-        if self._catheter_backend == "numerical":
-            from i4h_arena.envcfg.endoluminal_navigation.numerical import NumericalFrankaCatheterEmbodiment
-
-            embodiment = NumericalFrankaCatheterEmbodiment
-        return embodiment(patient_twin_manifest=getattr(self.args, "patient_twin", None))
+        embodiment = NumericalFrankaCatheterEmbodiment
+        return self._configure_replay_embodiment(
+            embodiment(patient_twin_manifest=getattr(self.args, "patient_twin", None))
+        )

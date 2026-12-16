@@ -141,9 +141,9 @@ def test_joint_positions_are_recorded_from_the_device_when_the_provider_offers_t
 
 @pytest.mark.parametrize("bend", [None, torch.tensor([0.3, -0.2])])
 def test_the_rods_device_joint_positions_match_its_joint_state(bend) -> None:
-    from i4h_arena.medical.xpbd_catheter import XpbdCatheterAsset
+    from i4h_arena.medical.catheter_asset import CatheterAsset
 
-    rod = object.__new__(XpbdCatheterAsset)
+    rod = object.__new__(CatheterAsset)
     rod._num_envs, rod._device, rod._tip_bend_rad = 2, "cpu", bend
     rod._data = SimpleNamespace(insertion_m=None, rotation_rad=None, command=None)
     np.testing.assert_array_equal(rod.joint_positions().numpy(), rod.joint_state().pos)
