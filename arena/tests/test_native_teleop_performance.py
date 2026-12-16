@@ -211,7 +211,7 @@ def test_explicit_cuda_failure_is_actionable(monkeypatch):
 def test_empty_sensor_mask_skips_even_provider_and_renderer_initialization():
     ns = functions(
         ROOT / "arena/i4h_arena/sensors/fluoroscopy.py",
-        {"FluoroscopySensor"},
+        {"FluoroscopySensor", "_snapshot_selected"},
         dict(
             SensorBase=object,
             wp=SimpleNamespace(to_torch=lambda x: x),
@@ -276,7 +276,7 @@ def test_partial_sensor_mask_preserves_unselected_buffers_and_frames():
 
     ns = functions(
         ROOT / "arena/i4h_arena/sensors/fluoroscopy.py",
-        {"FluoroscopySensor"},
+        {"FluoroscopySensor", "_snapshot_selected"},
         dict(
             SensorBase=object,
             wp=SimpleNamespace(to_torch=lambda x: x),
@@ -440,7 +440,7 @@ def test_sensor_reset_invalidates_only_selected_display_environments(selected):
 
     ns = functions(
         ROOT / "arena/i4h_arena/sensors/fluoroscopy.py",
-        {"FluoroscopySensor"},
+        {"FluoroscopySensor", "_snapshot_selected"},
         dict(SensorBase=Base, SlangFluoroscopyRenderer=type("Renderer", (), {}), np=np, torch=torch),
     )
     sensor = object.__new__(ns["FluoroscopySensor"])
@@ -463,7 +463,7 @@ def test_sensor_reset_mask_has_priority_and_preserves_peer_revisions():
 
     ns = functions(
         ROOT / "arena/i4h_arena/sensors/fluoroscopy.py",
-        {"FluoroscopySensor"},
+        {"FluoroscopySensor", "_snapshot_selected"},
         dict(
             SensorBase=Base,
             SlangFluoroscopyRenderer=type("Renderer", (), {}),

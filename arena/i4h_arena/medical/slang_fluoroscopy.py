@@ -567,6 +567,8 @@ class SlangFluoroscopyRenderer:
         self._dsa_renderer = None
         # The last march of each renderer, keyed by its id: (rotations, translations, transmission).
         self._marches: dict[int, tuple[np.ndarray, np.ndarray, torch.Tensor]] = {}
+        # The last frame's projections: (detector size, (N, 9) C-arm poses, owners, projections).
+        self._projections: tuple[tuple[float, float], np.ndarray, list, list[ProjectionGeometry]] | None = None
         if self._dsa and vessel_contrast:
             # Nothing to build: the mask is the carved volume this renderer already produces, so
             # subtraction needs no second pass over the anatomy.
@@ -796,7 +798,7 @@ class SlangFluoroscopyRenderer:
         if carm is not None and carm.num_envs != num_envs:
             raise ValueError(f"C-arm state has {carm.num_envs} environments; catheter has {num_envs}")
         env_mask = host_env_mask(env_mask, num_envs)
-        projections = [self._projection_for(carm, env_index) for env_index in range(num_envs)]
+        projections = self._projections_for(carm, num_envs)
         # Carved anatomy with no contrast and no instrument: exactly the mask frame a DSA run
         # acquires before injecting, held here rather than recorded because it is deterministic.
         with nvtx_range("fluoroscopy.drr"):
@@ -969,6 +971,31 @@ class SlangFluoroscopyRenderer:
             _composite_overlay(dsa_rgb, layers[1]) if annotate else dsa_rgb,
             _composite_overlay(dsa_guidance, layers[0]),
         )
+
+    def _projections_for(self, carm: CArmState | None, num_envs: int) -> list[ProjectionGeometry]:
+        """Every environment's projection, solving only those whose patient or C-arm pose changed.
+
+        A projection depends only on the patient, the C-arm pose and the detector, so an
+        environment whose three match the last frame's exactly keeps its last projection: a static
+        C-arm solves each environment once instead of on every frame.
+        """
+        if carm is None:
+            return [self._projection_for(None, env_index) for env_index in range(num_envs)]
+        poses = np.concatenate((carm.source_world_m, carm.detector_center_world_m, carm.detector_x_axis_world), axis=1)
+        owners = [self._owner(env_index) for env_index in range(num_envs)]
+        detector = tuple(carm.detector_size_m)
+        last = self._projections
+        if last is None or last[0] != detector or last[1].shape != poses.shape:
+            stale = range(num_envs)
+            projections: list[ProjectionGeometry] = [None] * num_envs
+        else:
+            moved = np.any(poses != last[1], axis=1)
+            stale = [env for env in range(num_envs) if moved[env] or owners[env] is not last[2][env]]
+            projections = list(last[3])
+        for env_index in stale:
+            projections[env_index] = self._projection_for(carm, env_index)
+        self._projections = (detector, poses, owners, projections)
+        return projections
 
     def _projection_for(self, carm: CArmState | None, env_index: int) -> ProjectionGeometry:
         owner = self._owner(env_index)

@@ -570,7 +570,7 @@ def test_the_simulator_accepts_every_scene_argument_the_twin_needs():
 @pytest.mark.parametrize("path", [PROFILE_PATH, ARM_PROFILE_PATH])
 def test_both_catheter_profiles_name_the_solver_they_train_on(path):
     """Armless navigation defaults to numerical, so RL explicitly names its legacy training solver."""
-    assert RLProfile.load(path).simulation.catheter_backend == "legacy"
+    assert RLProfile.load(path).simulation.catheter_backend == "numerical"
 
 
 def test_every_rl_launcher_passes_the_profiles_solver():
@@ -580,15 +580,15 @@ def test_every_rl_launcher_passes_the_profiles_solver():
 
     profile = RLProfile.load(PROFILE_PATH)
     simulator = _simulation_args(profile.simulation)
-    assert simulator[simulator.index("--catheter-backend") + 1] == "legacy"
+    assert simulator[simulator.index("--catheter-backend") + 1] == "numerical"
     evaluation = _evaluation_command(
         Path("python"), profile, Path("model.pt"), episodes=1, num_envs=1, output=Path("out.json")
     )
-    assert evaluation[evaluation.index("--catheter-backend") + 1] == "legacy"
+    assert evaluation[evaluation.index("--catheter-backend") + 1] == "numerical"
     required = ["--scene", "endoluminal_navigation", "--socket", "/tmp/s", "--ready-file", "/tmp/r"]
     sizes = ["--num-envs", "1", "--max-episode-steps", "8", "--env-spacing", "2.0", "--presets", "physx"]
     args = _parser().parse_args([*required, *sizes, *simulator])
-    assert _scene_args(args).catheter_backend == "legacy"
+    assert _scene_args(args).catheter_backend == "numerical"
 
 
 @pytest.mark.parametrize("path", [PROFILE_PATH, ARM_PROFILE_PATH])
@@ -919,4 +919,4 @@ def test_profile_show_names_the_solver():
     from i4h_rl.cli import _render
 
     text = _render(RLProfile.load(PROFILE_PATH), num_envs=1, epochs=1)
-    assert "catheter backend: legacy" in text
+    assert "catheter backend: numerical" in text

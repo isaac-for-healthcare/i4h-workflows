@@ -113,15 +113,7 @@ class CatheterEpisodeDiagnostics:
         straight track -- which has no lumen to measure against -- records the
         tip alone instead of failing.
         """
-        from i4h_arena.medical.newton_catheter_physics import active_handle
-
-        handle = active_handle()
-        if handle is None:
-            return {}
-        report = handle.report_containment(points, env_index)
-        if report is None:
-            return {}
-        return {name: float(report[name]) for name in RECORDED_CONTAINMENT_FIELDS if name in report}
+        return {}
 
 
 def _to_numpy(values: Any) -> Any:

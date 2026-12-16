@@ -516,6 +516,7 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
             f"{'record_demos.py' if mode == 'teleop' else 'replay_demos.py'}; profile a policy or rule-based mode"
         )
 
+    selected_episode = args.episode
     catheter_backend = None
     if workflow.scene in DEFAULT_BACKENDS:
         from i4h_common.catheter_backend import resolve_backend
@@ -532,18 +533,47 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
                 from i4h_common.catheter_backend import recording_provenance
 
                 provenance = recording_provenance(_caller_path(args.replay))
-                if args.patient_twin is None:
-                    args.patient_twin = (
-                        tuple(provenance["patient_twins"])
-                        if provenance.get("patient_twins")
-                        else provenance.get("patient_twin")
+                from i4h_common.navigation_replay import episode_configuration
+
+                if native_args.select_episodes:
+                    if args.episode is not None:
+                        raise ValueError("choose --episode or native --select_episodes, not both")
+                    selected_episode = native_args.select_episodes[0]
+                if installed_workflows_source() != provenance["workflows_source_sha256"]:
+                    raise ValueError(
+                        "recorded Workflows source differs from the imported implementation; "
+                        "restore the recording's original compatible Workflows release before replay"
                     )
-                if args.patient_twin and provenance.get("patient_twin_sha256"):
-                    paths = _patient_paths(args.patient_twin)
-                    actuals = [hashlib.sha256(path.read_bytes()).hexdigest() for path in paths]
-                    expected = provenance.get("patient_twin_sha256s", [provenance["patient_twin_sha256"]])
-                    if actuals != expected:
-                        raise ValueError("replay patient anatomy differs from recording")
+                recorded_episode = episode_configuration(_caller_path(args.replay), selected_episode)
+                for index in native_args.select_episodes[1:]:
+                    if episode_configuration(_caller_path(args.replay), index) != recorded_episode:
+                        raise ValueError(
+                            "selected navigation episodes contain different patients/configurations; "
+                            "replay one with --episode N"
+                        )
+                sensor_settings = recorded_episode.get("fluoroscopy_settings") or {}
+                for requested, field in ((args.fluoro_backend, "backend"), (args.hu_to_mu, "hu_to_mu_preset")):
+                    if requested is not None and sensor_settings and requested != sensor_settings.get(field):
+                        raise ValueError(f"replay {field} differs from the recorded fluoroscopy configuration")
+                if args.vessel_contrast and sensor_settings and not sensor_settings.get("vessel_contrast"):
+                    raise ValueError("replay vessel contrast differs from the recorded fluoroscopy configuration")
+                if "--no_fluoro_dsa" in extra and sensor_settings.get("dsa"):
+                    raise ValueError("replay DSA differs from the recorded fluoroscopy configuration")
+                patient = recorded_episode.get("patient_twin_manifest")
+                recorded_patients = provenance.get("patient_twins", [provenance.get("patient_twin")])
+                recorded_hashes = provenance.get("patient_twin_sha256s", [provenance.get("patient_twin_sha256")])
+                if len(recorded_patients) != len(recorded_hashes):
+                    raise ValueError("replay patient anatomy differs from recording provenance")
+                if patient and patient in recorded_patients:
+                    expected_hash = recorded_hashes[recorded_patients.index(patient)]
+                    if expected_hash and hashlib.sha256(Path(patient).read_bytes()).hexdigest() != expected_hash:
+                        raise ValueError("replay patient anatomy differs from recording provenance")
+                if args.patient_twin is None:
+                    args.patient_twin = patient
+                elif [str(path) for path in _patient_paths(args.patient_twin)] != ([patient] if patient else []):
+                    raise ValueError("replay patient anatomy differs from selected episode")
+                if args.num_envs not in (None, 1):
+                    raise ValueError("navigation replay runs one selected episode at a time; use --envs 1")
                 if (
                     catheter_backend == "numerical"
                     and installed_numerical_revision() != provenance["numerical_sim_revision"]
@@ -569,22 +599,6 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
         )
     if len(_patient_paths(args.patient_twin)) > 1 and len(_patient_paths(args.patient_twin)) != (args.num_envs or 1):
         raise UsageError("--patient-twin must be given once or once per environment")
-    if catheter_backend == "numerical" and len(_patient_paths(args.patient_twin)) > 1:
-        if mode == "replay":
-            raise UsageError(
-                "numerical replay needs one patient twin shared by every environment; "
-                "replay with the recording's original shared --patient-twin; omit extra patient overrides"
-            )
-        if workflow.scene == "endoluminal_navigation_arm":
-            raise UsageError(
-                "numerical mounted-arm navigation needs one patient twin shared by every environment; "
-                "pass --catheter-backend legacy for a patient per environment"
-            )
-    if workflow.scene == "endoluminal_navigation_arm" and catheter_backend == "numerical" and not args.patient_twin:
-        raise UsageError(
-            "Numerical mounted-arm navigation requires --patient-twin; "
-            "use --catheter-backend legacy for the procedural scene"
-        )
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     run_dir = _caller_path(args.run_dir) if args.run_dir else ROOT / "runs" / workflow.name / stamp
     record = None
@@ -646,6 +660,13 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
         environment += ["--episode_steps", str(args.episode_steps)]
     if catheter_backend is not None:
         environment += ["--catheter_backend", catheter_backend]
+    if mode == "replay" and catheter_backend == "numerical":
+        # Lab and Arena intersect leftover argv tokens by value. Keep these
+        # values attached so the identical dataset path / selected index in
+        # Lab's own arguments cannot leak back out as Hydra overrides.
+        environment += ["--navigation_replay_file=" + str(_caller_path(args.replay))]
+        if selected_episode is not None:
+            environment += ["--navigation_replay_episode=" + str(selected_episode)]
     for twin in _patient_paths(args.patient_twin):
         environment += ["--patient_twin", str(twin)]
     if args.vessel_contrast:
@@ -1159,14 +1180,40 @@ def _reserve_run_directory(plan: Plan) -> None:
 
 
 def installed_numerical_revision() -> str:
-    from urllib.parse import unquote, urlparse
+    python = ROOT / "arena/.venv/bin/python"
+    try:
+        return subprocess.check_output(
+            [
+                str(python),
+                "-c",
+                "from i4h_common.numerical_source import imported_numerical_revision; "
+                "print(imported_numerical_revision())",
+            ],
+            text=True,
+            stderr=subprocess.PIPE,
+        ).strip()
+    except (OSError, subprocess.CalledProcessError) as error:
+        detail = (getattr(error, "stderr", None) or str(error)).strip().splitlines()[-1]
+        raise UsageError(f"cannot identify imported Numerical Sim source: {detail}; run ./setup.sh") from error
 
-    matches = list((ROOT / "arena/.venv/lib").glob("python*/site-packages/i4h_physics-*.dist-info/direct_url.json"))
-    if len(matches) != 1:
-        raise UsageError("cannot identify installed Numerical Sim source; run ./setup.sh")
-    source = json.loads(matches[0].read_text())
-    path = Path(unquote(urlparse(source["url"]).path))
-    return subprocess.check_output(["git", "-C", str(path), "rev-parse", "HEAD"], text=True).strip()
+
+def installed_workflows_source() -> str:
+    python = ROOT / "arena/.venv/bin/python"
+    try:
+        return subprocess.check_output(
+            [
+                str(python),
+                "-c",
+                "import sys; from i4h_common.numerical_source import workflows_source_sha256; "
+                "print(workflows_source_sha256(sys.argv[1]))",
+                str(ROOT),
+            ],
+            text=True,
+            stderr=subprocess.PIPE,
+        ).strip()
+    except (OSError, subprocess.CalledProcessError) as error:
+        detail = (getattr(error, "stderr", None) or str(error)).strip().splitlines()[-1]
+        raise UsageError(f"cannot identify imported Workflows source: {detail}; run ./setup.sh") from error
 
 
 def _write_profile_metadata(plan: Plan) -> None:
@@ -1251,6 +1298,9 @@ def _write_recording_metadata(plan: Plan) -> None:
 
             provenance = {
                 "catheter_backend": plan.catheter_backend,
+                "workflows_source_sha256": installed_workflows_source()
+                if plan.catheter_backend == "numerical"
+                else None,
                 "continuation_schema_version": CONTINUATION_SCHEMA,
                 "numerical_sim_revision": installed_numerical_revision()
                 if plan.catheter_backend == "numerical"
@@ -1260,8 +1310,7 @@ def _write_recording_metadata(plan: Plan) -> None:
                 if key in existing and existing[key] != value:
                     raise UsageError(
                         f"{metadata}: conflicting {key} provenance (recorded {existing[key]!r}, requested {value!r}); "
-                        f"use --catheter-backend {existing.get('catheter_backend', 'legacy')} "
-                        "with the matching checkout, "
+                        "use the recording's compatible older release, "
                         "or choose a new --run-dir and --record file"
                     )
         sampling = {}
@@ -1277,7 +1326,7 @@ def _write_recording_metadata(plan: Plan) -> None:
             if "catheter_backend" not in native and plan.catheter_backend == "numerical":
                 raise UsageError(
                     "recorded solver is legacy (metadata-less recording), requested numerical; "
-                    "append with --catheter-backend legacy or select a new --record file and --run-dir"
+                    "use the recording's compatible older release or select a new --record file and --run-dir"
                 )
             anatomy = {"patient_twin": patient, "patient_twin_sha256": patient_hash}
             if len(twins) > 1:
@@ -1286,13 +1335,17 @@ def _write_recording_metadata(plan: Plan) -> None:
                 if key in native and native[key] != value:
                     raise UsageError(
                         f"{plan.record}: conflicting {key} provenance (recorded {native[key]!r}, requested {value!r}); "
-                        f"use --catheter-backend {native.get('catheter_backend', 'legacy')} "
-                        "with the matching checkout, "
+                        "use the recording's compatible older release, "
                         "or choose a new --record file and --run-dir"
                     )
             if sampling:
                 # Every recording without the key predates hardware sampling.
                 _check_recorded_sampling(plan.record, native.get("fluoro_hardware_sampling", False), sampling)
+            if plan.catheter_backend == "numerical" and not native.get("workflows_source_sha256"):
+                raise UsageError(
+                    "numerical recording lacks native Workflows source provenance; "
+                    "use its original compatible release or choose a new recording"
+                )
         payload = {
             **existing,
             **provenance,

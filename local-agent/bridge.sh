@@ -178,7 +178,20 @@ start_bridge() {
         if [[ "$readiness" == 0 ]] && env_ready; then
             # Paused, Isaac Lab stops stepping physics but keeps the window and
             # the Python server running, so an edit lands on a still scene.
-            remote "import omni.timeline; omni.timeline.get_timeline_interface().pause()" >/dev/null
+            # Preserve failed responses and require a complete acknowledgement before announcing READY.
+            local prepared preparation_status
+            preparation_status=0
+            prepared="$(remote "from i4h_arena.authoring_joints import prepare_live_authoring; prepare_live_authoring(); print('I4H_AUTHORING_READY')" 2>&1)" || preparation_status=$?
+            printf '%s\n' "$prepared" > "$run_dir/authoring_ready.json"
+            if [[ "$preparation_status" != 0 ]] || ! python3 -c '
+import json, sys
+response = json.load(sys.stdin)
+sys.exit(0 if response.get("status") == "ok" and response.get("output", "").strip() == "I4H_AUTHORING_READY" else 1)
+' <<< "$prepared"; then
+                echo "[bridge] FAILED preparing paused initial state; see $run_dir/authoring_ready.json" >&2
+                stop_bridge "$workflow" || true
+                return 1
+            fi
             echo "[bridge] READY — 127.0.0.1:$PORT (timeline paused)"
             echo "[bridge] follow skills/i4h-workflow-scene-edit: one live_scene_edit.py operation per edit, check what" \
                 "it shows with capture-camera --check '<rubric>', bake only when the user asks (bridge.sh bake)"

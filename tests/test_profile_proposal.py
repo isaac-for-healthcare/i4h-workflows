@@ -65,7 +65,7 @@ def test_a_setting_name_alone_is_enough() -> None:
 
 def test_every_numerical_iteration_count_alters_meaning() -> None:
     # The catheter's documented iteration overrides (_NUMERICAL_ITERATIONS) are read from the source, not imported.
-    tree = ast.parse((ROOT / "arena/i4h_arena/medical/newton_catheter_physics.py").read_text())
+    tree = ast.parse((ROOT / "arena/i4h_arena/medical/catheter_spec.py").read_text())
     names = [
         elt.elts[0].value
         for node in tree.body
@@ -95,7 +95,7 @@ def test_the_record_and_its_warning(tmp_path: Path) -> None:
         "--expected-ms",
         "8",
         "--files",
-        "arena/i4h_arena/medical/newton_catheter_physics.py",
+        "arena/i4h_arena/medical/catheter_spec.py",
     )
     assert out.returncode == 0, out.stderr
     lines = out.stdout.splitlines()
@@ -205,7 +205,7 @@ def test_the_hook_refuses_the_same_run_settings_as_the_script() -> None:
 
 def test_every_documented_iteration_override_alters_meaning() -> None:
     # Greptile on #427: I4H_CATHETER_CONTACT_ITERATIONS and the other override variables, read from the source.
-    tree = ast.parse((ROOT / "arena/i4h_arena/medical/newton_catheter_physics.py").read_text())
+    tree = ast.parse((ROOT / "arena/i4h_arena/medical/catheter_spec.py").read_text())
     env = [
         node.value.value
         for node in tree.body

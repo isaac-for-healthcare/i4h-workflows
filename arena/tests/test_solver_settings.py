@@ -377,6 +377,7 @@ def test_live_refresh_keeps_the_panel_through_an_invalidated_binding(monkeypatch
     closed = []
     window.close = lambda: closed.append(True)
     env = settings.env
+    env.sim = SimpleNamespace(is_stopped=lambda: False)
     env.common_step_counter, env.episode_length_buf = 3, torch.tensor([3])
     monkeypatch.setattr(live, "_env", lambda: env)
     monkeypatch.setattr(live, "_windows", [window])

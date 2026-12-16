@@ -1,0 +1,220 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""Read the visible authored robot pose, in radians for hinges and metres for sliders."""
+
+from __future__ import annotations
+
+import math
+import re
+
+#: How far a preview link may sit from where its joint allows, before export refuses to save the pose. A link moved
+#: off its hinge or slider axis (a ``set-transform`` on the link, say) is an edit no joint coordinate can hold, so
+#: reopening the baked robot would silently drop it. These allow for authoring and float32 rounding only.
+LINK_OFFSET_TOLERANCE_M = 1e-3
+LINK_TILT_TOLERANCE_RAD = math.radians(0.5)
+
+
+def _rotation_angle(rotation) -> float:
+    """A Gf.Rotation's angle in radians, in [0, pi]."""
+    quat = rotation.GetQuat()
+    return 2 * math.atan2(quat.GetImaginary().GetLength(), abs(quat.GetReal()))
+
+
+def usd_joint_positions(root) -> dict[str, float]:
+    """Measure a USD preview's joint coordinates from its two joint frames.
+
+    Drive targets and optional USD state attributes need not describe the visible
+    links. Registered, simulated robots are read through Isaac Lab instead.
+    """
+    from pxr import Gf, Usd, UsdGeom, UsdPhysics
+
+    cache = UsdGeom.XformCache()
+    positions = {}
+    for prim in Usd.PrimRange(root, Usd.TraverseInstanceProxies()):
+        revolute = prim.IsA(UsdPhysics.RevoluteJoint)
+        if not revolute and not prim.IsA(UsdPhysics.PrismaticJoint):
+            continue
+        joint = UsdPhysics.RevoluteJoint(prim) if revolute else UsdPhysics.PrismaticJoint(prim)
+        if joint.GetJointEnabledAttr().Get() is False:
+            continue
+        frames = []
+        for side in (0, 1):
+            targets = getattr(joint, f"GetBody{side}Rel")().GetTargets()
+            if len(targets) > 1 or (side == 1 and not targets):
+                raise ValueError(f"cannot resolve joint body: {prim.GetPath()}")
+            body = Gf.Matrix4d(1)
+            if targets:
+                target = root.GetStage().GetPrimAtPath(targets[0])
+                if not target or not target.GetPath().HasPrefix(root.GetPath()):
+                    raise ValueError(f"joint body is outside authored robot: {prim.GetPath()}")
+                body = cache.GetLocalToWorldTransform(target)
+            frame = Gf.Matrix4d(1).SetRotate(Gf.Quatd(getattr(joint, f"GetLocalRot{side}Attr")().Get()))
+            frame.SetTranslateOnly(Gf.Vec3d(getattr(joint, f"GetLocalPos{side}Attr")().Get()))
+            frames.append(frame * body)
+        motion = Gf.Transform(frames[1] * frames[0].GetInverse())
+        axis = "XYZ".index(joint.GetAxisAttr().Get())
+        rotation, translation = motion.GetRotation(), motion.GetTranslation()
+        if revolute:
+            quat = rotation.GetQuat()
+            angle = 2 * math.atan2(quat.GetImaginary()[axis], quat.GetReal())
+            value = math.atan2(math.sin(angle), math.cos(angle))
+            # The rotation left once the hinge's own angle is taken out, and any shift of the hinge point.
+            axis_vector = Gf.Vec3d(0, 0, 0)
+            axis_vector[axis] = 1.0
+            tilt = _rotation_angle(rotation * Gf.Rotation(axis_vector, -math.degrees(value)))
+            offset = translation.GetLength()
+        else:
+            value = translation[axis]
+            tilt = _rotation_angle(rotation)
+            offset = math.hypot(*(translation[i] for i in range(3) if i != axis))
+        name = prim.GetName()
+        if offset > LINK_OFFSET_TOLERANCE_M or tilt > LINK_TILT_TOLERANCE_RAD:
+            raise ValueError(
+                f"authored joint {name} cannot hold its link's pose: the link is {offset * 1000:.1f} mm off and "
+                f"{math.degrees(tilt):.1f} deg tilted from where the joint allows, so the bake would drop that "
+                "edit. Pose the robot by its joints, not by moving its links."
+            )
+        lower, upper = joint.GetLowerLimitAttr().Get(), joint.GetUpperLimitAttr().Get()
+        if revolute:
+            lower, upper = math.radians(lower), math.radians(upper)
+            # Link transforms determine an angle modulo 2*pi. Keep the principal angle when legal;
+            # otherwise select the nearest equivalent toward the allowed interval before checking limits.
+            # The transform alone cannot recover winding when multiple full turns are permitted.
+            if value < lower - 1e-6 and math.isfinite(lower):
+                value += math.tau * math.ceil((lower - 1e-6 - value) / math.tau)
+            elif value > upper + 1e-6 and math.isfinite(upper):
+                value += math.tau * math.floor((upper + 1e-6 - value) / math.tau)
+        if value < lower - 1e-6 or value > upper + 1e-6:
+            raise ValueError(f"authored joint {name} is outside limits: {value} not in [{lower}, {upper}]")
+        value = min(upper, max(lower, value))
+        if name in positions:
+            raise ValueError(f"duplicate authored joint name: {name}")
+        positions[name] = float(value)
+    if not positions or not all(math.isfinite(value) for value in positions.values()):
+        raise ValueError(f"cannot read joint positions of authored robot: {root.GetPath()}")
+    return dict(sorted(positions.items()))
+
+
+def pose_usd_preview(root, joint_positions: dict[str, float]) -> None:
+    """Apply Arena's forward kinematics to the preview's USD links, without stepping physics."""
+    from isaaclab_arena.utils.usd.articulation import compute_posed_prim_world_deltas, resolve_prim_world_delta
+    from pxr import Gf, UsdGeom
+
+    stage = root.GetStage()
+    deltas = compute_posed_prim_world_deltas(stage, str(root.GetPath()), joint_positions)
+    cache = UsdGeom.XformCache()
+    local_poses = {}
+    for path, delta in deltas.items():
+        prim = stage.GetPrimAtPath(path)
+        world = cache.GetLocalToWorldTransform(prim) * Gf.Matrix4d(delta.tolist())
+        parent_world = cache.GetParentToWorldTransform(prim)
+        parent_delta = resolve_prim_world_delta(str(prim.GetParent().GetPath()), deltas)
+        if parent_delta is not None:
+            parent_world *= Gf.Matrix4d(parent_delta.tolist())
+        local_poses[path] = world * parent_world.GetInverse()
+    for path, matrix in local_poses.items():
+        UsdGeom.Xformable(stage.GetPrimAtPath(path)).MakeMatrixXform().Set(matrix)
+
+
+def initialize_robot_preview(root, preset_name: str) -> None:
+    """Start a new preview at its registered embodiment's valid initial joint pose."""
+    from importlib import import_module
+
+    from isaaclab_arena.assets.registries import AssetRegistry
+    from isaaclab_arena.utils.usd.articulation import articulation_joint_prims, resolve_joint_pos_patterns
+
+    from i4h_arena.assets.authoring_catalog import authoring_asset
+
+    metadata = authoring_asset(preset_name).embodiment
+    import_module(metadata.module)
+    robot = AssetRegistry().get_asset_by_name(metadata.registry_name)(enable_cameras=False)
+    joints = articulation_joint_prims(root)
+    positions = resolve_joint_pos_patterns(joints, robot.get_placement_geometry_source().joint_pos)
+    pose_usd_preview(root, positions)
+    usd_joint_positions(root)  # Reject a preview that cannot be baked as this articulation.
+
+
+def _environment_row(scene, path: str) -> int | None:
+    """The environment that holds ``path``: its row in the articulation's per-environment tensors."""
+    rows = [
+        row
+        for row, env_path in enumerate(getattr(scene, "env_prim_paths", ()))
+        if path == env_path or path.startswith(env_path + "/")
+    ]
+    return rows[0] if len(rows) == 1 else None
+
+
+def robot_joint_positions(root, robot_name: str, *, initial: bool = False) -> dict[str, float]:
+    """Read the matching managed articulation, or a newly added USD-only preview.
+
+    With ``initial``, read configured defaults as separate configuration evidence.
+    Bake verification must also compare measured state: defaults cannot establish that the visible pose survived.
+    """
+    from i4h_arena.ui.live import current_env
+
+    env = current_env()
+    robot = env.scene.articulations.get(robot_name) if env is not None else None
+    path = str(root.GetPath())
+    if robot is not None and re.fullmatch(robot.cfg.prim_path, path):
+        from i4h_arena.tensor_utils import to_torch
+
+        row = _environment_row(env.scene, path)
+        if row is None:
+            raise ValueError(f"cannot tell which environment's {robot_name} is at {path}")
+        state = robot.data.default_joint_pos if initial else robot.data.joint_pos
+        values = to_torch(state)[row].detach().cpu().tolist()
+        names = robot.joint_names
+        if not names or len(set(names)) != len(names) or not all(math.isfinite(value) for value in values):
+            raise ValueError(f"invalid measured joint positions for {root.GetPath()}")
+        return dict(sorted(zip(names, values, strict=True)))
+    return usd_joint_positions(root)
+
+
+def world_pose(prim) -> dict[str, list[float]]:
+    """Measure the rendered USD world transform, including the robot's link chain."""
+    from pxr import Gf, UsdGeom
+
+    transform = Gf.Transform(UsdGeom.XformCache().GetLocalToWorldTransform(prim))
+    quat = transform.GetRotation().GetQuat()
+    return {
+        "world_position_m": [float(x) for x in transform.GetTranslation()],
+        "world_rotation_xyzw": [*(float(x) for x in quat.GetImaginary()), float(quat.GetReal())],
+    }
+
+
+def authoring_execution_state(*, require_paused: bool = False) -> dict:
+    """Record execution facts at export; verification never resets or rewrites the robot to make it match."""
+    import omni.timeline
+
+    from i4h_arena.ui.live import current_env
+
+    timeline = omni.timeline.get_timeline_interface()
+    paused = not timeline.is_playing() and not timeline.is_stopped()
+    if require_paused and not paused:
+        raise ValueError("verify-bake requires a paused timeline; pause the scene before capturing evidence")
+    env = current_env()
+    return {
+        "timeline_paused": paused,
+        "timeline_time_s": float(timeline.get_current_time()),
+        "control_step": int(env.common_step_counter) if env is not None else None,
+    }
+
+
+def prepare_live_authoring() -> None:
+    """Once at bridge startup, reset into the saved pose and render it before announcing READY."""
+    import omni.timeline
+
+    from i4h_arena.ui.live import current_env
+
+    env = current_env()
+    if env is None:
+        raise RuntimeError("live environment is not ready")
+    timeline = omni.timeline.get_timeline_interface()
+    timeline.pause()
+    env.reset()
+    timeline.pause()
+    env.sim.forward()
+    env.scene.update(0.0)
+    env.sim.render()
+    if timeline.is_playing() or timeline.is_stopped():
+        raise RuntimeError("live authoring initialization resumed physics unexpectedly")

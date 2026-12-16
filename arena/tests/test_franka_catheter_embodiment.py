@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import ast
 import math
-import re
 from pathlib import Path
 from typing import Any
 
@@ -264,29 +263,6 @@ def test_a_partial_reset_restarts_only_the_named_approaches() -> None:
     body = source().partition("    def reset")[2].partition("    def joint_state")[0]
 
     assert "self._approach.reset(env_ids)" in body
-
-
-def test_every_rod_manager_method_arena_calls_is_one_the_solver_ships() -> None:
-    """``set_root_motion_enabled`` was called on the first step of every arm mode
-    that drives the robot, and no physics release had it. A source-text check on
-    the caller passed all the same, so check the callee."""
-    integration = pytest.importorskip("catheter_vasculature_solver.isaaclab_integration")
-    called: dict[str, set[str]] = {}
-    for path in ARENA.rglob("*.py"):
-        for manager, attribute in re.findall(
-            r"\b(NewtonCoupledMJWarpXPBDRodManager|NewtonXPBDRodManager)\.(\w+)", path.read_text()
-        ):
-            called.setdefault(manager, set()).add(attribute)
-
-    missing = sorted(
-        f"{manager}.{attribute}"
-        for manager, attributes in called.items()
-        for attribute in attributes
-        if not hasattr(getattr(integration, manager), attribute)
-    )
-
-    assert called
-    assert not missing
 
 
 def test_the_drive_is_tilted_out_of_the_vessel_it_feeds() -> None:

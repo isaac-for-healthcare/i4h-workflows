@@ -1466,6 +1466,49 @@ def test_a_static_carm_batch_marches_each_patient_once(tmp_path, monkeypatch) ->
     np.testing.assert_array_equal(second["attenuation"].numpy(), first["attenuation"].numpy())
 
 
+def test_only_a_moved_carm_solves_its_projection_again(tmp_path, monkeypatch) -> None:
+    """A held pose keeps its projection; a moved one, or a new patient, gets a fresh solve."""
+    from i4h_arena.medical import slang_fluoroscopy
+
+    solved: list[int] = []
+    solve = slang_fluoroscopy.solve_projection_geometry
+
+    def counting_solve(*args, env_index: int = 0, **kwargs):
+        solved.append(env_index)
+        return solve(*args, env_index=env_index, **kwargs)
+
+    monkeypatch.setattr(slang_fluoroscopy, "solve_projection_geometry", counting_solve)
+    _volume_renderer_class(monkeypatch, [])
+    patients = _two_patients(tmp_path)
+    env_patient = np.array([0, 1, 1, 0])
+    carm = _stack_carms([_carm(patients[index]) for index in env_patient])
+    renderers = [_renderer_with(patient, _carm(patient), dsa=False) for patient in patients]
+    leader = renderers[0]
+    leader.batch_patients(renderers, env_patient)
+    solved.clear()
+
+    first = leader._projections_for(carm, len(env_patient))
+    assert sorted(solved) == [0, 1, 2, 3]
+    solved.clear()
+    held = leader._projections_for(carm, len(env_patient))
+    assert solved == [] and all(a is b for a, b in zip(held, first))
+
+    source = carm.source_world_m.copy()
+    source[2] += (0.0, 0.004, 0.0)
+    moved_carm = CArmState(source, carm.detector_center_world_m, carm.detector_x_axis_world, carm.detector_size_m)
+    moved = leader._projections_for(moved_carm, len(env_patient))
+    assert solved == [2]
+    assert all(moved[env] is first[env] for env in (0, 1, 3))
+    fresh = solve(patients[1], moved_carm, width=64, height=64, env_index=2)
+    np.testing.assert_array_equal(moved[2].local_to_volume, fresh.local_to_volume)
+    assert moved[2].translation_xyz_mm == fresh.translation_xyz_mm
+
+    solved.clear()
+    leader.batch_patients(renderers, np.array([0, 1, 1, 1]))
+    leader._projections_for(moved_carm, len(env_patient))
+    assert solved == [3]
+
+
 @pytest.mark.parametrize("vessel_contrast", [False, True])
 def test_the_sensor_renders_distinct_patients_in_one_batch(tmp_path, monkeypatch, vessel_contrast) -> None:
     """One render for the batch, unless each patient composites its own lumen."""
@@ -2158,3 +2201,17 @@ def test_endoluminal_guide_quotes_the_frame_time_line_the_renderer_prints(capsys
     assert quoted, "the guide quotes no frame time line"
     for line in quoted:
         assert re.fullmatch(pattern, line), (line, printed)
+
+
+def test_selected_carm_pan_does_not_change_an_unrendered_environment(tmp_path):
+    patient = _patient_volume(tmp_path)
+    centre = patient.volume_mm_to_world(patient.center_xyz_mm)
+    provider = ReferenceProjectionCArmStateProvider(
+        patient.twin,
+        types.SimpleNamespace(angle_rad=np.zeros(2)),
+        detector_size_m=(0.6144, 0.6144),
+        tip_source=_Tip([centre, centre + [0.0, 0.0, 0.5]]),
+    )
+    provider._pan_m = np.array([0.01, 0.02])
+    provider.snapshot_selected(2, np.array([True, False]))
+    assert provider._pan_m[1] == 0.02

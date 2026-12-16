@@ -79,7 +79,7 @@ def test_only_the_g1_loco_manipulation_scenes_rebuild_physx_per_episode() -> Non
 
 
 @pytest.mark.parametrize(
-    "name,expected", [("endoluminal_navigation", "numerical"), ("endoluminal_navigation_arm", "legacy")]
+    "name,expected", [("endoluminal_navigation", "numerical"), ("endoluminal_navigation_arm", "numerical")]
 )
 def test_direct_scene_uses_its_own_backend_default_and_help(name, expected):
     import argparse
