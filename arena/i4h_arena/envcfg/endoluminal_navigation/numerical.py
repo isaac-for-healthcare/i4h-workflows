@@ -373,6 +373,8 @@ def component_configuration(spec):
                 # the same winner as a scan of every edge, at a fraction of the cost.
                 candidates=True,
                 gap_window_skins=4.0,
+                # About 20 candidates per sample: eight lanes scan them without leaving most threads idle.
+                search_lanes=8,
                 skin=0.004,
                 open_root=True,
                 max_distance=0.05,
