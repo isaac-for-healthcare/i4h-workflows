@@ -789,7 +789,7 @@ requires-dist = [
     { name = "nibabel", specifier = ">=5.0" },
     { name = "ninja", marker = "extra == 'texture'" },
     { name = "numpy", specifier = ">=1.24" },
-    { name = "openai-codex", marker = "extra == 'editing'", specifier = ">=0.172,<0.173" },
+    { name = "openai-codex", marker = "extra == 'editing'", specifier = ">=0.177.4,<0.178" },
     { name = "opencv-python-headless", marker = "extra == 'texture'" },
     { name = "packaging", marker = "extra == 'texture'" },
     { name = "patient-digital-twin", extras = ["pipeline"], marker = "extra == 'editing'" },
