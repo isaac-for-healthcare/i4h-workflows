@@ -35,9 +35,9 @@ ISAACSIM_SKILLS_DIR="IsaacSim-74a9356"
 # contract; the twin includes the --allow-disconnected-centerline build opt-out (twin #51,
 # NVBug 7198901). Override *_REF for qualification;
 # release defaults always name an immutable physics commit.
-I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-dd10501bc75ae7d74db22d58f86e7a482f492ecb}"
+I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-c608d71b98691a7e456810a77ce41d16c5f32c54}"
 I4H_PHYSICS_SIM_DIR="i4h-physics-simulation"
-I4H_SENSOR_SIM_REF="${I4H_SENSOR_SIM_REF:-25ed548696dd1a69b51eba63fe34be8c48ce6635}"
+I4H_SENSOR_SIM_REF="${I4H_SENSOR_SIM_REF:-0e94f06d026bd041f6ef57e3bd6c9e3be473a893}"
 I4H_SENSOR_SIM_DIR="i4h-sensor-simulation"
 I4H_SENSOR_SIM_URL="${I4H_SENSOR_SIM_URL:-https://github.com/isaac-for-healthcare/i4h-sensor-simulation.git}"
 I4H_DIGITAL_TWIN_REF="${I4H_DIGITAL_TWIN_REF:-70ba6ebf74e05c8c0c77fa1ef386d71e3058baa6}"
