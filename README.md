@@ -56,7 +56,7 @@ SO-ARM Starter, Telesurgery, the standalone Robotic Surgery and Robotic Ultrasou
 | Preview | Workflow | Purpose | Robot | Policy readiness | Rule-based |
 | --- | --- | --- | --- | --- | --- |
 | [![Liver retraction](docs/workflows/images/three-psm-retraction.png)](docs/workflows/laparoscopic-robotics.md#three-psm-chole-exploration)<br>[![Three PSM arms](docs/workflows/images/three-psm-arms.png)](docs/workflows/laparoscopic-robotics.md#three-psm-chole-exploration) | [`surgical_three_psm_chole`](docs/workflows/laparoscopic-robotics.md#three-psm-chole-exploration) | Control two graspers and a diathermy hook with a keyboard or MiniMou devices. | three dVRK PSM arms | — | — |
-| | [`liver_reach_retract`](docs/workflows/liver_reach_retract.md) | Reach, acquire, retract, hold and release a pinned liver patch. | Virtual grasper | RL training required | ✓ |
+| [![Virtual grasper retracting a liver patch](docs/workflows/images/thumbnail-liver_reach_retract.webp)](docs/workflows/liver_reach_retract.md) | [`liver_reach_retract`](docs/workflows/liver_reach_retract.md) | Reach, acquire, retract, hold and release a pinned liver patch. | Virtual grasper | RL training required | ✓ |
 
 ### [Ultrasound Robotics](docs/workflows/ultrasound-robotics.md)
 
@@ -71,7 +71,7 @@ SO-ARM Starter, Telesurgery, the standalone Robotic Surgery and Robotic Ultrasou
 | --- | --- | --- | --- | --- | --- |
 | ![Fluoroscopy scene](docs/workflows/images/thumbnail-fluoroscopy_catheter_navigation.webp) | [`endoluminal_navigation`](docs/workflows/endoluminal-robotics.md) | Navigate a catheter with live fluoroscopy. | XPBD catheter + orbital C-arm | GR00T N1.7 training required | — |
 | ![Fluoroscopy scene](docs/workflows/images/thumbnail-fluoroscopy_catheter_navigation.webp) | [`endoluminal_navigation_arm`](docs/workflows/endoluminal-robotics.md) | Navigate a catheter carried on a Franka Panda flange with live fluoroscopy. | Franka Panda + XPBD catheter + orbital C-arm | GR00T N1.7 training required | — |
-| | [`endoluminal_aorta_fluoroscopy`](docs/workflows/endoluminal-robotics.md#static-numerical-aorta) | Exercise the numerical static-aorta catheter under fixed fluoroscopy. | Numerical Sim catheter + fixed fluoroscopy detector | — | — |
+| [![Curved catheter tip in a fixed aorta fluoroscopy view](docs/workflows/images/thumbnail-endoluminal_aorta_fluoroscopy.webp)](docs/workflows/endoluminal-robotics.md#static-numerical-aorta) | [`endoluminal_aorta_fluoroscopy`](docs/workflows/endoluminal-robotics.md#static-numerical-aorta) | Exercise the numerical static-aorta catheter under fixed fluoroscopy. | Numerical Sim catheter + fixed fluoroscopy detector | — | — |
 
 ### [Hospital Automation Robotics](docs/workflows/hospital-automation-robotics.md)
 
