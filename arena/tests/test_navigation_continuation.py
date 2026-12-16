@@ -320,11 +320,16 @@ def test_nonfinite_actuator_restore_rejected_before_any_write(monkeypatch, key, 
     value = torch.tensor([[1.0, 2.0], [3.0, 4.0]])
     before = value.clone()
     calls = []
+
+    def forward():
+        calls.append("forward")
+        raise AssertionError("restore reached a mutating host boundary")
+
     env = SimpleNamespace(
         num_envs=2,
         device="cpu",
-        i4h=SimpleNamespace(validate_continuation=lambda payload, ids: None),
-        sim=SimpleNamespace(forward=lambda: calls.append("forward")),
+        i4h=SimpleNamespace(validate_continuation=lambda payload, ids: None, physics=SimpleNamespace(coupled=None)),
+        sim=SimpleNamespace(forward=forward),
     )
     monkeypatch.setattr(continuation, "configuration_identity", lambda env: np.array([1, 2, 3], np.uint8))
     monkeypatch.setattr(continuation, "host_arrays", lambda env: {key: value})
