@@ -70,6 +70,7 @@ def _robot_bake_plan(item: dict[str, Any], environment_root: str) -> dict[str, A
         "embodiment_module": embodiment["module"],
         "embodiment_registry_name": embodiment["registry_name"],
         "initial_pose": {"position_xyz": item["position_m"], "rotation_xyzw": item["rotation_xyzw"]},
+        **({"joint_positions": item["joint_positions"]} if "joint_positions" in item else {}),
         "manifest": {
             "embodiment": embodiment["manifest_name"],
             "cameras": [alias for alias, _ in embodiment["camera_aliases"]],
@@ -81,7 +82,9 @@ def _robot_bake_plan(item: dict[str, Any], environment_root: str) -> dict[str, A
             f"registry.get_asset_by_name({embodiment['registry_name']!r})(...), call set_initial_pose(ArenaPose("
             "position_xyz=initial_pose.position_xyz, rotation_xyzw=initial_pose.rotation_xyzw)) and pass it as "
             "the Arena environment's embodiment, as the pattern scenes do. Declare the manifest values in the "
-            "scene manifest. Do not add the robot's USD to the asset source: the embodiment spawns it."
+            "scene manifest. When joint_positions is present, replace scene_config.robot.init_state.joint_pos "
+            "with those saved joint values (literal names, radians/metres), overriding the embodiment defaults. "
+            "Do not add the robot's USD to the asset source: the embodiment spawns it."
         ),
     }
 

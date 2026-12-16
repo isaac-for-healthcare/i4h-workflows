@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import re
 from importlib import import_module
 from typing import Any
 
@@ -118,6 +119,10 @@ def build_authored_content(items: tuple[dict[str, Any], ...], *, enable_cameras:
             embodiment.set_initial_pose(
                 Pose(position_xyz=tuple(item["position_m"]), rotation_xyzw=tuple(item["rotation_xyzw"]))
             )
+            if "joint_positions" in item:
+                embodiment.scene_config.robot.init_state.joint_pos = {
+                    re.escape(name): value for name, value in item["joint_positions"].items()
+                }
             _restore_authoring_marker(embodiment.scene_config.robot.spawn, item)
             if metadata.registry_name == "franka_ultrasound":
                 # The scan task's phantom location is not part of a free-form authored scene.

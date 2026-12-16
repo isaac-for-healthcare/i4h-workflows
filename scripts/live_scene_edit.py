@@ -261,9 +261,15 @@ def _add_known_asset_code(args: argparse.Namespace) -> str:
     )
     args.physics = preset.physics
     args.mass = preset.mass_kg
-    asset_code = _add_usd_code(args, finish=not preset.attached_cameras)
+    robot_pose = ""
+    if preset.embodiment is not None:
+        robot_pose = f"""
+from i4h_arena.authoring_joints import initialize_robot_preview
+initialize_robot_preview(stage.GetPrimAtPath(path), {args.asset!r})
+"""
+    asset_code = _add_usd_code(args, finish=not (preset.attached_cameras or robot_pose)) + robot_pose
     if not preset.attached_cameras:
-        return asset_code
+        return asset_code + (_visible_tail(args.prim_path, steps=args.steps) if robot_pose else "")
     return asset_code + _attached_cameras_code(args, preset) + _visible_tail(args.prim_path, steps=args.steps)
 
 
@@ -508,6 +514,7 @@ def _export_scene_code(args: argparse.Namespace) -> str:
     # Where an attached camera may be: a live session holds the live preview or a reopened embodiment;
     # verify-bake's reopened scene must spawn the registered embodiment, so it passes ("runtime",).
     attached_keys = tuple(getattr(args, "attached_paths", ("live", "runtime")))
+    verification = bool(getattr(args, "verification", False))
     return (
         """
 import json
@@ -521,6 +528,15 @@ attached_by_preset = """
 attached_keys = """
         + repr(attached_keys)
         + """
+robot_names = """
+        + repr({name: preset.embodiment.robot_name for name, preset in AUTHORING_ASSETS.items() if preset.embodiment})
+        + """
+verification = """
+        + repr(verification)
+        + """
+
+from i4h_arena.authoring_joints import authoring_execution_state, world_pose
+execution_state = authoring_execution_state(require_paused=True)
 
 
 def camera_optics(camera):
@@ -584,6 +600,14 @@ for relative_path, marker in sorted(seed_by_path.items()):
         float(quat.GetReal()),
     ]
     item["scale"] = [float(value) for value in transform.GetScale()]
+    item.update(world_pose(prim))
+    if marker["kind"] == "known_asset" and marker.get("preset") in robot_names:
+        from i4h_arena.authoring_joints import robot_joint_positions
+        item["joint_positions"] = robot_joint_positions(prim, robot_names[marker["preset"]])
+        if verification:
+            item["configured_joint_positions"] = robot_joint_positions(
+                prim, robot_names[marker["preset"]], initial=True
+            )
     if marker["kind"] == "camera":
         item.update(camera_optics(UsdGeom.Camera(prim)))
     attached = []
@@ -596,6 +620,7 @@ for relative_path, marker in sorted(seed_by_path.items()):
             if camera_prim and camera_prim.IsValid() and camera_prim.GetTypeName() == "Camera":
                 record = {"alias": camera_paths["alias"], "prim_path": str(camera_prim.GetPath())}
                 record.update(camera_optics(UsdGeom.Camera(camera_prim)))
+                record.update(world_pose(camera_prim))
                 break
         attached.append(record)
     if attached:
@@ -608,6 +633,7 @@ payload = {
         + """,
     "environment_root": root_path,
     "items": items,
+    "execution_state": execution_state,
     "last_live_edit_ns": """
         + repr(_last_live_edit())
         + """,
@@ -999,8 +1025,41 @@ def _differs(live: float | list[float], baked: float | list[float] | None, relat
     )
 
 
+def compare_world_poses(expected: dict, actual: dict, name: str, position_m: float, rotation_deg: float) -> list[str]:
+    """Compare measured world poses, rejecting absent/invalid evidence rather than assuming a match."""
+    differences = []
+    for key, size in (("world_position_m", 3), ("world_rotation_xyzw", 4)):
+        live, reopened = expected.get(key), actual.get(key)
+        if any(
+            not isinstance(value, list)
+            or len(value) != size
+            or any(not isinstance(x, int | float) or not math.isfinite(x) for x in value)
+            for value in (live, reopened)
+        ):
+            differences.append(f"{name}: missing or invalid {key}; export a fresh paused snapshot")
+            continue
+        if size == 3:
+            differs = math.dist(live, reopened) > position_m
+        else:
+            differs = (
+                sum(x * x for x in live) < 1e-12
+                or sum(x * x for x in reopened) < 1e-12
+                or _quaternion_angle_deg(live, reopened) > rotation_deg
+            )
+        if differs:
+            differences.append(f"{name}: {key} {reopened}, live {live}")
+    return differences
+
+
 def compare_snapshots(
-    expected: dict, actual: dict, *, position_m: float = 0.005, rotation_deg: float = 1.0, relative: float = 0.01
+    expected: dict,
+    actual: dict,
+    *,
+    position_m: float = 0.005,
+    rotation_deg: float = 1.0,
+    relative: float = 0.01,
+    joint_position: float = 0.001,
+    configured_joints: bool = False,
 ) -> list[str]:
     """Differences between the exported live scene and the reopened, baked one, one line each."""
     reopened = {item["relative_prim_path"]: item for item in actual.get("items", [])}
@@ -1012,12 +1071,35 @@ def compare_snapshots(
         if other is None:
             mismatches.append(f"{path}: missing from the reopened scene")
             continue
-        offset = max(abs(a - b) for a, b in zip(item["position_m"], other["position_m"], strict=True))
-        if offset > position_m:
-            mismatches.append(f"{path}: position {other['position_m']} m, live {item['position_m']} m")
-        angle = _quaternion_angle_deg(item["rotation_xyzw"], other["rotation_xyzw"])
-        if angle > rotation_deg:
-            mismatches.append(f"{path}: rotation differs by {angle:.1f} deg (xyzw {other['rotation_xyzw']})")
+        if not configured_joints:
+            offset = max(abs(a - b) for a, b in zip(item["position_m"], other["position_m"], strict=True))
+            if offset > position_m:
+                mismatches.append(f"{path}: position {other['position_m']} m, live {item['position_m']} m")
+            angle = _quaternion_angle_deg(item["rotation_xyzw"], other["rotation_xyzw"])
+            if angle > rotation_deg:
+                mismatches.append(f"{path}: rotation differs by {angle:.1f} deg (xyzw {other['rotation_xyzw']})")
+        preset = AUTHORING_ASSETS.get(item.get("preset")) if item["kind"] == "known_asset" else None
+        if preset is not None and preset.embodiment is not None:
+            live_joints, baked_joints = (
+                item.get("joint_positions"),
+                other.get("configured_joint_positions" if configured_joints else "joint_positions"),
+            )
+            if not live_joints:
+                mismatches.append(f"{path}: live snapshot lacks joint_positions; export a fresh snapshot")
+            elif not baked_joints:
+                mismatches.append(f"{path}: reopened robot lacks joint_positions")
+            else:
+                for name in sorted(live_joints.keys() - baked_joints.keys()):
+                    mismatches.append(f"{path}: joint {name} missing from the reopened robot")
+                for name in sorted(baked_joints.keys() - live_joints.keys()):
+                    mismatches.append(f"{path}: unexpected joint {name} in the reopened robot")
+                for name in sorted(live_joints.keys() & baked_joints.keys()):
+                    live, baked = live_joints[name], baked_joints[name]
+                    if not math.isfinite(live) or not math.isfinite(baked) or abs(live - baked) > joint_position:
+                        mismatches.append(f"{path}: joint {name} position {baked}, live {live} (radians/metres)")
+        if configured_joints:
+            continue
+        mismatches.extend(compare_world_poses(item, other, path, position_m, rotation_deg))
         for key in ("scale", *CAMERA_OPTICS):
             if key in item and _differs(item[key], other.get(key), relative):
                 mismatches.append(f"{path}: {key} {other.get(key)}, live {item[key]}")
@@ -1030,6 +1112,9 @@ def compare_snapshots(
                     "(bake the registered embodiment and declare the camera in the scene manifest)"
                 )
                 continue
+            mismatches.extend(
+                compare_world_poses(camera, baked_camera, f"{path}:{camera['alias']}", position_m, rotation_deg)
+            )
             for key in CAMERA_OPTICS:
                 if key in camera and _differs(camera[key], baked_camera.get(key), relative):
                     mismatches.append(
@@ -1055,6 +1140,7 @@ def _verify_bake_code(args: argparse.Namespace) -> str:
         output_path=str(reopened),
         # A camera at the live preview's path means the G1 was baked as a plain USD, not as the embodiment.
         attached_paths=("runtime",),
+        verification=True,
     )
     return _export_scene_code(export)
 
@@ -1156,7 +1242,18 @@ def _compare_captures(args: argparse.Namespace, expected: dict, actual: dict) ->
             )
             try:
                 code = _capture_viewport_code(capture) if viewport else _capture_camera_code(capture)
-                _send(code, args.timeout)
+                # Rendering must not advance physics between the state measurement and the image evidence.
+                state = actual.get("execution_state")
+                guard = (
+                    (
+                        "from i4h_arena.authoring_joints import authoring_execution_state\n"
+                        f"if authoring_execution_state(require_paused=True) != {state!r}:\n"
+                        "    raise RuntimeError('scene advanced during bake verification; recapture paused scene')\n"
+                    )
+                    if state is not None
+                    else ""
+                )
+                _send(guard + code + "\n" + guard, args.timeout)
             except subprocess.CalledProcessError as error:
                 check.update(status="capture failed", verdict="", error=f"Kit capture exited {error.returncode}")
             else:
@@ -1176,8 +1273,28 @@ def _verify_bake(args: argparse.Namespace) -> int:
     reopened, report = _verify_bake_paths(args)
     expected = json.loads(Path(args.snapshot).read_text(encoding="utf-8"))
     actual = json.loads(reopened.read_text(encoding="utf-8"))
-    mismatches = compare_snapshots(expected, actual, position_m=args.position_tolerance)
+    mismatches = compare_snapshots(
+        expected, actual, position_m=args.position_tolerance, joint_position=args.joint_position_tolerance
+    )
+    configured_mismatches = compare_snapshots(
+        expected,
+        actual,
+        position_m=args.position_tolerance,
+        joint_position=args.joint_position_tolerance,
+        configured_joints=True,
+    )
+    # Configuration and actual pose are independent requirements. Neither may mask the other.
+    for label, snapshot_data in (("live", expected), ("reopened", actual)):
+        state = snapshot_data.get("execution_state")
+        if not isinstance(state, dict) or state.get("timeline_paused") is not True:
+            mismatches.append(f"{label}: missing paused execution state; export a fresh paused snapshot")
+    measured_mismatches = mismatches
+    mismatches = list(dict.fromkeys(measured_mismatches + configured_mismatches))
     result = {
+        "measured_pose_mismatches": measured_mismatches,
+        "configured_pose_mismatches": configured_mismatches,
+        "live_execution_state": expected.get("execution_state"),
+        "reopened_execution_state": actual.get("execution_state"),
         "snapshot": str(Path(args.snapshot).resolve()),
         "reopened": str(reopened),
         "items_checked": len(expected.get("items", [])),
@@ -1394,8 +1511,8 @@ def _vec2(raw: str) -> tuple[float, float]:
 
 def _positive_float(raw: str) -> float:
     value = float(raw)
-    if value <= 0.0:
-        raise argparse.ArgumentTypeError("expected a positive number")
+    if not math.isfinite(value) or value <= 0.0:
+        raise argparse.ArgumentTypeError("expected a finite positive number")
     return value
 
 
@@ -1506,6 +1623,12 @@ def build_parser() -> argparse.ArgumentParser:
     verify.add_argument("--workflow", required=True)
     verify.add_argument("--snapshot", required=True, help="the live_scene.json that export-scene wrote at bake time")
     verify.add_argument("--position-tolerance", type=_positive_float, default=0.005, help="metres")
+    verify.add_argument(
+        "--joint-position-tolerance",
+        type=_positive_float,
+        default=0.001,
+        help="absolute joint error, radians for revolute joints and metres for prismatic joints",
+    )
     verify.add_argument(
         "--check",
         metavar="RUBRIC",

@@ -25,7 +25,7 @@ GUIDANCE = ROOT / "local-agent" / "agent-guidance.md"
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs Node.js 18 or newer")
 def test_the_plugin_hooks() -> None:
     done = subprocess.run(
-        ["node", "--test", str(PLUGIN / "skill-gate.test.mjs")],
+        ["node", "--test", str(PLUGIN / "skill-gate.test.mjs"), str(PLUGIN / "profile-approval.test.mjs")],
         capture_output=True,
         text=True,
         timeout=60,
