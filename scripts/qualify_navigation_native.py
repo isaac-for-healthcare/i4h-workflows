@@ -535,7 +535,7 @@ def main():
                     assert np.any(
                         before["host"]["robot_target_pos"] != before["host"]["robot_joint_pos"]
                     ), "checkpoint must be in motion"
-                if args.moving_arm or args.loaded_destination:
+                if args.loaded_destination:
                     counts = [
                         np.stack(values)
                         for key, values in command_trajectory.items()
