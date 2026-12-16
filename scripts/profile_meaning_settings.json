@@ -36,11 +36,11 @@
     {
       "name": "solver iterations",
       "patterns": [
-        "\\b[a-z_]*iterations?\\b",
-        "\\bsolver[_ ][a-z_]+\\b",
-        "\\b(?:vessel_)?(?:pre_)?sweeps\\b",
-        "\\bcontainment_passes\\b",
-        "\\b(?:num_)?substeps\\b",
+        "\\b[a-z0-9_]*iterations?\\b",
+        "\\bsolver[_ ][a-z0-9_]+\\b",
+        "\\b[a-z0-9_]*sweeps\\b",
+        "\\b[a-z0-9_]*containment_passes\\b",
+        "\\b[a-z0-9_]*substeps\\b",
         "\\bsubstep count\\b"
       ]
     },
@@ -71,7 +71,8 @@
     {
       "name": "headless or visible switch",
       "patterns": [
-        "\\bheadless\\b",
+        "\\b(?:run|runs|running|switch|switching|use|using|make|launch|profile|evaluate)\\b[^.\\n]{0,60}\\bheadless\\b(?!\\s+runs?\\b)",
+        "--headless\\b",
         "\\b(?:visible|viewport)\\b[a-z ]{0,30}\\b(?:off|disabled?|instead|skip)\\b",
         "\\bno[_ -]?(?:viewport|render(?:ing)?)\\b"
       ],

@@ -31,7 +31,7 @@ export function meaningChanges(change, files = [], table = MEANING) {
   const names = [];
   for (const entry of table) {
     const hit = (entry.patterns ?? []).some((p) => new RegExp(p, "i").test(String(change))) ||
-      files.some((f) => (entry.files ?? []).includes(String(f).replaceAll("\\", "/").replace(/^\.\//, "")));
+      files.some((f) => (entry.files ?? []).includes(sourcePath(String(f)) ?? String(f)));
     if (hit) names.push(entry.name);
   }
   return names;

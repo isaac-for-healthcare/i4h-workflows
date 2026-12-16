@@ -342,3 +342,19 @@ test("a headless switch is not an optimization", async () => {
   await say(hooks,accept("headless-1"));
   await assert.rejects(write(hooks), /profiling approval/);
 });
+
+test("a contract file named by another path still needs alters_meaning", async () => {
+  const hooks = await gate();
+  await propose(hooks,'I4H profiling proposal: '+JSON.stringify({id:"alt-1",change:"Drop diagnostics",expected_ms_per_step:1,
+    files:["scripts/../common/i4h_common/episode.py"],dominant_phase:"record",owner:"recorder",alters_meaning:false}));
+  await say(hooks,accept("alt-1"));
+  await assert.rejects(write(hooks,"edit",{filePath:"common/i4h_common/episode.py"}), /profiling approval/);
+});
+
+test("an iteration override variable needs alters_meaning", async () => {
+  const hooks = await gate();
+  await propose(hooks,'I4H profiling proposal: '+JSON.stringify({id:"env-1",change:"Set I4H_CATHETER_CONTACT_ITERATIONS to 16",
+    expected_ms_per_step:8,files:[source],dominant_phase:"env.step",owner:"scene",alters_meaning:false}));
+  await say(hooks,accept("env-1"));
+  await assert.rejects(write(hooks), /profiling approval/);
+});

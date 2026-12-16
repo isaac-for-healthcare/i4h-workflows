@@ -100,14 +100,14 @@ def test_the_record_and_its_warning(tmp_path: Path) -> None:
     assert out.returncode == 0, out.stderr
     lines = out.stdout.splitlines()
     assert lines[0].startswith(
-        "Dominant phase: env.step 29.683 ms/step; owning code: the Scene under arena/i4h_arena/scenes/"
+        "Dominant phase: env.step without record 29.091 ms/step; owning code: the Scene under arena/i4h_arena/scenes/"
     )
     assert "alters what the workflow means" in lines[1] and '"alters_meaning":true' in lines[1]
     rec = json.loads(lines[-1].removeprefix(pp.PREFIX))
     assert (
         rec["alters_meaning"] is True and rec["meaning"] == ["solver iterations"] and rec["expected_ms_per_step"] == 8
     )
-    assert rec["dominant_phase"] == "env.step" and rec["dominant_ms_per_step"] == 29.683
+    assert rec["dominant_phase"] == "env.step without record" and rec["dominant_ms_per_step"] == 29.091
     assert rec["owner"] == pp.load(key="owners")["env.step"]
 
 
@@ -201,3 +201,65 @@ def test_the_hook_refuses_the_same_run_settings_as_the_script() -> None:
     )
     out = subprocess.run(["node", "--input-type=module", "-e", js], capture_output=True, text=True, check=True)
     assert json.loads(out.stdout) == [pp.not_optimization(c) is not None for c in changes] == [True, True, False]
+
+
+def test_every_documented_iteration_override_alters_meaning() -> None:
+    # Greptile on #427: I4H_CATHETER_CONTACT_ITERATIONS and the other override variables, read from the source.
+    tree = ast.parse((ROOT / "arena/i4h_arena/medical/newton_catheter_physics.py").read_text())
+    env = [
+        node.value.value
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and isinstance(node.value, ast.Constant)
+        and any(getattr(t, "id", "").endswith("_ENV_VAR") for t in node.targets)
+        and str(node.value.value).startswith("I4H_CATHETER_")
+        and any(k in str(node.value.value) for k in ("ITERATIONS", "SWEEPS", "PASSES"))
+    ]
+    assert {"I4H_CATHETER_VESSEL_SWEEPS", "I4H_CATHETER_CONTAINMENT_PASSES"} <= set(env), env
+    for name in env + ["I4H_CATHETER_CONTACT_ITERATIONS"]:
+        assert pp.meaning_changes(f"Set {name} to 16", ["arena/x.py"]) == ["solver iterations"], name
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "scripts/../common/i4h_common/episode.py",
+        "./common/i4h_common/episode.py",
+        str(ROOT / "common/i4h_common/episode.py"),
+    ],
+)
+def test_a_contract_file_by_another_path_alters_meaning(path: str) -> None:
+    assert pp.meaning_changes("Drop diagnostics", [path]) == ["recorded HDF5 contract"]
+
+
+def test_an_infinite_estimate_is_refused(tmp_path: Path) -> None:
+    out = _cli(
+        "--run-dir",
+        str(baseline(tmp_path)),
+        "--id",
+        "p-1",
+        "--change",
+        "Gate renders",
+        "--expected-ms",
+        "inf",
+        "--files",
+        "scripts/run_workflow.py",
+    )
+    assert out.returncode == 2 and not out.stdout
+
+
+def test_recording_dominates_when_it_is_most_of_the_step(tmp_path: Path) -> None:
+    # record runs inside env.step: 45 of 50 ms recording makes the recorder the owner, not the scene.
+    run = baseline(tmp_path, env_step=50.0, tick=1.0, record=45.0)
+    rec = pp.record(
+        "rec-1", "Read camera frames back once per step", 10, ["arena/i4h_arena/environments.py"], run_dir=run
+    )
+    assert rec["dominant_phase"] == "record" and rec["owner"] == pp.load(key="owners")["record"]
+
+
+@pytest.mark.parametrize(
+    "change", ["Cache fluoroscopy buffers for headless runs", "Skip a redundant copy in headless mode"]
+)
+def test_a_change_that_only_mentions_headless_is_allowed(tmp_path: Path, change: str) -> None:
+    rec = pp.record("hl-ok", change, 1, ["arena/i4h_arena/sensors/fluoroscopy.py"], run_dir=baseline(tmp_path))
+    assert rec["alters_meaning"] is False
