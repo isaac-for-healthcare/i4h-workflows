@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+from collections.abc import Mapping
 from contextlib import suppress
 from multiprocessing.connection import Client
 from pathlib import Path
@@ -34,7 +35,8 @@ def to_numpy_tree(value: Any) -> Any:
         pass
     if isinstance(value, np.ndarray) or value is None or isinstance(value, bool | int | float | str):
         return value
-    if isinstance(value, dict):
+    # Any mapping, not only a dict: Arena publishes task progress as a read-only mapping built on first read.
+    if isinstance(value, Mapping):
         return {key: to_numpy_tree(item) for key, item in value.items()}
     if isinstance(value, tuple):
         return tuple(to_numpy_tree(item) for item in value)

@@ -163,6 +163,9 @@ class SceneEnvironment(ExampleEnvironmentBase):
                 for term, cfg in list(vars(recorders).items()):
                     if isinstance(cfg, CameraImageRecorderCfg):
                         setattr(recorders, term, None)
+                # Every term that reads observations is gone, so Isaac Lab need not compute them a
+                # second time each step for its post-step recorders (patched in by third_party/setup.sh).
+                env_cfg.post_step_recorders_read_observations = False
             return env_cfg
 
         arena_env.env_cfg_callback = env_cfg_callback

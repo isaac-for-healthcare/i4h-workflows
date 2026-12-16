@@ -16,6 +16,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import torch
+import warp as wp
 import torch.nn.functional as F
 from xray_simulator.config import DisplaySettings
 
@@ -137,6 +138,54 @@ def _box_kernel(radius: float, *, device: torch.device) -> torch.Tensor:
     return kernel
 
 
+@wp.kernel
+def _box_pass(
+    src: wp.array3d(dtype=float),
+    weights: wp.array(dtype=float),
+    pad: int,
+    along_x: int,
+    dst: wp.array3d(dtype=float),
+):
+    """One of :func:`gaussian_blur`'s box passes in one launch: replicated edges, the taps, then the 8-bit rounding."""
+    n, r, c = wp.tid()
+    acc = float(0.0)
+    for k in range(weights.shape[0]):
+        rr = r
+        cc = c
+        if along_x != 0:
+            cc = wp.clamp(c + k - pad, 0, src.shape[2] - 1)
+        else:
+            rr = wp.clamp(r + k - pad, 0, src.shape[1] - 1)
+        acc = acc + weights[k] * src[n, rr, cc]
+    dst[n, r, c] = wp.floor(acc + 0.5)
+
+
+def _gaussian_blur_cuda(images: torch.Tensor, kernel: torch.Tensor, pad: int) -> torch.Tensor:
+    """The passes of :func:`gaussian_blur` as one kernel each, on torch's stream: the pad, convolution and
+    rounding were three launches and two full-frame copies per pass. Grey levels match it exactly."""
+    wp.init()  # a no-op once Warp is up, as it is under Isaac Lab
+    current = images.contiguous()
+    # The passes alternate between two scratch frames; the caller's frames are only read.
+    scratch = (torch.empty_like(current), torch.empty_like(current))
+    weights = wp.from_torch(kernel)
+    # Torch's current stream, entered without the event sync Warp adds by default: under a torch graph
+    # capture that event comes from an uncaptured stream and the replayed graph would not run the passes.
+    with wp.ScopedStream(wp.stream_from_torch(torch.cuda.current_stream(images.device)), sync_enter=False):
+        step = 0
+        for along_x in (1, 0):
+            for _ in range(_BOX_PASSES):
+                target = scratch[step % 2]
+                wp.launch(
+                    _box_pass,
+                    dim=tuple(current.shape),
+                    inputs=[wp.from_torch(current), weights, pad, along_x],
+                    outputs=[wp.from_torch(target)],
+                )
+                current = target
+                step += 1
+    return current
+
+
 def gaussian_blur(grayscale: torch.Tensor, radius: float) -> torch.Tensor:
     """Pillow's ``GaussianBlur`` over ``(N, H, W)`` grey levels, rounded like its 8-bit passes.
 
@@ -145,6 +194,8 @@ def gaussian_blur(grayscale: torch.Tensor, radius: float) -> torch.Tensor:
     """
     kernel = _box_kernel(_box_radius(float(radius)), device=grayscale.device)
     pad = (kernel.numel() - 1) // 2
+    if grayscale.device.type == "cuda":
+        return _gaussian_blur_cuda(grayscale.to(torch.float32), kernel, pad)
     images = grayscale.to(torch.float32)[:, None]
     for weights, padding in (
         (kernel.view(1, 1, 1, -1), (pad, pad, 0, 0)),
@@ -184,6 +235,8 @@ class CinematicStyle:
         self._valid: dict[str, torch.Tensor] = {}
         self._generators = []
         self._rng_states = None
+        #: Philox offset one CUDA ``randn`` of a frame shape and dtype advances a generator by, learned from a draw.
+        self._draw_offset: dict[tuple, int] = {}
         self._seed, self._device = seed, device
         # None marks a shape seen once: its eager call has let cuDNN pick algorithms to capture.
         self._filter_graphs: dict[tuple, _FiltersGraph | None] = {}
@@ -266,10 +319,38 @@ class CinematicStyle:
             # RNG state belongs to an episode, so restoring one world cannot rewind a peer.
             generator.set_state(torch.from_numpy(self._rng_states[world].copy()))
             # Drawn straight into the row: the same values as assigning a drawn frame, one copy fewer.
+            on_cuda = frame.device.type == "cuda"
+            before = generator.get_offset() if on_cuda else 0
             torch.randn(frame.shape[1:], generator=generator, device=frame.device, dtype=frame.dtype, out=noise[world])
+            if on_cuda:
+                self._draw_offset[(tuple(frame.shape[1:]), frame.dtype)] = generator.get_offset() - before
             self._rng_states[world] = generator.get_state().numpy()
         styled = ((persisted + 0.012 * noise).clamp(0.0, 1.0) * self._vignette).pow(1.06).clamp(0.0, 1.0)
         return torch.round(255.0 * styled)
+
+
+    def skip_draw(self, shape: tuple[int, ...], *, dtype: torch.dtype = torch.float32, env_mask=None) -> None:
+        """Advance the selected worlds' RNG exactly as one ``__call__`` of a ``shape`` frame would.
+
+        For a stream whose frame nobody reads: every later draw stays the one it would have been.
+        On CUDA the Philox offset moves by what a draw of that shape took, learned from the stream
+        drawn just before it in the same frame; a CPU generator has no offset, so it draws and drops.
+        """
+        shape = tuple(int(size) for size in shape)
+        increment = self._draw_offset.get((shape, dtype)) if self._device.type == "cuda" else None
+        selected = host_env_mask(env_mask, len(self._generators))
+        scratch = None
+        for world, generator in enumerate(self._generators):
+            if selected is not None and not selected[world]:
+                continue
+            generator.set_state(torch.from_numpy(self._rng_states[world].copy()))
+            if increment is not None:
+                generator.set_offset(generator.get_offset() + increment)
+            else:
+                if scratch is None:
+                    scratch = torch.empty(shape, device=self._device, dtype=dtype)
+                torch.randn(shape, generator=generator, device=self._device, dtype=dtype, out=scratch)
+            self._rng_states[world] = generator.get_state().numpy()
 
 
 def vessel_overlay(rgb: torch.Tensor, alpha: torch.Tensor) -> torch.Tensor:

@@ -1471,13 +1471,14 @@ def test_only_a_moved_carm_solves_its_projection_again(tmp_path, monkeypatch) ->
     from i4h_arena.medical import slang_fluoroscopy
 
     solved: list[int] = []
-    solve = slang_fluoroscopy.solve_projection_geometry
+    solve = slang_fluoroscopy.solve_projection_geometries
+    single = slang_fluoroscopy.solve_projection_geometry
 
-    def counting_solve(*args, env_index: int = 0, **kwargs):
-        solved.append(env_index)
-        return solve(*args, env_index=env_index, **kwargs)
+    def counting_solve(patient, carm, env_indices, **kwargs):
+        solved.extend(int(env_index) for env_index in env_indices)
+        return solve(patient, carm, env_indices, **kwargs)
 
-    monkeypatch.setattr(slang_fluoroscopy, "solve_projection_geometry", counting_solve)
+    monkeypatch.setattr(slang_fluoroscopy, "solve_projection_geometries", counting_solve)
     _volume_renderer_class(monkeypatch, [])
     patients = _two_patients(tmp_path)
     env_patient = np.array([0, 1, 1, 0])
@@ -1499,7 +1500,7 @@ def test_only_a_moved_carm_solves_its_projection_again(tmp_path, monkeypatch) ->
     moved = leader._projections_for(moved_carm, len(env_patient))
     assert solved == [2]
     assert all(moved[env] is first[env] for env in (0, 1, 3))
-    fresh = solve(patients[1], moved_carm, width=64, height=64, env_index=2)
+    fresh = single(patients[1], moved_carm, width=64, height=64, env_index=2)
     np.testing.assert_array_equal(moved[2].local_to_volume, fresh.local_to_volume)
     assert moved[2].translation_xyz_mm == fresh.translation_xyz_mm
 
@@ -1768,7 +1769,8 @@ def test_sensor_selected_reset_forgets_real_shared_renderer_history(tmp_path, mo
         sensor.reset(env_mask=wp.array([False, True, False], dtype=wp.bool, device="cpu"))
     # Inspect before another frame: history is invalid only for the selected world.
     after = renderer.continuation_arrays(3)
-    flags = [k for k in after if "valid" in k]
+    # Streams that ran: without a DSA march the contrast stream is the plain one and keeps no history.
+    flags = [k for k in after if "valid" in k and before[k].any()]
     assert flags
     for k in flags:
         assert bool(after[k][0]) and not bool(after[k][1]) and bool(after[k][2])

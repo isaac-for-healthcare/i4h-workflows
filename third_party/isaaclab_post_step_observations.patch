@@ -1,0 +1,15 @@
+--- a/source/isaaclab/isaaclab/envs/manager_based_rl_env.py
++++ b/source/isaaclab/isaaclab/envs/manager_based_rl_env.py
+@@ -234,8 +234,10 @@
+         self.reward_buf = self.reward_manager.compute(dt=self.step_dt)
+ 
+         if len(self.recorder_manager.active_terms) > 0:
+-            # update observations for recording if needed
+-            self.obs_buf = self.observation_manager.compute()
++            # update observations for recording if needed; an env whose post-step recorders never read
++            # obs_buf can say so and skip this second observation pass of the step
++            if getattr(self.cfg, "post_step_recorders_read_observations", True):
++                self.obs_buf = self.observation_manager.compute()
+             self.recorder_manager.record_post_step()
+ 
+         # -- reset envs that terminated/timed-out and log the episode information
