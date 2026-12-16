@@ -107,6 +107,7 @@ def test_dsa_transfer_exactness_and_lifetime(monkeypatch, annotate, worlds, vali
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("CUDA unavailable")
     renderer = object.__new__(SlangFluoroscopyRenderer)
+    renderer._guidance = True
     renderer._project_catheter = lambda points, projection: (points[:, :2], np.ones(len(points), dtype=bool))
     state = CatheterState(np.repeat([[[10, 10, 0], [30, 20, 0]]], worlds, axis=0), np.full(worlds, valid))
     frames = tuple(torch.randint(0, 256, (worlds, 48, 1024, 3), dtype=torch.uint8, device=device) for _ in range(2))
@@ -176,6 +177,7 @@ def test_overlay_layers_composite_to_the_frozen_host_drawing(annotate, height, w
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("CUDA unavailable")
     renderer = object.__new__(SlangFluoroscopyRenderer)
+    renderer._guidance = True
     renderer._project_catheter = _fake_projection
     rng = np.random.default_rng(height * 7 + worlds + annotate)
     for _ in range(4):
@@ -200,6 +202,7 @@ def test_overlay_layers_composite_to_the_frozen_host_drawing(annotate, height, w
 
 def test_the_overlays_read_no_frame_back_to_the_host(monkeypatch):
     renderer = object.__new__(SlangFluoroscopyRenderer)
+    renderer._guidance = True
     renderer._project_catheter = lambda points, projection: (points[:, :2], np.ones(len(points), dtype=bool))
     state = CatheterState(np.repeat([[[10, 10, 0], [30, 20, 0]]], 2, axis=0), np.full(2, 2))
     frames = tuple(torch.zeros((2, 48, 64, 3), dtype=torch.uint8) for _ in range(4))

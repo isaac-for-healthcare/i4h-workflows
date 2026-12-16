@@ -324,6 +324,9 @@ class ReferenceProjectionCArmStateProvider:
         return (tips - isocenter) @ pan_axis
 
     def snapshot(self, num_envs: int) -> CArmState:
+        return self.snapshot_selected(num_envs, np.ones(num_envs, dtype=bool))
+
+    def snapshot_selected(self, num_envs: int, env_mask) -> CArmState:
         angles = _numpy(self._orbit_action.angle_rad).reshape(-1)
         if angles.shape != (num_envs,):
             raise ValueError(f"C-arm orbit action returned {angles.shape[0]} environments; expected {num_envs}")
@@ -340,7 +343,7 @@ class ReferenceProjectionCArmStateProvider:
         if tip_offsets is not None:
             if self._pan_m is None or self._pan_m.shape != (num_envs,):
                 self._pan_m = np.zeros(num_envs, dtype=np.float64)
-            self._pan_m = panned_isocenter_offsets(
+            updated_pan = panned_isocenter_offsets(
                 tip_offsets,
                 self._pan_m,
                 # Vertical half-field at the isocenter, which is where the
@@ -351,6 +354,8 @@ class ReferenceProjectionCArmStateProvider:
                 keep_fraction=self._pan_keep_fraction,
                 limits_m=self._pan_axis_limits_m(isocenter, pan_axis),
             )
+            selected = np.asarray(env_mask, dtype=bool)
+            self._pan_m[selected] = updated_pan[selected]
             isocenters += self._pan_m[:, None] * pan_axis
             # Static analysis says this geometry is sound -- the pan is
             # perpendicular to the beam, the rotation is untouched, and the
@@ -414,6 +419,9 @@ class PerPatientCArmStateProvider:
         self._env_ids = [np.asarray(ids, dtype=np.int64) for ids in env_ids]
 
     def snapshot(self, num_envs: int) -> CArmState:
+        return self.snapshot_selected(num_envs, np.ones(num_envs, dtype=bool))
+
+    def snapshot_selected(self, num_envs: int, env_mask) -> CArmState:
         covered = np.sort(np.concatenate(self._env_ids))
         if not np.array_equal(covered, np.arange(num_envs)):
             raise ValueError(
@@ -424,7 +432,10 @@ class PerPatientCArmStateProvider:
         detector_x = np.zeros((num_envs, 3), dtype=np.float64)
         detector_size_m: tuple[float, float] | None = None
         for provider, ids in zip(self._providers, self._env_ids):
-            state = provider.snapshot(num_envs)
+            selected = np.zeros(num_envs, dtype=bool)
+            selected[ids] = np.asarray(env_mask)[ids]
+            method = getattr(provider, "snapshot_selected", None)
+            state = method(num_envs, selected) if method is not None else provider.snapshot(num_envs)
             source[ids] = state.source_world_m[ids]
             detector[ids] = state.detector_center_world_m[ids]
             detector_x[ids] = state.detector_x_axis_world[ids]

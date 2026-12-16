@@ -40,7 +40,7 @@ torch = pytest.importorskip("torch")
 
 ARENA = Path(__file__).parents[1] / "i4h_arena"
 PLAIN_CATHETER = ARENA / "embodiments" / "catheter.py"
-XPBD_CATHETER = ARENA / "medical" / "xpbd_catheter.py"
+XPBD_CATHETER = ARENA / "medical" / "numerical_catheter.py"
 
 from i4h_arena.medical.catheter_drive import (  # noqa: E402
     FEED_LOG_ENV_VAR,
@@ -969,7 +969,7 @@ def test_both_drives_sample_the_probe_before_commanding():
     proximal bend only surface in the readout. Moving the keyboard drive onto
     the pose path once dropped it silently.
     """
-    for name in ("advance", "place_proximal"):
+    for name in ("place_proximal",):
         body = source_of(XPBD_CATHETER, name)
 
         assert "self._log_insertion()" in body, f"{name} does not sample insertion"

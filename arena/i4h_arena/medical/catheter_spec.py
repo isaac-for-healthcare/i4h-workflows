@@ -1,18 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Place the catheter rod under Isaac Lab's Newton manager.
-
-A solver belongs to the physics manager, not to a sensor. This module builds the
-``NewtonCfg`` that selects the rod manager and registers the one callback that
-has to run while the Newton model is still open, so the rod's particles exist on
-the model before it is finalized.
-
-Ordering is the whole difficulty. ``NewtonManager.start_simulation`` dispatches
-``PhysicsEvent.MODEL_INIT``, then finalizes the builder, then builds the solver.
-Particles added after finalize are invisible to the model, and a solver built
-before the particles exist has nothing to drive, so registration happens on
-``MODEL_INIT`` and nowhere else.
-"""
+"""Catheter anatomy, physical settings and geometry shared by navigation adapters."""
 
 from __future__ import annotations
 
@@ -145,6 +133,28 @@ def numerical_iteration_settings(spec: CatheterRodSpec, environ: Any = None) -> 
     return settings
 
 
+def validate_replay_iterations(spec: CatheterRodSpec, environ: Any = None) -> None:
+    """Reject launch overrides that would change the recorded episode's iteration counts."""
+    effective = numerical_iteration_settings(spec, environ)
+    for name, variable, _ in _NUMERICAL_ITERATIONS:
+        recorded = getattr(spec, name)
+        if effective[name] != recorded:
+            raise ValueError(f"{variable} conflicts with recorded {name}={recorded}")
+
+
+def _unit_track_direction(values) -> tuple[float, float, float]:
+    """Normalize once, preserving already-unit directions exactly across JSON reconstruction."""
+    direction = np.asarray(values, dtype=np.float64)
+    norm = float(np.linalg.norm(direction))
+    if not math.isfinite(norm) or norm <= 0.0:
+        raise ValueError("track_direction_world must be finite and non-zero")
+    # A previous normalization can leave a one-ulp norm error. Dividing again
+    # changes episode identity despite representing the same insertion axis.
+    if not math.isclose(norm, 1.0, rel_tol=0.0, abs_tol=1e-15):
+        direction = direction / norm
+    return tuple(float(value) for value in direction)
+
+
 def containment_stage_override(environ: Any = None) -> str | None:
     """``"pre"`` or ``"post"`` from ``I4H_CATHETER_CONTAINMENT``, else ``None``.
 
@@ -249,7 +259,7 @@ def tip_bend_rest_component(polyline_turn_rad: float, num_tip_edges: int) -> flo
 
     Mirrors what the solver's tip-bend kernels write, so the mapping can be
     checked without a GPU. See
-    :meth:`catheter_vasculature_solver.cath_rod_solver.CathRodSolver.set_tip_bend`
+    the numerical tip controller
     for the derivation of the ``2n - 1``; the short version is that
     ``rest_darboux`` turns *frames* while the polyline follows the midpoints
     between them, losing half a hinge at the tip.
@@ -436,33 +446,6 @@ def tip_bend_stiffness_profile(
     return profile
 
 
-def _taper_tip_bend_stiffness(solver: Any, *, num_tip_edges: int, tip_fraction: float) -> None:
-    """Apply :func:`tip_bend_stiffness_profile` to a built solver's edges.
-
-    Every workspace, because they hold separate allocations and the batched
-    solve reads only the batched one. The rod length comes from each workspace's
-    own edge count rather than from dividing its buffer by the environment
-    count: the single-rod workspace is one rod wide whatever the environment
-    count is, so dividing it repeats the profile once per environment along a
-    single rod.
-    """
-    import warp as wp
-
-    from .catheter_initialization import solver_workspaces, workspace_edges_per_env
-
-    for workspace in solver_workspaces(solver):
-        stiffness = wp.to_torch(workspace.bend_stiffness)
-        total_edges = int(stiffness.shape[0])
-        per_env = workspace_edges_per_env(workspace)
-        if per_env <= 0 or total_edges % per_env:
-            raise RuntimeError(f"{total_edges} edges are not a whole number of {per_env}-edge rods")
-        rods = total_edges // per_env
-        shaft = stiffness.view(rods, per_env, 3)[0, 0].clone()
-        profile = tip_bend_stiffness_profile(1.0, per_env, num_tip_edges, tip_fraction)
-        scale = stiffness.new_tensor(profile).unsqueeze(-1)
-        stiffness.view(rods, per_env, 3).copy_((shaft * scale).expand(rods, per_env, 3))
-
-
 def segment_inverse_inertia(mass_kg: float, radius_m: float, segment_length_m: float) -> float:
     """Inverse transverse moment of inertia of one rod segment, ``12 / (m (3r^2 + L^2))``.
 
@@ -478,67 +461,6 @@ def segment_inverse_inertia(mass_kg: float, radius_m: float, segment_length_m: f
         raise ValueError(f"segment_length_m must be positive, got {segment_length_m}")
     inertia = mass_kg * (3.0 * radius_m * radius_m + segment_length_m * segment_length_m) / 12.0
     return 1.0 / inertia
-
-
-def _apply_physical_rotational_inertia(solver: Any, *, radius_m: float, segment_length_m: Any) -> float:
-    """Replace the solver's identity rotational inertia with the rod's own.
-
-    ``XPBDRodSolver`` seeds ``inv_inertia_local_diag`` with ``(1, 1, 1)`` for
-    every particle regardless of radius, length or density. That leaves a frame
-    a wall cannot turn: containment displaces the nodes, the orientation stays
-    where it was, and the next elastic solve pulls the nodes back onto the stale
-    frame. It is why containment only persists when it runs last, and so why the
-    chord lengths it mangles never get repaired.
-
-    Written before the first step, because the value reaches the kernel by value
-    and is therefore baked into the captured CUDA graph rather than re-read.
-
-    Local Z is the material tangent, as in initialization and stretch/shear
-    constraints. Use cylinder transverse inertia for local X/Y and polar
-    inertia ``m r^2 / 2`` for local Z.
-
-    ``segment_length_m`` is one length, or one per environment when their rods
-    differ in length; each environment's mass is then read from its own rod.
-
-    Returns the inverse inertia written for environment 0.
-    """
-    import warp as wp
-
-    from .catheter_initialization import solver_workspaces
-
-    lengths = np.asarray(segment_length_m, dtype=np.float64).reshape(-1)
-    inv_inertia = None
-    for workspace in solver_workspaces(solver):
-        diagonal = getattr(workspace, "inv_inertia_local_diag", None)
-        if diagonal is None:
-            continue
-        # Single-env workspaces hold a bare vec3; the batched one holds a
-        # per-environment array of them.
-        rods = int(diagonal.shape[0]) if isinstance(diagonal, wp.array) else 1
-        masses = _segment_masses_kg(workspace, rods)
-        env_lengths = np.broadcast_to(lengths, (rods,)) if lengths.size == 1 else lengths[:rods]
-        if env_lengths.shape != (rods,):
-            raise ValueError(f"segment_length_m needs one length or {rods}, got {lengths.size}")
-        values = np.asarray(
-            [
-                (
-                    segment_inverse_inertia(mass, radius_m, float(length)),
-                    segment_inverse_inertia(mass, radius_m, float(length)),
-                    2.0 / (mass * radius_m * radius_m),
-                )
-                for mass, length in zip(masses, env_lengths, strict=True)
-            ],
-            dtype=np.float32,
-        )
-        if inv_inertia is None:
-            inv_inertia = segment_inverse_inertia(masses[0], radius_m, float(env_lengths[0]))
-        if isinstance(diagonal, wp.array):
-            diagonal.assign(wp.array(values, dtype=wp.vec3, device=diagonal.device))
-        else:
-            workspace.inv_inertia_local_diag = wp.vec3(*(float(value) for value in values[0]))
-    if inv_inertia is None:
-        raise RuntimeError("solver exposes no workspace to write rotational inertia into")
-    return inv_inertia
 
 
 def nearest_on_polyline(points: np.ndarray, path: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -725,37 +647,6 @@ def containment_report(
     }
 
 
-def _segment_mass_kg(workspace: Any) -> float:
-    """The mass the solver actually gave a segment, read back off the workspace.
-
-    Taken from the inverse masses rather than recomputed from density so the
-    inertia cannot disagree with the mass the solve uses. The root is pinned and
-    carries zero inverse mass, hence the search for a free particle.
-    """
-    inv_masses = workspace.inv_masses
-    # Warp arrays copy to host; a plain sequence is already there.
-    values = np.asarray(inv_masses.numpy() if hasattr(inv_masses, "numpy") else inv_masses, dtype=np.float64)
-    free = values[values > 0.0]
-    if free.size == 0:
-        raise RuntimeError("rod has no free particle to read a segment mass from")
-    return 1.0 / float(free[0])
-
-
-def _segment_masses_kg(workspace: Any, rods: int) -> list[float]:
-    """:func:`_segment_mass_kg` for each of the ``rods`` rods a workspace holds."""
-    inv_masses = workspace.inv_masses
-    values = np.asarray(inv_masses.numpy() if hasattr(inv_masses, "numpy") else inv_masses, dtype=np.float64)
-    if rods < 1 or values.size % rods:
-        raise RuntimeError(f"{values.size} particles are not a whole number of {rods} rods")
-    masses = []
-    for rod in values.reshape(rods, -1):
-        free = rod[rod > 0.0]
-        if free.size == 0:
-            raise RuntimeError("rod has no free particle to read a segment mass from")
-        masses.append(1.0 / float(free[0]))
-    return masses
-
-
 def relative_darboux(q1: torch.Tensor, q2: torch.Tensor, length_m: float) -> torch.Tensor:
     """The Darboux vector between consecutive rod frames, ``2 vec(q1* q2) / L``.
 
@@ -808,60 +699,7 @@ def rest_darboux_along_polyline(positions_world_m: torch.Tensor, segment_length_
     return relative_darboux(frames[:-1], frames[1:], segment_length_m) * (0.5 * segment_length_m)
 
 
-def _seed_shaft_rest_darboux(
-    solver: Any,
-    *,
-    num_tip_edges: int,
-    segment_length_m: Any,
-    positions_world_m: np.ndarray,
-    scale: float = 1.0,
-) -> None:
-    """Optionally author the shaft's material rest shape from its seed path.
-
-    Uses the same local-Z frames as initialization and the dimensionless
-    quaternion components expected by XPBD. The distal tip keeps its own
-    authored rest values. Disabled by default: patient placement alone does
-    not imply that the unloaded catheter is shaped like the vessel.
-
-    ``positions_world_m`` is one ``(num_points, 3)`` seed shared by every rod,
-    or ``(num_envs, num_points, 3)`` with ``segment_length_m`` giving one
-    length per environment, when each environment holds its own patient.
-    """
-    import torch
-    import warp as wp
-
-    from .catheter_initialization import solver_workspaces, workspace_edges_per_env
-
-    points = np.asarray(positions_world_m, dtype=np.float32)
-    seeds = points.reshape(1, -1, 3) if points.ndim == 2 else points
-    lengths = np.broadcast_to(np.asarray(segment_length_m, dtype=np.float64).reshape(-1), (len(seeds),))
-    curvatures = torch.stack(
-        [
-            rest_darboux_along_polyline(torch.as_tensor(seed), float(length)) * float(scale)
-            for seed, length in zip(seeds, lengths, strict=True)
-        ]
-    )
-
-    for workspace in solver_workspaces(solver):
-        num_edges = workspace_edges_per_env(workspace)
-        shaft = num_edges - max(int(num_tip_edges), 0)
-        if num_edges <= 0 or shaft <= 0:
-            continue
-        rest = wp.to_torch(workspace.rest_darboux)
-        rods = max(rest.shape[0] // num_edges, 1)
-        rest = rest.view(rods, num_edges, 3)
-        if curvatures.shape[1] < shaft:
-            raise RuntimeError(
-                f"polyline gives {curvatures.shape[1]} edge curvatures, " f"too few for {shaft} shaft edges"
-            )
-        if len(curvatures) not in (1, rods) and rods != 1:
-            raise RuntimeError(f"{len(curvatures)} seeded rods for a workspace of {rods}")
-        source = curvatures[:rods] if len(curvatures) > 1 else curvatures
-        rest[:, :shaft] = source[:, :shaft].to(device=rest.device, dtype=rest.dtype)
-
-
-# Neither frozen nor slotted: Isaac Lab configclasses assign every field of a nested dataclass, and
-# class_to_dict expands only objects with a __dict__, so Hydra composition receives plain mappings.
+# Isaac Lab configclasses and Hydra require a mutable dataclass with __dict__.
 @dataclass
 class CatheterEnvAnatomy:
     """One environment's patient: its vessel, access site, route and catheter length.
@@ -896,11 +734,7 @@ class CatheterEnvAnatomy:
                 )
             if min(self.lumen_radii_m) <= 0.0:
                 raise ValueError("lumen_radii_m must be positive")
-        direction = np.asarray(self.track_direction_world, dtype=np.float64)
-        norm = float(np.linalg.norm(direction))
-        if not norm > 0.0:
-            raise ValueError("track_direction_world must be non-zero")
-        object.__setattr__(self, "track_direction_world", tuple(float(value) for value in direction / norm))
+        object.__setattr__(self, "track_direction_world", _unit_track_direction(self.track_direction_world))
 
 
 @dataclass
@@ -1108,6 +942,11 @@ class CatheterRodSpec:
     soft_contact_overrides: dict[str, Any] = field(default_factory=dict)
     solver_overrides: dict[str, Any] = field(default_factory=dict)
     env_anatomies: tuple[CatheterEnvAnatomy, ...] | None = None
+    contrast_padding: int | None = None
+    lumen_padding: tuple[int, int, int] | None = None
+    mount_offset_override: Any = None
+    model_parameters: dict[str, Any] | None = None
+    fluoroscopy_settings: dict[str, Any] | None = None
     coupling_solver: str = "sequential"
     coupling_iterations: int = 2
     coupling_relaxation: str = "fixed"
@@ -1165,11 +1004,7 @@ class CatheterRodSpec:
                 )
             if min(self.lumen_radii_m) <= 0.0:
                 raise ValueError("lumen_radii_m must be positive")
-        direction = np.asarray(self.track_direction_world, dtype=np.float64)
-        norm = float(np.linalg.norm(direction))
-        if norm <= 0.0:
-            raise ValueError("track_direction_world must be non-zero")
-        self.track_direction_world = tuple(float(value) for value in direction / norm)
+        self.track_direction_world = _unit_track_direction(self.track_direction_world)
         if self.track_free_distal_length_m is not None and self.track_free_distal_length_m <= 0.0:
             raise ValueError(f"track_free_distal_length_m must be positive, got {self.track_free_distal_length_m}")
         if self.proximal_feed_span_m is not None and self.proximal_feed_span_m <= 0.0:
@@ -1197,6 +1032,22 @@ class CatheterRodSpec:
         if self.env_anatomies is None:
             return (float(self.length_m),) * int(self.num_envs)
         return tuple(float(anatomy.length_m) for anatomy in self.env_anatomies)
+
+    def proximal_feed_nodes(self) -> np.ndarray:
+        """Per-environment tangent baseline, rounded up to whole segments."""
+        if self.proximal_feed_span_m is None:
+            return np.ones(self.num_envs, dtype=np.int64)
+        return np.clip(np.ceil(self.proximal_feed_span_m / self.env_segment_lengths_m()), 1, self.num_segments).astype(
+            np.int64
+        )
+
+    def distal_free_edges(self) -> np.ndarray:
+        """Per-environment guidance window, retaining the shared tip default."""
+        if self.track_free_distal_length_m is None:
+            return np.full(self.num_envs, rod_solver_cfg(self).tip_num_edges, dtype=np.int64)
+        return np.clip(self.track_free_distal_length_m / self.env_segment_lengths_m(), 0, self.num_segments).astype(
+            np.int64
+        )
 
     def env_segment_lengths_m(self) -> np.ndarray:
         """Segment rest length in each environment, ``(num_envs,)``."""
@@ -1272,19 +1123,36 @@ class CatheterRodSpec:
         return np.asarray(sample_polyline(path, distances), dtype=np.float32)
 
 
+@dataclass
+class RodSettings:
+    """Catheter material and control settings, independent of a solver package."""
+
+    linear_damping: float = 0.01
+    angular_damping: float = 0.01
+    young_modulus: float = 1.0e9
+    torsion_modulus: float | None = None
+    bend_stiffness: float = 0.1
+    twist_stiffness: float = 0.4
+    density: float = 7800.0
+    radius: float = 0.002
+    num_segments: int = 24
+    segment_length: float = 0.02
+    tip_num_edges: int = 10
+    gravity: tuple = (0.0, -9.81, 0.0)
+    collision_enabled: bool = False
+    track_enabled: bool = False
+    lock_root: bool = True
+    lock_root_rotation: bool = True
+    num_substeps: int = 1
+    track_stiffness: float = 1.0
+    sync_from_state: bool = True
+    sync_velocities: bool = True
+    floor_z: float | None = None
+    solver_backend: str = "block_thomas"
+
+
 def rod_solver_cfg(spec: CatheterRodSpec) -> Any:
-    """Build the ``XPBDRodSolverCfg`` that selects the rod manager.
-
-    Containment against the deformable wall runs in the rod solver's own
-    kernels, so the static-mesh collision path stays off; leaving both on would
-    apply two independent wall constraints to the same catheter.
-
-    ``sync_from_state`` stays on so externally authored Newton positions and
-    velocities are respected. Both the Newton builder and rod workspace are
-    initialized from the same positions before the first step.
-    """
-    from catheter_vasculature_solver.isaaclab_integration import XPBDRodSolverCfg
-
+    """Resolve shared material and tip settings without constructing a solver."""
     fields: dict[str, Any] = {
         "num_segments": int(spec.num_segments),
         "segment_length": spec.segment_length_m,
@@ -1321,494 +1189,4 @@ def rod_solver_cfg(spec: CatheterRodSpec) -> Any:
     if stiffness is not None:
         fields["bend_stiffness"] = stiffness
         print(f"[catheter bend] stiffness overridden to {stiffness:g}", flush=True)
-    return XPBDRodSolverCfg(**fields)
-
-
-def coupled_solver_cfg(spec: CatheterRodSpec) -> Any:
-    """Build the coupled MJWarp + XPBD rod cfg for a scene that has an arm.
-
-    The rod solver integrates particles and nothing else, so as soon as the
-    scene spawns an articulation the model needs a rigid integrator beside it.
-    This cfg nests both and leaves substep order to the coupled manager, which
-    runs collision, then MJWarp, then the rod.
-
-    ``coupling_mode`` follows ``spec.drive_body_name``. Without one it stays
-    ``one_way``, where rigid bodies push the catheter but never feel it. Naming
-    the body that holds the proximal end selects ``two_way``, which also feeds
-    the catheter's reaction back into ``body_f`` so the driving arm loads up
-    against the wire's weight, stiffness and vessel contact. The body is passed
-    by name rather than index because the solver resolves it against the Newton
-    builder's labels, and an index would quietly mean a different link if the
-    scene's body order ever changed.
-    """
-    from catheter_vasculature_solver.isaaclab_integration import CoupledMJWarpXPBDRodSolverCfg
-    from isaaclab_newton.physics import MJWarpSolverCfg
-
-    two_way = spec.drive_body_name is not None
-    fields: dict[str, Any] = {
-        "coupling_mode": "two_way" if two_way else "one_way",
-        "rigid_solver_cfg": MJWarpSolverCfg(),
-        "rod_solver_cfg": rod_solver_cfg(spec),
-    }
-    if two_way:
-        fields["drive_body_name"] = spec.drive_body_name
-        fields["drive_mount_local"] = spec.drive_mount_local
-    # ``soft_contact_overrides`` is the only way a caller reaches the body-owned
-    # root options, so a routed spec checks the merged fields, not the defaults.
-    fields.update(spec.soft_contact_overrides)
-    if any(path is not None for path in spec.env_paths_world_m()):
-        if fields.get("drive_root_sync", False) or fields.get("drive_proxy_mass", False):
-            raise ValueError("patient-fixed routed control cannot use drive_root_sync or drive_proxy_mass")
-        if fields.get("drive_wrench_reference", "root") != "root":
-            raise ValueError(
-                "patient-fixed routed control reports the drive wrench at the rod root; "
-                f"drive_wrench_reference={fields['drive_wrench_reference']!r} conflicts with it"
-            )
-        fields["drive_wrench_reference"] = "root"
-    return CoupledMJWarpXPBDRodSolverCfg(**fields)
-
-
-def newton_solver_cfg(spec: CatheterRodSpec) -> Any:
-    """Pick the rod-only or coupled solver cfg to match what the scene spawns."""
-    if spec.rigid_bodies_enabled:
-        return coupled_solver_cfg(spec)
-    return rod_solver_cfg(spec)
-
-
-def newton_physics_cfg(spec: CatheterRodSpec) -> Any:
-    """Build the ``NewtonCfg`` for a catheter scene.
-
-    ``class_type`` is deliberately not set: ``NewtonCfg`` derives it from
-    ``solver_cfg.class_type`` and rejects a manual value. That is also how the
-    coupled manager gets selected: the cfg carries its own manager, so adding an
-    arm changes the solver cfg and nothing else here.
-
-    CUDA graph capture is off unconditionally, because the rod managers reject
-    it outright: replay bypasses the Python pending-control latch in the rod's
-    step, so a captured graph keeps reissuing the commands from capture time and
-    ignores every later one. Capture was already impossible with a deformable
-    vessel, whose containment resizes contact scratch as the catheter advances,
-    or with an arm, whose MJWarp contact counts vary with its pose; the latch
-    extends that to a bare rod, which is the only case this used to allow.
-    """
-    from isaaclab_newton.physics import NewtonCfg
-
-    return NewtonCfg(solver_cfg=newton_solver_cfg(spec), use_cuda_graph=False)
-
-
-def _configure_rod_cuda_modules(device: str) -> None:
-    """Keep compiled rod binaries in Warp's cache instead of the driver JIT cache.
-
-    The large XPBD module takes minutes to JIT on Blackwell. Its PTX can remain
-    cached by Warp while the driver's compiled binary is evicted, repeating that
-    pause at every reset in a fresh process. CUBIN output lets Warp retain the
-    device-specific binary directly. Warp falls back to PTX on unsupported devices.
-
-    The workflow's XPBD rod simulation uses forward kernels only. Avoid generating
-    backward kernels for that module, which otherwise inflate cold compilation.
-    """
-    if not str(device).startswith("cuda"):
-        return
-
-    import warp as wp
-    from catheter_vasculature_solver import cath_rod_solver, xpbd_rod_solver
-
-    wp.set_module_options({"cuda_output": "cubin", "enable_backward": False}, module=xpbd_rod_solver)
-    wp.set_module_options({"cuda_output": "cubin"}, module=cath_rod_solver)
-    print("[catheter solver] CUDA binary cache enabled; first compilation can take several minutes", flush=True)
-
-
-class CatheterRodHandle:
-    """Registers the rod with Newton and exposes what the scene needs after.
-
-    The particle range and the built rod are only known once ``MODEL_INIT`` has
-    fired, so readers must go through the properties rather than caching.
-    """
-
-    def __init__(self, spec: CatheterRodSpec):
-        self._spec = spec
-        self._particle_range: Any = None
-        self._rod: Any = None
-        self._vessel: Any = None
-        self._callback: Any = None
-
-    @property
-    def spec(self) -> CatheterRodSpec:
-        return self._spec
-
-    @property
-    def particle_range(self) -> Any:
-        if self._particle_range is None:
-            raise RuntimeError(
-                "the rod has not been registered yet; PhysicsEvent.MODEL_INIT fires during "
-                "scene construction, so read this only after the simulation is built"
-            )
-        return self._particle_range
-
-    @property
-    def rod(self) -> Any:
-        if self._rod is None:
-            raise RuntimeError("the rod has not been built yet; see particle_range")
-        return self._rod
-
-    @property
-    def vessel(self) -> Any:
-        """Deformable vessel runtime, or ``None`` when running without a wall."""
-        return self._vessel
-
-    def report_containment(self, positions_world_m: Any, env: int = 0) -> dict[str, float] | None:
-        """Containment and chord state for one environment's particles.
-
-        ``None`` when the scene has no centerline to measure against, which is
-        the straight-track case rather than a failure.
-        """
-        spec = self._spec
-        path = spec.env_paths_world_m()[env]
-        radii = spec.env_lumen_radii_m()[env]
-        if path is None or radii is None:
-            return None
-        report = containment_report(
-            positions_world_m,
-            path_world_m=np.asarray(path, dtype=np.float64),
-            lumen_radii_m=np.asarray(radii, dtype=np.float64),
-            segment_length_m=float(spec.env_segment_lengths_m()[env]),
-        )
-        if self._vessel is not None:
-            from .catheter_diagnostics import tube_surface_gaps_m
-
-            vessel = self._vessel
-            nodes = slice(env * vessel.nodes_per_env, (env + 1) * vessel.nodes_per_env)
-            edge_start = env * vessel.edges_per_env
-            # Edges index nodes globally; padded edges past this env's own count
-            # are degenerate and would read as a wall at the root.
-            edges = vessel.edges.numpy()[edge_start : edge_start + int(vessel.edge_counts[env])]
-            gaps = tube_surface_gaps_m(
-                positions_world_m,
-                vessel.positions_per_env[env],
-                edges - env * vessel.nodes_per_env,
-                vessel.radii.numpy()[nodes],
-                spec.radius_m,
-                open_root=int(vessel.open_roots[env]),
-                open_root_neighbor=int(vessel.open_root_neighbors[env]),
-            )
-            report.update(
-                live_worst_penetration_mm=float(gaps.max()) * 1000.0 if gaps.size else 0.0,
-                live_samples_outside=int(np.count_nonzero(gaps > 0.0)),
-                num_live_samples=int(gaps.size),
-            )
-        return report
-
-    @property
-    def reference_path_world_m(self) -> np.ndarray | None:
-        """Ordered route for measuring tip progress, independent of wall contact."""
-        path = self._spec.initial_path_world_m
-        return None if path is None else np.asarray(path, dtype=np.float64)
-
-    def reset(self, env_ids: Any = None) -> None:
-        """Restore the listed environments in place.
-
-        Rebuilding the solver instead would reallocate every buffer, which
-        invalidates any captured CUDA graph and throws away the vessel's
-        deformation state along with the rod's.
-
-        The device index tensor IsaacLab builds is forwarded as-is; the solver
-        brings it to the host itself.
-        """
-        if self._rod is None:
-            return
-        self._rod.reset(env_ids)
-        if self._particle_range is not None:
-            from isaaclab_newton.physics import NewtonManager
-
-            from .catheter_initialization import publish_reset_state
-
-            publish_reset_state(
-                self._rod,
-                self._particle_range,
-                (NewtonManager.get_state_0(), NewtonManager.get_state_1()),
-                env_ids,
-            )
-
-    def install(self) -> CatheterRodHandle:
-        """Subscribe to ``MODEL_INIT`` so the rod joins the model before finalize."""
-        from isaaclab.physics import PhysicsEvent
-        from isaaclab_newton.physics import NewtonManager
-
-        _set_active_handle(self)
-        self._callback = NewtonManager.register_callback(
-            self._on_model_init,
-            PhysicsEvent.MODEL_INIT,
-            name="catheter_rod_particles",
-            # The rod holds a reference to its own solver and vessel, so letting
-            # this be collected as a weak ref would drop the registration.
-            wrap_weak_ref=False,
-        )
-        return self
-
-    def _on_model_init(self, _payload: Any = None) -> None:
-        from catheter_vasculature_solver.isaaclab_integration import (
-            NewtonXPBDRodManager,
-            add_catheter_rod_to_builder,
-            rod_config_from_solver_cfg,
-        )
-        from isaaclab.physics import PhysicsManager
-        from isaaclab.sim import SimulationContext
-        from isaaclab_newton.physics import NewtonBuilderCfg
-
-        spec = self._spec
-        # The rod and the vessel have to live on the Newton model's device, so
-        # take it from the physics manager that is about to finalize that model.
-        # The env cfg is no source for it: Arena hands the embodiment its env cfg
-        # before ``parse_env_cfg`` applies ``--device``, so ``env_cfg.sim.device``
-        # still holds the SimulationCfg default ``cuda:0`` at that point, and a
-        # ``--device cuda:1`` run would build the rod on the wrong GPU.
-        spec.device = str(PhysicsManager.get_device())
-        solver_cfg = rod_solver_cfg(spec)
-        # The rod's device is carried by RodConfig rather than the solver
-        # constructor, and it has to match the Newton model's device.
-        rod_config = rod_config_from_solver_cfg(solver_cfg, device=spec.device)
-
-        # The shared ModelBuilder that Isaac Lab finalizes after MODEL_INIT.
-        sim = SimulationContext.instance()
-        builder = sim.get_or_create_backend(NewtonBuilderCfg(physics_cfg=sim.cfg.physics))
-        if builder is None:
-            raise RuntimeError(
-                "MODEL_INIT fired with no Newton ModelBuilder, so the rod's particles have " "nowhere to go"
-            )
-        if spec.per_env_anatomy:
-            positions = spec.env_initial_positions()
-            self._particle_range = add_catheter_rod_to_builder(
-                builder,
-                rod_config,
-                positions=positions,
-                num_envs=spec.num_envs,
-                env_segment_lengths=spec.env_segment_lengths_m(),
-            )
-        else:
-            positions = spec.initial_positions()
-            self._particle_range = add_catheter_rod_to_builder(
-                builder,
-                rod_config,
-                positions=positions,
-                start=np.asarray(spec.origin_world_m, dtype=np.float32),
-                direction=np.asarray(spec.track_direction_world, dtype=np.float32),
-                num_envs=spec.num_envs,
-            )
-        self._rod = self._build_rod(rod_config, solver_cfg, positions)
-        NewtonXPBDRodManager.register_rod(self._particle_range, rod=self._rod)
-
-    def _build_rod(self, rod_config: Any, solver_cfg: Any, positions: np.ndarray) -> Any:
-        """Build the rod solver, with a deformable vessel when the twin has one."""
-        from catheter_vasculature_solver import CathRodSolver
-
-        spec = self._spec
-        _configure_rod_cuda_modules(spec.device)
-        self._vessel = self._build_vessel()
-        contact_iterations = int(os.environ.get(CONTACT_ITERATIONS_ENV_VAR, spec.contact_coupling_iterations))
-        per_env = spec.per_env_anatomy
-        solver = CathRodSolver(
-            rod_config,
-            num_envs=spec.num_envs,
-            collision_mesh=None,
-            track_start=spec.env_origins_world_m() if per_env else np.asarray(spec.origin_world_m, dtype=np.float32),
-            track_dir=(
-                spec.env_track_directions_world()
-                if per_env
-                else np.asarray(spec.track_direction_world, dtype=np.float32)
-            ),
-            track_length=max(spec.env_lengths_m()),
-            tip_num_edges=int(solver_cfg.tip_num_edges),
-            particle_radius=float(spec.radius_m),
-            segment_length=spec.segment_length_m,
-            env_segment_lengths=spec.env_segment_lengths_m() if per_env else None,
-            # Static-mesh collision stays off; the deformable centerline
-            # supplies containment. Guidance is the separate question of where
-            # along that centerline the shaft sits, which containment does not
-            # answer, so it follows the path the rod was seeded on.
-            collision_enabled=False,
-            track_enabled=bool(spec.track_guidance),
-            track_free_distal_edges=self._track_free_distal_edges(),
-            proximal_feed_span=self._proximal_feed_span(),
-            track_path=self._track_path(),
-            track_stage=spec.track_stage,
-            track_stiffness=float(spec.track_stiffness),
-            centerline_runtime=self._vessel,
-            centerline_containment_stage=spec.containment_stage,
-            containment_cleanup_iterations=int(spec.containment_cleanup_iterations),
-            containment_cleanup_rounds=int(cleanup_rounds_override() or spec.containment_cleanup_rounds),
-            containment_cleanup_relaxation=float(spec.containment_cleanup_relaxation),
-            contact_coupling_iterations=contact_iterations,
-        )
-        print(
-            f"[catheter solver] contact iterations={contact_iterations} "
-            f"tip={int(solver_cfg.tip_num_edges)} edges "
-            f"({int(solver_cfg.tip_num_edges) * spec.segment_length_m * 1000.0:.2f} mm)",
-            flush=True,
-        )
-        if per_env:
-            lengths = ", ".join(f"{length * 1000.0:.0f}" for length in spec.env_lengths_m())
-            print(f"[catheter solver] per-env catheter lengths (mm): {lengths}", flush=True)
-        from .catheter_initialization import initialize_rod_state
-
-        initialize_rod_state(solver, positions)
-        if spec.physical_rotational_inertia:
-            _apply_physical_rotational_inertia(
-                solver,
-                radius_m=float(spec.radius_m),
-                segment_length_m=spec.env_segment_lengths_m(),
-            )
-        if spec.tip_bend_fraction < 1.0:
-            _taper_tip_bend_stiffness(
-                solver,
-                num_tip_edges=int(solver_cfg.tip_num_edges),
-                tip_fraction=spec.tip_bend_fraction,
-            )
-        # Resolved here rather than on the spec so both embodiments get the
-        # sweep from one place.
-        scale = seeded_rest_curvature_scale(
-            from_path=bool(spec.rest_curvature_from_path),
-            spec_scale=float(spec.rest_curvature_scale),
-            override=rest_curvature_override(),
-        )
-        if scale is not None and spec.initial_path_world_m is not None:
-            _seed_shaft_rest_darboux(
-                solver,
-                num_tip_edges=int(solver_cfg.tip_num_edges),
-                segment_length_m=spec.env_segment_lengths_m() if per_env else float(spec.segment_length_m),
-                positions_world_m=positions,
-                scale=scale,
-            )
-            # Printed because the sweep is only readable after the fact if the
-            # log says which scale produced it. Matches the probe's stream so
-            # both land in the same run log.
-            solver.capture_tip_bend_baseline()
-            print(f"[catheter rest curvature] seeded at scale {scale:.2f}", flush=True)
-        return solver
-
-    def _track_path(self) -> np.ndarray | None:
-        """The route guidance holds the shaft on, or ``None`` when it is off.
-
-        The same ordered centerline the rod is seeded from, so guidance keeps the
-        shaft on the path it started on rather than introducing a second,
-        disagreeing notion of where the vessel runs.
-        """
-        spec = self._spec
-        if not spec.track_guidance or spec.initial_path_world_m is None:
-            return None
-        if spec.per_env_anatomy:
-            return [np.asarray(path, dtype=np.float32) for path in spec.env_paths_world_m()]
-        return np.asarray(spec.initial_path_world_m, dtype=np.float32)
-
-    def _proximal_feed_span(self) -> int:
-        """Nodes spanned by the insertion direction; ``1`` keeps the first segment.
-
-        Rounded up, so a span shorter than one segment still reaches past the
-        adjacent node rather than silently collapsing back onto it.
-        """
-        spec = self._spec
-        if spec.proximal_feed_span_m is None:
-            return 1
-        # One node count for every environment: the shortest segment keeps the
-        # span at least as long as asked in each of them.
-        span = math.ceil(spec.proximal_feed_span_m / float(spec.env_segment_lengths_m().min()))
-        return max(1, min(spec.num_segments, int(span)))
-
-    def _track_free_distal_edges(self) -> int | None:
-        """Distal edges guidance leaves free, or ``None`` to keep the tip default.
-
-        Rounded down, so the free window never comes out shorter than asked and
-        guidance never reaches further toward the tip than intended.
-        """
-        spec = self._spec
-        if spec.track_free_distal_length_m is None:
-            return None
-        # One edge count for every environment, rounded down against the longest
-        # segment so no environment's free window exceeds what was asked.
-        longest = float(spec.env_segment_lengths_m().max())
-        return min(spec.num_segments, int(spec.track_free_distal_length_m / longest))
-
-    def _build_vessel(self) -> Any:
-        if not self._spec.wants_vessel:
-            return None
-        from i4h_arena.medical.patient_twin import PatientTwin
-        from i4h_arena.medical.vessel_deformation import centerline_vessel_from_twins
-
-        deadband = self._spec.containment_interior_deadband
-        stiffness = self._spec.containment_interior_stiffness
-        override = interior_containment_override()
-        if override is not None:
-            deadband, stiffness = override
-
-        response = self._spec.vessel_response
-        linear_damping = self._spec.vessel_linear_damping
-        angular_damping = self._spec.vessel_angular_damping
-        compliance = vessel_compliance_override()
-        if compliance is not None:
-            response, linear_damping, angular_damping = compliance
-
-        manifests = self._spec.env_twin_manifests()
-        loaded: dict[str, PatientTwin] = {}
-        for manifest in manifests:
-            if manifest not in loaded:
-                loaded[manifest] = PatientTwin.load(manifest)
-        vessel = centerline_vessel_from_twins(
-            [loaded[manifest] for manifest in manifests],
-            device=self._spec.device,
-            catheter_radius_m=self._spec.radius_m,
-            interior_deadband=float(deadband),
-            interior_stiffness=float(stiffness),
-            endpoints_locked=bool(self._spec.vessel_endpoints_locked),
-            vessel_response=float(response),
-            linear_damping=float(linear_damping),
-            angular_damping=float(angular_damping),
-        )
-        if vessel is None:
-            raise ValueError(
-                f"{', '.join(sorted(loaded))} has no centerline artifacts, so the "
-                "deformable vessel cannot be built; pass vessel_enabled=False to run without one"
-            )
-        return vessel
-
-
-# Isaac Lab's physics managers are process-wide classmethod singletons, and the
-# scene entity that renders the catheter is built from a config by the scene
-# loader, so it has no constructor argument to receive the handle through. One
-# active handle per process matches the manager it wraps.
-_ACTIVE_HANDLE: CatheterRodHandle | None = None
-
-
-def _set_active_handle(handle: CatheterRodHandle | None) -> None:
-    global _ACTIVE_HANDLE
-    _ACTIVE_HANDLE = handle
-
-
-def active_handle() -> CatheterRodHandle | None:
-    """Return the installed catheter rod handle, or ``None`` before install."""
-    return _ACTIVE_HANDLE
-
-
-def require_active_handle() -> CatheterRodHandle:
-    handle = active_handle()
-    if handle is None:
-        raise RuntimeError(
-            "no catheter rod is installed; the scene must call "
-            "CatheterRodHandle(spec).install() before the simulation is built"
-        )
-    return handle
-
-
-__all__ = [
-    "GRAVITY_NEUTRAL_BUOYANCY",
-    "GRAVITY_WORLD_Z_UP",
-    "VESSEL_COMPLIANCE_ENV_VAR",
-    "CatheterRodHandle",
-    "CatheterRodSpec",
-    "active_handle",
-    "coupled_solver_cfg",
-    "newton_physics_cfg",
-    "newton_solver_cfg",
-    "numerical_coupling_settings",
-    "require_active_handle",
-    "rod_solver_cfg",
-    "vessel_compliance_override",
-]
+    return RodSettings(**fields)

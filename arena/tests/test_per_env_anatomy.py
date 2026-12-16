@@ -13,8 +13,8 @@ import torch
 from i4h_arena.medical.carm import CArmState, PerPatientCArmStateProvider
 from i4h_arena.medical.catheter import CatheterState
 from i4h_arena.medical.catheter_drive import LumenClamp, RouteRailedIntroducer
+from i4h_arena.medical.catheter_spec import CatheterEnvAnatomy, CatheterRodSpec
 from i4h_arena.medical.navigation_reward import _route_tensors, _segment_radii, project_to_route
-from i4h_arena.medical.newton_catheter_physics import CatheterEnvAnatomy, CatheterRodSpec
 from i4h_arena.medical.patient_assignment import normalize_patient_twins
 from i4h_arena.medical.route_progress import is_per_env_routes, route_for_env
 

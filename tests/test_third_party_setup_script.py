@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -14,8 +15,13 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 THIRD_PARTY_SETUP = ROOT / "third_party" / "setup.sh"
-SOLVER_API = ("register_rod", "set_root_pose_gpu", "proximal_reaction")
-PER_ENV_ANATOMY_API = ("from_trees", "from_envs", "env_segment_lengths")
+SOLVER_API = (
+    "rod_anatomy_variants",
+    "variant_rest_lengths",
+    "explicit_lumen_padding",
+    "per_environment_mount_offsets",
+    "portable_world_continuation",
+)
 BUILDER_PATCH = "i4h_physics_simulation_isaaclab3_builder.patch"
 # Real Git, isolated from the developer's config so signing or hooks cannot interfere.
 GIT_ENV = {
@@ -42,7 +48,7 @@ def _run_setup(
     tmp_path: Path,
     root_origin: str,
     *,
-    solver_api: tuple[str, ...] = SOLVER_API + PER_ENV_ANATOMY_API,
+    solver_api: tuple[str, ...] = SOLVER_API,
     target: str = "arena",
     retired: tuple[str, ...] = (),
 ) -> tuple[subprocess.CompletedProcess[str], str]:
@@ -63,13 +69,11 @@ def _run_setup(
     for name in retired:
         (third_party / name).mkdir()
 
-    # Fake Git does not populate working trees. Supply the solver source that
-    # setup inspects so these tests model a compatible component checkout.
-    physics = third_party / "i4h-physics-simulation" / "xpbd_rod"
+    # A numerical package declares versioned setup capabilities. No legacy tree is needed.
+    physics = third_party / "i4h-physics-simulation/numerical_sim/endoluminal/src/i4h_endoluminal"
     physics.mkdir(parents=True)
-    (physics / "solver.py").write_text(
-        "\n\n".join(f"def {name}():\n    pass\n" for name in solver_api),
-        encoding="utf-8",
+    (physics / "navigation_capabilities.json").write_text(
+        json.dumps({"schema_version": 1, "capabilities": list(solver_api)})
     )
 
     bin_dir = tmp_path / "bin"
@@ -133,8 +137,7 @@ def test_components_use_declared_public_https_sources(tmp_path: Path, root_origi
     result, git_log = _run_setup(tmp_path, root_origin)
 
     assert result.returncode == 0, result.stderr
-    assert "carries the coupled-arm solver contract" in result.stdout
-    assert "carries the per-environment anatomy solver contract" in result.stdout
+    assert "numerical navigation capabilities verified" in result.stdout
     for repository in ("i4h-physics-simulation", "i4h-sensor-simulation", "i4h-digital-twin"):
         assert f"remote set-url origin https://github.com/isaac-for-healthcare/{repository}.git" in git_log
     assert "i4h-physics-simulation-internal" not in git_log
@@ -149,26 +152,13 @@ def test_physics_checkout_missing_required_solver_api_is_rejected(tmp_path: Path
     result, _ = _run_setup(
         tmp_path,
         "https://github.com/isaac-for-healthcare/i4h-workflows.git",
-        solver_api=tuple(symbol for symbol in SOLVER_API + PER_ENV_ANATOMY_API if symbol != missing_symbol),
+        solver_api=tuple(symbol for symbol in SOLVER_API if symbol != missing_symbol),
     )
 
     assert result.returncode == 1
-    assert f"coupled-arm solver contract: {missing_symbol}\n" in result.stderr
+    assert "missing numerical navigation capabilities" in result.stderr
     assert "I4H_PHYSICS_SIM_REF" in result.stderr
-    assert "carries the coupled-arm solver contract" not in result.stdout
-
-
-@pytest.mark.parametrize("missing_symbol", PER_ENV_ANATOMY_API)
-def test_physics_checkout_without_per_env_anatomy_is_rejected(tmp_path: Path, missing_symbol: str) -> None:
-    result, _ = _run_setup(
-        tmp_path,
-        "https://github.com/isaac-for-healthcare/i4h-workflows.git",
-        solver_api=SOLVER_API + tuple(symbol for symbol in PER_ENV_ANATOMY_API if symbol != missing_symbol),
-    )
-
-    assert result.returncode == 1
-    assert f"per-environment anatomy solver contract: {missing_symbol}\n" in result.stderr
-    assert "carries the per-environment anatomy solver contract" not in result.stdout
+    assert "numerical navigation capabilities verified" not in result.stdout
 
 
 def test_setup_does_not_reference_the_removed_builder_lookup_patch(tmp_path: Path) -> None:

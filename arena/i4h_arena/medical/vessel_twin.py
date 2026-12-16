@@ -63,11 +63,14 @@ def vessel_tree(patient: PatientVolume, *, radius_scale: float = 1.0) -> VesselT
     ]
     if missing:
         raise ValueError(f"vessel contrast needs twin artifacts {', '.join(missing)}")
-    points_patient_mm = np.asarray(np.load(artifacts["centerline_points"]), dtype=np.float64)
-    radii_patient_mm = np.asarray(np.load(artifacts["centerline_radii"]), dtype=np.float64).reshape(-1)
+    # Schema-2 artifacts retain scan axes and units. Resolve the same canonical
+    # patient coordinates that navigation uses before handing them to the renderer.
+    line = patient.twin.centerline()
+    points_patient_mm = np.asarray(line.points_mm, dtype=np.float64)
+    radii_patient_mm = np.asarray(line.radii_mm, dtype=np.float64).reshape(-1)
     tree = VesselTree(
         patient.world_to_volume_mm(patient.twin.patient_mm_to_world(points_patient_mm)),
-        np.load(artifacts["centerline_edges"]),
+        line.edges,
         radii_patient_mm * volume_scale(patient) * float(radius_scale),
     )
     return tree.smoothed()
@@ -84,13 +87,12 @@ def vessel_contrast(patient: PatientVolume, *, supersample: int = 1, device: str
     """Carve the twin's lumen and hold it ready to composite back, in volume millimetres."""
     from xray_simulator.vessel import VesselContrast
 
-    mask_path = patient.twin.artifacts.get("vessel_mask")
     return VesselContrast(
         patient.mu_volume,
         ijk_to_volume_mm(patient),
         vessel_tree(patient),
         hu_to_mu(patient),
-        vessel_mask_kji=None if mask_path is None else np.load(mask_path),
+        vessel_mask_kji=patient.twin.vessel_mask_kji(),
         supersample=supersample,
         device=device,
     )
