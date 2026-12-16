@@ -67,6 +67,19 @@ def robot_commands(env):
     return result
 
 
+def validate_loaded_sample(sample, step):
+    counts = [value for key, value in sample.items() if key.startswith("contact_count_")]
+    if not counts or not np.all(sum(counts) > 0):
+        raise ValueError(f"loaded qualification requires sustained vessel contact at step={step}")
+    reactions = sample.get("proxy_reactions")
+    if (
+        reactions is None
+        or not np.isfinite(reactions).all()
+        or not np.all(np.any(reactions != 0, axis=tuple(range(1, reactions.ndim))))
+    ):
+        raise ValueError(f"loaded qualification requires finite nonzero proxy reactions at step={step}")
+
+
 def equal(left, right, prefix=""):
     assert left.keys() == right.keys(), prefix
     for key, value in left.items():
@@ -413,7 +426,12 @@ def main():
                         if ids is not None:
                             actual = actual[ids]
                         errors.append(comparison_error(expected, actual, index, "catheter"))
-                        for key, value in robot_commands(env).items():
+                        sample = robot_commands(env)
+                        if args.loaded_destination:
+                            validate_loaded_sample(
+                                {key: value if ids is None else value[ids] for key, value in sample.items()}, index
+                            )
+                        for key, value in sample.items():
                             observed = value if ids is None else value[ids]
                             command_errors[key].append(comparison_error(archive[key][index], observed, index, key))
                         if "robot_trajectory" in archive:
