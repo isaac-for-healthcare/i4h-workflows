@@ -78,3 +78,22 @@ def test_sparse_episode_names_use_replay_position(tmp_path):
                 data=np.frombuffer(json.dumps(config).encode(), np.uint8)[None],
             )
     assert episode_configuration(path, 1)["selection_marker"] == 10
+
+
+@pytest.mark.parametrize(
+    "field,variable,matching,conflicting,invalid",
+    [
+        ("coupling_solver", "I4H_CATHETER_COUPLING", "proxy", "sequential", "bad"),
+        ("coupling_iterations", "I4H_CATHETER_COUPLING_ITERATIONS", "3", "4", "nan"),
+        ("coupling_relaxation", "I4H_CATHETER_COUPLING_RELAXATION", "aitken", "fixed", "bad"),
+    ],
+)
+def test_replay_coupling_override_contract(field, variable, matching, conflicting, invalid):
+    from i4h_common.navigation_replay import validate_coupling_overrides
+
+    config = {field: int(matching) if field == "coupling_iterations" else matching}
+    validate_coupling_overrides(config, {})
+    validate_coupling_overrides(config, {variable: matching})
+    for value in (conflicting, invalid):
+        with pytest.raises(ValueError, match=variable):
+            validate_coupling_overrides(config, {variable: value})

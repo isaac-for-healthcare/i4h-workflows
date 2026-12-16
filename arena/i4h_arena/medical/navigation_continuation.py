@@ -372,6 +372,8 @@ def validate(env, bundle, env_ids=None):
     for key, destination in destinations.items():
         like = destination.detach().cpu().numpy() if isinstance(destination, torch.Tensor) else destination
         source = np.asarray(bundle["host"][key])
+        if key in {"robot_target_pos", "robot_target_vel"} and not np.isfinite(source).all():
+            raise ValueError(f"navigation host nonfinite actuator command: {key}")
         if source.dtype != like.dtype or source.shape != (len(ids), *like.shape[1:]):
             raise ValueError(f"navigation host shape/dtype mismatch: {key}")
     display = bundle["host"].get("fluoroscopy_renderer_display")

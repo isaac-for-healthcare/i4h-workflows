@@ -312,3 +312,28 @@ def test_selected_proxy_recording_reconstructs_only_its_patient_and_mount(tmp_pa
     assert selected["mount_offset_override"] == [list(row) for row in offsets[1]]
     assert selected["coupling_solver"] == "proxy"
     assert selected["patient_twin_manifest"] == patients[1].patient_twin_manifest
+
+
+@pytest.mark.parametrize("key", ["robot_target_pos", "robot_target_vel"])
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -float("inf")])
+def test_nonfinite_actuator_restore_rejected_before_any_write(monkeypatch, key, bad):
+    value = torch.tensor([[1.0, 2.0], [3.0, 4.0]])
+    before = value.clone()
+    calls = []
+    env = SimpleNamespace(
+        num_envs=2,
+        device="cpu",
+        i4h=SimpleNamespace(validate_continuation=lambda payload, ids: None),
+        sim=SimpleNamespace(forward=lambda: calls.append("forward")),
+    )
+    monkeypatch.setattr(continuation, "configuration_identity", lambda env: np.array([1, 2, 3], np.uint8))
+    monkeypatch.setattr(continuation, "host_arrays", lambda env: {key: value})
+    bundle = dict(
+        identity=np.array([[1, 2, 3]], np.uint8),
+        numerical={},
+        host={key: np.array([[bad, 8.0]], np.float32), "progress_events": np.zeros((1, 65536), np.uint8)},
+    )
+    with pytest.raises(ValueError, match="nonfinite actuator"):
+        continuation.restore(env, bundle, [1])
+    assert not calls
+    assert torch.equal(value, before)

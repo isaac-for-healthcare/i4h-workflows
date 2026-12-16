@@ -35,7 +35,7 @@ ISAACSIM_SKILLS_DIR="IsaacSim-74a9356"
 # contract; the twin includes the --allow-disconnected-centerline build opt-out (twin #51,
 # NVBug 7198901). Override *_REF for qualification;
 # release defaults always name an immutable physics commit.
-I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-c406875fa9ca31fa7b139f1b16939a8254e6c4f0}"
+I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-a9438a66d49dbd9b04155b806a0542a4229f01f9}"
 I4H_PHYSICS_SIM_DIR="i4h-physics-simulation"
 I4H_SENSOR_SIM_REF="${I4H_SENSOR_SIM_REF:-25ed548696dd1a69b51eba63fe34be8c48ce6635}"
 I4H_SENSOR_SIM_DIR="i4h-sensor-simulation"

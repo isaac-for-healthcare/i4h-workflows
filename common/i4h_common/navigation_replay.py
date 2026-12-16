@@ -48,4 +48,31 @@ def episode_configuration(path, episode=None):
                 raise ValueError(
                     "replay patient anatomy differs from selected episode; restore its original patient bundle"
                 )
+        import os
+
+        validate_coupling_overrides(config, os.environ)
         return config
+
+
+def validate_coupling_overrides(config, environ):
+    """Reject conflicting launch overrides before constructing any simulator."""
+    fields = (
+        ("coupling_solver", "I4H_CATHETER_COUPLING", ("sequential", "proxy")),
+        ("coupling_iterations", "I4H_CATHETER_COUPLING_ITERATIONS", None),
+        ("coupling_relaxation", "I4H_CATHETER_COUPLING_RELAXATION", ("fixed", "aitken")),
+    )
+    for field, variable, choices in fields:
+        if variable not in environ:
+            continue
+        raw = environ[variable]
+        try:
+            value = int(raw) if choices is None else raw
+        except (ValueError, TypeError) as error:
+            raise ValueError(f"invalid {variable}={raw!r}; use recorded {field}={config.get(field)!r}") from error
+        if (choices is None and value < 1) or (choices is not None and value not in choices):
+            raise ValueError(f"invalid {variable}={raw!r}; use recorded {field}={config.get(field)!r}")
+        if field not in config or value != config[field]:
+            raise ValueError(
+                f"{variable}={raw!r} conflicts with recorded {field}={config.get(field)!r}; "
+                f"unset {variable} or set it to the recorded value"
+            )

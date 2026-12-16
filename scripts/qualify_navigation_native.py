@@ -15,6 +15,58 @@ from pathlib import Path
 import numpy as np
 
 
+def comparison_error(reference, observed, step, quantity):
+    """Reject nonfinite operands and overflow before reducing a discrepancy."""
+    reference, observed = np.asarray(reference), np.asarray(observed)
+    if reference.shape != observed.shape or reference.dtype != observed.dtype:
+        raise ValueError(f"{quantity}: shape/dtype mismatch at step={step}")
+    with np.errstate(over="ignore", invalid="ignore"):
+        difference = np.abs(observed - reference)
+    bad = ~(np.isfinite(reference) & np.isfinite(observed) & np.isfinite(difference))
+    if bad.any():
+        index = tuple(np.argwhere(bad)[0])
+        raise ValueError(
+            f"{quantity}: nonfinite at step={step} environment={index[0]} index={index[1:]} "
+            f"reference={reference[index]} observed={observed[index]} discrepancy={difference[index]}"
+        )
+    return float(np.max(difference))
+
+
+def validate_references(archive, steps, catheter_shape, robot_shape=None):
+    for key, shape in (("trajectory", catheter_shape), ("robot_trajectory", robot_shape)):
+        if shape is None:
+            continue
+        if key not in archive:
+            raise ValueError(f"missing {key} reference")
+        value = archive[key]
+        if value.shape != (steps, *shape) or value.dtype.kind != "f" or steps < 1:
+            raise ValueError(f"invalid {key} reference shape/dtype/length: {value.shape}, {value.dtype}")
+        for step, row in enumerate(value):
+            comparison_error(row, row, step, key)
+
+
+def robot_commands(env):
+    if "robot" not in env.scene.articulations:
+        return {}
+    robot = env.scene["robot"]
+    command = robot.actuators.target_command
+    result = {
+        name: value.cpu().numpy().copy()
+        for name, value in {
+            "robot_velocity": robot.data.joint_vel.torch,
+            "robot_position_target": command.position.torch,
+            "robot_velocity_target": command.velocity.torch,
+        }.items()
+    }
+    pending = env.i4h.capture_continuation().get("proxy_feedback_v1")
+    if pending is not None:
+        result["proxy_reactions"] = pending.copy()
+    for index, system in enumerate(env.i4h.systems):
+        if getattr(system, "contact_count", None) is not None:
+            result[f"contact_count_{index}"] = system.contact_count.numpy().copy()
+    return result
+
+
 def equal(left, right, prefix=""):
     assert left.keys() == right.keys(), prefix
     for key, value in left.items():
@@ -30,7 +82,12 @@ def finalize_result(result):
     """Exact snapshots alone do not qualify subsequent continuation trajectories."""
     failures = [
         name
-        for name in ("same_process_trajectory_exact", "fresh_trajectory_exact")
+        for name in (
+            "same_process_trajectory_exact",
+            "fresh_trajectory_exact",
+            "same_process_commands_exact",
+            "fresh_commands_exact",
+        )
         if name in result and not result[name]
     ]
     failures.extend(
@@ -54,12 +111,27 @@ def close_qualification(app, result):
 
 def source_revisions(driver_path):
     import hashlib
+    import importlib.metadata
     import subprocess
+    import sys
 
     root = Path(__file__).resolve().parents[1]
     import i4h_physics
 
     numerical = Path(i4h_physics.__file__).resolve().parent
+    import importlib.util
+
+    package_paths = {}
+    source_fingerprints = {}
+    for name in ("i4h_physics", "i4h_endoluminal", "i4h_surgical", "i4h_assessment", "i4h_host", "i4h_isaaclab"):
+        spec = importlib.util.find_spec(name)
+        location = Path(spec.origin).resolve().parent
+        package_paths[name] = str(location)
+        digest = hashlib.sha256()
+        for path in sorted(location.rglob("*.py")):
+            digest.update(str(path.relative_to(location)).encode())
+            digest.update(path.read_bytes())
+        source_fingerprints[name] = digest.hexdigest()
     return dict(
         workflow_revision=subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip(),
         numerical_revision=subprocess.check_output(
@@ -68,6 +140,17 @@ def source_revisions(driver_path):
         tracked_changes=subprocess.check_output(
             ["git", "-C", str(root), "diff", "--name-only", "HEAD"], text=True
         ).splitlines(),
+        numerical_tracked_changes=subprocess.check_output(
+            ["git", "-C", str(numerical), "status", "--porcelain"], text=True
+        ).splitlines(),
+        workflow_status=subprocess.check_output(
+            ["git", "-C", str(root), "status", "--porcelain"], text=True
+        ).splitlines(),
+        imports=package_paths,
+        source_fingerprints=source_fingerprints,
+        dependencies={dist.metadata["Name"]: dist.version for dist in importlib.metadata.distributions()},
+        launch_arguments=sys.argv,
+        gpu_configuration=subprocess.check_output(["nvidia-smi", "-q"], text=True),
         driver_sha256=hashlib.sha256(Path(driver_path).read_bytes()).hexdigest(),
     )
 
@@ -127,9 +210,14 @@ def main():
         "--resume-world", type=int, help="restore the single recorded episode into this destination world"
     )
     parser.add_argument("--reconstruct", action="store_true")
+    parser.add_argument("--moving-arm", action="store_true")
+    parser.add_argument("--loaded-destination", action="store_true")
+    parser.add_argument("--continuation-steps", type=int, default=4)
     parser.add_argument("--warmup", type=int, default=6)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
+    if args.continuation_steps < 1:
+        parser.error("--continuation-steps must be positive")
     if args.resume_world is not None and (args.resume is None or not 0 <= args.resume_world < args.worlds):
         parser.error("--resume-world requires --resume and an index inside --worlds")
     if args.patient_twin and len(args.patient_twin) not in (1, args.worlds):
@@ -210,6 +298,27 @@ def main():
                     ), "visible check requires an active Kit viewport"
                 action = torch.tensor([0.009, 0.2, 0.15, 0.12], device=env.device).repeat(args.worlds, 1)
 
+                actions = action.unsqueeze(0).repeat(args.continuation_steps, 1, 1)
+                if args.moving_arm:
+                    drive = env.action_manager.get_term("catheter")
+                    if not hasattr(drive, "_approach"):
+                        raise ValueError("--moving-arm requires a mounted arm")
+                    # The normal holder approach and IK servo execute this fixture.
+                    if not args.resume:
+                        pos, quat = drive._flange_pose_world()
+                        frame = drive._proximal_frame()
+                        if frame is None:
+                            raise ValueError("moving fixture requires the patient's insertion frame")
+                        tangent = frame[2]
+                        tangent = tangent / torch.linalg.vector_norm(tangent, dim=-1, keepdim=True)
+                        drive._approach.reset()
+                        drive._approach.latch(pos, quat, pos + 0.002 * tangent, quat)
+                        env.step(action)
+                    initial_flange = drive._flange_pose_world()[0].clone()
+                    initial_joints = env.scene["robot"].data.joint_pos.torch.clone()
+                    for index in range(args.continuation_steps):
+                        actions[index, :, :3] *= 1.0 if (index // 15) % 2 == 0 else -1.0
+
                 def observation_arrays(value, ids=None):
                     if isinstance(value, dict):
                         return {key: observation_arrays(item, ids) for key, item in value.items()}
@@ -219,6 +328,32 @@ def main():
                 if args.resume:
                     recorded = args.resume.suffix == ".hdf5"
                     archive = np.load(args.resume.with_suffix(".npz") if recorded else args.resume)
+                    if "actions" in archive:
+                        recorded_actions = archive["actions"]
+                        if (
+                            recorded_actions.shape != (args.continuation_steps, 1, action.shape[-1])
+                            or not np.isfinite(recorded_actions).all()
+                        ):
+                            raise ValueError("incompatible recorded action sequence")
+                        actions = torch.as_tensor(recorded_actions, device=env.device).repeat(1, args.worlds, 1)
+                    catheter_shape = tuple(env.scene["catheter"].data.positions_world_m.shape)
+                    robot_shape = None
+                    if "robot" in env.scene.articulations:
+                        robot_shape = tuple(env.scene["robot"].data.joint_pos.torch.shape)
+                    if args.resume_world is not None:
+                        catheter_shape = (1, *catheter_shape[1:])
+                        if robot_shape is not None:
+                            robot_shape = (1, *robot_shape[1:])
+                    validate_references(archive, args.continuation_steps, catheter_shape, robot_shape)
+                    extra_references = robot_commands(env)
+                    for key, value in extra_references.items():
+                        shape = (1, *value.shape[1:]) if args.resume_world is not None else value.shape
+                        if key not in archive or archive[key].shape != (args.continuation_steps, *shape):
+                            raise ValueError(f"missing or incompatible {key} reference")
+                        if archive[key].dtype != value.dtype:
+                            raise ValueError(f"incompatible {key} reference dtype")
+                        for step, row in enumerate(archive[key]):
+                            comparison_error(row, row, step, key)
                     bundle = {
                         family: {
                             key.split("__", 1)[1]: archive[key]
@@ -233,6 +368,13 @@ def main():
                         result["persisted_recording_replay"] = True
                     ids = None if args.resume_world is None else [args.resume_world]
                     peers = np.setdiff1d(np.arange(args.worlds), ids) if ids is not None else []
+                    if args.loaded_destination:
+                        for _ in range(args.warmup):
+                            env.step(action)
+                        load = env.capture_complete_state()["numerical"].get("proxy_feedback_v1")
+                        if load is None or not np.isfinite(load).all() or not np.any(load):
+                            raise ValueError("loaded destination requires finite nonzero proxy reactions")
+                        result["destination_load_norm"] = float(np.linalg.norm(load))
                     before_restore = env.capture_complete_state() if len(peers) else None
                     if replay_file:
                         initial = read_initial_state(replay_file, env.device)
@@ -262,22 +404,42 @@ def main():
                     errors = []
                     robot_errors = []
                     robot_joint_errors = None
+                    command_errors = {key: [] for key in extra_references}
                     for index, expected in enumerate(archive["trajectory"]):
-                        env.step(action)
+                        env.step(actions[index])
                         actual = env.scene["catheter"].data.positions_world_m.cpu().numpy().copy()
                         if ids is not None:
                             actual = actual[ids]
-                        errors.append(float(np.max(np.abs(actual - expected))))
+                        errors.append(comparison_error(expected, actual, index, "catheter"))
+                        for key, value in robot_commands(env).items():
+                            observed = value if ids is None else value[ids]
+                            command_errors[key].append(comparison_error(archive[key][index], observed, index, key))
                         if "robot_trajectory" in archive:
                             joints = env.scene["robot"].data.joint_pos.torch.cpu().numpy()
                             if ids is not None:
                                 joints = joints[ids]
                             difference = np.abs(joints - archive["robot_trajectory"][index])
-                            robot_errors.append(float(np.max(difference)))
+                            robot_errors.append(
+                                comparison_error(archive["robot_trajectory"][index], joints, index, "robot")
+                            )
                             per_joint = np.max(difference, axis=0)
                             robot_joint_errors = (
                                 per_joint if robot_joint_errors is None else np.maximum(robot_joint_errors, per_joint)
                             )
+                    result["fresh_command_errors_by_step"] = command_errors
+                    result["fresh_commands_exact"] = all(
+                        error == 0 for values in command_errors.values() for error in values
+                    )
+                    result["fresh_first_divergence_step"] = next(
+                        (
+                            index
+                            for index in range(len(errors))
+                            if errors[index] != 0
+                            or any(values[index] != 0 for values in command_errors.values())
+                            or (robot_errors and robot_errors[index] != 0)
+                        ),
+                        None,
+                    )
                     result["fresh_trajectory_errors_by_step_m"] = errors
                     if robot_errors:
                         result["fresh_robot_max_abs_rad"] = max(robot_errors)
@@ -330,11 +492,38 @@ def main():
                 equal(before, env.capture_complete_state())
                 trajectory = []
                 robot_trajectory = []
-                for _ in range(4):
-                    env.step(action)
+                command_trajectory = {key: [] for key in robot_commands(env)}
+                for index in range(args.continuation_steps):
+                    env.step(actions[index])
+                    for key, value in robot_commands(env).items():
+                        command_trajectory[key].append(value)
                     trajectory.append(env.scene["catheter"].data.positions_world_m.cpu().numpy().copy())
                     if "robot" in env.scene.articulations:
                         robot_trajectory.append(env.scene["robot"].data.joint_pos.torch.cpu().numpy().copy())
+                if args.moving_arm:
+                    displacement = torch.linalg.vector_norm(drive._flange_pose_world()[0] - initial_flange, dim=-1)
+                    excursion = (env.scene["robot"].data.joint_pos.torch - initial_joints).abs().amax(dim=-1)
+                    result["flange_displacement_m"] = displacement.cpu().tolist()
+                    result["joint_excursion_rad"] = excursion.cpu().tolist()
+                    assert torch.all(displacement >= 0.0001), "insufficient flange motion"
+                    assert torch.all(excursion > 1e-4), "insufficient joint excursion"
+                    assert np.any(
+                        before["host"]["robot_target_pos"] != before["host"]["robot_joint_pos"]
+                    ), "checkpoint must be in motion"
+                if args.moving_arm or args.loaded_destination:
+                    counts = [
+                        np.stack(values)
+                        for key, values in command_trajectory.items()
+                        if key.startswith("contact_count_")
+                    ]
+                    assert counts and np.all(sum(counts) > 0), "sustained vessel contact is required"
+                    result["contact_counts_by_step"] = sum(counts).tolist()
+                    if "proxy_reactions" in command_trajectory:
+                        reactions = np.stack(command_trajectory["proxy_reactions"])
+                        assert np.isfinite(reactions).all() and np.all(
+                            np.any(reactions != 0, axis=tuple(range(2, reactions.ndim)))
+                        ), "nonzero proxy reactions required"
+                        result["proxy_reaction_norm_by_step"] = np.linalg.norm(reactions, axis=-1).tolist()
                 env.restore_complete_state(before)
                 equal(before, env.capture_complete_state())
                 result["exact_state_roundtrip"] = True
@@ -343,14 +532,31 @@ def main():
                 result["exact_observation_roundtrip"] = True
                 trajectory_errors = []
                 robot_errors = []
+                command_errors = {key: [] for key in command_trajectory}
                 for index, expected in enumerate(trajectory):
-                    env.step(action)
+                    env.step(actions[index])
                     actual = env.scene["catheter"].data.positions_world_m.cpu().numpy().copy()
+                    for key, value in robot_commands(env).items():
+                        command_errors[key].append(comparison_error(command_trajectory[key][index], value, index, key))
                     assert np.isfinite(actual).all()
-                    trajectory_errors.append(float(np.max(np.abs(actual - expected))))
+                    trajectory_errors.append(comparison_error(expected, actual, index, "catheter"))
                     if robot_trajectory:
                         joints = env.scene["robot"].data.joint_pos.torch.cpu().numpy()
-                        robot_errors.append(float(np.max(np.abs(joints - robot_trajectory[index]))))
+                        robot_errors.append(comparison_error(robot_trajectory[index], joints, index, "robot"))
+                result["same_process_first_divergence_step"] = next(
+                    (
+                        index
+                        for index in range(len(trajectory_errors))
+                        if trajectory_errors[index] != 0
+                        or any(values[index] != 0 for values in command_errors.values())
+                        or (robot_errors and robot_errors[index] != 0)
+                    ),
+                    None,
+                )
+                result["same_process_command_errors_by_step"] = command_errors
+                result["same_process_commands_exact"] = all(
+                    error == 0 for values in command_errors.values() for error in values
+                )
                 result["same_process_trajectory_exact"] = max(trajectory_errors) == 0.0
                 result["same_process_trajectory_max_abs_m"] = max(trajectory_errors)
                 if robot_errors:
@@ -475,6 +681,9 @@ def main():
 
                 add_observations(expected_observation)
                 flat["trajectory"] = np.stack([value[selected : selected + 1] for value in trajectory])
+                for key, values in command_trajectory.items():
+                    flat[key] = np.stack([value[selected : selected + 1] for value in values])
+                flat["actions"] = actions.cpu().numpy()[:, selected : selected + 1]
                 if robot_trajectory:
                     flat["robot_trajectory"] = np.stack([value[selected : selected + 1] for value in robot_trajectory])
                 np.savez_compressed(args.output.with_suffix(".npz"), **flat)
