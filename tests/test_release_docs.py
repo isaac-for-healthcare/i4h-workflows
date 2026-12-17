@@ -19,7 +19,7 @@ CHANGELOG = ROOT / "CHANGELOG.md"
 #: Released versions with a CHANGELOG entry, newest first. The final-release PR renames
 #: [Unreleased] to [X.Y.Z] and puts X.Y.Z first here; release candidates keep [Unreleased]
 #: (CONTRIBUTING.md, Releasing; NVBug 7035531).
-RELEASED = ("0.9.0", "0.8.0", "0.7.1")
+RELEASED = ("0.10.0", "0.9.0", "0.8.0", "0.7.1")
 
 
 def _section(path: Path, heading: str) -> str:
