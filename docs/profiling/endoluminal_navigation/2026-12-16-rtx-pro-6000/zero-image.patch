@@ -1,0 +1,14 @@
+--- a/arena/i4h_arena/sensors/fluoroscopy.py
++++ b/arena/i4h_arena/sensors/fluoroscopy.py
+@@ -222,8 +222,9 @@
+             self._renderer.forget_history(reset)
+
+     def _update_buffers_impl(self, env_mask: wp.array) -> None:
+-        with nvtx_range("fluoroscopy.update"):
+-            self._update_frames(env_mask)
++        # Benchmark only. Leave all zero-initialized detector buffers untouched.
++        with nvtx_range("zero_image_observation"):
++            return
+
+     def _update_frames(self, env_mask: wp.array) -> None:
+         # The one read of the mask per update, before any frame is queued: the renderer, the

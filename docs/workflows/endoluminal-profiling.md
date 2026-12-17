@@ -4,6 +4,8 @@ Use the shared `--nsys-range` profiler for numerical navigation. See [Endolumina
 
 For the fluoroscopy frame time alone, no profiler is needed: every patient-CT run, which renders with Slang, prints a `[fluoroscopy] frame time on <device>` line; procedural runs without a twin print none ([Fluoroscopy device](endoluminal-robotics.md#fluoroscopy-device)).
 
+See the [RTX PRO 6000 Blackwell report](../profiling/endoluminal_navigation/2026-12-16-rtx-pro-6000/README.md) for a worked example with throughput curves, phase timings and downloadable reference data.
+
 ## Capture warm steps
 
 ```bash
