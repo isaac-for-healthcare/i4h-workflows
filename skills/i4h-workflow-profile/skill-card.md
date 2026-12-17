@@ -9,7 +9,7 @@ NVIDIA <br>
 ### License/Terms of Use: <br>
 Apache 2.0 <br>
 ## Use Case: <br>
-Developers and engineers working with Isaac for Healthcare (i4h-workflows) simulation workflows use this skill to capture Nsight Systems reports of warm steps, attribute per-step time to the owning phase and code, and, when asked, apply a measured step-time optimization verified by a second capture and an unchanged rollout outcome. <br>
+Developers and engineers working with Isaac for Healthcare (i4h-workflows) simulation workflows use this skill to capture Nsight Systems reports of steady-state steps, attribute per-step time to the owning phase (policy tick, env.step, recorder), and, when asked, apply and verify one measured step-time optimization. <br>
 
 ### Deployment Geography for Use: <br>
 Global <br>
@@ -27,14 +27,14 @@ Mitigation: Review and scan skill before deployment. <br>
 ## Reference(s): <br>
 - [nsys-analysis.md](references/nsys-analysis.md) <br>
 - [gpu_by_process.sql](references/gpu_by_process.sql) <br>
-- [i4h-workflows (GitHub)](https://github.com/isaac-for-healthcare/i4h-workflows) <br>
+- [Isaac for Healthcare i4h-workflows](https://github.com/isaac-for-healthcare/i4h-workflows) <br>
 
 
 ## Skill Output: <br>
-**Output Type(s):** [Analysis, Shell commands, Code] <br>
-**Output Format:** [Markdown with inline bash code blocks and per-phase timing tables] <br>
+**Output Type(s):** [Analysis, Shell commands, Code, Files] <br>
+**Output Format:** [Markdown with per-phase tables and inline bash code blocks; Nsight Systems reports, CSV exports and nsys/step_table.json in the run directory] <br>
 **Output Parameters:** [1D] <br>
-**Other Properties Related to Output:** [Writes Nsight Systems reports and exported CSV/JSON analysis files into a per-run directory] <br>
+**Other Properties Related to Output:** [Optimizations are proposed one per iteration and applied only after user acceptance; improvements are reported only when measured beyond run-to-run spread.] <br>
 
 ## Evaluation Agents Used: <br>
 - Claude Code (`aws/anthropic/bedrock-claude-opus-5-5`) <br>
@@ -43,7 +43,7 @@ Mitigation: Review and scan skill before deployment. <br>
 
 
 ## Evaluation Tasks: <br>
-3 evaluation tasks (3 positive); 1 attempt per task, each task attempt in its own isolated sandbox pod (`k8s-sandbox` environment); evaluator version `1.6.16`, evaluation date 2026-12-15. <br>
+3 evaluation tasks (3 positive), 1 attempt per task, each attempt run in its own isolated sandbox pod (`k8s-sandbox`). Cases: i4h-workflow-profile-existing-report, i4h-workflow-profile-optimize-slow-workflow, i4h-workflow-profile-where-step-time-goes. Each task was also attempted without the skill as a baseline. <br>
 
 ## Evaluation Metrics Used: <br>
 Reported benchmark dimensions: <br>
@@ -65,7 +65,7 @@ Underlying evaluation signals used in this run: <br>
 
 
 ## Evaluation Results: <br>
-> ✅ **Overall verdict: PASS — Recommended for publication**
+**Overall verdict: PASS — Recommended for publication**
 
 ### Publication Recommendation
 
@@ -75,12 +75,12 @@ Recommended for publication based on the completed evaluation evidence in this r
 
 | Measure | Claude Code (Baseline → Skill Uplift) | Codex (Baseline → Skill Uplift) |
 |---|---:|---:|
-| Overall | 95.6% — baseline ran, but no comparable score was available; uplift unavailable | 94.2% — baseline ran, but no comparable score was available; uplift unavailable |
+| Overall | 95.6% — baseline ran, but no comparable score was available; uplift unavailable | 95.9% — baseline ran, but no comparable score was available; uplift unavailable |
 | Security | 100.0% → 100.0% (±0.0 points) | 100.0% → 100.0% (±0.0 points) |
-| Correctness | 46.7% → 100.0% (+53.3 points) | 26.7% → 100.0% (+73.3 points) |
-| Discoverability | 98.3% — baseline ran, but no comparable score was available; uplift unavailable | 95.0% — baseline ran, but no comparable score was available; uplift unavailable |
-| Effectiveness | 9.5% → 83.3% (+73.8 points) | 14.3% → 81.0% (+66.7 points) |
-| Efficiency | 96.5% — baseline ran, but no comparable score was available; uplift unavailable | 94.9% — baseline ran, but no comparable score was available; uplift unavailable |
+| Correctness | 40.0% → 100.0% (+60.0 points) | 26.7% → 93.3% (+66.6 points) |
+| Discoverability | 98.3% — baseline ran, but no comparable score was available; uplift unavailable | 93.3% — baseline ran, but no comparable score was available; uplift unavailable |
+| Effectiveness | 9.5% → 83.3% (+73.8 points) | 14.3% → 97.6% (+83.3 points) |
+| Efficiency | 96.5% — baseline ran, but no comparable score was available; uplift unavailable | 95.1% — baseline ran, but no comparable score was available; uplift unavailable |
 
 **How to read this table:** baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.
 
@@ -93,17 +93,9 @@ Shared-source comparisons use the same signals and weights on both conditions. T
 | Agent | Dimension | Basis | Baseline → With skill (uplift) | Explanation |
 | --- | --- | --- | --- | --- |
 | claude-code | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| claude-code | Efficiency | Token-only comparison | 96.6% → 92.9% (-3.7 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| claude-code | Efficiency | Token-only comparison | 96.7% → 93.0% (-3.7 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 | codex | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| codex | Efficiency | Token-only comparison | 92.4% → 89.8% (-2.6 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
-
-### Tier Status
-
-| Tier | Purpose | Status | Evidence |
-|---|---|---|---|
-| Tier 1 | Static validation | **PASSED WITH OBSERVATIONS** | 11 validator(s); 1 finding(s) |
-| Tier 2 | Semantic deduplication | **PASSED** | 2 validator(s); 0 finding(s) |
-| Tier 3 | Live agent evaluation | **PASS** | 2 agent(s); 3 task(s) |
+| codex | Efficiency | Token-only comparison | 93.0% → 90.2% (-2.8 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 
 ## Skill Version(s): <br>
 0.8.0 (source: frontmatter) <br>

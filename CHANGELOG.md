@@ -4,7 +4,16 @@ All notable changes to Isaac for Healthcare Workflows are documented in this fil
 
 Entries describe the repository layout at the time of each release. Links to removed layouts are pinned to the corresponding historical tag.
 
-## [Unreleased] - Workflows as IsaacLab-Arena Environments
+## [Unreleased]
+
+## [0.10.0] - Workflows as IsaacLab-Arena Environments, Three-PSM Laparoscopy, Numerical Sim Catheters
+
+- **New laparoscopic workflows.** `surgical_three_psm_chole` drives two Cadiere graspers and a diathermy hook on three dVRK PSM arms in life-size chole anatomy, from the keyboard or one or two MiniMou devices (#366, #429). `liver_reach_retract` reaches, grasps, retracts, holds and releases a pinned liver patch, with a rule-based reference and a minimal RL example (#292). Both run on i4h Numerical Sim with Newton; see the [laparoscopic guide](docs/workflows/laparoscopic-robotics.md).
+- **Legacy laparoscopic workflows retired.** `surgical_lift_block`, `surgical_lift_needle`, `surgical_lift_needle_organs`, `surgical_reach_dual_psm`, `surgical_reach_psm` and `surgical_reach_star` are removed (#417).
+- **Catheter navigation runs only on Numerical Sim.** Navigation, RL and replay use the Numerical Sim catheter, and the legacy catheter backend is retired (#322, #411). Each environment can hold its own patient (#291, #413), every patient's fluoroscopy renders in one batch (#415), and `endoluminal_aorta_fluoroscopy` exercises the static numerical aorta (#292). Entries below that mention legacy defaults describe intermediate states.
+- **Catheter navigation throughput.** On one RTX PRO 6000 Blackwell, headless navigation with 256 × 256 fluoroscopy ran at 2,690 environment steps per second with 256 environments ([profiling report](docs/profiling/endoluminal_navigation/2026-12-16-rtx-pro-6000/README.md), #435).
+- **Signed skills.** All 15 skills match their signatures. `i4h-workflow`, `i4h-workflow-dataset-replay`, `i4h-workflow-profile`, `i4h-workflow-setup` and `i4h-workflow-validate`, edited by #411 and #429, are re-signed for this release.
+- **Stack.** Isaac Sim 6.2.0, Isaac Lab release/3.0.0, IsaacLab-Arena `67f5b19`, Newton 1.9.0 and Warp 1.19.0. Pins: physics `fbbf6cf`, sensor simulation `25ed548`, digital twin `d9b6e17`, asset build `7cf86a1` (the v0.9.0 catalog).
 
 - **Profiling proposals say when a change alters what a workflow means.** `scripts/profile_proposal.py` builds the `I4H profiling proposal:` record and sets `alters_meaning` for a step cap, success rule, physics time step, decimation, solver iteration, policy camera input or HDF5 contract change (`scripts/profile_meaning_settings.json`). The Local Agent refuses a record that understates it and accepts such a change only with `"alters_meaning": true` in the authorization (NVBug 7185605).
 - **Navigation profiling budget.** `scripts/nsys_step_table.py --budget scripts/navigation_step_budget.json` checks captured phase times against GPU-specific limits and reports missing or over-budget phases (NVBug 7203811).
@@ -113,6 +122,8 @@ Entries describe the repository layout at the time of each release. Links to rem
   `tools/cosmos/scripts/serve.sh` documents the transfer request its service accepts for a clip from `i4h-cosmos export` (endpoint, control hints, frame count, the resize back to the camera's size that import needs, and the GPU caveat), with links to the upstream vLLM-Omni recipes pinned to a revision; `DESIGN.md` points to it (NVBug 7067142).
 - **Documentation moved.** Each specialty's workflows, environments, and commands are in `docs/workflows/<specialty>.md`.
 - **Authoring tools run on their own.** `local-agent/bridge.sh` opens a scene for live editing with `run.sh --live` and its timeline paused, `arena/scripts/robot_pd_tune.py` runs as an Isaac Lab script, and `scripts/create_blank_environment.py <scene> --specialty <specialty>` creates a scene that is an Arena environment by name, with its workflow declaration.
+
+See the [v0.10.0 release notes](https://github.com/isaac-for-healthcare/i4h-workflows/releases/tag/v0.10.0) for the full list of changes.
 
 ## [0.9.0] - Arm-mounted Endoluminal Navigation, Tablecloth XR, Public Physics
 
