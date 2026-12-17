@@ -95,14 +95,14 @@ Licensed under Apache 2.0 (https://github.com/RLinf/RLinf/blob/a4b6abe205d7942f4
 
 i4h-physics-simulation (https://github.com/isaac-for-healthcare/i4h-physics-simulation)
 Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
-Licensed under Apache 2.0 (https://github.com/isaac-for-healthcare/i4h-physics-simulation/blob/dd10501bc75ae7d74db22d58f86e7a482f492ecb/LICENSE)
+Licensed under Apache 2.0 (https://github.com/isaac-for-healthcare/i4h-physics-simulation/blob/fbbf6cf84f4babd663cae0b77aa2d46e5d02acaf/LICENSE)
 
 i4h-sensor-simulation (https://github.com/isaac-for-healthcare/i4h-sensor-simulation)
 Licensed under Apache 2.0 (https://github.com/isaac-for-healthcare/i4h-sensor-simulation/blob/25ed548696dd1a69b51eba63fe34be8c48ce6635/LICENSE)
 
 i4h-digital-twin (https://github.com/isaac-for-healthcare/i4h-digital-twin)
 Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
-Licensed under Apache 2.0 (https://github.com/isaac-for-healthcare/i4h-digital-twin/blob/70ba6ebf74e05c8c0c77fa1ef386d71e3058baa6/LICENSE)
+Licensed under Apache 2.0 (https://github.com/isaac-for-healthcare/i4h-digital-twin/blob/d9b6e1736048a98da85e525716649ac7d1eacd6c/LICENSE)
 
 third_party/setup.sh (i4h-workflows dependency setup helper)
 Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.

@@ -5,6 +5,7 @@
 import importlib.metadata
 import importlib.util
 import json
+import os
 import subprocess
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -78,6 +79,28 @@ WORKFLOWS_SOURCE_PATHS = (
 )
 
 
+def _workflows_source_files(root):
+    if os.path.lexists(root / ".git"):
+        changed = _git(root, "status", "--porcelain", "--untracked-files=all", "--", *WORKFLOWS_SOURCE_PATHS)
+        if changed:
+            raise ValueError(f"uncommitted Workflows runtime source: {changed}; commit it before recording")
+        files = _git(root, "ls-files", "-z", "--", *WORKFLOWS_SOURCE_PATHS)
+        yield from filter(None, files.split("\0"))
+        return
+
+    # Docker and source archives omit .git. Fingerprint the exported runtime
+    # itself, ignoring bytecode created by imports before or during recording.
+    for name in WORKFLOWS_SOURCE_PATHS:
+        path = root / name
+        if path.is_file():
+            yield name
+            continue
+        for file in path.rglob("*"):
+            relative = file.relative_to(root)
+            if "__pycache__" not in relative.parts and file.suffix not in {".pyc", ".pyo"} and file.is_file():
+                yield relative.as_posix()
+
+
 def workflows_source_sha256(expected_root=None):
     """Fingerprint imported Workflows runtime sources without starting the simulator.
 
@@ -94,12 +117,8 @@ def workflows_source_sha256(expected_root=None):
         expected = root / directory / module / "__init__.py"
         if spec is None or spec.origin is None or Path(spec.origin).resolve() != expected:
             raise ValueError(f"conflicting imported Workflows source for {module}; run ./setup.sh")
-    changed = _git(root, "status", "--porcelain", "--untracked-files=all", "--", *WORKFLOWS_SOURCE_PATHS)
-    if changed:
-        raise ValueError(f"uncommitted Workflows runtime source: {changed}; commit it before recording")
-    files = _git(root, "ls-files", "-z", "--", *WORKFLOWS_SOURCE_PATHS).split("\0")
     digest = hashlib.sha256()
-    for name in sorted(name for name in files if name):
+    for name in sorted(_workflows_source_files(root)):
         digest.update(name.encode())
         digest.update(b"\0")
         digest.update((root / name).read_bytes())

@@ -27,20 +27,20 @@ POLICY_ARENA_REV="c7edf3a9d5d8276565208f72422f8f8a0806d6cf"
 POLICY_ARENA_DIR="IsaacLab-Arena-c7edf3a"
 ISAACSIM_SKILLS_REV="74a9356b20250dd60337d90b4b4d913c9454d32b"
 ISAACSIM_SKILLS_DIR="IsaacSim-74a9356"
-# Physics (dd4dc91) preserves validated rod rest lengths (NVBug 7247751) while sharing
+# Physics (main fbbf6cf) preserves validated rod rest lengths (NVBug 7247751) while sharing
 # material across anatomy variants (#95); it also includes the VBD reproduction criterion (#96).
 # Patient-fixed routing, coupling ownership, settled reset and per-env anatomy (#93) remain
 # on Newton 1.9.0 / Warp 1.19 / MuJoCo Core-Warp 4.1.
-# The sensor simulation (v0.10.0-rc5) and patient twin (v0.10.0-rc4) pins keep the matching vessel territory sidecar
+# The sensor simulation (v0.10.0-rc5) and patient twin (v0.10.0-rc5) pins keep the matching vessel territory sidecar
 # contract; the twin includes the --allow-disconnected-centerline build opt-out (twin #51,
 # NVBug 7198901). Override *_REF for qualification;
 # release defaults always name an immutable physics commit.
-I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-dd10501bc75ae7d74db22d58f86e7a482f492ecb}"
+I4H_PHYSICS_SIM_REF="${I4H_PHYSICS_SIM_REF:-fbbf6cf84f4babd663cae0b77aa2d46e5d02acaf}"
 I4H_PHYSICS_SIM_DIR="i4h-physics-simulation"
 I4H_SENSOR_SIM_REF="${I4H_SENSOR_SIM_REF:-25ed548696dd1a69b51eba63fe34be8c48ce6635}"
 I4H_SENSOR_SIM_DIR="i4h-sensor-simulation"
 I4H_SENSOR_SIM_URL="${I4H_SENSOR_SIM_URL:-https://github.com/isaac-for-healthcare/i4h-sensor-simulation.git}"
-I4H_DIGITAL_TWIN_REF="${I4H_DIGITAL_TWIN_REF:-70ba6ebf74e05c8c0c77fa1ef386d71e3058baa6}"
+I4H_DIGITAL_TWIN_REF="${I4H_DIGITAL_TWIN_REF:-d9b6e1736048a98da85e525716649ac7d1eacd6c}"
 I4H_DIGITAL_TWIN_DIR="i4h-digital-twin"
 I4H_DIGITAL_TWIN_URL="${I4H_DIGITAL_TWIN_URL:-https://github.com/isaac-for-healthcare/i4h-digital-twin.git}"
 

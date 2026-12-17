@@ -76,6 +76,8 @@ def workflows_installation(monkeypatch, tmp_path):
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text("# fixture\n")
 
+    (root / "arena/uv.lock").write_text("version = 1\n")
+
     def git(*args):
         subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
 
@@ -106,6 +108,30 @@ def test_workflows_fingerprint_ignores_docs_and_tracks_runtime_changes(monkeypat
     git("add", ".")
     git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "runtime")
     assert source.workflows_source_sha256(root) != initial
+
+
+def test_exported_workflows_match_checkout_and_track_runtime_changes(monkeypatch, tmp_path):
+    root, _ = workflows_installation(monkeypatch, tmp_path)
+    initial = source.workflows_source_sha256(root)
+    (root / ".git").rename(tmp_path / "git-metadata")
+    cache = root / "arena/i4h_arena/__pycache__"
+    cache.mkdir()
+    (cache / "__init__.cpython-312.pyc").write_bytes(b"generated")
+    (root / "README.md").write_text("new documentation\n")
+    assert source.workflows_source_sha256(root) == initial
+
+    (root / "arena/uv.lock").write_text("version = 2\n")
+    assert source.workflows_source_sha256(root) != initial
+
+
+def test_invalid_git_metadata_is_not_treated_as_an_export(monkeypatch, tmp_path):
+    import subprocess
+
+    root, _ = workflows_installation(monkeypatch, tmp_path)
+    (root / ".git").rename(tmp_path / "git-metadata")
+    (root / ".git").write_text("gitdir: missing\n")
+    with pytest.raises(subprocess.CalledProcessError):
+        source.workflows_source_sha256(root)
 
 
 def test_workflows_fingerprint_rejects_source_overrides(monkeypatch, tmp_path):
