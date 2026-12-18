@@ -691,6 +691,36 @@ def test_a_capture_that_changes_while_it_is_checked_is_refused(tmp_path, monkeyp
     assert not (tmp_path / "run" / "room.png.vlcheck.json").exists()
 
 
+@pytest.mark.parametrize("name", ["room.png.vlcheck.json", "verify_bake.json", "vlcheck-ledger.jsonl"])
+def test_no_helper_output_replaces_visual_check_evidence(tmp_path, monkeypatch, name) -> None:
+    module = _load_script()
+    sent = _fake_checkout(tmp_path, module, monkeypatch)
+    argv = [*_export_argv(tmp_path / "run")]
+    argv[argv.index("--output-path") + 1] = str(tmp_path / "run" / name)
+    with pytest.raises(SystemExit, match="would replace visual-check evidence"):
+        module.main(argv)
+    assert sent == []
+
+
+def test_a_retried_check_whose_image_changed_meanwhile_is_refused(tmp_path, monkeypatch) -> None:
+    module = _load_script()
+    _fake_checkout(tmp_path, module, monkeypatch)
+    run_dir = tmp_path / "runs" / "my_workflow" / "now"
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    image = run_dir / "room.png"
+    image.parent.mkdir(parents=True)
+    image.write_bytes(b"png")
+    assert module.main(["capture-viewport", "--output-path", str(image), "--check", "unavailable: is it there?"]) == 0
+
+    def change_then_answer(images, prompt):
+        image.write_bytes(b"another frame")
+        return {"status": "verdict", "verdict": "PASS", "error": ""}
+
+    monkeypatch.setattr(module, "_vlcheck", change_then_answer)
+    with pytest.raises(SystemExit, match="changed while its check was run again"):
+        module.main(_export_argv(run_dir))
+
+
 def test_local_agent_export_runs_a_deferred_check_again(tmp_path, monkeypatch, capsys) -> None:
     """A deferred check is retried at export: a vision model that answers now gives its verdict."""
     module = _load_script()

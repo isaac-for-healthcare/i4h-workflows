@@ -1757,8 +1757,23 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _refuse_evidence_output(args: argparse.Namespace) -> None:
+    """No helper output may replace visual-check evidence (NVBug 7184853): records, the ledger, the bake report."""
+    path = Path(getattr(args, "output_path", None) or "")
+    if not str(path) or str(path) == ".":
+        return
+    resolved = path.resolve()
+    if (
+        path.name.endswith(VLCHECK_SUFFIX)
+        or path.name in {"verify_bake.json", _vlcheck_ledger().name}
+        or resolved.is_relative_to(_bridge_state().resolve())
+    ):
+        raise SystemExit(f"{args.command}: --output-path {path} would replace visual-check evidence; no operation ran")
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    _refuse_evidence_output(args)
     if getattr(args, "size_xyz", None) is not None and any(value <= 0.0 for value in args.size_xyz):
         raise SystemExit("--size-xyz requires three positive values")
     if (

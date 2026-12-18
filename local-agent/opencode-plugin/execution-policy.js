@@ -17,13 +17,13 @@ const PRIVILEGED = /(?:^|[\s;&|(`"'])\\?(?:[^\s;&|()"']*\/)?(?:sudo|doas|pkexec|
 const CHECK_EVIDENCE = /\.vlcheck\.json\b|\bverify_bake\.json\b|\bvlcheck-ledger\.jsonl\b|\.run\/local-agent-bridge(?:\/|\b|$)/;
 const READERS = new Set(["cat", "head", "tail", "less", "more", "grep", "rg", "jq", "ls", "stat", "wc", "file",
   "sha256sum", "md5sum", "diff", "test", "["]);
-const FIND_READ_ACTIONS = /^-(?:delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)$/;
+const FIND_WRITE_ACTIONS = /^-(?:delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)$/;
 
 // The destinations of a command's output redirections, attached (cat a>b, 2>/dev/null) or separate (> b).
 function redirectTargets(words) {
   const targets = [];
   for (let index = 0; index < words.length; index++) {
-    const match = words[index].match(/(?:^|[^\\])(?:\d*|&)(>>?|>\|)(.*)$/);
+    const match = words[index].match(/(?:^|[^\\])(?:\d*|&)(>\||>>|>)(.*)$/);
     if (!match || words[index].startsWith("heredoc data:")) continue;
     const target = match[2] || words[index + 1] || "";
     if (!/^&\d*-?$/.test(target)) targets.push(target);
@@ -40,7 +40,7 @@ export function checkEvidenceWrite(command) {
     const program = basename(words[index] ?? "");
     if (/^python[\d.]*$/.test(program) && /(?:^|\/)scripts\/live_scene_edit\.py$/.test(words[index + 1] ?? "")) continue;
     if (READERS.has(program)) continue;
-    if (program === "find" && !words.some((word) => FIND_READ_ACTIONS.test(word))) continue;
+    if (program === "find" && !words.some((word) => FIND_WRITE_ACTIONS.test(word))) continue;
     return true;
   }
   return false;

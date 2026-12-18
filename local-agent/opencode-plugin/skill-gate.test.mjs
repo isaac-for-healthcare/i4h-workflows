@@ -291,6 +291,7 @@ test("visual-check evidence is written only by live_scene_edit.py (NVBug 7184853
     "find runs/w -name '*.vlcheck.json' -delete",
     "find runs/w -name '*.png' -fls runs/w/now/room.png.vlcheck.json",
     "cat other.json>runs/w/now/room.png.vlcheck.json",
+    "cat other.json >| runs/w/now/verify_bake.json",
     "arena/.venv/bin/python scripts/live_scene_edit.py --help > runs/w/now/verify_bake.json",
     "mv .run/local-agent-bridge /tmp/old-bridge",
     "install -m 644 /tmp/x runs/w/now/room.png.vlcheck.json",
