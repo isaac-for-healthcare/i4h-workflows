@@ -139,6 +139,12 @@ python3 scripts/run_tests.py --suite gpu --fail-fast --gpu-tests dependency-pins
 
 Keep [the path rules](scripts/plan_gpu_tests.py) and [their CPU tests](tests/test_plan_gpu_tests.py) in sync when adding a smoke or sharing a component between workflows. The unfiltered `--suite gpu` command runs every check and collects all failures by default.
 
+### Black Duck on GitHub Actions
+
+The [Black Duck workflow](.github/workflows/black-duck.yml) runs independently of GPU selection. NVIDIA's [Pulse OSS workflow](https://github.com/NVIDIA/security-workflows/blob/v0.7.0/docs/vuln-scan/README.md) scans dependencies on trusted `pull-request/<number>` branches and runs a full scan on `main`. It searches nested projects and requires the UV detector so an empty scan cannot pass just because the root has no lockfile.
+
+The workflow needs the repository's `NSPECT_ID` for full scans, the platform's Vault configuration and Pulse access for both branch patterns. It does not update the nSpect inventory. During migration, findings produce warnings, while scanner errors and invalid reports fail the job. Keep the existing Blossom check until both scan modes have been verified.
+
 ## Releasing
 
 Release candidates (`vX.Y.Z-rcN`) are tagged from `main` as it is, and `CHANGELOG.md` keeps their notes under `## [Unreleased]`. The final release needs one more PR, merged last before its tag, so that the tag carries its own changelog entry. The 0.8.0 and 0.9.0 tags shipped without one.
