@@ -11,6 +11,41 @@ import { RunEvidence } from "./run-evidence.js";
 const STAGES = new Set(["mimic", "annotate", "replay", "visualize"]);
 const PRIVILEGED = /(?:^|[\s;&|(`"'])\\?(?:[^\s;&|()"']*\/)?(?:sudo|doas|pkexec|su)(?=[\s;&|)"']|$)/;
 
+// NVBug 7184853: visual-check evidence is written only by scripts/live_scene_edit.py (the record beside each capture,
+// its ledger, the verify-bake report, the bridge's state). The agent may read it, never create or change it. Like the
+// rest of this guard this covers ordinary commands, not arbitrary code; the helper checks the evidence itself too.
+const CHECK_EVIDENCE = /\.vlcheck\.json\b|\bverify_bake\.json\b|\bvlcheck-ledger\.jsonl\b|\.run\/local-agent-bridge(?:\/|\b|$)/;
+const READERS = new Set(["cat", "head", "tail", "less", "more", "grep", "rg", "jq", "ls", "stat", "wc", "file",
+  "sha256sum", "md5sum", "diff", "test", "["]);
+const FIND_WRITE_ACTIONS = /^-(?:delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)$/;
+
+// The destinations of a command's output redirections, attached (cat a>b, 2>/dev/null) or separate (> b).
+function redirectTargets(words) {
+  const targets = [];
+  for (let index = 0; index < words.length; index++) {
+    const match = words[index].match(/(?:^|[^\\])(?:\d*|&)(>\||>>|>)(.*)$/);
+    if (!match || words[index].startsWith("heredoc data:")) continue;
+    const target = match[2] || words[index + 1] || "";
+    if (!/^&\d*-?$/.test(target)) targets.push(target);
+  }
+  return targets;
+}
+
+export function checkEvidenceWrite(command) {
+  for (const words of shellCommands(command)) {
+    if (redirectTargets(words).some((target) => CHECK_EVIDENCE.test(target))) return true;
+    if (!words.some((word) => CHECK_EVIDENCE.test(word))) continue;
+    let index = 0;
+    while (/^[A-Za-z_]\w*=/.test(words[index] ?? "")) index++;
+    const program = basename(words[index] ?? "");
+    if (/^python[\d.]*$/.test(program) && /(?:^|\/)scripts\/live_scene_edit\.py$/.test(words[index + 1] ?? "")) continue;
+    if (READERS.has(program)) continue;
+    if (program === "find" && !words.some((word) => FIND_WRITE_ACTIONS.test(word))) continue;
+    return true;
+  }
+  return false;
+}
+
 function withGrants(command, skips) {
   return `__i4h_execute_with_grants() {\nunset -f __i4h_execute_with_grants\n` +
     `local -x I4H_E2E_AUTHORIZED_SKIPS='${[...skips].join(" ")}'\n${command}\n}\n__i4h_execute_with_grants`;
@@ -117,9 +152,16 @@ export async function executionPolicy({ client } = {}) {
         state.evidence.contains(path, args.workdir) &&
         (existsSync(resolve(args.workdir ?? state.evidence.cwd, path)) || basename(path) === "execution.json")))
         throw new Error("i4h execution guard: run artifacts are preserved; write a new run instead of changing execution evidence.");
+      if (["edit", "write", "patch", "apply_patch", "multiedit"].includes(input.tool) && toolPaths(args).some((path) => CHECK_EVIDENCE.test(path)))
+        throw new Error("i4h execution guard: visual-check evidence is written only by scripts/live_scene_edit.py " +
+          "(capture-camera/capture-viewport --check, verify-bake --check); a hand-written record is not a check. " +
+          "If no capture works, report that visual validation could not run.");
       if (input.tool !== "bash") return;
       const command = String(args.command ?? "");
       const normalized = command.replace(/\\\n/g, "");
+      if (checkEvidenceWrite(normalized)) throw new Error("i4h execution guard: visual-check evidence is written only by " +
+        "scripts/live_scene_edit.py; read it with cat or jq, never create or change it. A hand-written record is not a check; " +
+        "if no capture works, report that visual validation could not run.");
       if (state.evidence.inspect(normalized, args)) throw new Error("i4h execution guard: preserve failed run artifacts; removing or relocating run evidence is refused.");
       if (PRIVILEGED.test(normalized)) {
         if (!state.privileged.has(command)) throw new Error(

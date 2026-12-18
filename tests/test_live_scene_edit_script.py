@@ -631,6 +631,206 @@ def test_local_agent_export_needs_a_visual_check_newer_than_the_last_live_edit(t
     assert len(sent) == 1
 
 
+def test_local_agent_export_refuses_a_check_record_the_agent_wrote_itself(tmp_path, monkeypatch) -> None:
+    """NVBug 7184853 (Spark, v0.10.0-rc6): every capture failed, so the agent wrote capture_dummy.vlcheck.json with
+    "status": "deferred" itself, and export-scene accepted it as the visual check."""
+    module = _load_script()
+    sent = _fake_checkout(tmp_path, module, monkeypatch)
+    run_dir = tmp_path / "runs" / "my_workflow" / "20261216_075550"
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    image = run_dir / "capture_dummy.png"
+    image.parent.mkdir(parents=True)
+    image.write_bytes(b"png")
+    forged = {
+        "image": str(image),
+        "camera": None,
+        "rubric": "Is the table in view?",
+        "status": "deferred",
+        "verdict": "",
+        "error": "VLM unavailable; visual validation deferred",
+    }
+    (run_dir / "capture_dummy.png.vlcheck.json").write_text(json.dumps(forged))
+
+    with pytest.raises(SystemExit, match="no visual check made by live_scene_edit.py"):
+        module.main(_export_argv(run_dir))
+    assert sent == []
+
+
+@pytest.mark.parametrize("change", ["record", "image"])
+def test_local_agent_export_refuses_a_check_changed_after_it_was_made(tmp_path, monkeypatch, change) -> None:
+    """A helper check counts only as written and only for the image bytes it judged."""
+    module = _load_script()
+    sent = _fake_checkout(tmp_path, module, monkeypatch)
+    run_dir = tmp_path / "runs" / "my_workflow" / "now"
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    _check_capture(module, run_dir / "room.png")
+    sent.clear()
+    record = run_dir / "room.png.vlcheck.json"
+    if change == "record":
+        record.write_text(record.read_text().replace('"status": "verdict"', '"status": "deferred"'))
+    else:
+        (run_dir / "room.png").write_bytes(b"another frame")
+
+    with pytest.raises(SystemExit, match="no visual check made by live_scene_edit.py"):
+        module.main(_export_argv(run_dir))
+    assert sent == []
+
+
+def test_local_agent_export_refuses_a_forged_record_with_the_right_image_digest(tmp_path, monkeypatch) -> None:
+    """Only the helper's ledger tells its checks apart: a hand-written record may carry the image's real digest."""
+    module = _load_script()
+    sent = _fake_checkout(tmp_path, module, monkeypatch)
+    run_dir = tmp_path / "runs" / "my_workflow" / "now"
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    image = run_dir / "room.png"
+    image.parent.mkdir(parents=True)
+    image.write_bytes(b"png")
+    forged = {
+        "image": str(image),
+        "camera": None,
+        "rubric": "Is it there?",
+        "status": "verdict",
+        "verdict": "PASS",
+        "error": "",
+        "image_sha256": hashlib.sha256(b"png").hexdigest(),
+    }
+    (run_dir / "room.png.vlcheck.json").write_text(json.dumps(forged, indent=2) + "\n")
+
+    with pytest.raises(SystemExit, match="no visual check made by live_scene_edit.py"):
+        module.main(_export_argv(run_dir))
+    assert sent == []
+
+
+def test_local_agent_export_refuses_an_earlier_record_put_back(tmp_path, monkeypatch) -> None:
+    """The ledger keeps the latest check per path: an earlier deferred record restored over a later one is no check."""
+    module = _load_script()
+    _fake_checkout(tmp_path, module, monkeypatch)
+    run_dir = tmp_path / "runs" / "my_workflow" / "now"
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    image = run_dir / "room.png"
+    image.parent.mkdir(parents=True)
+    image.write_bytes(b"png")
+    assert module.main(["capture-viewport", "--output-path", str(image), "--check", "unavailable: is it?"]) == 0
+    earlier = (run_dir / "room.png.vlcheck.json").read_text()
+    assert module.main(["capture-viewport", "--output-path", str(image), "--check", "Is it there?"]) == 0
+    (run_dir / "room.png.vlcheck.json").write_text(earlier)
+
+    with pytest.raises(SystemExit, match="no visual check made by live_scene_edit.py"):
+        module.main(_export_argv(run_dir))
+
+
+def test_a_check_counts_only_in_its_own_run(tmp_path, monkeypatch) -> None:
+    module = _load_script()
+    _fake_checkout(tmp_path, module, monkeypatch)
+    other = tmp_path / "runs" / "my_workflow" / "earlier"
+    _check_capture(module, other / "room.png")
+    record = other / "room.png.vlcheck.json"
+    assert module._trusted_check(record) is not None
+    assert module._trusted_check(record, run_dir=tmp_path / "runs" / "my_workflow" / "now") is None
+
+
+def test_no_live_check_is_taken_from_the_reopened_capture_folder(tmp_path, monkeypatch) -> None:
+    """verify-bake writes the reopened captures to verify_bake/; a live check there could be compared with itself."""
+    module = _load_script()
+    _fake_checkout(tmp_path, module, monkeypatch)
+    run_dir = tmp_path / "runs" / "my_workflow" / "now"
+    _check_capture(module, run_dir / "verify_bake" / "Robot_head.png")
+    _check_capture(module, run_dir / "captures" / "room.png")
+    assert [record.name for record in module._vlcheck_records(run_dir)] == ["room.png.vlcheck.json"]
+
+
+def test_a_capture_that_changes_while_it_is_checked_is_refused(tmp_path, monkeypatch) -> None:
+    module = _load_script()
+    _fake_checkout(tmp_path, module, monkeypatch)
+    image = tmp_path / "run" / "room.png"
+    image.parent.mkdir()
+    image.write_bytes(b"png")
+
+    def judge_then_change(images, prompt):
+        image.write_bytes(b"another frame")
+        return {"status": "verdict", "verdict": "PASS", "error": ""}
+
+    monkeypatch.setattr(module, "_vlcheck", judge_then_change)
+    with pytest.raises(SystemExit, match="changed while it was being checked"):
+        module.main(["capture-viewport", "--output-path", str(image), "--check", "Is it there?"])
+    assert not (tmp_path / "run" / "room.png.vlcheck.json").exists()
+
+
+@pytest.mark.parametrize("name", ["room.png.vlcheck.json", "verify_bake.json", "vlcheck-ledger.jsonl"])
+def test_no_helper_output_replaces_visual_check_evidence(tmp_path, monkeypatch, name) -> None:
+    module = _load_script()
+    sent = _fake_checkout(tmp_path, module, monkeypatch)
+    argv = [*_export_argv(tmp_path / "run")]
+    argv[argv.index("--output-path") + 1] = str(tmp_path / "run" / name)
+    with pytest.raises(SystemExit, match="would replace visual-check evidence"):
+        module.main(argv)
+    assert sent == []
+
+
+def test_a_retried_check_whose_image_changed_meanwhile_is_refused(tmp_path, monkeypatch) -> None:
+    module = _load_script()
+    _fake_checkout(tmp_path, module, monkeypatch)
+    run_dir = tmp_path / "runs" / "my_workflow" / "now"
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    image = run_dir / "room.png"
+    image.parent.mkdir(parents=True)
+    image.write_bytes(b"png")
+    assert module.main(["capture-viewport", "--output-path", str(image), "--check", "unavailable: is it there?"]) == 0
+
+    def change_then_answer(images, prompt):
+        image.write_bytes(b"another frame")
+        return {"status": "verdict", "verdict": "PASS", "error": ""}
+
+    monkeypatch.setattr(module, "_vlcheck", change_then_answer)
+    with pytest.raises(SystemExit, match="changed while its check was run again"):
+        module.main(_export_argv(run_dir))
+
+
+def test_local_agent_export_runs_a_deferred_check_again(tmp_path, monkeypatch, capsys) -> None:
+    """A deferred check is retried at export: a vision model that answers now gives its verdict."""
+    module = _load_script()
+    _fake_checkout(tmp_path, module, monkeypatch)
+    run_dir = tmp_path / "runs" / "my_workflow" / "now"
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    image = run_dir / "room.png"
+    image.parent.mkdir(parents=True)
+    image.write_bytes(b"png")
+    assert module.main(["capture-viewport", "--output-path", str(image), "--check", "unavailable: is it there?"]) == 0
+    record = run_dir / "room.png.vlcheck.json"
+    assert json.loads(record.read_text())["status"] == "deferred"
+
+    calls = []
+
+    def answers_now(images, prompt):
+        calls.append((images, prompt))
+        return {"status": "verdict", "verdict": "PASS", "error": ""}
+
+    monkeypatch.setattr(module, "_vlcheck", answers_now)
+    assert module.main(_export_argv(run_dir)) == 0
+    assert calls == [([image], "unavailable: is it there?")]
+
+    data = json.loads(record.read_text())
+    assert (data["status"], data["verdict"]) == ("verdict", "PASS")
+    assert module._trusted_check(record) is not None
+    assert "visual check run again at export: vlcheck verdict: PASS" in capsys.readouterr().out
+
+
+def test_local_agent_export_keeps_a_deferred_check_deferred_while_the_model_is_down(tmp_path, monkeypatch, capsys):
+    module = _load_script()
+    _fake_checkout(tmp_path, module, monkeypatch)
+    run_dir = tmp_path / "runs" / "my_workflow" / "now"
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    image = run_dir / "room.png"
+    image.parent.mkdir(parents=True)
+    image.write_bytes(b"png")
+    assert module.main(["capture-viewport", "--output-path", str(image), "--check", "unavailable: is it there?"]) == 0
+
+    assert module.main(_export_argv(run_dir)) == 0
+
+    assert json.loads((run_dir / "room.png.vlcheck.json").read_text())["status"] == "deferred"
+    assert "visual validation still deferred at export" in capsys.readouterr().out
+
+
 def test_local_agent_export_looks_for_the_check_in_the_bridge_run_directory(tmp_path, monkeypatch) -> None:
     module = _load_script()
     sent = _fake_checkout(tmp_path, module, monkeypatch)
@@ -1191,7 +1391,7 @@ def test_verify_bake_flags_a_live_capture_older_than_the_last_edit(tmp_path, mon
     # The robot was moved after its head camera was checked; the room camera was checked again afterwards.
     # A move stamps both the live edit and the change of what the cameras show.
     stamp = tmp_path / ".run" / "local-agent-bridge" / "live_edit.stamp"
-    stamp.parent.mkdir(parents=True)
+    stamp.parent.mkdir(parents=True, exist_ok=True)
     stamp.touch()
     edit = stamp.stat().st_mtime_ns
     content = stamp.with_name("live_content_edit.stamp")
@@ -1208,8 +1408,9 @@ def test_verify_bake_flags_a_live_capture_older_than_the_last_edit(tmp_path, mon
         "rubric": "Is the blue cube on the table?",
         "verdict": "MATCH",
     }
-    (run_dir / "captures" / "room-after-move.png.vlcheck.json").write_text(json.dumps(record))
-    os.utime(run_dir / "captures" / "room-after-move.png.vlcheck.json", ns=(edit + 1_000_000,) * 2)
+    module._write_vlcheck_record(newer, record)  # a later check, made by the helper
+    for path in (newer, run_dir / "captures" / "room-after-move.png.vlcheck.json"):
+        os.utime(path, ns=(edit + 1_000_000,) * 2)
     argv = ["verify-bake", "--workflow", "my_workflow", "--snapshot", str(run_dir / "live_scene.json")]
 
     assert module.main([*argv, "--check", "Is the blue cube on the table?"]) == 1
@@ -1228,11 +1429,13 @@ def test_verify_bake_judges_staleness_by_the_edit_the_snapshot_recorded(tmp_path
     module = _load_script()
     run_dir, _ = _bake_run(tmp_path, module, monkeypatch, "Is the blue cube on the table?")
     stamp = tmp_path / ".run" / "local-agent-bridge" / "live_edit.stamp"
-    stamp.parent.mkdir(parents=True)
+    stamp.parent.mkdir(parents=True, exist_ok=True)
     stamp.touch()
     edit = stamp.stat().st_mtime_ns
     for name in ("head", "room"):
-        os.utime(run_dir / "captures" / f"{name}.png.vlcheck.json", ns=(edit + 1_000_000,) * 2)
+        # A capture is as fresh as the older of its image and its record (cameras as viewports, NVBug 7184853).
+        for path in (run_dir / "captures" / f"{name}.png", run_dir / "captures" / f"{name}.png.vlcheck.json"):
+            os.utime(path, ns=(edit + 1_000_000,) * 2)
     snapshot = run_dir / "live_scene.json"
     snapshot.write_text(json.dumps({**json.loads(snapshot.read_text()), "last_live_edit_ns": edit}))
     # An edit in the reopened session, after the bake.
@@ -1253,7 +1456,7 @@ def test_export_scene_records_the_last_live_edit(tmp_path, monkeypatch) -> None:
     args = module.build_parser().parse_args(_export_argv(Path("/tmp/run")))
     assert '"last_live_edit_ns": 0,' in args.code_builder(args)
     stamp = tmp_path / ".run" / "local-agent-bridge" / "live_edit.stamp"
-    stamp.parent.mkdir(parents=True)
+    stamp.parent.mkdir(parents=True, exist_ok=True)
     stamp.touch()
     assert f'"last_live_edit_ns": {stamp.stat().st_mtime_ns},' in args.code_builder(args)
 
@@ -1473,21 +1676,28 @@ def test_camera_free_bake_requires_fresh_viewport_evidence(tmp_path, monkeypatch
     if failure == "missing":
         image.unlink()
     elif failure == "camera-only":
+        # A valid helper check of a camera (not the viewport) cannot stand in for the viewport evidence.
         data = json.loads(record.read_text())
         data["camera"] = "/World/envs/env_0/UnsavedCamera"
-        record.write_text(json.dumps(data))
+        mtime = record.stat().st_mtime_ns
+        module._write_vlcheck_record(image, data)
+        os.utime(record, ns=(mtime, mtime))
+        assert module._trusted_check(record) is not None
     elif failure.startswith("stale-"):
         old = live["last_content_edit_ns"] - 1_000
         os.utime(record if failure == "stale-record" else image, ns=(old, old))
     elif failure == "changed-image":
         image.write_bytes(b"a different unchecked frame")
     elif failure in {"no-framing", "bad-resolution"}:
+        # Written through the helper, so the framing itself is what is judged (a hand-edited record is no check).
         data = json.loads(record.read_text())
         if failure == "no-framing":
             data.pop("viewport")
         else:
             data["viewport"]["resolution"] = [0, 600]
-        record.write_text(json.dumps(data))
+        mtime = record.stat().st_mtime_ns
+        module._write_vlcheck_record(image, data)
+        os.utime(record, ns=(mtime, mtime))
     else:
         kit = module._send
 
@@ -1522,10 +1732,14 @@ def test_camera_free_bake_requires_fresh_viewport_evidence(tmp_path, monkeypatch
     check = report["visual_checks"][0]
     if failure.startswith("stale-"):
         assert check["live_capture_stale"] is True
-    elif failure in {"no-framing", "changed-image", "bad-resolution"}:
+    elif failure in {"no-framing", "bad-resolution"}:
         assert check["status"] == "no viewport framing"
     else:
-        assert check["status"] == ("no live capture" if failure in {"missing", "camera-only"} else "capture failed")
+        # NVBug 7184853: a check counts only for the image bytes it judged and only as the helper wrote it, so a
+        # changed image or a hand-edited record leaves no live capture (changed-image was "no viewport framing").
+        assert check["status"] == (
+            "no live capture" if failure in {"missing", "camera-only", "changed-image"} else "capture failed"
+        )
 
 
 def _run_place_facing(code: str, *, table_bounds, robot_at, parent_at=(0.0, 0.0, 0.0)) -> dict[str, object]:

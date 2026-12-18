@@ -71,7 +71,7 @@ function operationSkills(tool, args) {
           required.push("i4h-workflow-e2e");
           continue;
         }
-        if (["live_scene_edit.py", "authoring_info.py", "isaacsim_send.py"].includes(name) ||
+        if (["live_scene_edit.py", "authoring_info.py", "apply_authored_snapshot.py", "isaacsim_send.py"].includes(name) ||
             /(?:^|\/)local-agent\/bridge\.sh$/.test(words[index])) required.push("i4h-workflow-scene-edit");
         if (name === "setup.sh") required.push("i4h-workflow-setup");
         if (name === "train.sh") required.push(args[0] === "rl" ? "i4h-workflow-train-rl" : "i4h-workflow-finetune");
