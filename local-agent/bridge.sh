@@ -192,6 +192,15 @@ sys.exit(0 if response.get("status") == "ok" and response.get("output", "").stri
                 stop_bridge "$workflow" || true
                 return 1
             fi
+            # NVBug 7227170: a GPU that cannot present the window renders nothing to capture, so no visual
+            # check or bake can succeed; say so instead of READY.
+            local present_failure
+            if present_failure="$(grep -m1 -E 'cannot present rendered content|createSwapchain failed|backbuffers are not initialized' "$log")"; then
+                echo "[bridge] FAILED: Kit cannot present the live viewport on this GPU (${present_failure}); live" \
+                    "editing needs a GPU that can present a window, captures and visual checks cannot work; see $log" >&2
+                stop_bridge "$workflow" || true
+                return 1
+            fi
             echo "[bridge] READY — 127.0.0.1:$PORT (timeline paused)"
             echo "[bridge] follow skills/i4h-workflow-scene-edit: one live_scene_edit.py operation per edit, check what" \
                 "it shows with capture-camera --check '<rubric>', bake only when the user asks (bridge.sh bake)"
