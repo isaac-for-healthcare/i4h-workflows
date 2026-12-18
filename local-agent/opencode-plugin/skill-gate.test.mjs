@@ -299,9 +299,12 @@ test("visual-check evidence is written only by live_scene_edit.py (NVBug 7184853
     "dd if=/tmp/x of=runs/w/now/room.png.vlcheck.json",
     "node -e 'require(\"fs\").writeFileSync(\"runs/w/now/room.png.vlcheck.json\", \"{}\")'",
     "perl -e 'open(F, \">runs/w/now/room.png.vlcheck.json\")'",
+    "less -O runs/w/now/verify_bake.json < report.json",
+    "less -o.run/local-agent-bridge/vlcheck-ledger.jsonl report.json",
+    "less --LOG-FILE=runs/w/now/room.png.vlcheck.json report.json",
   ]) await assert.rejects(bash(command), /visual-check evidence is written only by/, command);
   for (const command of [
-    "cat runs/w/now/room.png.vlcheck.json", "jq .status runs/w/now/room.png.vlcheck.json",
+    "cat runs/w/now/room.png.vlcheck.json", "jq .status runs/w/now/room.png.vlcheck.json", "less runs/w/now/verify_bake.json",
     "ls runs/w/now/*.vlcheck.json", "grep -l deferred runs/w/now/*.vlcheck.json",
     "cat runs/w/now/verify_bake.json 2>/dev/null", "jq .visual_checks runs/w/now/verify_bake.json > runs/w/now/summary.json",
     "find runs/w -name '*.vlcheck.json'", "ls .run/local-agent-bridge",

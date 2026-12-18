@@ -203,7 +203,9 @@ def test_an_export_older_than_the_last_live_edit_is_refused(checkout, monkeypatc
 
 
 def _scaffold_with(root: Path, old: str, new: str, manifest: bool = False) -> None:
-    path = root / ("arena/i4h_arena/scenes/manifest/my_workflow.yaml" if manifest else "arena/i4h_arena/scenes/my_workflow.py")
+    path = root / (
+        "arena/i4h_arena/scenes/manifest/my_workflow.yaml" if manifest else "arena/i4h_arena/scenes/my_workflow.py"
+    )
     text = path.read_text()
     assert old in text
     path.write_text(text.replace(old, new))
@@ -212,10 +214,18 @@ def _scaffold_with(root: Path, old: str, new: str, manifest: bool = False) -> No
 @pytest.mark.parametrize(
     "old,new,manifest,match",
     [
-        ("AUTHORED_ITEMS: tuple[dict[str, Any], ...] = ()", "AUTHORED_ITEMS: tuple[dict[str, Any], ...] = custom()",
-         False, "not a literal tuple"),
-        ("build_authored_content(\n            AUTHORED_ITEMS,", "build_authored_content(\n            (),", False,
-         "does not build from AUTHORED_ITEMS"),
+        (
+            "AUTHORED_ITEMS: tuple[dict[str, Any], ...] = ()",
+            "AUTHORED_ITEMS: tuple[dict[str, Any], ...] = custom()",
+            False,
+            "not a literal tuple",
+        ),
+        (
+            "build_authored_content(\n            AUTHORED_ITEMS,",
+            "build_authored_content(\n            (),",
+            False,
+            "does not build from AUTHORED_ITEMS",
+        ),
         ("cameras: []", "cameras: []  # the room camera is added later", True, "has a comment"),
         ("cameras: []", "cameras:\n  - room", True, "spans lines"),
         ("max_steps: 600", "max_steps: 600\nmax_steps: 900", True, "repeats"),
@@ -349,4 +359,24 @@ def test_one_bake_request_is_applied_once_even_within_one_shell_command(checkout
         module.main(["my_workflow", str(snapshot)])
     request.write_text("bake it again\n")  # the user asks again
     assert module.authoring_info.main(["snapshot", "my_workflow", str(snapshot)]) == 0
+    assert module.main(["my_workflow", str(snapshot)]) == 0
+
+
+def test_the_same_words_asked_again_after_an_applied_bake_are_a_new_request(checkout, monkeypatch) -> None:
+    """bridge.sh bake rewrites the record each time: the same wording asked again grants a new apply."""
+    root, module = checkout
+    snapshot = root / "live_scene.json"
+    snapshot.write_text(json.dumps(_snapshot()))
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    request = root / ".run" / "local-agent-bridge" / "my_workflow.bake"
+    request.parent.mkdir(parents=True, exist_ok=True)
+    request.write_text("Save it.\n")
+    assert module.authoring_info.main(["snapshot", "my_workflow", str(snapshot)]) == 0
+    assert module.main(["my_workflow", str(snapshot)]) == 0
+    snapshot.write_text(json.dumps(_snapshot(robot=False)))  # a later live edit
+    request.write_text("Save it.\n")  # bridge.sh bake records the same words again
+    first = request.stat().st_mtime_ns
+    os.utime(request, ns=(first + 1_000_000_000, first + 1_000_000_000))
+    assert module.authoring_info.main(["snapshot", "my_workflow", str(snapshot)]) == 0
+    assert module.authoring_info.apply_grant("my_workflow").is_file()
     assert module.main(["my_workflow", str(snapshot)]) == 0
