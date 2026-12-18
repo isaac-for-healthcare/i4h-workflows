@@ -18,6 +18,8 @@ const CHECK_EVIDENCE = /\.vlcheck\.json\b|\bverify_bake\.json\b|\bvlcheck-ledger
 const READERS = new Set(["cat", "head", "tail", "less", "more", "grep", "rg", "jq", "ls", "stat", "wc", "file",
   "sha256sum", "md5sum", "diff", "test", "["]);
 const FIND_WRITE_ACTIONS = /^-(?:delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)$/;
+// less writes its input to a log file with -o/-O (also attached, -ofile, or in a group, -SO file) or --log-file / --LOG-FILE.
+const LESS_LOG_OPTIONS = /^(?:-[^-]*[oO]|--(?:log-file|LOG-FILE)\b)/;
 
 // The destinations of a command's output redirections, attached (cat a>b, 2>/dev/null) or separate (> b).
 function redirectTargets(words) {
@@ -39,7 +41,7 @@ export function checkEvidenceWrite(command) {
     while (/^[A-Za-z_]\w*=/.test(words[index] ?? "")) index++;
     const program = basename(words[index] ?? "");
     if (/^python[\d.]*$/.test(program) && /(?:^|\/)scripts\/live_scene_edit\.py$/.test(words[index + 1] ?? "")) continue;
-    if (READERS.has(program)) continue;
+    if (READERS.has(program) && !(program === "less" && words.some((word) => LESS_LOG_OPTIONS.test(word)))) continue;
     if (program === "find" && !words.some((word) => FIND_WRITE_ACTIONS.test(word))) continue;
     return true;
   }
