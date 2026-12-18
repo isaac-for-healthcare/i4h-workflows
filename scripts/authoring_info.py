@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -155,7 +156,21 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.flush()
         with Path(receipt).open("a", encoding="utf-8") as stream:
             stream.write(args.workflow + "\n")
+    if args.command == "snapshot" and os.environ.get("I4H_LOCAL_AGENT") == "1":
+        # NVBug 7184853: the one bake this snapshot was taken for may be applied once, to this exact file.
+        grant = apply_grant(args.workflow)
+        grant.parent.mkdir(parents=True, exist_ok=True)
+        grant.write_text(
+            json.dumps({"snapshot": str(args.path.resolve()), "sha256": hashlib.sha256(args.path.read_bytes()).hexdigest()})
+            + "\n",
+            encoding="utf-8",
+        )
     return 0
+
+
+def apply_grant(workflow: str) -> Path:
+    """Written by a successful snapshot under the Local Agent; scripts/apply_authored_snapshot.py uses it up."""
+    return WORKFLOWS_ROOT / ".run" / "local-agent-bridge" / f"{workflow}.apply"
 
 
 if __name__ == "__main__":
