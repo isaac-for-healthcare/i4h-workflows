@@ -683,9 +683,9 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _write_vlcheck_record(image: Path, record: dict) -> Path:
-    """Keep a check beside its image, bound to the image bytes, and note it in the ledger."""
-    record = {**record, "image_sha256": _sha256(image.read_bytes())}
+def _write_vlcheck_record(image: Path, record: dict, image_sha256: str | None = None) -> Path:
+    """Keep a check beside its image, bound to the image bytes it judged, and note it in the ledger."""
+    record = {**record, "image_sha256": image_sha256 or _sha256(image.read_bytes())}
     path = _vlcheck_record(image)
     text = json.dumps(record, indent=2) + "\n"
     path.write_text(text, encoding="utf-8")
@@ -696,34 +696,41 @@ def _write_vlcheck_record(image: Path, record: dict) -> Path:
     return path
 
 
-def _ledger_entries() -> set[tuple[str, str]]:
+def _ledger_entries() -> dict[str, str]:
+    """The latest record digest per record path: an earlier version put back at the same path is no check."""
     try:
         lines = _vlcheck_ledger().read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeDecodeError):
-        return set()
-    entries = set()
+        return {}
+    entries: dict[str, str] = {}
     for line in lines:
         try:
             entry = json.loads(line)
-            entries.add((str(entry["record"]), str(entry["sha256"])))
+            entries[str(entry["record"])] = str(entry["sha256"])
         except (ValueError, KeyError, TypeError):
             continue
     return entries
 
 
-def _trusted_check(record: Path, ledger: set[tuple[str, str]] | None = None) -> dict | None:
-    """A check this helper wrote for these image bytes, else None (one rule for export-scene and verify-bake)."""
+def _trusted_check(record: Path, ledger: dict[str, str] | None = None, run_dir: Path | None = None) -> dict | None:
+    """A check this helper wrote for these image bytes, beside that image and in that run, else None.
+
+    One rule for export-scene and verify-bake (NVBug 7184853).
+    """
     try:
         text = record.read_text(encoding="utf-8")
-        if (str(record.resolve()), _sha256(text.encode("utf-8"))) not in (
-            _ledger_entries() if ledger is None else ledger
+        if (_ledger_entries() if ledger is None else ledger).get(str(record.resolve())) != _sha256(
+            text.encode("utf-8")
         ):
             return None
         data = json.loads(text)
         image = Path(data["image"])
         camera = data.get("camera")
+        if run_dir is not None and not record.resolve().is_relative_to(run_dir.resolve()):
+            return None
         if (
             not isinstance(data, dict)
+            or image.resolve() != record.resolve().with_name(record.name[: -len(VLCHECK_SUFFIX)])
             or not data.get("rubric")
             or (camera is not None and (not isinstance(camera, str) or not camera))
             or not image.is_file()
@@ -793,6 +800,7 @@ def _visual_check(args: argparse.Namespace) -> int:
     if not args.check:
         return 0
     image = Path(args.output_path)
+    judged = _sha256(image.read_bytes())  # the bytes vlcheck.py is about to read
     record = {
         "image": str(image),
         # The captured camera prim, which verify-bake --check pairs with the reopened scene's; None for a viewport.
@@ -800,9 +808,11 @@ def _visual_check(args: argparse.Namespace) -> int:
         "rubric": args.check,
         **_vlcheck([image], args.check),
     }
+    if _sha256(image.read_bytes()) != judged:
+        raise SystemExit(f"{args.command}: {image} changed while it was being checked; capture it again")
     if args.command == "capture-viewport":
         record["viewport"] = _viewport_framing(image, checked=False)
-    _write_vlcheck_record(image, record)
+    _write_vlcheck_record(image, record, judged)
     if record["status"] == "deferred":
         print(f"visual validation deferred: {record['error']}; report it as deferred, never as verified")
     else:
@@ -879,8 +889,13 @@ def _visual_check_dir(args: argparse.Namespace) -> Path:
 
 
 def _vlcheck_records(run_dir: Path) -> list[Path]:
-    """The run directory's ``--check`` records, in it and its direct subdirectories, never the whole checkout."""
-    return [*run_dir.glob("*" + VLCHECK_SUFFIX), *run_dir.glob("*/*" + VLCHECK_SUFFIX)]
+    """The run directory's ``--check`` records, in it and its direct subdirectories, never the whole checkout.
+
+    Never from ``verify_bake/``, where verify-bake writes the reopened captures: a live check there could be
+    overwritten by the reopened image it is compared with.
+    """
+    records = [*run_dir.glob("*" + VLCHECK_SUFFIX), *run_dir.glob("*/*" + VLCHECK_SUFFIX)]
+    return [record for record in records if record.parent.name != "verify_bake" or record.parent.parent != run_dir]
 
 
 def _last_live_edit() -> int:
@@ -904,16 +919,14 @@ def _capture_checks(run_dir: Path) -> list[tuple[int, str | None, Path]]:
     checks = []
     ledger = _ledger_entries()
     for record in _vlcheck_records(run_dir):
-        data = _trusted_check(record, ledger)
+        data = _trusted_check(record, ledger, run_dir)
         if data is None or "camera" not in data:
             continue
         try:
-            mtime = record.stat().st_mtime_ns
             image = Path(data["image"])
             camera = data["camera"]
-            # A fresh sidecar cannot make an old viewport image current.
-            if camera is None:
-                mtime = min(mtime, image.stat().st_mtime_ns)
+            # A fresh sidecar cannot make an old image current, for a camera as for a viewport.
+            mtime = min(record.stat().st_mtime_ns, image.stat().st_mtime_ns)
         except (OSError, KeyError, TypeError):
             continue
         checks.append((mtime, camera.rstrip("/") if camera else None, image))
@@ -935,7 +948,7 @@ def _require_visual_check(args: argparse.Namespace) -> None:
     ledger = _ledger_entries()
     fresh = []
     for record in records:
-        data = _trusted_check(record, ledger)
+        data = _trusted_check(record, ledger, run_dir)
         try:
             if (
                 data is not None
@@ -946,7 +959,7 @@ def _require_visual_check(args: argparse.Namespace) -> None:
         except (OSError, KeyError, TypeError):
             continue
     if not fresh:
-        if records and not any(_trusted_check(record, ledger) for record in records):
+        if records and not any(_trusted_check(record, ledger, run_dir) for record in records):
             found = "no visual check made by live_scene_edit.py"
         else:
             found = "only checks older than the last live edit" if records else "no visual check"
@@ -959,8 +972,10 @@ def _require_visual_check(args: argparse.Namespace) -> None:
         _, record, data = max(fresh, key=lambda item: item[0])
         image = Path(data["image"])
         again = _vlcheck([image], data["rubric"])
+        if _sha256(image.read_bytes()) != data["image_sha256"]:
+            raise SystemExit(f"export-scene: {image} changed while its check was run again; capture it again")
         if again["status"] == "verdict":
-            _write_vlcheck_record(image, {**data, **again})
+            _write_vlcheck_record(image, {**data, **again}, data["image_sha256"])
             print(f"visual check run again at export: vlcheck verdict: {again['verdict']}")
         else:
             print(f"visual validation still deferred at export: {again['error']}; report it as deferred, not verified")

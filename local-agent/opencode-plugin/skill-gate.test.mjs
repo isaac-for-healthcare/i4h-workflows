@@ -289,15 +289,30 @@ test("visual-check evidence is written only by live_scene_edit.py (NVBug 7184853
     "echo '{}' >> .run/local-agent-bridge/vlcheck-ledger.jsonl",
     "sed -i s/deferred/verdict/ runs/w/now/room.png.vlcheck.json",
     "find runs/w -name '*.vlcheck.json' -delete",
+    "find runs/w -name '*.png' -fls runs/w/now/room.png.vlcheck.json",
+    "cat other.json>runs/w/now/room.png.vlcheck.json",
+    "arena/.venv/bin/python scripts/live_scene_edit.py --help > runs/w/now/verify_bake.json",
+    "mv .run/local-agent-bridge /tmp/old-bridge",
+    "install -m 644 /tmp/x runs/w/now/room.png.vlcheck.json",
+    "dd if=/tmp/x of=runs/w/now/room.png.vlcheck.json",
+    "node -e 'require(\"fs\").writeFileSync(\"runs/w/now/room.png.vlcheck.json\", \"{}\")'",
+    "perl -e 'open(F, \">runs/w/now/room.png.vlcheck.json\")'",
   ]) await assert.rejects(bash(command), /visual-check evidence is written only by/, command);
   for (const command of [
     "cat runs/w/now/room.png.vlcheck.json", "jq .status runs/w/now/room.png.vlcheck.json",
     "ls runs/w/now/*.vlcheck.json", "grep -l deferred runs/w/now/*.vlcheck.json",
+    "cat runs/w/now/verify_bake.json 2>/dev/null", "jq .visual_checks runs/w/now/verify_bake.json > runs/w/now/summary.json",
+    "find runs/w -name '*.vlcheck.json'", "ls .run/local-agent-bridge",
     "arena/.venv/bin/python scripts/live_scene_edit.py capture-viewport --output-path runs/w/now/v.png --check 'Is it there?'",
     "arena/.venv/bin/python scripts/live_scene_edit.py verify-bake --workflow w --snapshot runs/w/b/live_scene.json --check 'Same?'",
   ]) await bash(command);
   for (const tool of ["write", "edit"]) await assert.rejects(hooks["tool.execute.before"]({ tool, sessionID: "ses_a" },
     { args: { filePath: "/checkout/runs/w/now/capture_dummy.vlcheck.json", content: "{}" } }), /written only by scripts\/live_scene_edit\.py/);
+  for (const [tool, args] of [
+    ["apply_patch", { patchText: "*** Begin Patch\n*** Add File: runs/w/now/x.png.vlcheck.json\n+{}\n*** End Patch" }],
+    ["multiedit", { edits: [{ filePath: "runs/w/now/verify_bake.json", oldString: "false", newString: "true" }] }],
+    ["write", { filePath: ".run/local-agent-bridge/vlcheck-ledger.jsonl", content: "{}" }],
+  ]) await assert.rejects(hooks["tool.execute.before"]({ tool, sessionID: "ses_a" }, { args }), /written only by/, tool);
 });
 
 test("the final pipeline summary comes from the recorded failure, across resume", async () => {

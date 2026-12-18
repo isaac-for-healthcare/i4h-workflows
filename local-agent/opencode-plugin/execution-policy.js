@@ -12,21 +12,35 @@ const STAGES = new Set(["mimic", "annotate", "replay", "visualize"]);
 const PRIVILEGED = /(?:^|[\s;&|(`"'])\\?(?:[^\s;&|()"']*\/)?(?:sudo|doas|pkexec|su)(?=[\s;&|)"']|$)/;
 
 // NVBug 7184853: visual-check evidence is written only by scripts/live_scene_edit.py (the record beside each capture,
-// its ledger, the verify-bake report). The agent may read it, never create or change it.
-const CHECK_EVIDENCE = /\.vlcheck\.json\b|\bverify_bake\.json\b|\bvlcheck-ledger\.jsonl\b|\.run\/local-agent-bridge\//;
+// its ledger, the verify-bake report, the bridge's state). The agent may read it, never create or change it. Like the
+// rest of this guard this covers ordinary commands, not arbitrary code; the helper checks the evidence itself too.
+const CHECK_EVIDENCE = /\.vlcheck\.json\b|\bverify_bake\.json\b|\bvlcheck-ledger\.jsonl\b|\.run\/local-agent-bridge(?:\/|\b|$)/;
 const READERS = new Set(["cat", "head", "tail", "less", "more", "grep", "rg", "jq", "ls", "stat", "wc", "file",
-  "sha256sum", "md5sum", "diff", "find", "test", "["]);
-const REDIRECT = /^(?:\d*|&)(?:>>?|>\|)/;
+  "sha256sum", "md5sum", "diff", "test", "["]);
+const FIND_READ_ACTIONS = /^-(?:delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)$/;
+
+// The destinations of a command's output redirections, attached (cat a>b, 2>/dev/null) or separate (> b).
+function redirectTargets(words) {
+  const targets = [];
+  for (let index = 0; index < words.length; index++) {
+    const match = words[index].match(/(?:^|[^\\])(?:\d*|&)(>>?|>\|)(.*)$/);
+    if (!match || words[index].startsWith("heredoc data:")) continue;
+    const target = match[2] || words[index + 1] || "";
+    if (!/^&\d*-?$/.test(target)) targets.push(target);
+  }
+  return targets;
+}
 
 export function checkEvidenceWrite(command) {
   for (const words of shellCommands(command)) {
+    if (redirectTargets(words).some((target) => CHECK_EVIDENCE.test(target))) return true;
     if (!words.some((word) => CHECK_EVIDENCE.test(word))) continue;
     let index = 0;
     while (/^[A-Za-z_]\w*=/.test(words[index] ?? "")) index++;
     const program = basename(words[index] ?? "");
     if (/^python[\d.]*$/.test(program) && /(?:^|\/)scripts\/live_scene_edit\.py$/.test(words[index + 1] ?? "")) continue;
-    if (READERS.has(program) && !words.some((word) => REDIRECT.test(word)) &&
-      !(program === "find" && words.some((word) => /^-(?:delete|exec|execdir|ok|fprint)/.test(word)))) continue;
+    if (READERS.has(program)) continue;
+    if (program === "find" && !words.some((word) => FIND_READ_ACTIONS.test(word))) continue;
     return true;
   }
   return false;
