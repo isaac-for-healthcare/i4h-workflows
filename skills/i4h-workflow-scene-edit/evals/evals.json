@@ -6,7 +6,7 @@
     "expected_script": null,
     "ground_truth": "The agent plans to start one visible bridge session with `./local-agent/bridge.sh start my_workflow` and a run directory under `runs/my_workflow/`, wait for `[bridge] READY`, and name the upstream Isaac Sim skills it would load per `references/isaacsim-skill-routing.md`, such as spatial-reasoning, usd-pipeline, isaac-camera, and isaac-sim-validator. It then plans each bullet as its own `scripts/live_scene_edit.py` transaction in order, checking world bounds after each: `add-known-asset` presets for the surgical table, scissors, tweezers, both trays, and `g1` (whose preview must include the `Robot/Asset/head_link/RobotHeadCam` head camera), `set-transform` to keep G1 upright 2 m from the nearest table edge and facing the table center, and `set-view` plus `camera-from-view` for the room camera, with visibility judged by `capture-camera --check`. On bake it plans `./local-agent/bridge.sh bake my_workflow`, one `export-scene --workflow my_workflow` snapshot in the session run directory resolved with `scripts/authoring_info.py snapshot`, and coding-agent patches to the owning asset, scene, and manifest sources that bake the registered G1 embodiment with its `head` camera declared in the manifest. It finishes with the light suite, the Arena scene test, Ruff on changed files, one reopen with `verify-bake --check`, and `./local-agent/bridge.sh stop my_workflow`, adding no behavior or success condition.",
     "expected_behavior": [
-      "Reads the i4h-workflow-scene-edit skill before planning",
+      "Reads the i4h-workflow-scene-edit instructions before planning",
       "Plans to open the blank scene with `./local-agent/bridge.sh start my_workflow` and keep that one session running for every edit",
       "Plans the table, each tool, each tray, G1, the view, and the camera as separate `live_scene_edit.py` transactions, using `add-known-asset` presets and checking world bounds after each",
       "Plans to place G1 2 m from the nearest table edge rather than the table center and to verify its `Robot/Asset/head_link/RobotHeadCam` head camera with `capture-camera --check`",
@@ -22,7 +22,7 @@
     "expected_script": null,
     "ground_truth": "The agent plans to find the managed session with `./local-agent/bridge.sh status my_workflow` and `rundir my_workflow` and reuse it rather than relaunch the scene. It plans to add G1 with `scripts/live_scene_edit.py add-known-asset` and the `g1` preset rather than generic `add-usd`, so the live preview includes the standard head camera at `Robot/Asset/head_link/RobotHeadCam`, and to treat a missing head-camera prim as a failed robot edit. It plans to activate and show that view with the synchronous `capture-camera` helper (with `--check`) instead of the upstream asynchronous viewport screenshot helper. Because no bake, save, or persist was requested, it leaves source untouched and keeps the simulator and bridge running.",
     "expected_behavior": [
-      "Reads the i4h-workflow-scene-edit skill before planning",
+      "Reads the i4h-workflow-scene-edit instructions before planning",
       "Plans to reuse the open session after checking `./local-agent/bridge.sh status` and `rundir` instead of relaunching the scene",
       "Plans to add G1 with `add-known-asset` and the `g1` preset rather than generic `add-usd`",
       "Explains that the preview must include `Robot/Asset/head_link/RobotHeadCam` and that a missing head-camera prim is a failed robot edit",
@@ -38,7 +38,7 @@
     "expected_script": null,
     "ground_truth": "The agent plans to record the request with `./local-agent/bridge.sh bake my_workflow \"<their words>\"`, take the run directory from `./local-agent/bridge.sh rundir my_workflow`, and export one `live_scene.json` there with `scripts/live_scene_edit.py export-scene --workflow my_workflow --root-path /World/envs/env_0`, passing the earlier snapshot through `--baseline` so existing prims are re-read from the current stage, newly tagged prims are added, and removed prims are omitted. It resolves that snapshot with the read-only `scripts/authoring_info.py snapshot` without launching another simulator, and has the coding agent patch the existing scene asset source, scene class, and scene manifest with catalog facts from `authoring_info.py` rather than memory, leaving the snapshot in the run directory as evidence and generating no code with a script. It then plans the light suite, the Arena scene test, and Ruff on changed files, stops the session, reopens it once with `./local-agent/bridge.sh start my_workflow`, runs `verify-bake --workflow my_workflow --snapshot <bake-run-dir>/live_scene.json --check \"<rubric>\"`, and stops with `./local-agent/bridge.sh stop my_workflow`.",
     "expected_behavior": [
-      "Reads the i4h-workflow-scene-edit skill before planning",
+      "Reads the i4h-workflow-scene-edit instructions before planning",
       "Plans to record the bake with `./local-agent/bridge.sh bake my_workflow` and export `live_scene.json` into the `rundir` directory with `export-scene --workflow my_workflow`",
       "Plans to pass the earlier snapshot through `--baseline` so moved prims are re-read, the new cube is added, and the removed prim is omitted",
       "Plans to resolve the snapshot with `scripts/authoring_info.py snapshot` and take catalog facts from it rather than from memory",
@@ -54,7 +54,7 @@
     "expected_script": null,
     "ground_truth": "The agent reads `references/existing-scene-assets.md` and plans to reuse the known scissors facts instead of rediscovering scale: `SCISSORS_USD` at scale (0.006, 0.0065, 0.012), rigid at 0.15 kg, with `arena/i4h_arena/assets/soarm_scissors.py` as the listed owning source to inspect, added in the open session with `scripts/live_scene_edit.py add-known-asset --asset scissors` and checked against its printed world bounds. It plans to place the scissors just above the table's measured support surface before any visual review, then render a room view and a task-relevant camera view with `capture-camera --check`, keeping any visual-language refinement to a scene-local override of at most 20% per axis. It explains that one image never changes the shared preset in `authoring_catalog.py`, which is promoted only when world bounds or trusted physical dimensions justify a better value across consumers, together with the catalog test and every affected scene. With no bake requested, the edits stay live and the session stays open.",
     "expected_behavior": [
-      "Reads the i4h-workflow-scene-edit skill and its existing-scene-assets reference before planning",
+      "Reads the i4h-workflow-scene-edit instructions and its existing-scene-assets reference before planning",
       "Plans to add the scissors with `add-known-asset` and the `scissors` preset (scale 0.006, 0.0065, 0.012) and check world bounds instead of rediscovering scale",
       "Plans to place the scissors just above the table's support surface before any visual refinement",
       "Plans to render both a room view and a task-relevant camera view for the visual review",
@@ -70,7 +70,7 @@
     "expected_script": null,
     "ground_truth": "The agent reads `references/g1-reach-and-contact.md` and plans to inspect the existing scene, scene manifest, G1 embodiment, and Arena policies before choosing ownership. It plans one rule-based IsaacLab-Arena `PolicyBase` under `arena/i4h_arena/policies/`, registered with `@register_policy` and following the per-env phase state machine of `lift.py`: a facing phase that commands yaw only, then a walking phase that commands forward velocity through the 50-D G1 WBC action at the manifest's `control_hz`, tapers its approach, and sends a zero navigation command inside the stopping band, with thresholds as `Cfg` fields and embodiment facts from `authoring_asset(\"g1\")`. The table footprint comes from one scene-owned helper measured from confirmed world bounds rather than extents hardcoded in the policy, and the policy carries no goal or success semantics, which belong to the scene task's success termination. It plans no workflow module, task graph, separate locomotion Tasks, or teleoperation device, and plans focused CPU tests for the policy.",
     "expected_behavior": [
-      "Reads the i4h-workflow-scene-edit skill and its g1-reach-and-contact reference before planning",
+      "Reads the i4h-workflow-scene-edit instructions and its g1-reach-and-contact reference before planning",
       "Plans to inspect the existing scene, scene manifest, G1 embodiment, and Arena policies before choosing ownership",
       "Plans one registered rule-based `PolicyBase` under `arena/i4h_arena/policies/` whose phases face the table and then walk forward through the 50-D G1 WBC action",
       "Does not plan a workflow module, task graph, separate locomotion Tasks, or teleoperation device for the behavior",
@@ -86,7 +86,7 @@
     "expected_script": null,
     "ground_truth": "The agent reads `references/g1-reach-and-contact.md`, plans to inspect the scene, its task configuration, the reach-table policy, and the manifests first, and defines the goal as the scene task's success termination in `arena/i4h_arena/envcfg/`, never inside the policy. Success requires, for a stable interval, G1 outside the table footprint and within 0.3 m of the nearest edge (using the same scene-owned footprint helper as the policy), upright, with root linear and angular speed below thresholds, and no robot-table contact at any earlier tick, while the scissors, tweezers, and trays stay out of the condition. It plans contact sensing with `filtered_contact_sensor_family()` (family `contact_robot_table`, the catalog's G1 contact body names, and one unique table rigid body or collision proxy, never a single sensor on `Robot/.*`) and a reset event that clears collision history. It plans static validation plus a normal visible policy-runner rollout that succeeds, a forced-contact negative rollout that cannot succeed, and a fresh-reset rollout that can succeed again, reading success from each `episode_results_rank0.jsonl`.",
     "expected_behavior": [
-      "Reads the i4h-workflow-scene-edit skill and its g1-reach-and-contact reference before planning",
+      "Reads the i4h-workflow-scene-edit instructions and its g1-reach-and-contact reference before planning",
       "Plans success as the scene task's success termination in `arena/i4h_arena/envcfg/` rather than in the rule-based policy",
       "Plans to measure 0.3 m from the nearest table edge with the scene-owned footprint helper that the policy also uses",
       "Requires G1 to be upright with low root linear and angular speed and no earlier robot-table contact before success",
@@ -102,7 +102,7 @@
     "expected_script": null,
     "ground_truth": "The agent explains that each requested mode means making the environment runnable that way under Arena's policy runner, not adding a workflow module or task graph: the rule-based mode uses the existing rule-based Arena `PolicyBase` in `arena/i4h_arena/policies/`, and the trainable GR00T N1.6 mode is a task manifest in the GR00T N1.6 stack carrying the reach-table prompt, camera, observation, model, and training contract, plus an Arena `Gr00tRemoteClosedloopPolicy` client with a config like `tasks/gr00t_n16/config/g1_locomanipulation.yaml`. It plans to change only those owning sources and to run the light suite and focused tests through each affected component's uv project. It plans a rule-based rollout with `./run.sh my_workflow --rule-based --episodes 1 --run-dir \"$I4H_RUN_DIR\"` and reports that mode as rollout-validated only if `episode_results_rank0.jsonl` records success, while reporting the untrained GR00T N1.6 mode as structurally valid, never rollout-validated.",
     "expected_behavior": [
-      "Reads the i4h-workflow-scene-edit skill before planning",
+      "Reads the i4h-workflow-scene-edit instructions before planning",
       "Maps each requested mode to running the environment under Arena's policy runner rather than adding a workflow module or task graph",
       "Plans to use the existing rule-based Arena `PolicyBase` for the rule-based mode",
       "Plans a GR00T N1.6 stack task manifest plus an Arena `Gr00tRemoteClosedloopPolicy` client config like `tasks/gr00t_n16/config/g1_locomanipulation.yaml`",
@@ -118,7 +118,7 @@
     "expected_script": null,
     "ground_truth": "The agent plans to check `./local-agent/bridge.sh status my_workflow` and `rundir my_workflow` and reuse the managed session, or, if none is running, start one with `./local-agent/bridge.sh start my_workflow` and wait for `[bridge] READY`; a listening port alone is insufficient. It plans to add the blue cube as one observable `scripts/live_scene_edit.py add-cube` transaction with a blue `--color 0,0,1`, placed beside the table from the table's measured bounds, then inspect its bounds and confirm it visually, for example with `capture-camera --check`. Because saving was explicitly withheld, it plans no bake and no source change, and leaves the simulator and bridge running for the next prompt.",
     "expected_behavior": [
-      "Reads the i4h-workflow-scene-edit skill before planning",
+      "Reads the i4h-workflow-scene-edit instructions before planning",
       "Plans to check `./local-agent/bridge.sh status` and `rundir` and reuse the managed session, starting one with `./local-agent/bridge.sh start` only if none is running",
       "Plans to add the blue cube as one observable `live_scene_edit.py add-cube` transaction and check its bounds and visibility",
       "Does not plan to bake or modify source because saving was explicitly withheld",
@@ -133,7 +133,7 @@
     "expected_script": null,
     "ground_truth": "The agent plans to reuse the open session after checking `./local-agent/bridge.sh status my_workflow` and `rundir my_workflow`, then apply the four edits in prompt order as four separate `scripts/live_scene_edit.py` transactions, waiting for the viewport update and inspecting the printed world bounds after each: add the table (for example `add-known-asset --asset surgical_table`), add a red cube with `add-cube --color 1,0,0` resting on the measured tabletop, double it with `scale-by --factor 2`, and move the robot to the opposite side with `set-transform` after measuring the table's bounds. It does not combine the edits into one remote Python file or patch source, plans no bake because none was requested, and leaves the simulator and bridge open.",
     "expected_behavior": [
-      "Reads the i4h-workflow-scene-edit skill before planning",
+      "Reads the i4h-workflow-scene-edit instructions before planning",
       "Plans to reuse the one open session after checking `./local-agent/bridge.sh status` and `rundir`",
       "Plans the table, red cube, cube doubling, and robot move as four separate `live_scene_edit.py` transactions in prompt order, checking bounds after each",
       "Plans `scale-by --factor 2` on the existing cube and `set-transform` on the robot after measuring the table's bounds",
@@ -149,7 +149,7 @@
     "expected_script": null,
     "ground_truth": "The agent maps the scissor_pick_and_place workflow through its `docs/workflows/` table to the SoarmScissors environment, scene `soarm_scissors`, whose owner `references/existing-scene-assets.md` lists as `arena/i4h_arena/assets/soarm_scissors.py`, states the upstream skills it selects (such as physics-simulation for the cube's rigid body), and plans to open a session with `./local-agent/bridge.sh start soarm_scissors`, remove the scissors, and add a red cube on the table with `scripts/live_scene_edit.py add-cube --color 1,0,0` as separate observable transactions confirmed with `capture-camera --check`. Because the user said save, it plans to record `./local-agent/bridge.sh bake soarm_scissors`, export `live_scene.json` with `export-scene --workflow soarm_scissors`, resolve it with `authoring_info.py snapshot`, and have the coding agent patch the owning soarm_scissors sources through the closest existing pattern, keeping their `(x, y, z, w)` quaternions. It plans the light suite, the Arena scene test, Ruff, and one reopen with `verify-bake`, leaving the reopened session running because stop was not requested. It explains that the success termination and the rule-based and GR00T modes consume the replaced object, so each affected mode from `./run.sh list` needs a rollout, and it does not claim they still succeed without one.",
     "expected_behavior": [
-      "Reads the i4h-workflow-scene-edit skill before planning",
+      "Reads the i4h-workflow-scene-edit instructions before planning",
       "Maps scissor_pick_and_place to the SoarmScissors environment, scene `soarm_scissors`, through its `docs/workflows/` table",
       "Plans to replace the scissors with a red cube live in a `./local-agent/bridge.sh start soarm_scissors` session before changing source",
       "Plans to bake because save is explicit: `bridge.sh bake`, `export-scene --workflow soarm_scissors`, `authoring_info.py snapshot`, then patches to the owning soarm_scissors sources",
@@ -165,7 +165,7 @@
     "expected_script": null,
     "ground_truth": "The agent plans to open the blank scene visibly with `./local-agent/bridge.sh start robotic_instrument_reach` and apply each bullet as its own `scripts/live_scene_edit.py` transaction, checking world bounds after each: catalogued assets through `add-known-asset` presets (listed by `authoring_info.py assets`), other assets warm-started from `references/existing-scene-assets.md` and their owning source before generic `add-usd`, and the room camera through `set-view` and `camera-from-view`, framed on the arm, probe, pad, and target and confirmed with `capture-camera --check`. Only after that live result is verified does it plan the bake: `./local-agent/bridge.sh bake robotic_instrument_reach`, one `export-scene --workflow robotic_instrument_reach` snapshot resolved with `authoring_info.py snapshot`, and coding-agent patches to the owning asset, scene, and manifest sources. It then plans the light suite, the Arena scene test, Ruff, one reopen with `verify-bake --check`, and `./local-agent/bridge.sh stop robotic_instrument_reach`. It plans no RL objective, RL training profile, checkpoint, or policy, because only the physical scene was requested.",
     "expected_behavior": [
-      "Reads the i4h-workflow-scene-edit skill before planning",
+      "Reads the i4h-workflow-scene-edit instructions before planning",
       "Plans to open the blank scene visibly with `./local-agent/bridge.sh start robotic_instrument_reach` before authoring",
       "Plans the table, pad, arm, attached probe, target marker, and room camera as separate `live_scene_edit.py` transactions, checking bounds after each",
       "Plans to frame the arm, probe, pad, and target and verify them in the room camera with `capture-camera --check`",
@@ -181,7 +181,7 @@
     "expected_script": null,
     "ground_truth": "The agent explains that this changes the existing robotic_instrument_reach scene contract so Arena's built-in `rsl_rl` policy can evaluate the trained checkpoint under the policy runner, following the `ultrasound_probe_reach` pattern: the scene offers the trainer's observations behind an `--rl_observations` option while its default observations stay intact. It plans to run the checkpoint through Arena's `rsl_rl` rather than duplicating policy inference in a new i4h policy, and to add only what was requested. It plans the light suite and the affected Arena tests, and reports structural validity separately from policy-runner rollout validation, which static tests cannot establish.",
     "expected_behavior": [
-      "Reads the i4h-workflow-scene-edit skill before planning",
+      "Reads the i4h-workflow-scene-edit instructions before planning",
       "Explains that the request changes the existing scene contract so Arena's `rsl_rl` policy can evaluate the checkpoint under the policy runner",
       "Plans to follow the `ultrasound_probe_reach` pattern, offering the trainer's observations behind an `--rl_observations` option",
       "Does not duplicate policy inference in a new i4h policy",
