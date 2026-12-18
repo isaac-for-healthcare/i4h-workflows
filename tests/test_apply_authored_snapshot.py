@@ -329,3 +329,24 @@ def test_a_rate_set_on_a_scene_without_a_robot_is_kept(checkout) -> None:
     _scaffold_with(root, "control_hz: 60.0", "control_hz: 30.0", True)
     assert module.main(["my_workflow", str(snapshot)]) == 0
     assert yaml.safe_load((root / "arena/i4h_arena/scenes/manifest/my_workflow.yaml").read_text())["control_hz"] == 30.0
+
+
+def test_one_bake_request_is_applied_once_even_within_one_shell_command(checkout, monkeypatch) -> None:
+    """tmux-shell.sh retires the request only after the whole command; a second snapshot in it must grant nothing."""
+    root, module = checkout
+    snapshot = root / "live_scene.json"
+    snapshot.write_text(json.dumps(_snapshot()))
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    request = root / ".run" / "local-agent-bridge" / "my_workflow.bake"
+    request.parent.mkdir(parents=True, exist_ok=True)
+    request.write_text("bake it\n")
+    assert module.authoring_info.main(["snapshot", "my_workflow", str(snapshot)]) == 0
+    assert module.main(["my_workflow", str(snapshot)]) == 0
+    snapshot.write_text(json.dumps(_snapshot(robot=False)))  # an edit and a second export under the same request
+    assert module.authoring_info.main(["snapshot", "my_workflow", str(snapshot)]) == 0
+    assert not module.authoring_info.apply_grant("my_workflow").exists()
+    with pytest.raises(SystemExit, match="no bake grant"):
+        module.main(["my_workflow", str(snapshot)])
+    request.write_text("bake it again\n")  # the user asks again
+    assert module.authoring_info.main(["snapshot", "my_workflow", str(snapshot)]) == 0
+    assert module.main(["my_workflow", str(snapshot)]) == 0

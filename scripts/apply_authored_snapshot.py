@@ -245,6 +245,9 @@ def main(argv: list[str] | None = None) -> int:
     if not args.dry_run:
         _write_both([change for change in changes if change[1] != change[2]])
         if grant is not None:
+            # The request this grant came from is used up: a second snapshot under it grants nothing.
+            bake = json.loads(grant.read_text(encoding="utf-8")).get("bake", "")
+            grant.with_suffix(".applied").write_text(bake + "\n", encoding="utf-8")
             grant.unlink(missing_ok=True)
     items = len(ast.literal_eval(resolved["authored_items_python"]))
     verb = "would apply" if args.dry_run else "applied"
