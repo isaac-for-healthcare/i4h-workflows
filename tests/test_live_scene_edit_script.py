@@ -526,13 +526,15 @@ def test_capture_accepts_png_and_jpg(tmp_path, monkeypatch, name) -> None:
     assert len(sent) == 1
 
 
-def _session_log(tmp_path: Path, text: str) -> Path:
-    run_dir = tmp_path / "runs" / "my_workflow" / "now"
+def _session_log(tmp_path: Path, text: str, workflow: str = "my_workflow", running: bool = True) -> Path:
+    run_dir = tmp_path / "runs" / workflow / "now"
     run_dir.mkdir(parents=True)
     (run_dir / "local-agent-live.log").write_text(text, encoding="utf-8")
     state = tmp_path / ".run" / "local-agent-bridge"
-    state.mkdir(parents=True)
-    (state / "my_workflow.run-dir").write_text(f"{run_dir}\n", encoding="utf-8")
+    state.mkdir(parents=True, exist_ok=True)
+    (state / f"{workflow}.run-dir").write_text(f"{run_dir}\n", encoding="utf-8")
+    if running:
+        (state / f"{workflow}.pid").write_text(f"{os.getpid()}\n", encoding="utf-8")
     return run_dir / "local-agent-live.log"
 
 
@@ -559,6 +561,27 @@ def test_a_failed_capture_names_the_session_that_cannot_present(tmp_path, monkey
 def test_a_failed_capture_on_a_presenting_session_adds_no_display_reason(tmp_path, monkeypatch, capsys) -> None:
     module = _load_script()
     _fake_checkout(tmp_path, module, monkeypatch)
+    _session_log(tmp_path, "kit ready\n")
+
+    def capture_fails(code: str, timeout: float) -> None:
+        raise subprocess.CalledProcessError(1, "isaacsim_send.py")
+
+    monkeypatch.setattr(module, "_send", capture_fails)
+    with pytest.raises(subprocess.CalledProcessError):
+        module.main(["capture-viewport", "--output-path", str(tmp_path / "run" / "view.png")])
+    assert "cannot present" not in capsys.readouterr().err
+
+
+def test_a_failed_capture_does_not_blame_a_stopped_session(tmp_path, monkeypatch, capsys) -> None:
+    """bridge.sh stop keeps <scene>.run-dir: a stopped session's failed Kit log is not this capture's."""
+    module = _load_script()
+    _fake_checkout(tmp_path, module, monkeypatch)
+    _session_log(
+        tmp_path,
+        "kit ready\n[Error] [omni.rtx] - GPU 'X' cannot present rendered content from the window to the screen.\n",
+        workflow="old_workflow",
+        running=False,
+    )
     _session_log(tmp_path, "kit ready\n")
 
     def capture_fails(code: str, timeout: float) -> None:

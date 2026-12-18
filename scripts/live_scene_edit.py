@@ -844,9 +844,22 @@ def _require_image_path(args: argparse.Namespace) -> None:
         )
 
 
+def _running_session(recorded: Path) -> bool:
+    """Whether the bridge session that wrote this <scene>.run-dir is still running: bridge.sh stop removes the
+    <scene>.pid but keeps the run directory record, so a stopped session's log is not this capture's."""
+    try:
+        pid = int(recorded.with_suffix(".pid").read_text(encoding="utf-8").strip())
+        os.kill(pid, 0)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def _presentation_failure() -> tuple[Path, str] | None:
-    """The live session's Kit log and its first line saying the window cannot be presented, if any."""
+    """The running live session's Kit log and its first line saying the window cannot be presented, if any."""
     for recorded in sorted(_bridge_state().glob("*.run-dir")):
+        if not _running_session(recorded):
+            continue
         try:
             log = Path(recorded.read_text(encoding="utf-8").strip()) / "local-agent-live.log"
             with log.open(encoding="utf-8", errors="replace") as stream:
