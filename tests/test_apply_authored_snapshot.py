@@ -216,9 +216,11 @@ def _scaffold_with(root: Path, old: str, new: str, manifest: bool = False) -> No
          False, "not a literal tuple"),
         ("build_authored_content(\n            AUTHORED_ITEMS,", "build_authored_content(\n            (),", False,
          "does not build from AUTHORED_ITEMS"),
-        ("cameras: []", "cameras: []  # the room camera is added later", True, "has a comment or spans lines"),
-        ("cameras: []", "cameras:\n  - room", True, "has a comment or spans lines"),
+        ("cameras: []", "cameras: []  # the room camera is added later", True, "has a comment"),
+        ("cameras: []", "cameras:\n  - room", True, "spans lines"),
         ("max_steps: 600", "max_steps: 600\nmax_steps: 900", True, "repeats"),
+        ("cameras: []", '"cameras": []', True, "has a comment, quotes or spans lines"),
+        ("AUTHORED_ITEMS: tuple[dict[str, Any], ...] = ()", "OTHER = AUTHORED_ITEMS = ()", False, "assignments"),
     ],
 )
 def test_what_cannot_be_changed_safely_is_refused_and_nothing_written(checkout, old, new, manifest, match) -> None:
@@ -288,7 +290,16 @@ def test_under_the_local_agent_only_the_authorized_snapshot_is_applied_once(chec
     assert scene.read_text() == before
     assert module.main(["my_workflow", str(snapshot), "--dry-run"]) == 0  # a dry run needs no grant
 
-    monkeypatch.setattr(module.authoring_info, "WORKFLOWS_ROOT", root)
+    # A snapshot without the user's recorded bake request leaves no grant.
+    assert module.authoring_info.main(["snapshot", "my_workflow", str(snapshot)]) == 0
+    assert not module.authoring_info.apply_grant("my_workflow").exists()
+    with pytest.raises(SystemExit, match="no bake grant"):
+        module.main(["my_workflow", str(snapshot)])
+
+    # bridge.sh bake records the request; the snapshot taken under it grants one apply.
+    request = root / ".run" / "local-agent-bridge" / "my_workflow.bake"
+    request.parent.mkdir(parents=True, exist_ok=True)
+    request.write_text("bake it\n")
     assert module.authoring_info.main(["snapshot", "my_workflow", str(snapshot)]) == 0
     assert module.authoring_info.apply_grant("my_workflow").is_file()
     assert module.main(["my_workflow", str(snapshot)]) == 0
@@ -302,7 +313,19 @@ def test_a_grant_does_not_cover_a_changed_snapshot(checkout, monkeypatch) -> Non
     snapshot = root / "live_scene.json"
     snapshot.write_text(json.dumps(_snapshot()))
     monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    request = root / ".run" / "local-agent-bridge" / "my_workflow.bake"
+    request.parent.mkdir(parents=True, exist_ok=True)
+    request.write_text("bake it\n")
     assert module.authoring_info.main(["snapshot", "my_workflow", str(snapshot)]) == 0
     snapshot.write_text(json.dumps(_snapshot(robot=False)))
     with pytest.raises(SystemExit, match="no bake grant"):
         module.main(["my_workflow", str(snapshot)])
+
+
+def test_a_rate_set_on_a_scene_without_a_robot_is_kept(checkout) -> None:
+    root, module = checkout
+    snapshot = root / "live_scene.json"
+    snapshot.write_text(json.dumps(_snapshot(robot=False)))
+    _scaffold_with(root, "control_hz: 60.0", "control_hz: 30.0", True)
+    assert module.main(["my_workflow", str(snapshot)]) == 0
+    assert yaml.safe_load((root / "arena/i4h_arena/scenes/manifest/my_workflow.yaml").read_text())["control_hz"] == 30.0

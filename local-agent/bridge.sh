@@ -31,6 +31,7 @@ run_file() { printf '%s/%s.run-dir\n' "$STATE_DIR" "$1"; }
 # Local Agent's shell adapter refuses the bake steps of an open live session without it and, once a snapshot
 # step has succeeded, renames it to <scene>.baked so the next bake needs a new request (NVBug 7083316).
 bake_file() { printf '%s/%s.bake\n' "$STATE_DIR" "$1"; }
+apply_file() { printf '%s/%s.apply\n' "$STATE_DIR" "$1"; }
 baked_file() { printf '%s/%s.baked\n' "$STATE_DIR" "$1"; }
 # The run directory of the scene's newest bake while no verify-bake has finished for it. verify-bake runs in the
 # reopened session, which is a session of its own, so the start after that one no longer finds the bake as the
@@ -124,7 +125,7 @@ start_bridge() {
         exit 1
     fi
     # A new session starts live-only, whatever an earlier session was allowed to bake.
-    rm -f "$(bake_file "$workflow")" "$(baked_file "$workflow")"
+    rm -f "$(bake_file "$workflow")" "$(baked_file "$workflow")" "$(apply_file "$workflow")"
     readiness=0
     port_ready || readiness=$?
     if [[ "$readiness" == 2 ]]; then exit 1; fi
@@ -230,7 +231,7 @@ stop_bridge() {
     local workflow="$1" pid baked="" run_dir
     validate_workflow "$workflow"
     if ! pid="$(managed_pid "$workflow")" || ! kill -0 "$pid" 2>/dev/null; then
-        rm -f "$(pid_file "$workflow")" "$(bake_file "$workflow")" "$(baked_file "$workflow")"
+        rm -f "$(pid_file "$workflow")" "$(bake_file "$workflow")" "$(baked_file "$workflow")" "$(apply_file "$workflow")"
         echo "bridge: no managed session for $workflow"
         return
     fi
@@ -245,7 +246,7 @@ stop_bridge() {
         return 1
     fi
     [[ -s "$(bake_file "$workflow")" || -s "$(baked_file "$workflow")" ]] && baked=1
-    rm -f "$(pid_file "$workflow")" "$(bake_file "$workflow")" "$(baked_file "$workflow")"
+    rm -f "$(pid_file "$workflow")" "$(bake_file "$workflow")" "$(baked_file "$workflow")" "$(apply_file "$workflow")"
     echo "bridge: stopped scene=$workflow"
     run_dir="$(cat "$(run_file "$workflow")" 2>/dev/null || true)"
     if [[ -n "$baked" && -n "$run_dir" && -f "$run_dir/live_scene.json" ]]; then
