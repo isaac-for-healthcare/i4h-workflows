@@ -209,6 +209,7 @@ test("orientation permits inspection but not scene operations or source changes"
   for (const [tool, args] of [
     ["bash", { command: "./local-agent/bridge.sh start soarm_scissors" }],
     ["bash", { command: "python scripts/live_scene_edit.py set-transform --prim-path /World/Cube" }],
+    ["bash", { command: "arena/.venv/bin/python scripts/apply_authored_snapshot.py my_workflow runs/my_workflow/now/live_scene.json" }],
     ["edit", { filePath: "/checkout/arena/i4h_arena/scenes/example.py" }],
     ["apply_patch", { patchText: "*** Update File: workflows/general/example.yaml" }],
   ]) {
