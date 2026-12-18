@@ -1,0 +1,158 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+name: CI
+
+on:
+  push:
+    branches:
+      - "pull-request/[0-9]+"
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_VERSION: "0.11.8"
+
+jobs:
+  # The GPU runners time out reaching the public FlashAttention wheel.
+  # All three GR00T locks pin the same x86_64 wheel and SHA-256.
+  flash-attn:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@v9.0.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+          cache-local-path: .cache/uv
+
+      - name: Cache the pinned FlashAttention wheel
+        uses: actions/cache@v4
+        with:
+          path: .cache/uv
+          key: flash-attn-${{ env.UV_VERSION }}-${{ hashFiles('tasks/gr00t_n15/uv.lock') }}
+
+      - name: Fetch and verify FlashAttention from the GR00T lock
+        run: uv sync --project tasks/gr00t_n15 --frozen --only-install-package flash-attn
+
+  gpu:
+    needs: flash-attn
+    # Isaac Sim needs a GPU with Vulkan ray tracing.
+    runs-on: linux-amd64-gpu-rtxpro6000-latest-1
+    timeout-minutes: 180
+    container:
+      image: nvidia/cuda:12.8.1-devel-ubuntu24.04
+      options: --gpus all --shm-size=8g
+      env:
+        NVIDIA_DRIVER_CAPABILITIES: graphics,video,compute,utility,display
+    defaults:
+      run:
+        shell: bash
+    env:
+      GIT_TERMINAL_PROMPT: "0"
+      OMNI_KIT_ACCEPT_EULA: "Y"
+      PRIVACY_CONSENT: "Y"
+      UV_LINK_MODE: hardlink
+
+    steps:
+      - name: Get PR info
+        uses: nv-gha-runners/get-pr-info@main
+
+      - name: Setup proxy cache
+        uses: nv-gha-runners/setup-proxy-cache@main
+
+      - name: Install workflow runtime dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential ca-certificates cmake curl git python3 rsync unzip vulkan-tools zstd \
+            libdbus-1-3 libegl1 libfontconfig1 libgl1 libglib2.0-0 libglu1-mesa libice6 \
+            libopengl0 libsm6 libx11-6 libxext6 libxkbcommon-x11-0 libxrender1 libxt6 \
+            libxcb-cursor0 libxcb-keysyms1
+
+          # Docker can mount the driver libraries without the Vulkan and EGL
+          # manifests. Use the same discovery paths as docker/Dockerfile.
+          if [[ ! -f /etc/vulkan/icd.d/nvidia_icd.json && ! -f /usr/share/vulkan/icd.d/nvidia_icd.json ]]; then
+            mkdir -p /etc/vulkan/icd.d
+            echo '{"file_format_version":"1.0.0","ICD":{"library_path":"libGLX_nvidia.so.0","api_version":"1.3.194"}}' \
+              > /etc/vulkan/icd.d/nvidia_icd.json
+          fi
+          if [[ ! -f /usr/share/glvnd/egl_vendor.d/10_nvidia.json ]]; then
+            mkdir -p /usr/share/glvnd/egl_vendor.d
+            echo '{"file_format_version":"1.0.0","ICD":{"library_path":"libEGL_nvidia.so.0"}}' \
+              > /usr/share/glvnd/egl_vendor.d/10_nvidia.json
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Validate workflow runtime layout
+        run: |
+          # The runner owns the mount. Navigation recordings call Git as
+          # the container user after checkout's temporary Git config is gone.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git status --porcelain
+          test -x setup.sh
+          test -f scripts/run_tests.py
+          test -d workflows
+          test -d arena/i4h_arena
+
+      - name: Check GPU and Vulkan support
+        run: |
+          uname -srm
+          nproc
+          df -h .
+          nvidia-smi
+          gpu=$(nvidia-smi --id=0 --query-gpu=driver_version,memory.total,compute_cap --format=csv,noheader,nounits)
+          IFS=', ' read -r driver vram capability <<< "$gpu"
+          if (( ${driver%%.*} < 580 || vram < 32768 )); then
+            echo "::error::Expected driver 580+ and at least 32768 MiB VRAM, got $driver and $vram MiB"
+            exit 1
+          fi
+          case "$capability" in
+            8.6|8.9|12.0) ;;
+            *) echo "::error::Unsupported GPU compute capability $capability" >&2; exit 1 ;;
+          esac
+
+          vulkaninfo --summary
+          vulkan_info=$(vulkaninfo)
+          for extension in VK_KHR_acceleration_structure VK_KHR_ray_tracing_pipeline; do
+            if ! grep -q "$extension" <<< "$vulkan_info"; then
+              echo "::error::Missing Vulkan extension $extension"
+              exit 1
+            fi
+          done
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v9.0.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+          cache-local-path: .cache/uv
+
+      - name: Restore the pinned FlashAttention wheel
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/uv
+          key: flash-attn-${{ env.UV_VERSION }}-${{ hashFiles('tasks/gr00t_n15/uv.lock') }}
+          fail-on-cache-miss: true
+
+      - name: Set up all workflow environments
+        run: ./setup.sh
+
+      - name: Run GPU workflows and dependency checks
+        run: python3 scripts/run_tests.py --suite gpu
