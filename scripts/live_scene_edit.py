@@ -674,6 +674,72 @@ def _vlcheck_record(image: Path) -> Path:
     return image.with_name(image.name + VLCHECK_SUFFIX)
 
 
+def _vlcheck_ledger() -> Path:
+    """The checks this helper wrote, one JSON line each (NVBug 7184853: a record the agent wrote itself is no check)."""
+    return _bridge_state() / "vlcheck-ledger.jsonl"
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _write_vlcheck_record(image: Path, record: dict) -> Path:
+    """Keep a check beside its image, bound to the image bytes, and note it in the ledger."""
+    record = {**record, "image_sha256": _sha256(image.read_bytes())}
+    path = _vlcheck_record(image)
+    text = json.dumps(record, indent=2) + "\n"
+    path.write_text(text, encoding="utf-8")
+    ledger = _vlcheck_ledger()
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    with ledger.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps({"record": str(path.resolve()), "sha256": _sha256(text.encode("utf-8"))}) + "\n")
+    return path
+
+
+def _ledger_entries() -> set[tuple[str, str]]:
+    try:
+        lines = _vlcheck_ledger().read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return set()
+    entries = set()
+    for line in lines:
+        try:
+            entry = json.loads(line)
+            entries.add((str(entry["record"]), str(entry["sha256"])))
+        except (ValueError, KeyError, TypeError):
+            continue
+    return entries
+
+
+def _trusted_check(record: Path, ledger: set[tuple[str, str]] | None = None) -> dict | None:
+    """A check this helper wrote for these image bytes, else None (one rule for export-scene and verify-bake)."""
+    try:
+        text = record.read_text(encoding="utf-8")
+        if (str(record.resolve()), _sha256(text.encode("utf-8"))) not in (
+            _ledger_entries() if ledger is None else ledger
+        ):
+            return None
+        data = json.loads(text)
+        image = Path(data["image"])
+        camera = data.get("camera")
+        if (
+            not isinstance(data, dict)
+            or not data.get("rubric")
+            or (camera is not None and (not isinstance(camera, str) or not camera))
+            or not image.is_file()
+            or not image.stat().st_size
+            or data.get("image_sha256") != _sha256(image.read_bytes())
+        ):
+            return None
+        if data.get("status") == "verdict" and data.get("verdict"):
+            return data
+        if data.get("status") == "deferred":
+            return data
+    except (OSError, ValueError, KeyError, TypeError, UnicodeDecodeError):
+        return None
+    return None
+
+
 def _viewport_framing(image: Path, *, checked: bool = True) -> dict | None:
     """Framing tied to these image bytes, from a checked record or Kit's fresh capture sidecar."""
     path = _vlcheck_record(image) if checked else image.with_name(image.name + ".viewport.json")
@@ -736,7 +802,7 @@ def _visual_check(args: argparse.Namespace) -> int:
     }
     if args.command == "capture-viewport":
         record["viewport"] = _viewport_framing(image, checked=False)
-    _vlcheck_record(image).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    _write_vlcheck_record(image, record)
     if record["status"] == "deferred":
         print(f"visual validation deferred: {record['error']}; report it as deferred, never as verified")
     else:
@@ -834,62 +900,70 @@ def _last_content_edit() -> int:
 
 
 def _capture_checks(run_dir: Path) -> list[tuple[int, str | None, Path]]:
-    """(mtime, camera prim or None for a viewport, image) of usable checked captures."""
+    """(mtime, camera prim or None for a viewport, image) of the checks this helper wrote."""
     checks = []
+    ledger = _ledger_entries()
     for record in _vlcheck_records(run_dir):
+        data = _trusted_check(record, ledger)
+        if data is None or "camera" not in data:
+            continue
         try:
-            data = json.loads(record.read_text(encoding="utf-8"))
-            if not isinstance(data, dict) or "camera" not in data:
-                continue
-            camera = data["camera"]
-            if camera is not None and (not isinstance(camera, str) or not camera):
-                continue
-            if not data.get("rubric") or data.get("status") not in {"verdict", "deferred"}:
-                continue
             mtime = record.stat().st_mtime_ns
-            image = Path(data.get("image") or "")
-            if not image.is_file() or not image.stat().st_size:
-                continue
+            image = Path(data["image"])
+            camera = data["camera"]
             # A fresh sidecar cannot make an old viewport image current.
             if camera is None:
                 mtime = min(mtime, image.stat().st_mtime_ns)
-        except (OSError, ValueError, TypeError):
+        except (OSError, KeyError, TypeError):
             continue
         checks.append((mtime, camera.rstrip("/") if camera else None, image))
     return checks
 
 
 def _require_visual_check(args: argparse.Namespace) -> None:
-    """Under the Local Agent, bake only a scene a capture was checked in since its last edit (NVBug 7184853)."""
+    """Under the Local Agent, bake only a scene a capture was checked in since its last edit (NVBug 7184853).
+
+    Only checks this helper wrote count (``_trusted_check``): a record the agent wrote itself, or one whose image
+    changed, is no check. A deferred check is run again here, so a vision model that answers now gives its verdict
+    instead of an old "deferred".
+    """
     if os.environ.get("I4H_LOCAL_AGENT") != "1":
         return
     run_dir = _visual_check_dir(args)
     records = _vlcheck_records(run_dir)
     last_edit = _last_live_edit()
-
-    def usable(record: Path) -> bool:
+    ledger = _ledger_entries()
+    fresh = []
+    for record in records:
+        data = _trusted_check(record, ledger)
         try:
-            data = json.loads(record.read_text(encoding="utf-8"))
-            image = Path(data["image"])
-            return (
-                record.stat().st_mtime_ns >= last_edit
-                and image.is_file()
-                and image.stat().st_mtime_ns >= last_edit
-                and bool(data.get("rubric"))
-                and (
-                    data.get("status") == "deferred" or (data.get("status") == "verdict" and bool(data.get("verdict")))
-                )
-            )
-        except (OSError, ValueError, KeyError, TypeError):
-            return False
-
-    if not any(usable(record) for record in records):
-        found = "only checks older than the last live edit" if records else "no visual check"
+            if (
+                data is not None
+                and record.stat().st_mtime_ns >= last_edit
+                and Path(data["image"]).stat().st_mtime_ns >= last_edit
+            ):
+                fresh.append((record.stat().st_mtime_ns, record, data))
+        except (OSError, KeyError, TypeError):
+            continue
+    if not fresh:
+        if records and not any(_trusted_check(record, ledger) for record in records):
+            found = "no visual check made by live_scene_edit.py"
+        else:
+            found = "only checks older than the last live edit" if records else "no visual check"
         raise SystemExit(
             f"export-scene: {found} in {run_dir}. Capture the live scene into this run directory with "
             "`live_scene_edit.py capture-camera ... --check '<bounded rubric>'` (or capture-viewport) first; it "
             "runs local-agent/vlcheck.py and records the verdict, or that visual validation is deferred."
         )
+    if all(data.get("status") == "deferred" for _, _, data in fresh):
+        _, record, data = max(fresh, key=lambda item: item[0])
+        image = Path(data["image"])
+        again = _vlcheck([image], data["rubric"])
+        if again["status"] == "verdict":
+            _write_vlcheck_record(image, {**data, **again})
+            print(f"visual check run again at export: vlcheck verdict: {again['verdict']}")
+        else:
+            print(f"visual validation still deferred at export: {again['error']}; report it as deferred, not verified")
 
 
 def _preset_camera_optics(preset: str | None, alias: str) -> dict | None:

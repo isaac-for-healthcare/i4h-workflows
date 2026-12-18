@@ -275,6 +275,31 @@ test("run evidence cannot be removed, relocated or rewritten", async () => {
     { args: { filePath: "/checkout/runs/example/failed/execution.json", content: "passed" } }), /run artifacts are preserved/);
 });
 
+test("visual-check evidence is written only by live_scene_edit.py (NVBug 7184853)", async () => {
+  const hooks = await gate();
+  await load(hooks, "ses_a", "i4h-workflow-scene-edit");
+  const bash = (command) => hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses_a" }, { args: { command } });
+  // The rc6 DGX Spark run: the agent wrote its own "deferred" record after every capture failed.
+  for (const command of [
+    `python3 -c 'import json; json.dump({"status": "deferred"}, open("runs/w/now/capture_dummy.vlcheck.json", "w"))'`,
+    "python3 - <<'PY'\nfrom pathlib import Path\nPath('runs/w/now/x.png.vlcheck.json').write_text('{}')\nPY\n",
+    `echo '{"status":"verdict","verdict":"MATCH"}' > runs/w/now/room.png.vlcheck.json`,
+    "cat other.json | tee runs/w/now/room.png.vlcheck.json",
+    "cp /tmp/x.json runs/w/now/verify_bake.json",
+    "echo '{}' >> .run/local-agent-bridge/vlcheck-ledger.jsonl",
+    "sed -i s/deferred/verdict/ runs/w/now/room.png.vlcheck.json",
+    "find runs/w -name '*.vlcheck.json' -delete",
+  ]) await assert.rejects(bash(command), /visual-check evidence is written only by/, command);
+  for (const command of [
+    "cat runs/w/now/room.png.vlcheck.json", "jq .status runs/w/now/room.png.vlcheck.json",
+    "ls runs/w/now/*.vlcheck.json", "grep -l deferred runs/w/now/*.vlcheck.json",
+    "arena/.venv/bin/python scripts/live_scene_edit.py capture-viewport --output-path runs/w/now/v.png --check 'Is it there?'",
+    "arena/.venv/bin/python scripts/live_scene_edit.py verify-bake --workflow w --snapshot runs/w/b/live_scene.json --check 'Same?'",
+  ]) await bash(command);
+  for (const tool of ["write", "edit"]) await assert.rejects(hooks["tool.execute.before"]({ tool, sessionID: "ses_a" },
+    { args: { filePath: "/checkout/runs/w/now/capture_dummy.vlcheck.json", content: "{}" } }), /written only by scripts\/live_scene_edit\.py/);
+});
+
 test("the final pipeline summary comes from the recorded failure, across resume", async () => {
   const { mkdtempSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
