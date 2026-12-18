@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import subprocess
 import sys
 from pathlib import Path
@@ -11,9 +12,29 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import ci_flash_attn
 import plan_gpu_tests as planner
 import run_tests
 import run_workflow
+
+
+def test_policy_wheel_matches_runner_architecture():
+    url, digest = ci_flash_attn.locked_wheel()
+    assert url.endswith("_x86_64.whl")
+    assert digest.startswith("sha256:")
+
+
+def test_policy_wheel_is_checked_after_transfer(tmp_path, monkeypatch):
+    contents = b"locked wheel"
+    url = "https://example.invalid/flash_attn.whl"
+    digest = "sha256:" + hashlib.sha256(contents).hexdigest()
+    monkeypatch.setattr(ci_flash_attn, "locked_wheel", lambda: (url, digest))
+    wheel = tmp_path / "flash_attn.whl"
+    wheel.write_bytes(contents)
+    assert ci_flash_attn.stage(tmp_path, download=False) == wheel
+    wheel.write_bytes(b"corrupt")
+    with pytest.raises(ValueError, match="does not match"):
+        ci_flash_attn.stage(tmp_path, download=False)
 
 
 @pytest.mark.parametrize("smoke", run_tests.GPU_SMOKES, ids=lambda smoke: smoke.workflow)

@@ -71,6 +71,22 @@ jobs:
         if: steps.select.outputs.checks != '' || steps.select.outputs.policy != ''
         run: uv run --locked --project common --extra dev pytest -qx tests/test_plan_gpu_tests.py
 
+      # The GPU runner can time out connecting to the NVIDIA wheel host.
+      # Check availability and the lockfile hash before allocating the GPU.
+      - name: Fetch the locked GR00T FlashAttention wheel
+        if: steps.select.outputs.policy != ''
+        run: python3 scripts/ci_flash_attn.py --download "$RUNNER_TEMP/flash-attn"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.select.outputs.policy != ''
+        with:
+          name: flash-attn
+          path: ${{ runner.temp }}/flash-attn/*.whl
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+          overwrite: true
+
   gpu:
     needs: plan
     if: needs.plan.outputs.checks != '' || needs.plan.outputs.policy != ''
@@ -121,6 +137,18 @@ jobs:
           version: "0.11.8"
           enable-cache: false
 
+      - uses: actions/download-artifact@v4
+        if: needs.plan.outputs.policy != ''
+        with:
+          name: flash-attn
+          path: ${{ runner.temp }}/flash-attn
+
+      - name: Verify the staged wheel against the GR00T lockfile
+        if: needs.plan.outputs.policy != ''
+        run: |
+          wheel=$(python3 scripts/ci_flash_attn.py "$RUNNER_TEMP/flash-attn")
+          echo "FLASH_ATTN_WHEEL=$wheel" >> "$GITHUB_ENV"
+
       - name: Set up common and Arena
         env:
           I4H_SETUP_PROJECTS: common arena
@@ -152,7 +180,9 @@ jobs:
           POLICY: ${{ needs.plan.outputs.policy }}
           I4H_SETUP_PROJECTS: tasks/gr00t_n15
           I4H_THIRD_PARTY_TARGET: tasks/gr00t_n15
+          I4H_UV_SYNC_ARGS: --no-install-package flash-attn
         run: |
           ./setup.sh
+          uv pip install --offline --no-deps --python tasks/gr00t_n15/.venv/bin/python "$FLASH_ATTN_WHEEL"
           read -ra policy <<< "$POLICY"
           python3 scripts/run_tests.py --suite gpu --fail-fast --gpu-tests "${policy[@]}"

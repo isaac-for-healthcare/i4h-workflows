@@ -124,7 +124,9 @@ The [CI workflow](.github/workflows/ci.yml) runs on `pull-request/<number>` bran
 
 The [planner](scripts/plan_gpu_tests.py) combines the checks affected by each path. For example, a scissors policy edit selects only the scissors rollout, a shared navigation scene edit selects both navigation demos, and a fluoroscopy renderer edit selects the CUDA and Vulkan checks plus all three endoluminal demos. Documentation, offline tools and CPU-only tests can skip the GPU job. Shared runtime, setup, CI and unknown changes select the entire suite, as does an unavailable comparison.
 
-Before allocating a GPU, CI checks the launch arguments against the workflow declarations. On the RTX runner it checks the graphics libraries and any required navigation source metadata, then runs the selected renderer checks and single-episode smokes. The first failure stops the job. Only a selected policy smoke installs GR00T N1.5, after the earlier checks pass.
+Before allocating a GPU, CI checks the launch arguments against the workflow declarations. If the policy smoke is selected, the CPU runner also downloads the FlashAttention wheel pinned in the GR00T N1.5 lockfile. Both runners verify its SHA-256 digest against that lockfile. This catches download failures early and avoids relying on the GPU runner's connection to the wheel host.
+
+On the RTX runner, CI checks the graphics libraries and any required navigation source metadata, then runs the selected renderer checks and single-episode smokes. The first failure stops the job. Only a selected policy smoke installs GR00T N1.5, after the earlier checks pass.
 
 The default runner is `linux-amd64-gpu-rtxpro6000-latest-1`. If your organization uses another runner pool, set the Actions variable `I4H_GPU_RUNNER` to an x86-64 Linux runner label with Docker GPU support and an RTX GPU meeting the [Isaac Sim requirements](README.md#requirements). The separate Blossom `/build` workflow remains available.
 
