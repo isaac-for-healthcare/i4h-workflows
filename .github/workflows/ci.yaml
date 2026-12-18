@@ -102,6 +102,10 @@ jobs:
 
       - name: Validate workflow runtime layout
         run: |
+          # The runner owns the mount. Navigation recordings call Git as
+          # the container user after checkout's temporary Git config is gone.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git status --porcelain
           test -x setup.sh
           test -f scripts/run_tests.py
           test -d workflows
