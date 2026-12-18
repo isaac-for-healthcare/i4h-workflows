@@ -43,13 +43,64 @@ def test_help_states_defaults_and_refused_suites(monkeypatch) -> None:
 
 def test_gpu_smoke_workflows() -> None:
     assert [(smoke.workflow, smoke.mode) for smoke in run_tests.GPU_SMOKES] == [
-        ("assemble_trocar", "policy"),
-        ("ultrasound_liver_scan", "rule-based"),
         ("scissor_pick_and_place", "rule-based"),
+        ("ultrasound_liver_scan", "rule-based"),
+        ("endoluminal_aorta_fluoroscopy", "demo"),
         ("endoluminal_navigation", "demo"),
         ("endoluminal_navigation_arm", "demo"),
-        ("endoluminal_aorta_fluoroscopy", "demo"),
+        ("assemble_trocar", "policy"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("options", "failed", "expected"),
+    [
+        ([], None, run_tests.GPU_TESTS),
+        ([], "dependency-pins", run_tests.GPU_TESTS),  # local runs still collect all failures
+        (["--fail-fast"], "dependency-pins", ("dependency-pins",)),
+        (["--fail-fast"], "scissor_pick_and_place", ("dependency-pins", "scissor_pick_and_place")),
+        (["--gpu-tests", "dependency-pins"], None, ("dependency-pins",)),
+        (
+            ["--gpu-tests", "assemble_trocar", "ultrasound_liver_scan", "assemble_trocar"],
+            None,
+            ("ultrasound_liver_scan", "assemble_trocar"),
+        ),
+    ],
+)
+def test_gpu_selection_order_and_failure_status(monkeypatch, options, failed, expected):
+    calls = []
+
+    def pins(argv, **kwargs):
+        assert "scripts/validate_dependency_pins.py" in argv
+        calls.append("dependency-pins")
+        return subprocess.CompletedProcess(argv, int(failed == "dependency-pins"))
+
+    def rollout(smoke, timeout):
+        calls.append(smoke.workflow)
+        return smoke.workflow != failed
+
+    monkeypatch.setattr(run_tests.shutil, "which", lambda _: "uv")
+    monkeypatch.setattr(run_tests, "_run_command", pins)
+    monkeypatch.setattr(run_tests, "_run_workflow_smoke", rollout)
+    monkeypatch.setattr(sys, "argv", ["run_tests.py", "--suite", "gpu", *options])
+    assert run_tests.main() == int(failed is not None)
+    assert tuple(calls) == expected
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--suite", "gpu", "--gpu-tests"],
+        ["--suite", "gpu", "--gpu-tests", "typo"],
+        ["--suite", "ci", "--gpu-tests", "dependency-pins"],
+        ["--suite", "light", "--fail-fast"],
+    ],
+)
+def test_bad_gpu_options_are_errors(monkeypatch, options):
+    monkeypatch.setattr(sys, "argv", ["run_tests.py", *options])
+    with pytest.raises(SystemExit) as error:
+        run_tests.main()
+    assert error.value.code == 2
 
 
 class _FakeRun:

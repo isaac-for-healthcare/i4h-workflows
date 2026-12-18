@@ -118,6 +118,25 @@ the dependency-pin validation:
 python scripts/run_tests.py --suite dependency-pins
 ```
 
+### GPU checks on GitHub Actions
+
+The [CI workflow](.github/workflows/ci.yml) runs on `pull-request/<number>` branches created by the PR copy bot. The CPU job compares the PR's merge base with the exact commit under test. It includes both sides of renames and all commits in the PR. The job summary lists the checks in execution order. Use **Actions → CI → Run workflow** for a full run.
+
+The [planner](scripts/plan_gpu_tests.py) combines the checks affected by each path. For example, a scissors policy edit selects only the scissors rollout, a shared navigation scene edit selects both navigation demos, and a fluoroscopy renderer edit selects the CUDA and Vulkan checks plus all three endoluminal demos. Documentation, offline tools and CPU-only tests can skip the GPU job. Shared runtime, setup, CI and unknown changes select the entire suite, as does an unavailable comparison.
+
+Before allocating a GPU, CI checks the launch arguments against the workflow declarations. On the RTX runner it checks the graphics libraries and any required navigation source metadata, then runs the selected renderer checks and single-episode smokes. The first failure stops the job. Only a selected policy smoke installs GR00T N1.5, after the earlier checks pass.
+
+The default runner is `linux-amd64-gpu-rtxpro6000-latest-1`. If your organization uses another runner pool, set the Actions variable `I4H_GPU_RUNNER` to an x86-64 Linux runner label with Docker GPU support and an RTX GPU meeting the [Isaac Sim requirements](README.md#requirements). The separate Blossom `/build` workflow remains available.
+
+Preview the selection for committed changes against a base branch, or reproduce a subset on a configured GPU host:
+
+```bash
+python3 scripts/plan_gpu_tests.py --base origin/main
+python3 scripts/run_tests.py --suite gpu --fail-fast --gpu-tests dependency-pins endoluminal_navigation
+```
+
+Keep [the path rules](scripts/plan_gpu_tests.py) and [their CPU tests](tests/test_plan_gpu_tests.py) in sync when adding a smoke or sharing a component between workflows. The unfiltered `--suite gpu` command runs every check and collects all failures by default.
+
 ## Releasing
 
 Release candidates (`vX.Y.Z-rcN`) are tagged from `main` as it is, and `CHANGELOG.md` keeps their notes under `## [Unreleased]`. The final release needs one more PR, merged last before its tag, so that the tag carries its own changelog entry. The 0.8.0 and 0.9.0 tags shipped without one.

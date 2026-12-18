@@ -1,25 +1,158 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 name: CI
 
 on:
+  # Keep self-hosted execution behind copy-pr-bot's trust checks.
   push:
     branches:
       - "pull-request/[0-9]+"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gpu-ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  gpu:
-    runs-on: linux-amd64-gpu-a100-latest-1
+  plan:
+    if: github.event.deleted != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      checks: ${{ steps.select.outputs.checks }}
+      policy: ${{ steps.select.outputs.policy }}
     steps:
       - name: Get PR info
-        id: get-pr-info
-        uses: nv-gha-runners/get-pr-info@main
+        if: github.event_name == 'push'
+        id: pr
+        continue-on-error: true
+        uses: nv-gha-runners/get-pr-info@090577647b8ddc4e06e809e264f7881650ecdccf
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select checks from the complete PR diff
+        id: select
+        env:
+          BASE_SHA: ${{ fromJSON(steps.pr.outputs.pr-info || '{}').base.sha }}
+          HEAD_SHA: ${{ fromJSON(steps.pr.outputs.pr-info || '{}').head.sha }}
+        run: |
+          # A manual run, missing PR metadata or a stale copy gets the full suite.
+          if [[ "$HEAD_SHA" != "$GITHUB_SHA" ]]; then BASE_SHA=""; fi
+          python3 scripts/plan_gpu_tests.py --base "$BASE_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Summarize GPU selection
+        env:
+          CHECKS: ${{ steps.select.outputs.checks }}
+          POLICY: ${{ steps.select.outputs.policy }}
+        run: |
+          if [[ -z "$CHECKS$POLICY" ]]; then
+            echo "No GPU checks affected." >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf '## GPU checks in execution order\n\n%s %s\n' "$CHECKS" "$POLICY" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: astral-sh/setup-uv@v9.0.0
+        if: steps.select.outputs.checks != '' || steps.select.outputs.policy != ''
+        with:
+          version: "0.11.8"
+          enable-cache: false
+
+      - name: Check selection and resolve recorded launches on CPU
+        if: steps.select.outputs.checks != '' || steps.select.outputs.policy != ''
+        run: uv run --locked --project common --extra dev pytest -qx tests/test_plan_gpu_tests.py
+
+  gpu:
+    needs: plan
+    if: needs.plan.outputs.checks != '' || needs.plan.outputs.policy != ''
+    # Isaac Sim needs RT cores and Vulkan. Slang also needs the toolkit's libnvrtc.so.
+    runs-on: ${{ vars.I4H_GPU_RUNNER || 'linux-amd64-gpu-rtxpro6000-latest-1' }}
+    timeout-minutes: 240
+    container:
+      image: nvidia/cuda:13.0.2-devel-ubuntu24.04
+      options: --gpus all --shm-size=8g
+      env:
+        NVIDIA_DRIVER_CAPABILITIES: all
+    defaults:
+      run:
+        shell: bash
+    env:
+      OMNI_KIT_ALLOW_ROOT: "1"
+      OMNI_KIT_ACCEPT_EULA: "Y"
+      PRIVACY_CONSENT: "Y"
+    steps:
+      - name: Check GPU and toolkit
+        run: |
+          nvidia-smi
+          test -r /usr/local/cuda/lib64/libnvrtc.so
+
+      - name: Setup proxy cache
+        uses: nv-gha-runners/setup-proxy-cache@eadc57871cde0c92a223d0f486ab669a2360f978
+
+      - name: Install Git and Isaac Sim runtime libraries
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential ca-certificates curl git git-lfs libatomic1 libegl1 libgl1 libglib2.0-0 \
+            libglu1-mesa libglx0 libgomp1 libnghttp2-14 libsm6 libvulkan1 libxi6 libxrandr2 libxt6 python3 unzip
+          # As in docker/Dockerfile, point Vulkan at the mounted NVIDIA graphics driver.
+          mkdir -p /etc/vulkan/icd.d
+          echo '{"file_format_version":"1.0.0","ICD":{"library_path":"libGLX_nvidia.so.0","api_version":"1.3.194"}}' \
+            > /etc/vulkan/icd.d/i4h_nvidia.json
+          echo "VK_DRIVER_FILES=/etc/vulkan/icd.d/i4h_nvidia.json" >> "$GITHUB_ENV"
+          python3 -c 'import ctypes; ctypes.CDLL("libGLX_nvidia.so.0"); ctypes.CDLL("libnvrtc.so")'
 
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      - name: Setup proxy cache
-        uses: nv-gha-runners/setup-proxy-cache@main
+      - uses: astral-sh/setup-uv@v9.0.0
+        with:
+          version: "0.11.8"
+          enable-cache: false
 
-      - name: Run sanity test
+      - name: Set up common and Arena
+        env:
+          I4H_SETUP_PROJECTS: common arena
+          I4H_THIRD_PARTY_TARGET: arena
         run: |
-          echo "Hello from an NVIDIA self-hosted GPU runner!"
-          nvidia-smi
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          ./setup.sh
+
+      - name: Verify navigation recording provenance before simulator startup
+        if: contains(needs.plan.outputs.checks, 'endoluminal_navigation')
+        run: |
+          arena/.venv/bin/python - <<'PY'
+          from pathlib import Path
+          from i4h_common.numerical_source import imported_numerical_revision, workflows_source_sha256
+          print(workflows_source_sha256(Path.cwd()), imported_numerical_revision())
+          PY
+
+      - name: Run selected renderer checks and single-episode smokes
+        if: needs.plan.outputs.checks != ''
+        env:
+          CHECKS: ${{ needs.plan.outputs.checks }}
+        run: |
+          read -ra checks <<< "$CHECKS"
+          python3 scripts/run_tests.py --suite gpu --fail-fast --gpu-tests "${checks[@]}"
+
+      - name: Set up GR00T N1.5 and run the six-episode policy smoke
+        if: needs.plan.outputs.policy != ''
+        env:
+          POLICY: ${{ needs.plan.outputs.policy }}
+          I4H_SETUP_PROJECTS: tasks/gr00t_n15
+          I4H_THIRD_PARTY_TARGET: tasks/gr00t_n15
+        run: |
+          ./setup.sh
+          read -ra policy <<< "$POLICY"
+          python3 scripts/run_tests.py --suite gpu --fail-fast --gpu-tests "${policy[@]}"
