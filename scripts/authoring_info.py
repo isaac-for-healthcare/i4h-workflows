@@ -161,14 +161,18 @@ def main(argv: list[str] | None = None) -> int:
     )
     if request is not None and os.environ.get("I4H_LOCAL_AGENT") == "1" and request.is_file() and request.stat().st_size:
         # NVBug 7184853: only a snapshot taken under the user's recorded bake request (bridge.sh bake, which
-        # tmux-shell.sh checks before it lets the snapshot run) may be applied, once, to this exact file.
-        grant = apply_grant(args.workflow)
-        grant.parent.mkdir(parents=True, exist_ok=True)
-        grant.write_text(
-            json.dumps({"snapshot": str(args.path.resolve()), "sha256": hashlib.sha256(args.path.read_bytes()).hexdigest()})
-            + "\n",
-            encoding="utf-8",
-        )
+        # tmux-shell.sh checks before it lets the snapshot run) may be applied, once, to this exact file; a request
+        # already applied grants nothing more, even before the shell retires it.
+        bake = hashlib.sha256(request.read_bytes()).hexdigest()
+        applied = apply_grant(args.workflow).with_suffix(".applied")
+        if not applied.is_file() or applied.read_text(encoding="utf-8").strip() != bake:
+            grant = apply_grant(args.workflow)
+            grant.parent.mkdir(parents=True, exist_ok=True)
+            digest = hashlib.sha256(args.path.read_bytes()).hexdigest()
+            grant.write_text(
+                json.dumps({"snapshot": str(args.path.resolve()), "sha256": digest, "bake": bake}) + "\n",
+                encoding="utf-8",
+            )
     return 0
 
 
