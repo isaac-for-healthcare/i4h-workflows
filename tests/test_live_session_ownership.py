@@ -283,3 +283,22 @@ def test_bridge_does_not_report_ready_when_remote_preparation_returns_json_error
         assert "preparation failed" in reports[0].read_text()
     finally:
         bridge(checkout, "stop", "failed_prepare")
+
+
+def test_bridge_does_not_report_ready_when_kit_cannot_present_its_window(checkout):
+    """NVBug 7227170: on a GPU that cannot present a window nothing renders, so no capture or visual check works."""
+    root, _, _ = checkout
+    kit = root / "kit.py"
+    kit.write_text(
+        'print("[Error] [omni.kit.renderer.plugin] createSwapchain failed. Width: 1440, height: 900, Format: 9",'
+        " flush=True)\n" + kit.read_text()
+    )
+    try:
+        result = bridge(checkout, "start", "no_present")
+        assert result.returncode != 0
+        assert "[bridge] READY" not in result.stdout
+        assert "cannot present the live viewport" in result.stderr
+        assert "createSwapchain failed" in result.stderr
+    finally:
+        bridge(checkout, "stop", "no_present")
+    assert bridge(checkout, "status", "no_present").returncode == 1

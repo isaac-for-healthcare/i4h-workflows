@@ -505,6 +505,71 @@ def test_capture_without_check_runs_no_vlcheck(tmp_path, monkeypatch) -> None:
     assert not list(tmp_path.rglob("*.vlcheck.json"))
 
 
+@pytest.mark.parametrize("command", ["capture-camera", "capture-viewport"])
+@pytest.mark.parametrize("name", ["capture.json", "snapshot.vc", "view", "view.png.txt"])
+def test_capture_refuses_an_output_path_that_names_no_image(tmp_path, monkeypatch, command, name) -> None:
+    """NVBug 7227170: Kit writes nothing for these, and the only error was "did not create a non-empty file"."""
+    module = _load_script()
+    sent = _fake_checkout(tmp_path, module, monkeypatch)
+    camera = ["--prim-path", "/World/envs/env_0/RoomCamera"] if command == "capture-camera" else []
+
+    with pytest.raises(SystemExit, match=r"--output-path must name a \.png or \.jpg image.*no capture ran"):
+        module.main([command, *camera, "--output-path", str(tmp_path / "run" / name), "--check", "Is it there?"])
+    assert sent == []
+
+
+@pytest.mark.parametrize("name", ["view.png", "view.jpg"])
+def test_capture_accepts_png_and_jpg(tmp_path, monkeypatch, name) -> None:
+    module = _load_script()
+    sent = _fake_checkout(tmp_path, module, monkeypatch)
+    assert module.main(["capture-viewport", "--output-path", str(tmp_path / "run" / name)]) == 0
+    assert len(sent) == 1
+
+
+def _session_log(tmp_path: Path, text: str) -> Path:
+    run_dir = tmp_path / "runs" / "my_workflow" / "now"
+    run_dir.mkdir(parents=True)
+    (run_dir / "local-agent-live.log").write_text(text, encoding="utf-8")
+    state = tmp_path / ".run" / "local-agent-bridge"
+    state.mkdir(parents=True)
+    (state / "my_workflow.run-dir").write_text(f"{run_dir}\n", encoding="utf-8")
+    return run_dir / "local-agent-live.log"
+
+
+def test_a_failed_capture_names_the_session_that_cannot_present(tmp_path, monkeypatch, capsys) -> None:
+    """NVBug 7227170 B: the capture failure says why, from the live session's own Kit log."""
+    module = _load_script()
+    _fake_checkout(tmp_path, module, monkeypatch)
+    log = _session_log(
+        tmp_path,
+        "kit ready\n[Error] [omni.rtx] - GPU 'X' cannot present rendered content from the "
+        "window to the screen. Potential reasons:\n",
+    )
+
+    def capture_fails(code: str, timeout: float) -> None:
+        raise subprocess.CalledProcessError(1, "isaacsim_send.py")
+
+    monkeypatch.setattr(module, "_send", capture_fails)
+    with pytest.raises(subprocess.CalledProcessError):
+        module.main(["capture-viewport", "--output-path", str(tmp_path / "run" / "view.png")])
+    err = capsys.readouterr().err
+    assert "cannot present its viewport" in err and "cannot present rendered content" in err and str(log) in err
+
+
+def test_a_failed_capture_on_a_presenting_session_adds_no_display_reason(tmp_path, monkeypatch, capsys) -> None:
+    module = _load_script()
+    _fake_checkout(tmp_path, module, monkeypatch)
+    _session_log(tmp_path, "kit ready\n")
+
+    def capture_fails(code: str, timeout: float) -> None:
+        raise subprocess.CalledProcessError(1, "isaacsim_send.py")
+
+    monkeypatch.setattr(module, "_send", capture_fails)
+    with pytest.raises(subprocess.CalledProcessError):
+        module.main(["capture-viewport", "--output-path", str(tmp_path / "run" / "view.png")])
+    assert "cannot present" not in capsys.readouterr().err
+
+
 def _export_argv(run_dir: Path) -> list[str]:
     return [
         "export-scene",
