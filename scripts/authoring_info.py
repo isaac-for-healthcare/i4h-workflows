@@ -156,8 +156,12 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.flush()
         with Path(receipt).open("a", encoding="utf-8") as stream:
             stream.write(args.workflow + "\n")
-    if args.command == "snapshot" and os.environ.get("I4H_LOCAL_AGENT") == "1":
-        # NVBug 7184853: the one bake this snapshot was taken for may be applied once, to this exact file.
+    request = (
+        WORKFLOWS_ROOT / ".run" / "local-agent-bridge" / f"{args.workflow}.bake" if args.command == "snapshot" else None
+    )
+    if request is not None and os.environ.get("I4H_LOCAL_AGENT") == "1" and request.is_file() and request.stat().st_size:
+        # NVBug 7184853: only a snapshot taken under the user's recorded bake request (bridge.sh bake, which
+        # tmux-shell.sh checks before it lets the snapshot run) may be applied, once, to this exact file.
         grant = apply_grant(args.workflow)
         grant.parent.mkdir(parents=True, exist_ok=True)
         grant.write_text(

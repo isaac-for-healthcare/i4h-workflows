@@ -61,7 +61,8 @@ def _tuple_assignments(tree: ast.Module) -> list[ast.Assign | ast.AnnAssign]:
     for node in tree.body:
         if isinstance(node, ast.Assign | ast.AnnAssign):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            if any(getattr(target, "id", None) == TUPLE_NAME for target in targets):
+            names = [n for target in targets for n in ast.walk(target) if isinstance(n, ast.Name)]
+            if any(name.id == TUPLE_NAME for name in names):
                 found.append(node)
     return found
 
@@ -83,7 +84,13 @@ def apply_items(source: str, items_python: str) -> str:
     """Replace the value of the one top-level ``AUTHORED_ITEMS`` literal, keeping every other byte."""
     tree = ast.parse(source)
     targets = _tuple_assignments(tree)
-    if len(targets) != 1 or targets[0].value is None:
+    if (
+        len(targets) != 1
+        or targets[0].value is None
+        or (isinstance(targets[0], ast.Assign) and len(targets[0].targets) != 1)
+        or getattr(targets[0].targets[0] if isinstance(targets[0], ast.Assign) else targets[0].target, "id", None)
+        != TUPLE_NAME
+    ):
         _refuse(
             f"the scene source has {len(targets)} top-level {TUPLE_NAME} assignments, not the one "
             "create_blank_environment.py writes; bake each robot as `authoring_info.py snapshot` lists it under "
@@ -110,29 +117,37 @@ def apply_items(source: str, items_python: str) -> str:
     return result
 
 
-def _top_level_keys(lines: list[str]) -> list[str]:
-    return [m.group(1) for line in lines if (m := re.match(r"^([A-Za-z_][\w]*)\s*:", line))]
+def _manifest_keys(manifest: str) -> dict[str, tuple[int, int, int]]:
+    """Top-level key -> (line, value start line, value end line), from the YAML parser; repeated keys refused."""
+    node = yaml.compose(manifest)
+    if node is None:
+        return {}
+    if not isinstance(node, yaml.MappingNode):
+        _refuse("the scene manifest is not a mapping")
+    keys: dict[str, tuple[int, int, int]] = {}
+    for key, value in node.value:
+        if key.value in keys:
+            _refuse(f"the scene manifest repeats {key.value!r}")
+        end = value.end_mark.line - (1 if value.end_mark.column == 0 else 0)
+        keys[key.value] = (key.start_mark.line, value.start_mark.line, end)
+    return keys
 
 
 def apply_capabilities(manifest: str, capabilities: dict[str, Any]) -> str:
     """Set each capability key of the scene manifest on its own line, keeping every other line as it is."""
     lines = manifest.splitlines(keepends=True)
-    keys = _top_level_keys(lines)
-    duplicates = sorted({key for key in keys if keys.count(key) > 1})
-    if duplicates:
-        _refuse(f"the scene manifest repeats {duplicates}")
+    keys = _manifest_keys(manifest)
     for key, value in capabilities.items():
         rendered = f"{key}: {json.dumps(value)}\n"  # JSON is YAML: the flow style the scaffold manifest uses
-        index = next((i for i, line in enumerate(lines) if re.match(rf"^{re.escape(key)}\s*:", line)), None)
-        if index is None:
+        if key not in keys:
             if lines and not lines[-1].endswith("\n"):
                 lines[-1] += "\n"
             lines.append(rendered)
             continue
-        following = lines[index + 1] if index + 1 < len(lines) else ""
-        if "#" in lines[index] or following.startswith((" ", "\t", "-")):
-            _refuse(f"the manifest's {key}: value has a comment or spans lines; set it to {json.dumps(value)} yourself")
-        lines[index] = rendered
+        line, start, end = keys[key]
+        if start != line or end != line or "#" in lines[line] or not re.match(rf"^{re.escape(key)}\s*:", lines[line]):
+            _refuse(f"the manifest's {key}: value has a comment, quotes or spans lines; set it to {json.dumps(value)} yourself")
+        lines[line] = rendered
     return "".join(lines)
 
 
@@ -168,7 +183,7 @@ def _write_both(changes: list[tuple[Path, str, str]]) -> None:
     try:
         for path, _, new in changes:
             temporary = path.with_name(f".{path.name}.apply.{os.getpid()}")
-            with temporary.open("w", encoding="utf-8", newline="") as stream:
+            with temporary.open("x", encoding="utf-8", newline="") as stream:
                 stream.write(new)
             os.chmod(temporary, path.stat().st_mode & 0o7777)
             staged.append((path, temporary))
@@ -211,9 +226,12 @@ def main(argv: list[str] | None = None) -> int:
     capabilities = dict(resolved["manifest_capabilities"])
     old_source = source_path.read_text(encoding="utf-8")
     old_manifest = manifest_path.read_text(encoding="utf-8")
-    current_rate = (yaml.safe_load(old_manifest) or {}).get("control_hz")
-    if "control_hz" not in capabilities and current_rate != SCAFFOLD_CONTROL_HZ:
-        # A scene without a robot runs at the scaffold's rate, not the rate a removed robot set.
+    current = yaml.safe_load(old_manifest) or {}
+    current_rate = current.get("control_hz")
+    removing_robot = current.get("embodiment", "none") != "none" and capabilities.get("embodiment") == "none"
+    if "control_hz" not in capabilities and removing_robot and current_rate != SCAFFOLD_CONTROL_HZ:
+        # The robot this bake removes set the rate; a scene without one runs at the scaffold's rate. A rate set on a
+        # scene that had no robot is kept.
         capabilities["control_hz"] = SCAFFOLD_CONTROL_HZ
         print(f"apply_authored_snapshot: control_hz {current_rate} -> the scaffold's {SCAFFOLD_CONTROL_HZ} (no robot)")
     new_source = apply_items(old_source, resolved["authored_items_python"])

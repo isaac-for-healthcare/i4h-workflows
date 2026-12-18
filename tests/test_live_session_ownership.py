@@ -283,3 +283,18 @@ def test_bridge_does_not_report_ready_when_remote_preparation_returns_json_error
         assert "preparation failed" in reports[0].read_text()
     finally:
         bridge(checkout, "stop", "failed_prepare")
+
+
+def test_bridge_start_and_stop_clear_an_unused_bake_grant(checkout):
+    """NVBug 7184853: a grant left by an earlier session's snapshot must not let a later session persist."""
+    root, _, _ = checkout
+    grant = root / ".run" / "local-agent-bridge" / "granted.apply"
+    grant.parent.mkdir(parents=True, exist_ok=True)
+    grant.write_text("{}\n")
+    try:
+        assert bridge(checkout, "start", "granted").returncode == 0
+        assert not grant.exists()
+        grant.write_text("{}\n")
+    finally:
+        assert bridge(checkout, "stop", "granted").returncode == 0
+    assert not grant.exists()
