@@ -145,6 +145,13 @@ class WorkflowSmoke:
 
 
 GPU_SMOKES = (
+    # Run the short, deterministic checks before numerical navigation and the
+    # six-episode policy. CI also defers installing the policy stack until last.
+    WorkflowSmoke("scissor_pick_and_place", "rule-based"),
+    WorkflowSmoke("ultrasound_liver_scan", "rule-based"),
+    WorkflowSmoke("endoluminal_aorta_fluoroscopy", "demo", scored=False),
+    WorkflowSmoke("endoluminal_navigation", "demo", scored=False),
+    WorkflowSmoke("endoluminal_navigation_arm", "demo", scored=False),
     # run.sh serves the checkpoint and starts the rollout once the server listens. The
     # checkpoint completes about three quarters of its episodes in this scene, and no seed
     # repeats a rollout: the action head samples fresh noise and the cameras render
@@ -152,12 +159,8 @@ GPU_SMOKES = (
     # A working stack completes at least one of six (all six fail with probability
     # 0.25**6, under 0.1%); a broken one completes none.
     WorkflowSmoke("assemble_trocar", "policy", episodes=6, min_successes=1),
-    WorkflowSmoke("ultrasound_liver_scan", "rule-based"),
-    WorkflowSmoke("scissor_pick_and_place", "rule-based"),
-    WorkflowSmoke("endoluminal_navigation", "demo", scored=False),
-    WorkflowSmoke("endoluminal_navigation_arm", "demo", scored=False),
-    WorkflowSmoke("endoluminal_aorta_fluoroscopy", "demo", scored=False),
 )
+GPU_TESTS = ("dependency-pins", *(smoke.workflow for smoke in GPU_SMOKES))
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -168,6 +171,15 @@ def _parser() -> argparse.ArgumentParser:
         default="ci",
         help="test group to run (default: ci = light, tools and rl; gpu runs recorded simulator smokes and "
         "dependency-pin checks)",
+    )
+    parser.add_argument(
+        "--gpu-tests",
+        nargs="+",
+        choices=GPU_TESTS,
+        help="only run these checks, in suite order (requires --suite gpu, default: all GPU checks)",
+    )
+    parser.add_argument(
+        "--fail-fast", action="store_true", help="stop after the first failed GPU check (requires --suite gpu)"
     )
     parser.add_argument(
         "--timeout",
@@ -342,13 +354,9 @@ def _finish_coverage(timeout: int) -> bool:
     return True
 
 
-def _run_workflow_smoke(smoke: WorkflowSmoke, timeout: int) -> bool:
-    print(f"\n==> [gpu] {smoke.workflow} {smoke.mode}", flush=True)
-    parent = ROOT / "runs" / smoke.workflow
-    parent.mkdir(parents=True, exist_ok=True)
-    run_dir = Path(tempfile.mkdtemp(prefix=datetime.now().strftime("%Y%m%d_%H%M%S_"), dir=parent))
-    argv = [
-        str(ROOT / "run.sh"),
+def smoke_args(smoke: WorkflowSmoke, run_dir: Path) -> list[str]:
+    """Arguments shared by the CPU launch check and the recorded GPU rollout."""
+    return [
         smoke.workflow,
         "--mode",
         smoke.mode,
@@ -363,6 +371,14 @@ def _run_workflow_smoke(smoke: WorkflowSmoke, timeout: int) -> bool:
         str(run_dir / GPU_RECORDING),
         *smoke.args,
     ]
+
+
+def _run_workflow_smoke(smoke: WorkflowSmoke, timeout: int) -> bool:
+    print(f"\n==> [gpu] {smoke.workflow} {smoke.mode}", flush=True)
+    parent = ROOT / "runs" / smoke.workflow
+    parent.mkdir(parents=True, exist_ok=True)
+    run_dir = Path(tempfile.mkdtemp(prefix=datetime.now().strftime("%Y%m%d_%H%M%S_"), dir=parent))
+    argv = [str(ROOT / "run.sh"), *smoke_args(smoke, run_dir)]
     print("    " + " ".join(argv), flush=True)
     process = subprocess.Popen(argv, cwd=ROOT)
     try:
@@ -460,6 +476,8 @@ def _verify_smoke_recording(
 
 def main() -> int:
     args = _parser().parse_args()
+    if (args.gpu_tests or args.fail_fast) and args.suite != "gpu":
+        _parser().error("--gpu-tests and --fail-fast require --suite gpu")
     if args.verify_recording is not None:
         if not args.episode_results:
             _parser().error("--verify-recording requires --episode-results")
@@ -506,11 +524,8 @@ def main() -> int:
                 failures.append(command.name)
     if args.coverage and not _finish_coverage(args.timeout):
         failures.append("coverage report")
-    if args.suite == "gpu":
-        for smoke in GPU_SMOKES:
-            if not _run_workflow_smoke(smoke, args.timeout):
-                failures.append(f"{smoke.workflow} {smoke.mode}")
-    if args.suite in {"gpu", "dependency-pins"}:
+    gpu_tests = (args.gpu_tests or GPU_TESTS) if args.suite == "gpu" else ()
+    if args.suite == "dependency-pins" or "dependency-pins" in gpu_tests:
         result = _run_command(
             [
                 "uv",
@@ -528,6 +543,11 @@ def main() -> int:
         )
         if result is None or result.returncode:
             failures.append("in-Kit CUDA and Vulkan dependency pins")
+    for smoke in GPU_SMOKES:
+        if failures and args.fail_fast:
+            break
+        if smoke.workflow in gpu_tests and not _run_workflow_smoke(smoke, args.timeout):
+            failures.append(f"{smoke.workflow} {smoke.mode}")
     if skipped:
         print("\nskipped, no component checkout: " + ", ".join(skipped))
     if failures:

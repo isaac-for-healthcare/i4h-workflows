@@ -1,0 +1,42 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+name: Black Duck
+
+on:
+  push:
+    branches:
+      - main
+      - "pull-request/[0-9]+"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: black-duck-${{ github.ref }}
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/heads/pull-request/') }}
+
+jobs:
+  scan:
+    name: Black Duck
+    # Only trusted copy-pr-bot mirrors and the registered branch can use Pulse.
+    if: >-
+      github.repository == 'isaac-for-healthcare/i4h-workflows' &&
+      github.event.deleted != true &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/pull-request/'))
+    permissions:
+      contents: read
+      id-token: write
+    uses: NVIDIA/security-workflows/.github/workflows/vuln-scan-pulse-oss.yml@ddcc8a3be26106f8cbef3ce01ea03b0bacd6c378 # v0.7.0
+    with:
+      runs-on: linux-amd64-cpu4
+      nspect_id: ${{ vars.NSPECT_ID }}
+      registered_branch: main
+      # Never silently downgrade the full main scan if registration is missing.
+      scan_mode: ${{ github.ref == 'refs/heads/main' && 'persistent' || 'rapid' }}
+      # The repository has independent uv.lock files under several subdirectories.
+      detect_properties: '{"detect.detector.search.depth":64,"detect.required.detector.types":"UV"}'
+      # Surface findings during migration. Scanner and report failures always fail the job.
+      failure_policy: report-only
+      inventory_writeback: false
