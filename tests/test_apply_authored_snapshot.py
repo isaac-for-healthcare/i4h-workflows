@@ -161,6 +161,7 @@ def test_a_later_snapshot_replaces_the_earlier_bake(checkout) -> None:
     ]
     spec = yaml.safe_load((root / "arena/i4h_arena/scenes/manifest/my_workflow.yaml").read_text())
     assert (spec["embodiment"], spec["dof"], spec["robots"]) == ("none", 0, [])
+    assert spec["control_hz"] == 60.0  # back to the scaffold's rate, not the removed G1's 50 Hz
 
 
 def test_dry_run_writes_nothing(checkout, capsys) -> None:
@@ -199,3 +200,109 @@ def test_an_export_older_than_the_last_live_edit_is_refused(checkout, monkeypatc
     with pytest.raises(SystemExit):
         module.main(["my_workflow", str(snapshot)])
     assert scene.read_text() == before
+
+
+def _scaffold_with(root: Path, old: str, new: str, manifest: bool = False) -> None:
+    path = root / ("arena/i4h_arena/scenes/manifest/my_workflow.yaml" if manifest else "arena/i4h_arena/scenes/my_workflow.py")
+    text = path.read_text()
+    assert old in text
+    path.write_text(text.replace(old, new))
+
+
+@pytest.mark.parametrize(
+    "old,new,manifest,match",
+    [
+        ("AUTHORED_ITEMS: tuple[dict[str, Any], ...] = ()", "AUTHORED_ITEMS: tuple[dict[str, Any], ...] = custom()",
+         False, "not a literal tuple"),
+        ("build_authored_content(\n            AUTHORED_ITEMS,", "build_authored_content(\n            (),", False,
+         "does not build from AUTHORED_ITEMS"),
+        ("cameras: []", "cameras: []  # the room camera is added later", True, "has a comment or spans lines"),
+        ("cameras: []", "cameras:\n  - room", True, "has a comment or spans lines"),
+        ("max_steps: 600", "max_steps: 600\nmax_steps: 900", True, "repeats"),
+    ],
+)
+def test_what_cannot_be_changed_safely_is_refused_and_nothing_written(checkout, old, new, manifest, match) -> None:
+    root, module = checkout
+    snapshot = root / "live_scene.json"
+    snapshot.write_text(json.dumps(_snapshot()))
+    _scaffold_with(root, old, new, manifest)
+    files = {p: p.read_bytes() for p in (root / "arena/i4h_arena/scenes").rglob("my_workflow.*")}
+    with pytest.raises(SystemExit, match=match):
+        module.main(["my_workflow", str(snapshot)])
+    assert {p: p.read_bytes() for p in files} == files
+
+
+def test_crlf_files_are_refused(checkout) -> None:
+    root, module = checkout
+    snapshot = root / "live_scene.json"
+    snapshot.write_text(json.dumps(_snapshot()))
+    manifest = root / "arena/i4h_arena/scenes/manifest/my_workflow.yaml"
+    manifest.write_bytes(manifest.read_bytes().replace(b"\n", b"\r\n"))
+    with pytest.raises(SystemExit, match="CRLF"):
+        module.main(["my_workflow", str(snapshot)])
+
+
+def test_comments_and_other_lines_survive_byte_for_byte(checkout) -> None:
+    root, module = checkout
+    snapshot = root / "live_scene.json"
+    snapshot.write_text(json.dumps(_snapshot()))
+    _scaffold_with(root, "max_steps: 600", "# reach budget\nmax_steps: 900  # set by the task", True)
+    module.main(["my_workflow", str(snapshot)])
+    text = (root / "arena/i4h_arena/scenes/manifest/my_workflow.yaml").read_text()
+    assert "# reach budget\nmax_steps: 900  # set by the task\n" in text
+
+
+def test_a_failed_second_write_leaves_both_files_as_they_were(checkout, monkeypatch) -> None:
+    root, module = checkout
+    snapshot = root / "live_scene.json"
+    snapshot.write_text(json.dumps(_snapshot()))
+    files = {p: p.read_bytes() for p in (root / "arena/i4h_arena/scenes").rglob("my_workflow.*")}
+    real = os.replace
+    calls = []
+
+    def fail_second(src, dst):
+        calls.append(dst)
+        if len(calls) == 2:
+            raise OSError("disk full")
+        real(src, dst)
+
+    monkeypatch.setattr(module.os, "replace", fail_second)
+    with pytest.raises(OSError):
+        module.main(["my_workflow", str(snapshot)])
+    assert {p: p.read_bytes() for p in files} == files
+    assert not list((root / "arena/i4h_arena/scenes").rglob(".*.apply.*"))
+
+
+def test_under_the_local_agent_only_the_authorized_snapshot_is_applied_once(checkout, monkeypatch) -> None:
+    """authoring_info.py snapshot (which the shell guard lets run only after a bake request) leaves a one-use grant."""
+    root, module = checkout
+    snapshot = root / "live_scene.json"
+    snapshot.write_text(json.dumps(_snapshot()))
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    monkeypatch.delenv("I4H_BAKE_SNAPSHOT_RECEIPT", raising=False)
+    scene = root / "arena/i4h_arena/scenes/my_workflow.py"
+    before = scene.read_text()
+
+    with pytest.raises(SystemExit, match="no bake grant for this snapshot"):
+        module.main(["my_workflow", str(snapshot)])
+    assert scene.read_text() == before
+    assert module.main(["my_workflow", str(snapshot), "--dry-run"]) == 0  # a dry run needs no grant
+
+    monkeypatch.setattr(module.authoring_info, "WORKFLOWS_ROOT", root)
+    assert module.authoring_info.main(["snapshot", "my_workflow", str(snapshot)]) == 0
+    assert module.authoring_info.apply_grant("my_workflow").is_file()
+    assert module.main(["my_workflow", str(snapshot)]) == 0
+    assert not module.authoring_info.apply_grant("my_workflow").exists()
+    with pytest.raises(SystemExit, match="no bake grant"):
+        module.main(["my_workflow", str(snapshot)])  # one grant, one apply
+
+
+def test_a_grant_does_not_cover_a_changed_snapshot(checkout, monkeypatch) -> None:
+    root, module = checkout
+    snapshot = root / "live_scene.json"
+    snapshot.write_text(json.dumps(_snapshot()))
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    assert module.authoring_info.main(["snapshot", "my_workflow", str(snapshot)]) == 0
+    snapshot.write_text(json.dumps(_snapshot(robot=False)))
+    with pytest.raises(SystemExit, match="no bake grant"):
+        module.main(["my_workflow", str(snapshot)])
