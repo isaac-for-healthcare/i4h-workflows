@@ -825,6 +825,39 @@ def _bridge_state() -> Path:
     return WORKFLOWS_ROOT / ".run" / "local-agent-bridge"
 
 
+# The image formats a capture is known to write (NVBug 7227170: any other suffix, or none, leaves no file).
+CAPTURE_SUFFIXES = (".png", ".jpg")
+# Kit's own log lines when the live window cannot be presented, so nothing renders to capture (NVBug 7227170).
+PRESENT_FAILURES = (
+    "cannot present rendered content",
+    "createSwapchain failed",
+    "backbuffers are not initialized",
+)
+
+
+def _require_image_path(args: argparse.Namespace) -> None:
+    """Refuse a capture path whose suffix names no image format before the capture is sent (NVBug 7227170)."""
+    if Path(args.output_path).suffix not in CAPTURE_SUFFIXES:
+        raise SystemExit(
+            f"{args.command}: --output-path must name a {' or '.join(CAPTURE_SUFFIXES)} image, not "
+            f"{args.output_path!r}; no capture ran. Example: --output-path \"$RUN_DIR/view.png\""
+        )
+
+
+def _presentation_failure() -> tuple[Path, str] | None:
+    """The live session's Kit log and its first line saying the window cannot be presented, if any."""
+    for recorded in sorted(_bridge_state().glob("*.run-dir")):
+        try:
+            log = Path(recorded.read_text(encoding="utf-8").strip()) / "local-agent-live.log"
+            with log.open(encoding="utf-8", errors="replace") as stream:
+                for line in stream:
+                    if any(marker in line for marker in PRESENT_FAILURES):
+                        return log, line.strip()
+        except (OSError, UnicodeDecodeError):
+            continue
+    return None
+
+
 def _live_edit_stamp() -> Path:
     """Touched by every edit to the live stage under the Local Agent; one bridge session serves port 8226."""
     return _bridge_state() / "live_edit.stamp"
@@ -1782,10 +1815,23 @@ def main(argv: list[str] | None = None) -> int:
         and not args.check
     ):
         raise SystemExit(f"{args.command}: Local Agent requires --check '<bounded rubric>'; no operation ran")
+    if args.command in {"capture-camera", "capture-viewport"}:
+        _require_image_path(args)
     before = getattr(args, "before", None)
     if before is not None:
         before(args)
-    _send(args.code_builder(args), args.timeout)
+    try:
+        _send(args.code_builder(args), args.timeout)
+    except subprocess.CalledProcessError:
+        failure = _presentation_failure() if args.command in {"capture-camera", "capture-viewport"} else None
+        if failure is not None:
+            log, line = failure
+            print(
+                f"{args.command}: the live session cannot present its viewport, so nothing was rendered to capture "
+                f"(Kit: {line}; {log}). Captures and visual checks need a GPU that can present a window.",
+                file=sys.stderr,
+            )
+        raise
     after = getattr(args, "after", None)
     return after(args) if after is not None else 0
 
