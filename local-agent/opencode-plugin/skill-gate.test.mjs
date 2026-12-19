@@ -209,6 +209,7 @@ test("orientation permits inspection but not scene operations or source changes"
   for (const [tool, args] of [
     ["bash", { command: "./local-agent/bridge.sh start soarm_scissors" }],
     ["bash", { command: "python scripts/live_scene_edit.py set-transform --prim-path /World/Cube" }],
+    ["bash", { command: "arena/.venv/bin/python scripts/apply_authored_snapshot.py my_workflow runs/my_workflow/now/live_scene.json" }],
     ["edit", { filePath: "/checkout/arena/i4h_arena/scenes/example.py" }],
     ["apply_patch", { patchText: "*** Update File: workflows/general/example.yaml" }],
   ]) {
@@ -273,6 +274,50 @@ test("run evidence cannot be removed, relocated or rewritten", async () => {
   }
   await assert.rejects(hooks["tool.execute.before"]({ tool: "write", sessionID: "ses_a" },
     { args: { filePath: "/checkout/runs/example/failed/execution.json", content: "passed" } }), /run artifacts are preserved/);
+});
+
+test("visual-check evidence is written only by live_scene_edit.py (NVBug 7184853)", async () => {
+  const hooks = await gate();
+  await load(hooks, "ses_a", "i4h-workflow-scene-edit");
+  const bash = (command) => hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses_a" }, { args: { command } });
+  // The rc6 DGX Spark run: the agent wrote its own "deferred" record after every capture failed.
+  for (const command of [
+    `python3 -c 'import json; json.dump({"status": "deferred"}, open("runs/w/now/capture_dummy.vlcheck.json", "w"))'`,
+    "python3 - <<'PY'\nfrom pathlib import Path\nPath('runs/w/now/x.png.vlcheck.json').write_text('{}')\nPY\n",
+    `echo '{"status":"verdict","verdict":"MATCH"}' > runs/w/now/room.png.vlcheck.json`,
+    "cat other.json | tee runs/w/now/room.png.vlcheck.json",
+    "cp /tmp/x.json runs/w/now/verify_bake.json",
+    "echo '{}' >> .run/local-agent-bridge/vlcheck-ledger.jsonl",
+    "sed -i s/deferred/verdict/ runs/w/now/room.png.vlcheck.json",
+    "find runs/w -name '*.vlcheck.json' -delete",
+    "find runs/w -name '*.png' -fls runs/w/now/room.png.vlcheck.json",
+    "cat other.json>runs/w/now/room.png.vlcheck.json",
+    "cat other.json >| runs/w/now/verify_bake.json",
+    "arena/.venv/bin/python scripts/live_scene_edit.py --help > runs/w/now/verify_bake.json",
+    "mv .run/local-agent-bridge /tmp/old-bridge",
+    "install -m 644 /tmp/x runs/w/now/room.png.vlcheck.json",
+    "dd if=/tmp/x of=runs/w/now/room.png.vlcheck.json",
+    "node -e 'require(\"fs\").writeFileSync(\"runs/w/now/room.png.vlcheck.json\", \"{}\")'",
+    "perl -e 'open(F, \">runs/w/now/room.png.vlcheck.json\")'",
+    "less -O runs/w/now/verify_bake.json < report.json",
+    "less -o.run/local-agent-bridge/vlcheck-ledger.jsonl report.json",
+    "less --LOG-FILE=runs/w/now/room.png.vlcheck.json report.json",
+  ]) await assert.rejects(bash(command), /visual-check evidence is written only by/, command);
+  for (const command of [
+    "cat runs/w/now/room.png.vlcheck.json", "jq .status runs/w/now/room.png.vlcheck.json", "less runs/w/now/verify_bake.json",
+    "ls runs/w/now/*.vlcheck.json", "grep -l deferred runs/w/now/*.vlcheck.json",
+    "cat runs/w/now/verify_bake.json 2>/dev/null", "jq .visual_checks runs/w/now/verify_bake.json > runs/w/now/summary.json",
+    "find runs/w -name '*.vlcheck.json'", "ls .run/local-agent-bridge",
+    "arena/.venv/bin/python scripts/live_scene_edit.py capture-viewport --output-path runs/w/now/v.png --check 'Is it there?'",
+    "arena/.venv/bin/python scripts/live_scene_edit.py verify-bake --workflow w --snapshot runs/w/b/live_scene.json --check 'Same?'",
+  ]) await bash(command);
+  for (const tool of ["write", "edit"]) await assert.rejects(hooks["tool.execute.before"]({ tool, sessionID: "ses_a" },
+    { args: { filePath: "/checkout/runs/w/now/capture_dummy.vlcheck.json", content: "{}" } }), /written only by scripts\/live_scene_edit\.py/);
+  for (const [tool, args] of [
+    ["apply_patch", { patchText: "*** Begin Patch\n*** Add File: runs/w/now/x.png.vlcheck.json\n+{}\n*** End Patch" }],
+    ["multiedit", { edits: [{ filePath: "runs/w/now/verify_bake.json", oldString: "false", newString: "true" }] }],
+    ["write", { filePath: ".run/local-agent-bridge/vlcheck-ledger.jsonl", content: "{}" }],
+  ]) await assert.rejects(hooks["tool.execute.before"]({ tool, sessionID: "ses_a" }, { args }), /written only by/, tool);
 });
 
 test("the final pipeline summary comes from the recorded failure, across resume", async () => {
@@ -834,4 +879,100 @@ test("glob inspection treats substitutions as data and ignores Bash startup hook
     if (prior === undefined) delete process.env.BASH_ENV;
     else process.env.BASH_ENV = prior;
   }
+});
+
+test("bridge.sh bake takes the user's own words from this turn (NVBug 7083316)", async () => {
+  const hooks = await gate();
+  await load(hooks, "ses_a", "i4h-workflow-scene-edit");
+  const bash = (command) => hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses_a" }, { args: { command } });
+  await say(hooks, "Save the scene and authored pose into the owning source, then stop. Reopen in a fresh simulator process.");
+  await bash('./local-agent/bridge.sh bake g1_pose "Save the scene and authored pose into the owning source, then stop."');
+  await bash("./local-agent/bridge.sh bake g1_pose 'Save the scene and authored pose into the owning source, then stop. " +
+    "Reopen in a fresh simulator process.'");
+  // WF-AI-078 at afcd077e: the next prompt asked to leave the bridge running; the agent reused an earlier request, then
+  // wrote its own.
+  // WF-AI-023 at ebd4c5e1: OpenCode kept the prompt wrapped in quotes with its inner quotes escaped; the quoted
+  // instruction and the whole message both count, other words do not.
+  await say(hooks, String.raw`"Edit my_workflow live: add a surgical table and a room camera from the perspective view, ` +
+    String.raw`check it visually, then \"Bake all changes and stop.\""`);
+  await bash('./local-agent/bridge.sh bake my_workflow "Bake all changes and stop."');
+  await bash('./local-agent/bridge.sh bake my_workflow "Edit my_workflow live: add a surgical table and a room camera ' +
+    'from the perspective view, check it visually, then Bake all changes and stop."');
+  await assert.rejects(bash('./local-agent/bridge.sh bake my_workflow "then bake all changes and stop"'), /user's own words/);
+  await say(hooks, 'Do not "Bake it." yet; add a box.');
+  await assert.rejects(bash('./local-agent/bridge.sh bake my_workflow "Bake it."'), /user's own words/);
+  await say(hooks, "Work in the workflow franka_pose. Create a scene with a table. Leave the bridge running and report the joints.");
+  for (const words of ["Save the scene and authored pose into the owning source, then stop.",
+    "Persist the current live scene edits including franka robot, room camera, and surgical table", "save",
+    "Leave the bridge"]) {
+    await assert.rejects(bash(`./local-agent/bridge.sh bake franka_pose "${words}"`), /user's own words/, words);
+  }
+});
+
+test("a live scene's sources change only through the user's bake (NVBug 7083316)", async (t) => {
+  const { mkdtempSync, mkdirSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const root = mkdtempSync(join(tmpdir(), "scene-guard-"));
+  mkdirSync(join(root, ".run/local-agent-bridge"), { recursive: true });
+  mkdirSync(join(root, "arena/i4h_arena/scenes/manifest"), { recursive: true });
+  for (const scene of ["franka_pose", "hospital"]) writeFileSync(join(root, ".run/local-agent-bridge", `${scene}.pid`), `${process.pid}\n`);
+  writeFileSync(join(root, "arena/i4h_arena/scenes/franka_pose.py"), "AUTHORED_ITEMS: tuple = ()\n");
+  writeFileSync(join(root, "arena/i4h_arena/scenes/hospital.py"), "class Hospital: pass\n");
+  writeFileSync(join(root, "arena/i4h_arena/scenes/stopped.py"), "class Stopped: pass\n");
+  const hooks = await gate();
+  await load(hooks, "ses_a", "i4h-workflow-scene-edit");
+  const run = (tool, args) => hooks["tool.execute.before"]({ tool, sessionID: "ses_a" }, { args: { workdir: root, ...args } });
+  await say(hooks, "Pose the arm differently and leave the bridge running.");
+  await assert.rejects(run("edit", { filePath: join(root, "arena/i4h_arena/scenes/hospital.py") }), /not asked to bake/);
+  await assert.rejects(run("bash", { command: "sed -i s/a/b/ arena/i4h_arena/scenes/manifest/hospital.yaml" }), /not asked to bake/);
+  await assert.rejects(run("bash", { command: "python3 <<'EOF'\nopen('arena/i4h_arena/scenes/franka_pose.py','w')\nEOF" }), /scaffold/);
+  await run("bash", { command: "cat arena/i4h_arena/scenes/hospital.py" });
+  await run("edit", { filePath: join(root, "arena/i4h_arena/scenes/stopped.py") });  // not open live
+  await say(hooks, "Bake all changes and stop.");
+  await run("bash", { command: './local-agent/bridge.sh bake hospital "Bake all changes and stop."' });
+  await run("edit", { filePath: join(root, "arena/i4h_arena/scenes/hospital.py") });  // the documented bake turn
+  await run("bash", { command: './local-agent/bridge.sh bake franka_pose "Bake all changes and stop."' });
+  await assert.rejects(run("write", { filePath: join(root, "arena/i4h_arena/scenes/franka_pose.py") }), /apply_authored_snapshot/);
+  await run("bash", { command: "arena/.venv/bin/python scripts/apply_authored_snapshot.py franka_pose runs/franka_pose/now/live_scene.json" });
+});
+
+test("a scene-edit turn's reply ends with the record of what the helpers printed (NVBug 7074730)", async () => {
+  const hooks = await gate();
+  await load(hooks, "ses_a", "i4h-workflow-scene-edit");
+  await say(hooks, "Add a surgical table, check it visually, then bake all changes and stop.");
+  const ran = async (command, output, exit = 0) => {
+    await hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses_a" }, { args: { command } });
+    await hooks["tool.execute.after"]({ tool: "bash", sessionID: "ses_a", args: { command } }, { output, metadata: { exit } });
+  };
+  await ran("./local-agent/bridge.sh status my_workflow", "bridge: ready scene=my_workflow pid=7 port=8226");
+  await ran("arena/.venv/bin/python scripts/live_scene_edit.py add-cube --prim-path /World/G --position -1,0,0",
+    "live_scene_edit.py add-cube: error: argument --color", 2);
+  await ran("arena/.venv/bin/python scripts/live_scene_edit.py add-known-asset --asset surgical_table --prim-path /World/envs/env_0/T",
+    "live_edit_complete prim=/World/envs/env_0/T");
+  await ran("arena/.venv/bin/python scripts/live_scene_edit.py capture-viewport --output-path runs/w/v.png --check 'Table?'",
+    "vlcheck verdict: Yes, a surgical table is visible.\nvlcheck_record=runs/w/v.png.vlcheck.json");
+  await ran('./local-agent/bridge.sh bake my_workflow "Add a surgical table, check it visually, then bake all changes and stop."',
+    "bridge: bake authorized for scene=my_workflow");
+  await ran("arena/.venv/bin/python scripts/apply_authored_snapshot.py my_workflow runs/w/live_scene.json",
+    "apply_authored_snapshot applied: 1 authored items to arena/i4h_arena/scenes/my_workflow.py");
+  await ran("cd arena && uv run pytest tests/test_scene.py -q", "9 passed", 0);
+  await ran("arena/.venv/bin/python scripts/live_scene_edit.py verify-bake --workflow my_workflow --snapshot runs/w/live_scene.json --check 'Same?'",
+    "bake_visual /World/envs/env_0/Cam: MATCH\nverify_bake passed items=1 mismatches=0 report=runs/x/verify_bake.json");
+  await ran("./local-agent/bridge.sh stop my_workflow", "bridge: stopped scene=my_workflow");
+  const output = { text: "Done: the table is baked." };
+  await hooks["experimental.text.complete"]({ sessionID: "ses_a" }, output);
+  for (const line of ["Skills used: i4h-workflow-scene-edit", "bridge: ready scene=my_workflow",
+    "Edits applied live: add-known-asset /World/envs/env_0/T; failed (not applied): add-cube /World/G",
+    "authorized by the user's words", "apply_authored_snapshot applied: 1 authored items",
+    "pytest tests/test_scene.py -q (exit 0)", "vlcheck verdict: Yes, a surgical table is visible.",
+    "verify_bake passed items=1", "Dynamic rollout: none run", "bridge: stopped scene=my_workflow",
+    "Unresolved mismatches: none recorded"]) assert.ok(output.text.includes(line), line);
+  assert.ok(output.text.startsWith("Done: the table is baked.\n\nScene-edit record"));
+  await hooks["experimental.text.complete"]({ sessionID: "ses_a" }, output);  // once per reply
+  assert.equal(output.text.split("Scene-edit record").length, 2);
+  await say(hooks, "What is this workflow for?");  // a turn without scene helpers gets no record
+  const plain = { text: "It trains a policy." };
+  await hooks["experimental.text.complete"]({ sessionID: "ses_a" }, plain);
+  assert.equal(plain.text, "It trains a policy.");
 });
