@@ -467,6 +467,7 @@ def test_a_local_agent_bake_takes_the_user_words_of_this_turn(bridge_checkout, l
         assert "user's own words" in result.stderr
     assert not (state / "my_workflow.bake").exists()
     assert bake("Save this second edit to the owning source, stop, and reopen.").returncode == 0
+    assert bake("“Save this second edit to the owning source, stop, and reopen”").returncode == 0
     # WF-AI-023 at ebd4c5e1: the message as OpenCode kept it, wrapped in quotes with escaped inner quotes.
     (state / "user-message.txt").write_text(
         '"Edit my_workflow live: add a surgical table and a room camera from the perspective view, check it visually, '
@@ -474,7 +475,6 @@ def test_a_local_agent_bake_takes_the_user_words_of_this_turn(bridge_checkout, l
     )
     assert bake("Bake all changes and stop.").returncode == 0
     assert bake("then bake all changes and stop").returncode == 2
-    assert bake("“Save this second edit to the owning source, stop, and reopen”").returncode == 0
     # A person at the terminal (no Local Agent) records whatever they type, as before.
     assert _bridge(root, "bake", "my_workflow", "Bake it.").returncode == 0
 
