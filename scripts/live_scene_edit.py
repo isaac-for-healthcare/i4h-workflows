@@ -273,29 +273,90 @@ initialize_robot_preview(stage.GetPrimAtPath(path), {args.asset!r})
     return asset_code + _attached_cameras_code(args, preset) + _visible_tail(args.prim_path, steps=args.steps)
 
 
+# Kit-side: set a prim's local translate / XYZ rotation / scale, through XformCommonAPI when its op stack allows it,
+# otherwise through the prim's own translate, orient or rotate and scale ops (a robot's root carries an orient op,
+# which XformCommonAPI cannot edit and silently refuses). Raises when neither applies.
+SET_LOCAL_POSE = """
+def set_local_pose(prim, translate=None, rotate_xyz=None, scale=None):
+    common = UsdGeom.XformCommonAPI(prim)
+    done = True
+    if translate is not None:
+        done = common.SetTranslate(Gf.Vec3d(*translate)) and done
+    if rotate_xyz is not None:
+        done = common.SetRotate(Gf.Vec3f(*rotate_xyz), UsdGeom.XformCommonAPI.RotationOrderXYZ) and done
+    if scale is not None:
+        done = common.SetScale(Gf.Vec3f(*scale)) and done
+    if done:
+        return
+    ops = {op.GetOpType(): op for op in UsdGeom.Xformable(prim).GetOrderedXformOps()}
+    kinds = UsdGeom.XformOp
+    if translate is not None:
+        op = ops.get(kinds.TypeTranslate)
+        if op is None:
+            raise RuntimeError("cannot set the translation of " + str(prim.GetPath()) + ": no translate op")
+        op.Set(type(op.Get())(*translate) if op.Get() is not None else Gf.Vec3d(*translate))
+    if rotate_xyz is not None:
+        rotation = (Gf.Rotation(Gf.Vec3d(1, 0, 0), rotate_xyz[0]) * Gf.Rotation(Gf.Vec3d(0, 1, 0), rotate_xyz[1])
+                    * Gf.Rotation(Gf.Vec3d(0, 0, 1), rotate_xyz[2]))
+        if kinds.TypeOrient in ops:
+            op = ops[kinds.TypeOrient]
+            quat = rotation.GetQuat()
+            op.Set(type(op.Get())(quat.GetReal(), *quat.GetImaginary()) if op.Get() is not None else Gf.Quatd(quat))
+        elif kinds.TypeRotateXYZ in ops:
+            ops[kinds.TypeRotateXYZ].Set(Gf.Vec3f(*rotate_xyz))
+        else:
+            raise RuntimeError("cannot set the rotation of " + str(prim.GetPath()) + ": no orient or rotateXYZ op")
+    if scale is not None:
+        op = ops.get(kinds.TypeScale)
+        if op is None:
+            raise RuntimeError("cannot set the scale of " + str(prim.GetPath()) + ": no scale op")
+        op.Set(type(op.Get())(*scale) if op.Get() is not None else Gf.Vec3f(*scale))
+
+
+def check_local_pose(prim, translate=None, rotate_xyz=None, scale=None):
+    # The edit is done only when the prim's measured local transform is the requested one.
+    matrix = UsdGeom.Xformable(prim).GetLocalTransformation(Usd.TimeCode.Default())
+    measured = Gf.Transform(matrix)
+    problems = []
+    if translate is not None:
+        got = measured.GetTranslation()
+        if max(abs(got[i] - translate[i]) for i in range(3)) > 1e-4:
+            problems.append("translation " + str(tuple(round(v, 4) for v in got)) + " not " + str(tuple(translate)))
+    if scale is not None:
+        got = measured.GetScale()
+        if max(abs(got[i] - scale[i]) for i in range(3)) > 1e-4:
+            problems.append("scale " + str(tuple(round(v, 4) for v in got)) + " not " + str(tuple(scale)))
+    if rotate_xyz is not None:
+        wanted = (Gf.Rotation(Gf.Vec3d(1, 0, 0), rotate_xyz[0]) * Gf.Rotation(Gf.Vec3d(0, 1, 0), rotate_xyz[1])
+                  * Gf.Rotation(Gf.Vec3d(0, 0, 1), rotate_xyz[2])).GetQuat()
+        got = measured.GetRotation().GetQuat()
+        dot = abs(wanted.GetReal() * got.GetReal() + Gf.Dot(wanted.GetImaginary(), got.GetImaginary()))
+        if dot < math.cos(math.radians(0.5)):
+            problems.append("rotation differs from " + str(tuple(rotate_xyz)) + " deg XYZ")
+    if problems:
+        raise RuntimeError(str(prim.GetPath()) + " did not take the edit: measured " + "; ".join(problems)
+                           + ". Nothing reports it as moved; inspect the prim and report the failure.")
+"""
+
+
 def _transform_code(args: argparse.Namespace) -> str:
-    assignments: list[str] = []
-    if args.position is not None:
-        assignments.append(f"xform.SetTranslate(Gf.Vec3d(*{_literal(args.position)}))")
-    if args.rotation is not None:
-        assignments.append(
-            f"xform.SetRotate(Gf.Vec3f(*{_literal(args.rotation)}), UsdGeom.XformCommonAPI.RotationOrderXYZ)"
-        )
-    if args.scale is not None:
-        assignments.append(f"xform.SetScale(Gf.Vec3f(*{_literal(args.scale)}))")
-    if not assignments:
+    if args.position is None and args.rotation is None and args.scale is None:
         raise ValueError("set-transform requires --position, --rotation, or --scale")
+    pose = f"translate={_literal(args.position)}, rotate_xyz={_literal(args.rotation)}, scale={_literal(args.scale)}"
     return f"""
+import math
 import omni.usd
 from isaacsim.core.experimental.utils import app as app_utils
-from pxr import Gf, UsdGeom
+from pxr import Gf, Usd, UsdGeom
+{SET_LOCAL_POSE}
 stage = omni.usd.get_context().get_stage()
 path = {args.prim_path!r}
 prim = stage.GetPrimAtPath(path)
 if not prim or not prim.IsValid():
     raise RuntimeError("missing prim: " + path)
-xform = UsdGeom.XformCommonAPI(prim)
-{chr(10).join(assignments)}
+set_local_pose(prim, {pose})
+app_utils.update_app(steps={args.steps})
+check_local_pose(prim, {pose})
 """ + _visible_tail(args.prim_path, steps=args.steps)
 
 
@@ -317,6 +378,7 @@ from isaacsim.core.experimental.utils import app as app_utils
 from pxr import Gf, Usd, UsdGeom
 
 {helpers}
+{SET_LOCAL_POSE}
 
 stage = omni.usd.get_context().get_stage()
 path = {args.prim_path!r}
@@ -345,9 +407,10 @@ position, rotation = spawn_pose_facing_rectangle(
     side=side,
 )
 yaw_deg = math.degrees(2.0 * math.atan2(rotation[2], rotation[3]))
-xform = UsdGeom.XformCommonAPI(robot)
-xform.SetTranslate(parent_to_world.GetInverse().Transform(Gf.Vec3d(*position)))
-xform.SetRotate(Gf.Vec3f(0.0, 0.0, yaw_deg), UsdGeom.XformCommonAPI.RotationOrderXYZ)
+local = tuple(parent_to_world.GetInverse().Transform(Gf.Vec3d(*position)))
+set_local_pose(robot, translate=local, rotate_xyz=(0.0, 0.0, yaw_deg))
+app_utils.update_app(steps={args.steps})
+check_local_pose(robot, translate=local, rotate_xyz=(0.0, 0.0, yaw_deg))
 print("place_facing side=" + side + " edge_distance_m={args.edge_distance!r} yaw_deg=" + str(round(yaw_deg, 3)))
 print("place_facing base_world=" + str(tuple(round(v, 4) for v in position)) + " rotation_xyzw=" + str(rotation))
 print("place_facing target_center_xy=" + str(center) + " target_half_extents_xy=" + str(half))
@@ -1827,7 +1890,9 @@ NEGATIVE_VALUES = re.compile(r"^-(?:\d|\.\d)[\d.eE+-]*(?:,\s*[-+]?[\d.eE+-]+)*$"
 def _join_negative_values(argv: list[str]) -> list[str]:
     """`--position -0.5,0,0.2` as `--position=-0.5,0,0.2`, so the documented vector options take negative values."""
     joined: list[str] = []
-    vector_options = VECTOR_OPTIONS | ({"--target"} if any(word in VECTOR_COMMANDS_WITH_TARGET for word in argv) else set())
+    vector_options = VECTOR_OPTIONS | (
+        {"--target"} if any(word in VECTOR_COMMANDS_WITH_TARGET for word in argv) else set()
+    )
     index = 0
     while index < len(argv):
         word = argv[index]
