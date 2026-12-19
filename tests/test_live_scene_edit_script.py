@@ -2104,3 +2104,35 @@ def test_verification_requires_recorded_paused_state(tmp_path, state):
     args = module.build_parser().parse_args(["verify-bake", "--workflow", "my_workflow", "--snapshot", str(snapshot)])
     assert module._verify_bake(args) == 1
     assert "missing paused execution state" in (tmp_path / "verify_bake.json").read_text()
+
+
+def test_set_joints_poses_a_robot_by_name_and_reads_the_measured_joints_back() -> None:
+    """WF-AI-078: no helper set or read joints, so the agent improvised Kit code; set-joints and joint-state do it."""
+    module = _load_script()
+    args = module.build_parser().parse_args(
+        [
+            "set-joints",
+            "--prim-path",
+            "/World/envs/env_0/Robot",
+            "--joint",
+            "left_shoulder_pitch_joint=-1.2",
+            "--joint",
+            "left_elbow_joint=0.9",
+        ]
+    )
+    assert args.joint == [("left_shoulder_pitch_joint", -1.2), ("left_elbow_joint", 0.9)]
+    assert args.before is module._mark_live_edit  # a new pose voids earlier camera checks
+    code = args.code_builder(args)
+    compile(code, "set_joints", "exec")
+    assert "pose_usd_preview(prim, target)" in code  # a USD preview: Arena's forward kinematics
+    assert "write_joint_position_to_sim_index" in code  # a robot the scene manages: Isaac Lab's joint state
+    assert "soft_joint_pos_limits" in code and "usd_joint_positions(prim)" in code  # limits on both paths
+    assert code.index("after = robot_joint_positions") < code.index("live_edit_complete")
+    assert "did not take the joint pose" in code
+    state = module.build_parser().parse_args(["joint-state", "--prim-path", "/World/envs/env_0/Robot"])
+    state_code = state.code_builder(state)
+    compile(state_code, "joint_state", "exec")
+    assert "configured_joint_positions" in state_code and getattr(state, "before", None) is None
+    for bad in ("left_elbow_joint", "=0.3", "left_elbow_joint=nan"):
+        with pytest.raises(SystemExit):
+            module.build_parser().parse_args(["set-joints", "--prim-path", "/World/envs/env_0/Robot", "--joint", bad])
