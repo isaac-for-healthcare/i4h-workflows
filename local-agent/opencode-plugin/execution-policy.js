@@ -187,6 +187,8 @@ function sceneEntry(command, output, exit) {
   const op = at >= 0 ? (words[at + 1] ?? "") : "";
   const prim = words[words.indexOf("--prim-path") + 1] ?? words[words.indexOf("--workflow") + 1] ?? "";
   return { tool, op, prim: words.includes("--prim-path") || words.includes("--workflow") ? prim : (words[at + 2] ?? ""),
+    // the bake's words as the shell passed them (a trailing 2>&1 is not the user's)
+    ...(tool === "bridge.sh" && op === "bake" ? { words: words[at + 3] ?? "" } : {}),
     command: words.join(" ").slice(0, 200), lines: String(output ?? "").split("\n").map((line) => line.trim()),
     exit: exit ?? null };
 }
@@ -215,7 +217,7 @@ export function sceneRecord(log, skills = []) {
     `- Skills used: ${skills.length ? skills.join(", ") : "none recorded"}.`,
     `- Live session / bridge: ${bridge.length ? bridge.slice(-3).join(" | ") : "no bridge status printed in this turn"}.`,
     `- Edits applied live: ${done.length ? done.join("; ") : "none"}${failed.length ? `; failed (not applied): ${failed.join("; ")}` : ""}.`,
-    `- Persistence: ${bakes.length ? `authorized by the user's words ${bakes.map((entry) => quote(entry.command.replace(/^.*?bake\s+\S+\s+/, ""))).join(", ")}` : "not requested in this turn; edits stay live, sources unchanged"}.`,
+    `- Persistence: ${bakes.length ? `authorized by the user's words ${bakes.map((entry) => quote(entry.words ?? "")).join(", ")}` : "not requested in this turn; edits stay live, sources unchanged"}.`,
     `- Owning sources: ${applied.length ? applied.join(" | ") : refusedApply.length ? `not changed: ${refusedApply.slice(-1)[0]}` : "no source change recorded in this turn"}.`,
     `- Static tests: ${tests.length ? tests.map((entry) => `${entry.command} (exit ${entry.exit ?? "not recorded"})`).join("; ") : "none run in this turn"}.`,
     `- Visual checks (vlcheck): ${visual.length ? visual.join(" | ") : "none in this turn"}.`,

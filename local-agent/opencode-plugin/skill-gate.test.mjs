@@ -952,7 +952,8 @@ test("a scene-edit turn's reply ends with the record of what the helpers printed
     "live_edit_complete prim=/World/envs/env_0/T");
   await ran("arena/.venv/bin/python scripts/live_scene_edit.py capture-viewport --output-path runs/w/v.png --check 'Table?'",
     "vlcheck verdict: Yes, a surgical table is visible.\nvlcheck_record=runs/w/v.png.vlcheck.json");
-  await ran('./local-agent/bridge.sh bake my_workflow "Add a surgical table, check it visually, then bake all changes and stop."',
+  // WF-AI-023 (Dec-19): the model adds 2>&1; the record quotes the words bridge.sh got, not the redirect
+  await ran('./local-agent/bridge.sh bake my_workflow "Add a surgical table, check it visually, then bake all changes and stop." 2>&1',
     "bridge: bake authorized for scene=my_workflow");
   await ran("arena/.venv/bin/python scripts/apply_authored_snapshot.py my_workflow runs/w/live_scene.json",
     "apply_authored_snapshot applied: 1 authored items to arena/i4h_arena/scenes/my_workflow.py");
@@ -968,6 +969,8 @@ test("a scene-edit turn's reply ends with the record of what the helpers printed
     "pytest tests/test_scene.py -q (exit 0)", "vlcheck verdict: Yes, a surgical table is visible.",
     "verify_bake passed items=1", "Dynamic rollout: none run", "bridge: stopped scene=my_workflow",
     "Unresolved mismatches: none recorded"]) assert.ok(output.text.includes(line), line);
+  assert.ok(output.text.includes('authorized by the user\'s words "Add a surgical table, check it visually, then bake all changes and stop.".'));
+  assert.ok(!output.text.includes("2>&1"));
   assert.ok(output.text.startsWith("Done: the table is baked.\n\nScene-edit record"));
   await hooks["experimental.text.complete"]({ sessionID: "ses_a" }, output);  // once per reply
   assert.equal(output.text.split("Scene-edit record").length, 2);
