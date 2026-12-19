@@ -26,6 +26,7 @@ import re
 import subprocess
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 WORKFLOWS_ROOT = Path(__file__).resolve().parents[1]
@@ -1820,9 +1821,22 @@ def _positive_float(raw: str) -> float:
     return value
 
 
+# Kit keeps applying an edit after the client stops waiting, so a timeout is not "did not happen"
+# (local-agent/agent-guidance.md:63). Loading an asset's USD can take longer than other edits (WF-AI-023 on DGX Spark,
+# Dec-19: add-known-asset surgical_table took over 30 s and was applied after the client gave up).
+DEFAULT_TIMEOUT_S = 30.0
+ASSET_LOAD_TIMEOUT_S = 120.0
+ASSET_LOADS = {"add-usd", "add-known-asset"}
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--timeout", type=float, default=30.0)
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=None,
+        help=f"seconds to wait for Kit (default {DEFAULT_TIMEOUT_S:g}; {ASSET_LOAD_TIMEOUT_S:g} for asset loads)",
+    )
     parser.add_argument("--steps", type=int, default=20, help="render updates after this edit")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -2029,6 +2043,8 @@ def _join_negative_values(argv: list[str]) -> list[str]:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(_join_negative_values(list(sys.argv[1:] if argv is None else argv)))
+    if args.timeout is None:
+        args.timeout = ASSET_LOAD_TIMEOUT_S if args.command in ASSET_LOADS else DEFAULT_TIMEOUT_S
     _refuse_evidence_output(args)
     if getattr(args, "size_xyz", None) is not None and any(value <= 0.0 for value in args.size_xyz):
         raise SystemExit("--size-xyz requires three positive values")
@@ -2041,7 +2057,19 @@ def main(argv: list[str] | None = None) -> int:
     before = getattr(args, "before", None)
     if before is not None:
         before(args)
-    _send(args.code_builder(args), args.timeout)
+    started = time.monotonic()
+    try:
+        _send(args.code_builder(args), args.timeout)
+    except subprocess.CalledProcessError:
+        if time.monotonic() - started >= args.timeout:
+            target = getattr(args, "prim_path", None) or "the scene"
+            print(
+                f"{args.command}: Kit did not answer within {args.timeout:g} s, so this edit's outcome is unknown: Kit "
+                f"may still apply it. Run `live_scene_edit.py inspect --prim-path {target}` before retrying or "
+                "reporting it as not applied.",
+                file=sys.stderr,
+            )
+        raise
     after = getattr(args, "after", None)
     return after(args) if after is not None else 0
 
