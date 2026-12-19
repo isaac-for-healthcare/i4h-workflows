@@ -2253,3 +2253,41 @@ def test_set_joints_poses_a_robot_by_name_and_reads_the_measured_joints_back() -
     for bad in ("left_elbow_joint", "=0.3", "left_elbow_joint=nan"):
         with pytest.raises(SystemExit):
             module.build_parser().parse_args(["set-joints", "--prim-path", "/World/envs/env_0/Robot", "--joint", bad])
+
+
+def test_set_transform_with_one_option_writes_python_none_not_json_null() -> None:
+    """WF-AI-078 (Dec-19): --position alone sent `rotate_xyz=null`, a NameError in Kit, so every move failed."""
+    module = _load_script()
+    args = module.build_parser().parse_args(
+        ["set-transform", "--prim-path", "/World/envs/env_0/G1", "--position=0.5,-1,0"]
+    )
+    code = args.code_builder(args)
+    compile(code, "set_transform", "exec")
+    assert "null" not in code
+    call = next(
+        node
+        for node in ast.walk(ast.parse(code))
+        if isinstance(node, ast.Call) and any(keyword.arg == "rotate_xyz" for keyword in node.keywords)
+    )
+    values = {
+        keyword.arg: ast.literal_eval(keyword.value)
+        for keyword in call.keywords
+        if keyword.arg in ("translate", "rotate_xyz", "scale")
+    }
+    assert values == {"translate": [0.5, -1.0, 0.0], "rotate_xyz": None, "scale": None}
+
+
+@pytest.mark.parametrize(
+    "stored", ['{"kind":"asset","name":"g1","preset":"g1"}', {"kind": "asset", "preset": "g1"}, None]
+)
+def test_joint_commands_read_the_authoring_marker_stored_as_json(stored) -> None:
+    """WF-AI-078 (Dec-19): the marker is a JSON string, and dict() on it raised ValueError in set-joints/joint-state."""
+    module = _load_script()
+    args = module.build_parser().parse_args(["joint-state", "--prim-path", "/World/envs/env_0/Robot"])
+    code = args.code_builder(args)
+    start = code.index("marker_raw = ")
+    end = code.index("\n", code.index("marker = ", start))
+    namespace = {"json": json, "prim": SimpleNamespace(GetCustomDataByKey=lambda key: stored)}
+    exec(compile(code[start:end], "marker", "exec"), namespace)  # noqa: S102 - the generated Kit lines
+    expected = json.loads(stored) if isinstance(stored, str) else dict(stored or {})
+    assert namespace["marker"] == expected

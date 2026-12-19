@@ -97,6 +97,11 @@ def _literal(value: object) -> str:
     return json.dumps(value, separators=(",", ":"))
 
 
+def _python_literal(value: object) -> str:
+    """A value as Python source for the Kit code: None stays None (JSON would write the undefined name null)."""
+    return "None" if value is None else repr(list(value) if isinstance(value, tuple) else value)
+
+
 def _snake_name(value: str) -> str:
     value = re.sub(r"(?<!^)(?=[A-Z])", "_", value).lower()
     value = re.sub(r"[^a-z0-9_]+", "_", value).strip("_")
@@ -342,7 +347,11 @@ def check_local_pose(prim, translate=None, rotate_xyz=None, scale=None):
 def _transform_code(args: argparse.Namespace) -> str:
     if args.position is None and args.rotation is None and args.scale is None:
         raise ValueError("set-transform requires --position, --rotation, or --scale")
-    pose = f"translate={_literal(args.position)}, rotate_xyz={_literal(args.rotation)}, scale={_literal(args.scale)}"
+    # Python literals, not JSON: an option left out is None in the Kit code, not the name `null`
+    pose = (
+        f"translate={_python_literal(args.position)}, rotate_xyz={_python_literal(args.rotation)}, "
+        f"scale={_python_literal(args.scale)}"
+    )
     return f"""
 import math
 import omni.usd
@@ -435,7 +444,9 @@ prim = stage.GetPrimAtPath(path)
 if not prim or not prim.IsValid():
     raise RuntimeError("missing prim: " + path)
 robot_names = {_literal(_robot_names())}
-marker = dict(prim.GetCustomDataByKey("i4h_authoring") or {{}})
+marker_raw = prim.GetCustomDataByKey("i4h_authoring")
+# the marker is stored as a JSON string (_authoring_marker); the export reader parses it the same way
+marker = json.loads(marker_raw) if isinstance(marker_raw, str) and marker_raw else dict(marker_raw or {{}})
 robot_name = robot_names.get(marker.get("preset"))
 if robot_name is None:
     env = current_env()
