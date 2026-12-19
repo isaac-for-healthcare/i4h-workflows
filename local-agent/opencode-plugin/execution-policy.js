@@ -158,8 +158,63 @@ function grant(text, state) {
   }
 }
 
+// NVBug 7074730: the scene-edit completion gate (skills/i4h-workflow-scene-edit/SKILL.md, "Completion gate") is
+// reported from what the helpers printed in this turn, never from model prose: each turn that ran a scene-edit
+// helper ends its reply with this record, as pipeline turns end with their recorded result.
+const SCENE_TOOL = /(?:^|\/)(?:live_scene_edit\.py|bridge\.sh|authoring_info\.py|apply_authored_snapshot\.py)$/;
+const TESTS = /(?:^|\/)(?:pytest|ruff|py\.test)$|^-m$/;
+
+function sceneEntry(command, output, exit) {
+  const words = shellCommands(command).find((each) => each.some((word) => SCENE_TOOL.test(word))) ??
+    shellCommands(command).find((each) => each.some((word) => TESTS.test(word) || word === "pytest"));
+  if (!words) return null;
+  const at = words.findIndex((word) => SCENE_TOOL.test(word));
+  const tool = at >= 0 ? basename(words[at]) : "tests";
+  const op = at >= 0 ? (words[at + 1] ?? "") : "";
+  const prim = words[words.indexOf("--prim-path") + 1] ?? words[words.indexOf("--workflow") + 1] ?? "";
+  return { tool, op, prim: words.includes("--prim-path") || words.includes("--workflow") ? prim : (words[at + 2] ?? ""),
+    command: words.join(" ").slice(0, 200), lines: String(output ?? "").split("\n").map((line) => line.trim()),
+    exit: exit ?? null };
+}
+
+const quote = (text) => `"${String(text).slice(0, 300)}"`;
+
+export function sceneRecord(log, skills = []) {
+  if (!log.some((entry) => entry.tool !== "tests")) return "";
+  const find = (pattern) => log.flatMap((entry) => entry.lines.filter((line) => pattern.test(line)));
+  const ok = (entry) => entry.exit === 0 || (entry.exit === null && entry.lines.some((line) => /_complete\b/.test(line)));
+  const edits = log.filter((entry) => entry.tool === "live_scene_edit.py" &&
+    !["capture-camera", "capture-viewport", "export-scene", "verify-bake", "inspect", "joint-state", "--help"].includes(entry.op));
+  const done = edits.filter(ok).map((entry) => `${entry.op} ${entry.prim}`.trim());
+  const failed = edits.filter((entry) => !ok(entry)).map((entry) => `${entry.op} ${entry.prim}`.trim());
+  const bakes = log.filter((entry) => entry.tool === "bridge.sh" && entry.op === "bake" && ok(entry));
+  const applied = find(/^apply_authored_snapshot (?:applied|would apply):/);
+  const refusedApply = find(/^apply_authored_snapshot: /);
+  const tests = log.filter((entry) => entry.tool === "tests");
+  const visual = find(/^(?:vlcheck verdict: |visual validation deferred: |bake_visual )/);
+  const verify = find(/^verify_bake (?:passed|FAILED) /);
+  const mismatches = find(/^bake_mismatch /);
+  const joints = find(/^(?:joint_positions|configured_joint_positions) \{/);
+  const bridge = find(/^bridge: (?:ready|stopped|no managed|not ready|baked session|the bake of)/);
+  const stopped = find(/^bridge: stopped scene=/);
+  return ["Scene-edit record (from this turn's helper output):",
+    `- Skills used: ${skills.length ? skills.join(", ") : "none recorded"}.`,
+    `- Live session / bridge: ${bridge.length ? bridge.slice(-3).join(" | ") : "no bridge status printed in this turn"}.`,
+    `- Edits applied live: ${done.length ? done.join("; ") : "none"}${failed.length ? `; failed (not applied): ${failed.join("; ")}` : ""}.`,
+    `- Persistence: ${bakes.length ? `authorized by the user's words ${bakes.map((entry) => quote(entry.command.replace(/^.*?bake\s+\S+\s+/, ""))).join(", ")}` : "not requested in this turn; edits stay live, sources unchanged"}.`,
+    `- Owning sources: ${applied.length ? applied.join(" | ") : refusedApply.length ? `not changed: ${refusedApply.slice(-1)[0]}` : "no source change recorded in this turn"}.`,
+    `- Static tests: ${tests.length ? tests.map((entry) => `${entry.command} (exit ${entry.exit ?? "not recorded"})`).join("; ") : "none run in this turn"}.`,
+    `- Visual checks (vlcheck): ${visual.length ? visual.join(" | ") : "none in this turn"}.`,
+    `- Joints: ${joints.length ? joints.slice(-2).join(" | ") : "none measured in this turn"}.`,
+    `- verify-bake: ${verify.length ? verify.join(" | ") : "not run in this turn"}.`,
+    "- Dynamic rollout: none run in this turn.",
+    `- Stop: ${stopped.length ? stopped.join(" | ") : "session left running"}.`,
+    `- Unresolved mismatches: ${mismatches.length ? mismatches.join(" | ") : "none recorded"}.`].join("\n");
+}
+
 function resetTurn(state, userText = "") {
   state.userText = userText;
+  state.sceneLog = [];
   state.baked = new Set();
   state.results.clear();
   state.pipelineTurn = false;
@@ -188,7 +243,7 @@ export async function executionPolicy({ client } = {}) {
     if (!restoring.has(id)) {
       restoring.set(id, (async () => {
         const state = { privileged: new Set(), skips: new Set(), results: new Set(), pipelineTurn: false,
-          evidence: new RunEvidence(), userText: "", baked: new Set() };
+          evidence: new RunEvidence(), userText: "", baked: new Set(), sceneLog: [] };
         try {
           const response = await client?.session?.messages?.({ path: { id } });
           let lastUser = null;
@@ -203,6 +258,8 @@ export async function executionPolicy({ client } = {}) {
               if (part.type === "tool" && part.tool === "bash" && part.state?.status === "completed") {
                 const command = part.state.input?.command;
                 state.evidence.inspect(command ?? "", part.state.input ?? {});
+                const entry = sceneEntry(command ?? "", part.state.output, part.state.metadata?.exit);
+                if (entry) state.sceneLog.push(entry);
                 for (const request of bakeRequests(command ?? "")) {
                   if (userAskedThis(request.words, state.userText)) state.baked.add(request.scene);
                 }
@@ -289,8 +346,14 @@ export async function executionPolicy({ client } = {}) {
       if (PRIVILEGED.test(normalized)) state.privileged.delete(command);
     },
     "tool.execute.after": async (input, output) => {
-      if (input.tool === "bash" && isPipeline(input.args?.command ?? "")) collect(output?.output, await stateFor(input.sessionID));
+      const state = await stateFor(input.sessionID);
+      if (input.tool === "bash") {
+        const entry = sceneEntry(input.args?.command ?? "", output?.output, output?.metadata?.exit);
+        if (entry) state.sceneLog.push(entry);
+      }
+      if (input.tool === "bash" && isPipeline(input.args?.command ?? "")) collect(output?.output, state);
     },
+    sceneRecordFor: async (sessionID, skills) => sceneRecord((await stateFor(sessionID)).sceneLog, skills),
     "experimental.text.complete": async (input, output) => {
       const state = await stateFor(input.sessionID);
       if (!state.pipelineTurn) return;

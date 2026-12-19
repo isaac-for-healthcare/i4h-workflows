@@ -106,6 +106,8 @@ export const I4hSkillGate = async ({ client } = {}) => {
   const dependencies = { client: { session: { messages, get: (args) => client?.session?.get?.(args) } } };
   const execution = await executionPolicy(dependencies);
   const approval = await profileApproval(dependencies);
+  const sceneRecordFor = execution.sceneRecordFor;
+  delete execution.sceneRecordFor;
   const safety = Object.fromEntries([...new Set([...Object.keys(execution), ...Object.keys(approval)])]
     .map((hook) => [hook, async (...args) => {
       await execution[hook]?.(...args);
@@ -217,6 +219,14 @@ export const I4hSkillGate = async ({ client } = {}) => {
         otherSkill.delete(input.sessionID);
       } else {
         otherSkill.set(input.sessionID, String(name));
+      }
+    },
+    // NVBug 7074730: a turn that ran a scene-edit helper ends its reply with the record of what the helpers printed.
+    "experimental.text.complete": async (input, output) => {
+      await safety["experimental.text.complete"]?.(input, output);
+      const record = await sceneRecordFor(input.sessionID, [...await sessionSkills(input.sessionID)].sort());
+      if (record && !String(output.text ?? "").includes("Scene-edit record (from this turn's helper output):")) {
+        output.text = `${output.text ?? ""}\n\n${record}`;
       }
     },
     "experimental.session.compacting": async (input) => {

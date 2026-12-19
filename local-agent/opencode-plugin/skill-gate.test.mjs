@@ -926,3 +926,43 @@ test("a live scene's sources change only through the user's bake (NVBug 7083316)
   await assert.rejects(run("write", { filePath: join(root, "arena/i4h_arena/scenes/franka_pose.py") }), /apply_authored_snapshot/);
   await run("bash", { command: "arena/.venv/bin/python scripts/apply_authored_snapshot.py franka_pose runs/franka_pose/now/live_scene.json" });
 });
+
+test("a scene-edit turn's reply ends with the record of what the helpers printed (NVBug 7074730)", async () => {
+  const hooks = await gate();
+  await load(hooks, "ses_a", "i4h-workflow-scene-edit");
+  await say(hooks, "Add a surgical table, check it visually, then bake all changes and stop.");
+  const ran = async (command, output, exit = 0) => {
+    await hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses_a" }, { args: { command } });
+    await hooks["tool.execute.after"]({ tool: "bash", sessionID: "ses_a", args: { command } }, { output, metadata: { exit } });
+  };
+  await ran("./local-agent/bridge.sh status my_workflow", "bridge: ready scene=my_workflow pid=7 port=8226");
+  await ran("arena/.venv/bin/python scripts/live_scene_edit.py add-cube --prim-path /World/G --position -1,0,0",
+    "live_scene_edit.py add-cube: error: argument --color", 2);
+  await ran("arena/.venv/bin/python scripts/live_scene_edit.py add-known-asset --asset surgical_table --prim-path /World/envs/env_0/T",
+    "live_edit_complete prim=/World/envs/env_0/T");
+  await ran("arena/.venv/bin/python scripts/live_scene_edit.py capture-viewport --output-path runs/w/v.png --check 'Table?'",
+    "vlcheck verdict: Yes, a surgical table is visible.\nvlcheck_record=runs/w/v.png.vlcheck.json");
+  await ran('./local-agent/bridge.sh bake my_workflow "Add a surgical table, check it visually, then bake all changes and stop."',
+    "bridge: bake authorized for scene=my_workflow");
+  await ran("arena/.venv/bin/python scripts/apply_authored_snapshot.py my_workflow runs/w/live_scene.json",
+    "apply_authored_snapshot applied: 1 authored items to arena/i4h_arena/scenes/my_workflow.py");
+  await ran("cd arena && uv run pytest tests/test_scene.py -q", "9 passed", 0);
+  await ran("arena/.venv/bin/python scripts/live_scene_edit.py verify-bake --workflow my_workflow --snapshot runs/w/live_scene.json --check 'Same?'",
+    "bake_visual /World/envs/env_0/Cam: MATCH\nverify_bake passed items=1 mismatches=0 report=runs/x/verify_bake.json");
+  await ran("./local-agent/bridge.sh stop my_workflow", "bridge: stopped scene=my_workflow");
+  const output = { text: "Done: the table is baked." };
+  await hooks["experimental.text.complete"]({ sessionID: "ses_a" }, output);
+  for (const line of ["Skills used: i4h-workflow-scene-edit", "bridge: ready scene=my_workflow",
+    "Edits applied live: add-known-asset /World/envs/env_0/T; failed (not applied): add-cube /World/G",
+    "authorized by the user's words", "apply_authored_snapshot applied: 1 authored items",
+    "pytest tests/test_scene.py -q (exit 0)", "vlcheck verdict: Yes, a surgical table is visible.",
+    "verify_bake passed items=1", "Dynamic rollout: none run", "bridge: stopped scene=my_workflow",
+    "Unresolved mismatches: none recorded"]) assert.ok(output.text.includes(line), line);
+  assert.ok(output.text.startsWith("Done: the table is baked.\n\nScene-edit record"));
+  await hooks["experimental.text.complete"]({ sessionID: "ses_a" }, output);  // once per reply
+  assert.equal(output.text.split("Scene-edit record").length, 2);
+  await say(hooks, "What is this workflow for?");  // a turn without scene helpers gets no record
+  const plain = { text: "It trains a policy." };
+  await hooks["experimental.text.complete"]({ sessionID: "ses_a" }, plain);
+  assert.equal(plain.text, "It trains a policy.");
+});
