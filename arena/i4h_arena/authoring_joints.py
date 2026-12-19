@@ -116,6 +116,56 @@ def pose_usd_preview(root, joint_positions: dict[str, float]) -> None:
         UsdGeom.Xformable(stage.GetPrimAtPath(path)).MakeMatrixXform().Set(matrix)
 
 
+def usd_joint_limits(root) -> dict[str, tuple[float, float]]:
+    """A USD preview's enabled joint limits by joint name, in radians for hinges and metres for sliders."""
+    from pxr import Usd, UsdPhysics
+
+    limits = {}
+    for prim in Usd.PrimRange(root, Usd.TraverseInstanceProxies()):
+        revolute = prim.IsA(UsdPhysics.RevoluteJoint)
+        if not revolute and not prim.IsA(UsdPhysics.PrismaticJoint):
+            continue
+        joint = UsdPhysics.RevoluteJoint(prim) if revolute else UsdPhysics.PrismaticJoint(prim)
+        if joint.GetJointEnabledAttr().Get() is False:
+            continue
+        lower, upper = joint.GetLowerLimitAttr().Get(), joint.GetUpperLimitAttr().Get()
+        lower = -math.inf if lower is None else float(lower)
+        upper = math.inf if upper is None else float(upper)
+        if revolute:
+            lower, upper = math.radians(lower), math.radians(upper)
+        limits[prim.GetName()] = (lower, upper)
+    return limits
+
+
+def pose_usd_preview_checked(root, joint_positions: dict[str, float]) -> None:
+    """Pose a USD preview only with values inside its joint limits, and leave the stage as it was on any failure.
+
+    A link transform holds a hinge angle only modulo 2*pi, so a pose outside the limits cannot be read back and,
+    left on the stage, makes every later joint read and the export refuse the robot (WF-AI-078, Dec-19)."""
+    from pxr import Usd, UsdGeom
+
+    limits = usd_joint_limits(root)
+    for name, value in sorted(joint_positions.items()):
+        lower, upper = limits.get(name, (-math.inf, math.inf))
+        if not lower - 1e-6 <= value <= upper + 1e-6:
+            raise ValueError(f"joint {name} = {value} is outside its limits [{lower}, {upper}]; nothing was moved")
+    saved = {
+        prim.GetPath(): UsdGeom.Xformable(prim).GetLocalTransformation()
+        for prim in Usd.PrimRange(root)
+        if prim.IsA(UsdGeom.Xformable)
+    }
+    try:
+        pose_usd_preview(root, joint_positions)
+        usd_joint_positions(root)  # refuses a pose its links cannot hold
+    except Exception:
+        stage = root.GetStage()
+        for path, matrix in saved.items():
+            xformable = UsdGeom.Xformable(stage.GetPrimAtPath(path))
+            if xformable.GetLocalTransformation() != matrix:
+                xformable.MakeMatrixXform().Set(matrix)
+        raise
+
+
 def initialize_robot_preview(root, preset_name: str) -> None:
     """Start a new preview at its registered embodiment's valid initial joint pose."""
     from importlib import import_module
