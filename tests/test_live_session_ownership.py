@@ -285,8 +285,10 @@ def test_bridge_does_not_report_ready_when_remote_preparation_returns_json_error
         bridge(checkout, "stop", "failed_prepare")
 
 
-def test_bridge_start_and_stop_clear_an_unused_bake_grant(checkout):
-    """NVBug 7184853: a grant left by an earlier session's snapshot must not let a later session persist."""
+def test_bridge_start_clears_a_bake_grant_and_stop_keeps_it_for_the_sources(checkout):
+    """NVBug 7184853: a grant left by an earlier session's snapshot must not let a later session persist; the stop
+    between snapshot and reopen keeps it, since the sources are patched then (WF-AI-078: stop, then the helper refused).
+    """
     root, _, _ = checkout
     grant = root / ".run" / "local-agent-bridge" / "granted.apply"
     grant.parent.mkdir(parents=True, exist_ok=True)
@@ -296,5 +298,12 @@ def test_bridge_start_and_stop_clear_an_unused_bake_grant(checkout):
         assert not grant.exists()
         grant.write_text("{}\n")
     finally:
+        stopped = bridge(checkout, "stop", "granted")
+        assert stopped.returncode == 0
+    assert grant.exists()
+    assert "not applied yet" in stopped.stdout and "apply_authored_snapshot.py granted" in stopped.stdout
+    try:
+        assert bridge(checkout, "start", "granted").returncode == 0
+        assert not grant.exists()
+    finally:
         assert bridge(checkout, "stop", "granted").returncode == 0
-    assert not grant.exists()
