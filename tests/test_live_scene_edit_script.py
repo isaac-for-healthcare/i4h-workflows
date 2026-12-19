@@ -484,8 +484,37 @@ prompt = args[args.index("--prompt") + 1]
 if "unavailable" in prompt:
     print("VLCHECK ERROR (http://vlm) after 3 attempt(s): connection refused", file=sys.stderr)
     raise SystemExit(1)
-print("PASS: blue cube on the table in " + " + ".join(images))
+if "refuse" in prompt:
+    print("I'm sorry, but after reviewing the available options, I couldn't find a suitable match for your request.")
+    raise SystemExit(0)
+answer = ("MATCH: " if len(images) > 1 else "YES, ") + "blue cube on the table in " + " + ".join(images)
+print(answer)
 """
+
+
+def test_a_reply_that_answers_nothing_is_unverified_not_a_verdict(tmp_path, monkeypatch, capsys) -> None:
+    """WF-AI-023 at afcd077e: vlcheck stored "I'm sorry ... couldn't find a suitable match" as the verdict."""
+    module = _load_script()
+    _fake_checkout(tmp_path, module, monkeypatch)
+    image = tmp_path / "run" / "room.png"
+    image.parent.mkdir()
+    image.write_bytes(b"png")
+    monkeypatch.setattr(module, "_send", lambda code, timeout: None)
+    assert module.main(["capture-viewport", "--output-path", str(image), "--check", "Please refuse: table?"]) == 0
+    record = json.loads((tmp_path / "run" / "room.png.vlcheck.json").read_text())
+    assert record["status"] == "unverified" and "couldn't find a suitable match" in record["verdict"]
+    assert "visual validation unverified" in capsys.readouterr().out
+    assert (
+        module._answer_status({"status": "verdict", "verdict": "MATCH: same", "error": ""}, paired=True)["status"]
+        == "verdict"
+    )
+    assert (
+        module._answer_status({"status": "verdict", "verdict": "They look alike.", "error": ""}, paired=True)["status"]
+        == "unverified"
+    )
+    assert module._answer_status({"status": "deferred", "verdict": "", "error": "down"}, paired=False)["status"] == (
+        "deferred"
+    )
 
 
 def _written_paths(code: str) -> list[Path]:
@@ -528,9 +557,9 @@ def test_capture_check_runs_vlcheck_and_records_the_verdict(tmp_path, monkeypatc
     assert len(sent) == 1
     record = json.loads((tmp_path / "run" / "room.png.vlcheck.json").read_text())
     assert record["status"] == "verdict"
-    assert record["verdict"] == f"PASS: blue cube on the table in {image}"
+    assert record["verdict"] == f"YES, blue cube on the table in {image}"
     assert record["rubric"] == "Is the blue cube on the table?"
-    assert "vlcheck verdict: PASS" in capsys.readouterr().out
+    assert "vlcheck verdict: YES" in capsys.readouterr().out
 
 
 def test_capture_check_records_a_deferred_visual_check(tmp_path, monkeypatch, capsys) -> None:
@@ -1415,7 +1444,7 @@ def test_verify_bake_check_judges_each_reopened_camera_beside_its_live_capture(t
     assert head["status"] == "verdict"
     assert head["reopened_prim"] == BAKED_HEAD
     live_image, reopened_image = run_dir / "captures" / "head.png", run_dir / "verify_bake" / "Robot_head.png"
-    assert head["verdict"] == f"PASS: blue cube on the table in {live_image} + {reopened_image}"
+    assert head["verdict"] == f"MATCH: blue cube on the table in {live_image} + {reopened_image}"
     assert checks["RoomCamera"]["status"] == "verdict"
     assert checks["WristCamera"]["status"] == "no live capture"
     out = capsys.readouterr().out

@@ -929,8 +929,45 @@ def _viewport_framing(image: Path, *, checked: bool = True) -> dict | None:
         return None
 
 
+# A single capture's question is answered YES or NO first, so a reply that answers nothing (a refusal, "I couldn't
+# find a suitable match ...", WF-AI-023 at afcd077e) is told apart from an observation and never counts as one.
+SINGLE_IMAGE_ANSWER = (
+    "\n\nLook at the image and answer the question above. Start your answer with YES or NO, then say in one or two "
+    "sentences what in the image shows it."
+)
+ANSWERED = re.compile(r"^\W*(?:yes|no)\b", re.IGNORECASE)
+COMPARED = re.compile(r"\b(?:MATCH|MISMATCH)\b")
+
+
+def _answer_status(answer: dict[str, str], *, paired: bool) -> dict[str, str]:
+    """A transport failure stays deferred; a reply with no YES/NO (one image) or no MATCH/MISMATCH (a pair) is
+    unverified: kept with its text, it is neither a verdict nor the documented deferral."""
+    if answer["status"] != "verdict":
+        return answer
+    if (COMPARED if paired else ANSWERED).search(answer["verdict"]):
+        return answer
+    return {
+        "status": "unverified",
+        "verdict": answer["verdict"],
+        "error": "the vision model did not answer the question"
+        + (" with MATCH or MISMATCH" if paired else " with YES or NO"),
+    }
+
+
 def _vlcheck(images: list[Path], prompt: str) -> dict[str, str]:
-    """The vision model's verdict on the images, or why there is none (status "deferred")."""
+    """The vision model's verdict on the images, or why there is none (status "deferred" or "unverified")."""
+    paired = len(images) > 1
+    answer = _vlcheck_once(images, prompt if paired else prompt + SINGLE_IMAGE_ANSWER)
+    checked = _answer_status(answer, paired=paired)
+    if checked["status"] == "unverified":  # one more try with the same images and question
+        checked = _answer_status(
+            _vlcheck_once(images, prompt if paired else prompt + SINGLE_IMAGE_ANSWER), paired=paired
+        )
+    return checked
+
+
+def _vlcheck_once(images: list[Path], prompt: str) -> dict[str, str]:
+    """One vision-model call: its reply (status "verdict") or why there is none (status "deferred")."""
     result = subprocess.run(
         [
             sys.executable,
@@ -974,7 +1011,12 @@ def _visual_check(args: argparse.Namespace) -> int:
     if args.command == "capture-viewport":
         record["viewport"] = _viewport_framing(image, checked=False)
     _write_vlcheck_record(image, record, judged)
-    if record["status"] == "deferred":
+    if record["status"] == "unverified":
+        print(
+            f"visual validation unverified: {record['error']} (it replied: {record['verdict'][:200]!r}); ask a "
+            "clearer yes/no question with capture again, and never report it as checked"
+        )
+    elif record["status"] == "deferred":
         print(f"visual validation deferred: {record['error']}; report it as deferred, never as verified")
     else:
         print("vlcheck verdict: " + record["verdict"])

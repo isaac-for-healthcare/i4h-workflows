@@ -74,7 +74,9 @@ def main() -> int:
     content = [{"type": "text", "text": a.prompt}]
     for img in a.image:
         b64 = base64.b64encode(Path(img).read_bytes()).decode()
-        content.append({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + b64}})
+        # The capture's own media type: the bridge writes PNG captures (NVBug 7184853).
+        mime = "image/png" if Path(img).suffix.lower() == ".png" else "image/jpeg"
+        content.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64," + b64}})
 
     payload = {
         "model": a.model,
