@@ -891,6 +891,16 @@ test("bridge.sh bake takes the user's own words from this turn (NVBug 7083316)",
     "Reopen in a fresh simulator process.'");
   // WF-AI-078 at afcd077e: the next prompt asked to leave the bridge running; the agent reused an earlier request, then
   // wrote its own.
+  // WF-AI-023 at ebd4c5e1: OpenCode kept the prompt wrapped in quotes with its inner quotes escaped; the quoted
+  // instruction and the whole message both count, other words do not.
+  await say(hooks, String.raw`"Edit my_workflow live: add a surgical table and a room camera from the perspective view, ` +
+    String.raw`check it visually, then \"Bake all changes and stop.\""`);
+  await bash('./local-agent/bridge.sh bake my_workflow "Bake all changes and stop."');
+  await bash('./local-agent/bridge.sh bake my_workflow "Edit my_workflow live: add a surgical table and a room camera ' +
+    'from the perspective view, check it visually, then Bake all changes and stop."');
+  await assert.rejects(bash('./local-agent/bridge.sh bake my_workflow "then bake all changes and stop"'), /user's own words/);
+  await say(hooks, 'Do not "Bake it." yet; add a box.');
+  await assert.rejects(bash('./local-agent/bridge.sh bake my_workflow "Bake it."'), /user's own words/);
   await say(hooks, "Work in the workflow franka_pose. Create a scene with a table. Leave the bridge running and report the joints.");
   for (const words of ["Save the scene and authored pose into the owning source, then stop.",
     "Persist the current live scene edits including franka robot, room camera, and surgical table", "save",

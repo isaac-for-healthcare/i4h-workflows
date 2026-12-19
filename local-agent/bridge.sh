@@ -280,16 +280,27 @@ user_words() {
 import re
 import sys
 
+def unescape(text):
+    text = re.sub(r"\\([\"'`\\])", r"\1", text)
+    return text.replace("\u201c", '"').replace("\u201d", '"').replace("\u2018", "'").replace("\u2019", "'")
+
+
 def normalize(text):
-    text = text.lower().replace("\u2018", "'").replace("\u2019", "'")
-    text = re.sub(r'["`\u201c\u201d]', "", text)
-    return re.sub(r"\s+", " ", text).strip()
+    return re.sub(r"\s+", " ", re.sub(r'["`]', "", unescape(text).lower())).strip()
+
+
+NEGATED = re.compile(r"(?:\b(?:do|does|did)n'?t|\b(?:do|does|did) not|\bnot|\bnever|\bno need to|\bwithout)\s*$")
 
 try:
     message = open(sys.argv[2], encoding="utf-8").read()
 except OSError:
     sys.exit(1)
 asked = re.sub(r"^[\s.,;:!?]+|[\s,;:]+$", "", normalize(sys.argv[1])).rstrip(".!?")
+raw = unescape(message).strip()
+for body in [raw, raw[1:-1]] if len(raw) > 1 and raw[0] == raw[-1] == '"' else [raw]:
+    for match in re.finditer(r'"([^"]+)"', body):
+        if not NEGATED.search(body[: match.start()].lower().rstrip()) and normalize(match.group(1)).rstrip(".!?") == asked:
+            sys.exit(0)
 parts = [part.strip() for part in re.split(r"(?<=[.!?])\s+|\n+", normalize(message)) if part.strip()]
 for first in range(len(parts)):
     span = ""

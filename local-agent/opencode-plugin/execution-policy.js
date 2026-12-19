@@ -24,13 +24,27 @@ const LESS_LOG_OPTIONS = /^(?:-[^-]*[oO]|--(?:log-file|LOG-FILE)\b)/;
 // NVBug 7083316: the bake is authorized by the user's own words. `bridge.sh bake <scene> "<words>"` is accepted only
 // when the words are one or more whole sentences of the user's message of this turn, so the model can neither reuse an
 // earlier turn's request nor write one, and a "don't save" sentence stays a refusal (bridge.sh reads the negation).
-const normalizeWords = (text) => String(text ?? "").toLowerCase().replace(/[\u2018\u2019]/g, "'")
-  .replace(/[\u201c\u201d]/g, '"').replace(/["`]/g, "").replace(/\s+/g, " ").trim();
+// OpenCode may keep a prompt with its quotes escaped (\"...\"), as in WF-AI-023: unescape before comparing.
+const unescape = (text) => String(text ?? "").replace(/\\(["'`\\])/g, "$1").replace(/[\u201c\u201d]/g, '"')
+  .replace(/[\u2018\u2019]/g, "'");
+const normalizeWords = (text) => unescape(text).toLowerCase().replace(/["`]/g, "").replace(/\s+/g, " ").trim();
 const sentences = (text) => normalizeWords(text).split(/(?<=[.!?])\s+|\n+/).map((part) => part.trim()).filter(Boolean);
+const NEGATED = /(?:\b(?:do|does|did)n['\u2019]?t|\b(?:do|does|did) not|\bnot|\bnever|\bno need to|\bwithout)\s*$/;
+// A segment the user put in double quotes is their instruction too ('then "Bake all changes and stop."'), unless a
+// negation comes right before it.
+const quotedSegments = (text) => {
+  const raw = unescape(text).trim();
+  // The message itself may arrive wrapped in one pair of quotes: look inside it as well.
+  const bodies = /^".*"$/s.test(raw) ? [raw, raw.slice(1, -1)] : [raw];
+  return bodies.flatMap((body) => [...body.matchAll(/"([^"]+)"/g)]
+    .filter((match) => !NEGATED.test(body.slice(0, match.index).toLowerCase().trimEnd()))
+    .map((match) => normalizeWords(match[1])));
+};
 
 export function userAskedThis(words, userText) {
   const asked = normalizeWords(words).replace(/^[\s.,;:!?]+|[\s,;:]+$/g, "");
   if (!asked) return false;
+  if (quotedSegments(userText).some((segment) => segment.replace(/[.!?]+$/, "") === asked.replace(/[.!?]+$/, ""))) return true;
   const parts = sentences(userText);
   for (let first = 0; first < parts.length; first++) {
     let span = "";
