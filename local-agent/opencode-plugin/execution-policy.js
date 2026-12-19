@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // User grants come only from nonsynthetic user messages. This is an omission
 // guard, not an OS sandbox against arbitrary code with the user's permissions.
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 
 import { isPipeline, isPipelineCommand, shellCommands } from "./shell-commands.js";
@@ -21,6 +21,75 @@ const FIND_WRITE_ACTIONS = /^-(?:delete|exec|execdir|ok|okdir|fprint|fprint0|fpr
 // less writes its input to a log file with -o/-O (also attached, -ofile, or in a group, -SO file) or --log-file / --LOG-FILE.
 const LESS_LOG_OPTIONS = /^(?:-[^-]*[oO]|--(?:log-file|LOG-FILE)\b)/;
 
+// NVBug 7083316: the bake is authorized by the user's own words. `bridge.sh bake <scene> "<words>"` is accepted only
+// when the words are one or more whole sentences of the user's message of this turn, so the model can neither reuse an
+// earlier turn's request nor write one, and a "don't save" sentence stays a refusal (bridge.sh reads the negation).
+const normalizeWords = (text) => String(text ?? "").toLowerCase().replace(/[\u2018\u2019]/g, "'")
+  .replace(/[\u201c\u201d]/g, '"').replace(/["`]/g, "").replace(/\s+/g, " ").trim();
+const sentences = (text) => normalizeWords(text).split(/(?<=[.!?])\s+|\n+/).map((part) => part.trim()).filter(Boolean);
+
+export function userAskedThis(words, userText) {
+  const asked = normalizeWords(words).replace(/^[\s.,;:!?]+|[\s,;:]+$/g, "");
+  if (!asked) return false;
+  const parts = sentences(userText);
+  for (let first = 0; first < parts.length; first++) {
+    let span = "";
+    for (let last = first; last < parts.length; last++) {
+      span = span ? `${span} ${parts[last]}` : parts[last];
+      if (span === asked || span.replace(/[.!?]+$/, "") === asked.replace(/[.!?]+$/, "")) return true;
+    }
+  }
+  return false;
+}
+
+// The user's message of this turn, for bridge.sh bake to check the words of a bake it records however it was called
+// (also from inside a script). The agent cannot write .run/local-agent-bridge (CHECK_EVIDENCE above).
+export function recordUserMessage(root, text) {
+  try {
+    const directory = resolve(root, ".run/local-agent-bridge");
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(resolve(directory, "user-message.txt"), `${text}\n`, { mode: 0o600 });
+  } catch { /* bridge.sh then refuses a Local Agent bake: no recorded message */ }
+}
+
+export function bakeRequests(command) {
+  return shellCommands(command)
+    .filter((words) => /(?:^|\/)local-agent\/bridge\.sh$/.test(words[0] ?? "") && words[1] === "bake")
+    .map((words) => ({ scene: words[2] ?? "", words: words[3] ?? "" }));
+}
+
+// NVBug 7083316: a scene's sources change only through the bake the user asked for. While its live session runs, a
+// hand write to the scene class or its manifest is refused unless this turn recorded the user's bake for that scene;
+// a scaffold (AUTHORED_ITEMS) is written only by scripts/apply_authored_snapshot.py, never by hand.
+const SCENE_SOURCE = /(?<![A-Za-z0-9_.-])arena\/i4h_arena\/scenes\/(?:manifest\/)?([A-Za-z0-9_.-]+)\.(?:py|ya?ml)\b/;
+
+function liveScene(root, scene) {
+  try {
+    const pid = Number(readFileSync(resolve(root, ".run/local-agent-bridge", `${scene}.pid`), "utf8").trim());
+    if (!Number.isInteger(pid) || pid <= 0) return false;
+    process.kill(pid, 0);
+    return true;
+  } catch { return false; }
+}
+
+function scaffold(root, scene) {
+  try { return /^AUTHORED_ITEMS\b/m.test(readFileSync(resolve(root, "arena/i4h_arena/scenes", `${scene}.py`), "utf8")); }
+  catch { return false; }
+}
+
+export function sceneSourceRefusal(paths, root, bakedThisTurn) {
+  for (const path of paths) {
+    const scene = String(path).match(SCENE_SOURCE)?.[1];
+    if (!scene || !liveScene(root, scene)) continue;
+    if (scaffold(root, scene)) return `i4h scene guard: ${scene} is a scaffold open live; its AUTHORED_ITEMS and manifest are ` +
+      "written only by scripts/apply_authored_snapshot.py after the user's bake (bridge.sh bake, export-scene, " +
+      "authoring_info.py snapshot). Never write them by hand; if the helper refuses, do what its message says or report it.";
+    if (!bakedThisTurn.has(scene)) return `i4h scene guard: ${scene} is open live and the user has not asked to bake, save ` +
+      "or persist in this message; its sources stay unchanged. Report the live result and wait.";
+  }
+  return "";
+}
+
 // The destinations of a command's output redirections, attached (cat a>b, 2>/dev/null) or separate (> b).
 function redirectTargets(words) {
   const targets = [];
@@ -34,9 +103,15 @@ function redirectTargets(words) {
 }
 
 export function checkEvidenceWrite(command) {
+  return writesTo(command, CHECK_EVIDENCE);
+}
+
+// Whether an ordinary shell command creates or changes a path the pattern names: a redirection, a writing program, or
+// a write in a heredoc. Readers, find without write actions and the scene-edit helper are not writes.
+export function writesTo(command, pattern) {
   for (const words of shellCommands(command)) {
-    if (redirectTargets(words).some((target) => CHECK_EVIDENCE.test(target))) return true;
-    if (!words.some((word) => CHECK_EVIDENCE.test(word))) continue;
+    if (redirectTargets(words).some((target) => pattern.test(target))) return true;
+    if (!words.some((word) => pattern.test(word))) continue;
     let index = 0;
     while (/^[A-Za-z_]\w*=/.test(words[index] ?? "")) index++;
     const program = basename(words[index] ?? "");
@@ -83,7 +158,9 @@ function grant(text, state) {
   }
 }
 
-function resetTurn(state) {
+function resetTurn(state, userText = "") {
+  state.userText = userText;
+  state.baked = new Set();
   state.results.clear();
   state.pipelineTurn = false;
   state.pendingAttempt = false;
@@ -111,18 +188,24 @@ export async function executionPolicy({ client } = {}) {
     if (!restoring.has(id)) {
       restoring.set(id, (async () => {
         const state = { privileged: new Set(), skips: new Set(), results: new Set(), pipelineTurn: false,
-          evidence: new RunEvidence() };
+          evidence: new RunEvidence(), userText: "", baked: new Set() };
         try {
           const response = await client?.session?.messages?.({ path: { id } });
+          let lastUser = null;
           for (const { info, parts = [] } of (response?.data ?? response) || []) {
             for (const part of parts) {
               if (info?.role === "user" && part.type === "text" && !part.synthetic) {
-                resetTurn(state);
+                // One user message may hold several text parts: the turn's words are all of them.
+                resetTurn(state, lastUser === info ? `${state.userText}\n${part.text ?? ""}` : part.text ?? "");
+                lastUser = info;
                 grant(part.text ?? "", state);
               }
               if (part.type === "tool" && part.tool === "bash" && part.state?.status === "completed") {
                 const command = part.state.input?.command;
                 state.evidence.inspect(command ?? "", part.state.input ?? {});
+                for (const request of bakeRequests(command ?? "")) {
+                  if (userAskedThis(request.words, state.userText)) state.baked.add(request.scene);
+                }
                 state.privileged.delete(command);
                 for (const granted of state.privileged) {
                   if (command === withGrants(granted, state.skips)) state.privileged.delete(granted);
@@ -140,12 +223,12 @@ export async function executionPolicy({ client } = {}) {
   return {
     "chat.message": async (input, output) => {
       const state = await stateFor(input.sessionID);
-      for (const part of output?.parts ?? []) {
-        if (part.type === "text" && !part.synthetic) {
-          resetTurn(state);
-          grant(part.text ?? "", state);
-        }
-      }
+      const texts = (output?.parts ?? []).filter((part) => part.type === "text" && !part.synthetic)
+        .map((part) => part.text ?? "");
+      if (!texts.length) return;
+      resetTurn(state, texts.join("\n"));
+      for (const text of texts) grant(text, state);
+      recordUserMessage(state.evidence.cwd, state.userText);
     },
     "tool.execute.before": async (input, output) => {
       const state = await stateFor(input.sessionID);
@@ -158,9 +241,27 @@ export async function executionPolicy({ client } = {}) {
         throw new Error("i4h execution guard: visual-check evidence is written only by scripts/live_scene_edit.py " +
           "(capture-camera/capture-viewport --check, verify-bake --check); a hand-written record is not a check. " +
           "If no capture works, report that visual validation could not run.");
+      const root = args.workdir ?? state.evidence.cwd;
+      if (["edit", "write", "patch", "apply_patch", "multiedit"].includes(input.tool)) {
+        const refusal = sceneSourceRefusal(toolPaths(args), root, state.baked);
+        if (refusal) throw new Error(refusal);
+      }
       if (input.tool !== "bash") return;
       const command = String(args.command ?? "");
       const normalized = command.replace(/\\\n/g, "");
+      for (const request of bakeRequests(normalized)) {
+        if (!userAskedThis(request.words, state.userText)) throw new Error("i4h scene guard: bridge.sh bake takes the " +
+          "user's own words from this turn's message, quoted whole (one or more of its sentences); these words are not " +
+          "in it. Without the user's request to bake, save or persist, the edits stay live-only: report and wait.");
+        state.baked.add(request.scene);
+      }
+      const liveSources = [...new Set(shellCommands(normalized).flat().map((word) => String(word).match(SCENE_SOURCE)?.[0])
+        .filter(Boolean))];
+      if (liveSources.length) {
+        const written = liveSources.filter((path) => writesTo(normalized, new RegExp(path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))));
+        const refusal = sceneSourceRefusal(written, root, state.baked);
+        if (refusal) throw new Error(refusal);
+      }
       if (checkEvidenceWrite(normalized)) throw new Error("i4h execution guard: visual-check evidence is written only by " +
         "scripts/live_scene_edit.py; read it with cat or jq, never create or change it. A hand-written record is not a check; " +
         "if no capture works, report that visual validation could not run.");

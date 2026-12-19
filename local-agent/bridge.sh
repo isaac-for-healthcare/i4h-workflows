@@ -270,6 +270,34 @@ stop_bridge() {
 # Local Agent may export them once (NVBug 7083316). The quote comes from the model, which this cannot check
 # against the user's messages: it is a keyword check that the quote asks for it (a verb no negation such as
 # "don't" or "no need to" comes just before), kept in the run directory as bake_request.txt.
+# Whether the words are one or more whole sentences of the user's message of this turn, which the Local Agent's
+# plugin keeps in $STATE_DIR/user-message.txt (NVBug 7083316). The same rule as the plugin's userAskedThis.
+user_words() {
+    python3 - "$1" "$STATE_DIR/user-message.txt" <<'PY'
+import re
+import sys
+
+def normalize(text):
+    text = text.lower().replace("\u2018", "'").replace("\u2019", "'")
+    text = re.sub(r'["`\u201c\u201d]', "", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+try:
+    message = open(sys.argv[2], encoding="utf-8").read()
+except OSError:
+    sys.exit(1)
+asked = re.sub(r"^[\s.,;:!?]+|[\s,;:]+$", "", normalize(sys.argv[1])).rstrip(".!?")
+parts = [part.strip() for part in re.split(r"(?<=[.!?])\s+|\n+", normalize(message)) if part.strip()]
+for first in range(len(parts)):
+    span = ""
+    for last in range(first, len(parts)):
+        span = f"{span} {parts[last]}" if span else parts[last]
+        if asked and span.rstrip(".!?") == asked:
+            sys.exit(0)
+sys.exit(1)
+PY
+}
+
 bake_bridge() {
     local workflow="$1" request="$2" pid run_dir remaining
     local verbs='(bake|baked|baking|save|saved|saving|persist|persisted|persisting)'
@@ -294,6 +322,11 @@ bake_bridge() {
         exit 2
     fi
     shopt -u nocasematch
+    if [[ "${I4H_LOCAL_AGENT:-}" == "1" ]] && ! user_words "$request"; then
+        echo "bridge: under the Local Agent the bake takes the user's own words from this turn's message, quoted whole" \
+            "(one or more of its sentences); these words are not in it, so the edits stay live-only" >&2
+        exit 2
+    fi
     printf '%s\n' "$request" > "$(bake_file "$workflow")"
     run_dir="$(cat "$(run_file "$workflow")" 2>/dev/null || true)"
     if [[ -n "$run_dir" && -d "$run_dir" ]]; then

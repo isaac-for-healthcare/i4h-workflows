@@ -880,3 +880,49 @@ test("glob inspection treats substitutions as data and ignores Bash startup hook
     else process.env.BASH_ENV = prior;
   }
 });
+
+test("bridge.sh bake takes the user's own words from this turn (NVBug 7083316)", async () => {
+  const hooks = await gate();
+  await load(hooks, "ses_a", "i4h-workflow-scene-edit");
+  const bash = (command) => hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses_a" }, { args: { command } });
+  await say(hooks, "Save the scene and authored pose into the owning source, then stop. Reopen in a fresh simulator process.");
+  await bash('./local-agent/bridge.sh bake g1_pose "Save the scene and authored pose into the owning source, then stop."');
+  await bash("./local-agent/bridge.sh bake g1_pose 'Save the scene and authored pose into the owning source, then stop. " +
+    "Reopen in a fresh simulator process.'");
+  // WF-AI-078 at afcd077e: the next prompt asked to leave the bridge running; the agent reused an earlier request, then
+  // wrote its own.
+  await say(hooks, "Work in the workflow franka_pose. Create a scene with a table. Leave the bridge running and report the joints.");
+  for (const words of ["Save the scene and authored pose into the owning source, then stop.",
+    "Persist the current live scene edits including franka robot, room camera, and surgical table", "save",
+    "Leave the bridge"]) {
+    await assert.rejects(bash(`./local-agent/bridge.sh bake franka_pose "${words}"`), /user's own words/, words);
+  }
+});
+
+test("a live scene's sources change only through the user's bake (NVBug 7083316)", async (t) => {
+  const { mkdtempSync, mkdirSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const root = mkdtempSync(join(tmpdir(), "scene-guard-"));
+  mkdirSync(join(root, ".run/local-agent-bridge"), { recursive: true });
+  mkdirSync(join(root, "arena/i4h_arena/scenes/manifest"), { recursive: true });
+  for (const scene of ["franka_pose", "hospital"]) writeFileSync(join(root, ".run/local-agent-bridge", `${scene}.pid`), `${process.pid}\n`);
+  writeFileSync(join(root, "arena/i4h_arena/scenes/franka_pose.py"), "AUTHORED_ITEMS: tuple = ()\n");
+  writeFileSync(join(root, "arena/i4h_arena/scenes/hospital.py"), "class Hospital: pass\n");
+  writeFileSync(join(root, "arena/i4h_arena/scenes/stopped.py"), "class Stopped: pass\n");
+  const hooks = await gate();
+  await load(hooks, "ses_a", "i4h-workflow-scene-edit");
+  const run = (tool, args) => hooks["tool.execute.before"]({ tool, sessionID: "ses_a" }, { args: { workdir: root, ...args } });
+  await say(hooks, "Pose the arm differently and leave the bridge running.");
+  await assert.rejects(run("edit", { filePath: join(root, "arena/i4h_arena/scenes/hospital.py") }), /not asked to bake/);
+  await assert.rejects(run("bash", { command: "sed -i s/a/b/ arena/i4h_arena/scenes/manifest/hospital.yaml" }), /not asked to bake/);
+  await assert.rejects(run("bash", { command: "python3 <<'EOF'\nopen('arena/i4h_arena/scenes/franka_pose.py','w')\nEOF" }), /scaffold/);
+  await run("bash", { command: "cat arena/i4h_arena/scenes/hospital.py" });
+  await run("edit", { filePath: join(root, "arena/i4h_arena/scenes/stopped.py") });  // not open live
+  await say(hooks, "Bake all changes and stop.");
+  await run("bash", { command: './local-agent/bridge.sh bake hospital "Bake all changes and stop."' });
+  await run("edit", { filePath: join(root, "arena/i4h_arena/scenes/hospital.py") });  // the documented bake turn
+  await run("bash", { command: './local-agent/bridge.sh bake franka_pose "Bake all changes and stop."' });
+  await assert.rejects(run("write", { filePath: join(root, "arena/i4h_arena/scenes/franka_pose.py") }), /apply_authored_snapshot/);
+  await run("bash", { command: "arena/.venv/bin/python scripts/apply_authored_snapshot.py franka_pose runs/franka_pose/now/live_scene.json" });
+});
