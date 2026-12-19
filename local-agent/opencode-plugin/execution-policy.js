@@ -202,7 +202,10 @@ export function sceneRecord(log, skills = []) {
   const edits = log.filter((entry) => entry.tool === "live_scene_edit.py" &&
     !["capture-camera", "capture-viewport", "export-scene", "verify-bake", "inspect", "joint-state", "--help"].includes(entry.op));
   const done = edits.filter(ok).map((entry) => `${entry.op} ${entry.prim}`.trim());
-  const failed = edits.filter((entry) => !ok(entry)).map((entry) => `${entry.op} ${entry.prim}`.trim());
+  // a client timeout does not cancel the edit in Kit: its outcome is unknown, not "not applied" (agent-guidance.md:63)
+  const timedOut = (entry) => entry.lines.some((line) => /outcome is unknown/.test(line));
+  const failed = edits.filter((entry) => !ok(entry) && !timedOut(entry)).map((entry) => `${entry.op} ${entry.prim}`.trim());
+  const unknown = edits.filter((entry) => !ok(entry) && timedOut(entry)).map((entry) => `${entry.op} ${entry.prim}`.trim());
   const bakes = log.filter((entry) => entry.tool === "bridge.sh" && entry.op === "bake" && ok(entry));
   const applied = find(/^apply_authored_snapshot (?:applied|would apply):/);
   const refusedApply = find(/^apply_authored_snapshot: /);
@@ -216,7 +219,7 @@ export function sceneRecord(log, skills = []) {
   return ["Scene-edit record (from this turn's helper output):",
     `- Skills used: ${skills.length ? skills.join(", ") : "none recorded"}.`,
     `- Live session / bridge: ${bridge.length ? bridge.slice(-3).join(" | ") : "no bridge status printed in this turn"}.`,
-    `- Edits applied live: ${done.length ? done.join("; ") : "none"}${failed.length ? `; failed (not applied): ${failed.join("; ")}` : ""}.`,
+    `- Edits applied live: ${done.length ? done.join("; ") : "none"}${failed.length ? `; failed (not applied): ${failed.join("; ")}` : ""}${unknown.length ? `; timed out, outcome unknown (inspect it): ${unknown.join("; ")}` : ""}.`,
     `- Persistence: ${bakes.length ? `authorized by the user's words ${bakes.map((entry) => quote(entry.words ?? "")).join(", ")}` : "not requested in this turn; edits stay live, sources unchanged"}.`,
     `- Owning sources: ${applied.length ? applied.join(" | ") : refusedApply.length ? `not changed: ${refusedApply.slice(-1)[0]}` : "no source change recorded in this turn"}.`,
     `- Static tests: ${tests.length ? tests.map((entry) => `${entry.command} (exit ${entry.exit ?? "not recorded"})`).join("; ") : "none run in this turn"}.`,

@@ -950,6 +950,8 @@ test("a scene-edit turn's reply ends with the record of what the helpers printed
     "live_scene_edit.py add-cube: error: argument --color", 2);
   await ran("arena/.venv/bin/python scripts/live_scene_edit.py add-known-asset --asset surgical_table --prim-path /World/envs/env_0/T",
     "live_edit_complete prim=/World/envs/env_0/T");
+  await ran("arena/.venv/bin/python scripts/live_scene_edit.py add-known-asset --asset surgical_table --prim-path /World/envs/env_0/U",
+    "Error: Timeout after 120.0s waiting for response\nadd-known-asset: Kit did not answer within 120 s, so this edit's outcome is unknown: Kit may still apply it.", 1);
   await ran("arena/.venv/bin/python scripts/live_scene_edit.py capture-viewport --output-path runs/w/v.png --check 'Table?'",
     "vlcheck verdict: Yes, a surgical table is visible.\nvlcheck_record=runs/w/v.png.vlcheck.json");
   // WF-AI-023 (Dec-19): the model adds 2>&1; the record quotes the words bridge.sh got, not the redirect
@@ -964,7 +966,7 @@ test("a scene-edit turn's reply ends with the record of what the helpers printed
   const output = { text: "Done: the table is baked." };
   await hooks["experimental.text.complete"]({ sessionID: "ses_a" }, output);
   for (const line of ["Skills used: i4h-workflow-scene-edit", "bridge: ready scene=my_workflow",
-    "Edits applied live: add-known-asset /World/envs/env_0/T; failed (not applied): add-cube /World/G",
+    "Edits applied live: add-known-asset /World/envs/env_0/T; failed (not applied): add-cube /World/G; timed out, outcome unknown (inspect it): add-known-asset /World/envs/env_0/U",
     "authorized by the user's words", "apply_authored_snapshot applied: 1 authored items",
     "pytest tests/test_scene.py -q (exit 0)", "vlcheck verdict: Yes, a surgical table is visible.",
     "verify_bake passed items=1", "Dynamic rollout: none run", "bridge: stopped scene=my_workflow",
