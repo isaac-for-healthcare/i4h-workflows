@@ -182,11 +182,15 @@ function sceneEntry(command, output, exit) {
   const words = shellCommands(command).find((each) => each.some((word) => SCENE_TOOL.test(word))) ??
     shellCommands(command).find((each) => each.some((word) => TESTS.test(word) || word === "pytest"));
   if (!words) return null;
+  // a help page changes nothing, so it is not an edit the record should list
+  if (words.includes("--help") || words.includes("-h")) return null;
   const at = words.findIndex((word) => SCENE_TOOL.test(word));
   const tool = at >= 0 ? basename(words[at]) : "tests";
   const op = at >= 0 ? (words[at + 1] ?? "") : "";
   const prim = words[words.indexOf("--prim-path") + 1] ?? words[words.indexOf("--workflow") + 1] ?? "";
-  return { tool, op, prim: words.includes("--prim-path") || words.includes("--workflow") ? prim : (words[at + 2] ?? ""),
+  // a bare operand names the prim; an option or a shell redirect (2>&1) does not
+  const operand = /^[^->&|;][^>&|;]*$/.test(words[at + 2] ?? "") ? words[at + 2] : "";
+  return { tool, op, prim: words.includes("--prim-path") || words.includes("--workflow") ? prim : operand,
     // the bake's words as the shell passed them (a trailing 2>&1 is not the user's)
     ...(tool === "bridge.sh" && op === "bake" ? { words: words[at + 3] ?? "" } : {}),
     command: words.join(" ").slice(0, 200), lines: String(output ?? "").split("\n").map((line) => line.trim()),
