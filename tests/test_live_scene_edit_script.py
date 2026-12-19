@@ -2292,3 +2292,26 @@ def test_joint_commands_read_the_authoring_marker_stored_as_json(stored) -> None
     exec(compile(code[start:end], "marker", "exec"), namespace)  # noqa: S102 - the generated Kit lines
     expected = json.loads(stored) if isinstance(stored, str) else dict(stored or {})
     assert namespace["marker"] == expected
+
+
+def test_asset_loads_wait_longer_for_kit_and_a_timeout_says_the_outcome_is_unknown(monkeypatch, capsys) -> None:
+    """WF-AI-023 (Dec-19): add-known-asset gave up after 30 s, exited 1, and Kit still added the table."""
+    module = _load_script()
+    waits = []
+    monkeypatch.setattr(module, "_send", lambda code, timeout: waits.append(timeout))
+    monkeypatch.setattr(module, "_mark_prim_added", lambda args: None)
+    asset = ["add-known-asset", "--asset", "surgical_table", "--prim-path", "/World/envs/env_0/Table"]
+    assert module.main(asset) == 0
+    assert module.main(["--timeout", "45", *asset]) == 0
+    assert waits == [module.ASSET_LOAD_TIMEOUT_S, 45.0]
+    clock = iter([0.0, 200.0])
+    monkeypatch.setattr(module.time, "monotonic", lambda: next(clock))
+
+    def timed_out(code, timeout):
+        raise subprocess.CalledProcessError(1, ["isaacsim_send.py"])
+
+    monkeypatch.setattr(module, "_send", timed_out)
+    with pytest.raises(subprocess.CalledProcessError):
+        module.main(asset)
+    err = capsys.readouterr().err
+    assert "outcome is unknown" in err and "inspect --prim-path /World/envs/env_0/Table" in err
