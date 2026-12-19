@@ -948,6 +948,9 @@ test("a scene-edit turn's reply ends with the record of what the helpers printed
   await ran("./local-agent/bridge.sh status my_workflow", "bridge: ready scene=my_workflow pid=7 port=8226");
   await ran("arena/.venv/bin/python scripts/live_scene_edit.py add-cube --prim-path /World/G --position -1,0,0",
     "live_scene_edit.py add-cube: error: argument --color", 2);
+  // WF-AI-023 (Dec-20): help pages and a redirect were listed as edits
+  await ran("arena/.venv/bin/python scripts/live_scene_edit.py add-known-asset --help 2>&1", "usage: live_scene_edit.py add-known-asset");
+  await ran("arena/.venv/bin/python scripts/live_scene_edit.py activate-camera 2>&1", "error: --prim-path is required", 2);
   await ran("arena/.venv/bin/python scripts/live_scene_edit.py add-known-asset --asset surgical_table --prim-path /World/envs/env_0/T",
     "live_edit_complete prim=/World/envs/env_0/T");
   await ran("arena/.venv/bin/python scripts/live_scene_edit.py add-known-asset --asset surgical_table --prim-path /World/envs/env_0/U",
@@ -966,7 +969,7 @@ test("a scene-edit turn's reply ends with the record of what the helpers printed
   const output = { text: "Done: the table is baked." };
   await hooks["experimental.text.complete"]({ sessionID: "ses_a" }, output);
   for (const line of ["Skills used: i4h-workflow-scene-edit", "bridge: ready scene=my_workflow",
-    "Edits applied live: add-known-asset /World/envs/env_0/T; failed (not applied): add-cube /World/G; timed out, outcome unknown (inspect it): add-known-asset /World/envs/env_0/U",
+    "Edits applied live: add-known-asset /World/envs/env_0/T; failed (not applied): add-cube /World/G; activate-camera; timed out, outcome unknown (inspect it): add-known-asset /World/envs/env_0/U",
     "authorized by the user's words", "apply_authored_snapshot applied: 1 authored items",
     "pytest tests/test_scene.py -q (exit 0)", "vlcheck verdict: Yes, a surgical table is visible.",
     "verify_bake passed items=1", "Dynamic rollout: none run", "bridge: stopped scene=my_workflow",
