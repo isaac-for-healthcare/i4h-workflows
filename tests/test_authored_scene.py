@@ -41,7 +41,13 @@ def runtime(monkeypatch):
             self.func = clone(spawn)
             self.__dict__.update(kwargs)
 
+    def reset_scene_to_default(env, env_ids, reset_joint_targets=False):
+        pass
+
     class Robot:
+        event_config = None
+        camera_config = None
+
         def __init__(self, **kwargs):
             self.scene_config = SimpleNamespace(
                 robot=SimpleNamespace(spawn=Cfg(), init_state=SimpleNamespace(joint_pos={"joint.*": 1.2}))
@@ -78,6 +84,21 @@ def runtime(monkeypatch):
         "isaaclab_arena.assets.asset": {"Asset": object},
         "isaaclab_arena.utils.pose": {"Pose": SimpleNamespace},
         "pxr": {"Gf": SimpleNamespace(), "Usd": SimpleNamespace()},
+        "isaaclab.envs": {},
+        "isaaclab.envs.mdp": {"reset_scene_to_default": reset_scene_to_default},
+        "isaaclab.managers": {"EventTermCfg": SimpleNamespace},
+        # Arena merges configclass instances; for the test, keep every term of each input.
+        "isaaclab_arena.utils.configclass": {
+            "combine_configclass_instances": lambda name, *parts: SimpleNamespace(
+                **{
+                    k: getattr(part, k)
+                    for part in parts
+                    if part is not None
+                    for k in dir(part)
+                    if not k.startswith("_")
+                }
+            )
+        },
     }
     for name, attributes in modules.items():
         module = ModuleType(name)
@@ -181,3 +202,50 @@ def test_old_source_without_joint_positions_keeps_its_initial_pose(runtime):
         (item("known_asset", "robot", preset="franka_ultrasound"),), enable_cameras=False
     )
     assert robot.scene_config.robot.init_state.joint_pos == {"joint.*": 1.2}
+
+
+def test_reopened_franka_resets_to_its_saved_joints(runtime):
+    """WF-AI-078 (Dec-19): the reopened Franka arm drifted from its saved joints; its embodiment resets no joints."""
+    module, _, _ = runtime
+    _, robot = module.build_authored_content(
+        (item("known_asset", "robot", preset="franka_ultrasound", joint_positions={"panda_joint1": 1.5}),),
+        enable_cameras=True,
+    )
+    term = robot.event_config.reset_to_saved_joints
+    assert term.mode == "reset" and term.func.__name__ == "reset_scene_to_default"
+    assert term.params == {"reset_joint_targets": True}
+
+
+def test_a_robot_that_resets_its_joints_gets_no_second_reset(runtime):
+    module, _, Robot = runtime
+
+    def reset_all_articulation_joints(env, env_ids):
+        pass
+
+    own = SimpleNamespace(reset_all=SimpleNamespace(mode="reset", func=reset_all_articulation_joints))
+    Robot.event_config = own
+    _, robot = module.build_authored_content((item("known_asset", "robot", preset="g1"),), enable_cameras=True)
+    assert robot.event_config is own
+
+
+@pytest.mark.parametrize("alias, key", [("room_camera", "authored_room_camera"), ("side_camera", "side_camera")])
+def test_an_authored_camera_named_like_the_robot_rig_keeps_its_own_key(runtime, alias, key):
+    """WF-AI-078 (Dec-19): the authored RoomCamera (alias room_camera) vanished behind the Franka rig's room_camera."""
+    module, _, Robot = runtime
+    Robot.camera_config = SimpleNamespace(room_camera=object(), wrist_camera=object())
+    camera = item(
+        "camera",
+        "camera",
+        alias=alias,
+        resolution=(640, 480),
+        focal_length=47,
+        focus_distance=3,
+        horizontal_aperture=22,
+        vertical_aperture=16,
+        clipping_range_m=(0.1, 10),
+    )
+    assets, _ = module.build_authored_content(
+        (item("known_asset", "robot", preset="franka_ultrasound"), camera), enable_cameras=True
+    )
+    assert [asset.name for asset in assets] == [key]
+    assert assets[0].cfg.prim_path == "{ENV_REGEX_NS}/Camera"
