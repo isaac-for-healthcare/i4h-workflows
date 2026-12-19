@@ -156,6 +156,43 @@ def test_red_cube_and_relative_scale_are_separate_operations() -> None:
     assert scale_args.command == "scale-by"
 
 
+
+def test_vector_options_take_negative_values_as_documented(tmp_path, monkeypatch) -> None:
+    """`--position -0.5,0,0.2` is a position, not another option: the agent typed it and argparse refused it."""
+    module = _load_script()
+    sent = _fake_checkout(tmp_path, module, monkeypatch)
+    argv = [
+        "add-cube", "--prim-path", "/World/envs/env_0/GreenBox", "--size-xyz", "0.2,0.2,0.2",
+        "--position", "-0.5,0.0,0.2", "--color", "0.0,1.0,0.0",
+    ]
+    assert module.main(argv) == 0
+    assert len(sent) == 1 and "-0.5" in sent[0]
+    args = module.build_parser().parse_args(
+        module._join_negative_values(
+            ["set-transform", "--prim-path", "/World/envs/env_0/G1", "--position", "-1.5, -1.5, 0", "--rotation", "-90,0,0"]
+        )
+    )
+    assert args.position == (-1.5, -1.5, 0.0) and args.rotation == (-90.0, 0.0, 0.0)
+    assert module._join_negative_values(["inspect", "--prim-path", "-not-a-number"]) == [
+        "inspect", "--prim-path", "-not-a-number"
+    ]
+    view = module.build_parser().parse_args(
+        module._join_negative_values(["set-view", "--eye", "-2.5e0,-1,1.5", "--target", "-0.1,0,0.4"])
+    )
+    assert view.eye == (-2.5, -1.0, 1.5) and view.target == (-0.1, 0.0, 0.4)
+    camera = module.build_parser().parse_args(
+        module._join_negative_values(
+            ["camera-from-view", "--prim-path", "/World/envs/env_0/Cam", "--clipping-range", "0.01,100"]
+        )
+    )
+    assert camera.clipping_range == (0.01, 100.0)
+    for argv in (
+        ["set-transform", "--prim-path", "/World/envs/env_0/G1", "--position", "-1,2"],  # two values
+        ["set-transform", "--prim-path", "/World/envs/env_0/G1", "--position", "--rotation", "0,0,90"],  # missing
+    ):
+        with pytest.raises(SystemExit):
+            module.build_parser().parse_args(module._join_negative_values(argv))
+
 def test_rigid_cube_applies_live_rigid_body_and_mass() -> None:
     module = _load_script()
     args = module.build_parser().parse_args(
