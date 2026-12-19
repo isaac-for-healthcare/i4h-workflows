@@ -2241,9 +2241,10 @@ def test_set_joints_poses_a_robot_by_name_and_reads_the_measured_joints_back() -
     assert args.before is module._mark_live_edit  # a new pose voids earlier camera checks
     code = args.code_builder(args)
     compile(code, "set_joints", "exec")
-    assert "pose_usd_preview(prim, target)" in code  # a USD preview: Arena's forward kinematics
+    # a USD preview: Arena's forward kinematics, limits checked first and the links put back on a failed pose
+    assert "pose_usd_preview_checked(prim, target)" in code
     assert "write_joint_position_to_sim_index" in code  # a robot the scene manages: Isaac Lab's joint state
-    assert "soft_joint_pos_limits" in code and "usd_joint_positions(prim)" in code  # limits on both paths
+    assert "soft_joint_pos_limits" in code and "pose_usd_preview_checked" in code  # limits on both paths
     assert code.index("after = robot_joint_positions") < code.index("live_edit_complete")
     assert "did not take the joint pose" in code
     state = module.build_parser().parse_args(["joint-state", "--prim-path", "/World/envs/env_0/Robot"])
