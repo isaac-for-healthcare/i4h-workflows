@@ -1771,8 +1771,32 @@ def _refuse_evidence_output(args: argparse.Namespace) -> None:
         raise SystemExit(f"{args.command}: --output-path {path} would replace visual-check evidence; no operation ran")
 
 
+# The options whose value is a comma-separated number list (place-facing --target is a prim path, not one of them).
+VECTOR_OPTIONS = {"--position", "--rotation", "--scale", "--size-xyz", "--color", "--eye", "--clipping-range"}
+VECTOR_COMMANDS_WITH_TARGET = {"set-view"}
+# A value list that starts with a minus sign: argparse reads "-0.5,0.0,0.2" after an option as another option.
+NEGATIVE_VALUES = re.compile(r"^-(?:\d|\.\d)[\d.eE+-]*(?:,\s*[-+]?[\d.eE+-]+)*$")
+
+
+def _join_negative_values(argv: list[str]) -> list[str]:
+    """`--position -0.5,0,0.2` as `--position=-0.5,0,0.2`, so the documented vector options take negative values."""
+    joined: list[str] = []
+    vector_options = VECTOR_OPTIONS | ({"--target"} if any(word in VECTOR_COMMANDS_WITH_TARGET for word in argv) else set())
+    index = 0
+    while index < len(argv):
+        word = argv[index]
+        following = argv[index + 1] if index + 1 < len(argv) else None
+        if word in vector_options and following is not None and NEGATIVE_VALUES.match(following):
+            joined.append(f"{word}={following}")
+            index += 2
+            continue
+        joined.append(word)
+        index += 1
+    return joined
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    args = build_parser().parse_args(_join_negative_values(list(sys.argv[1:] if argv is None else argv)))
     _refuse_evidence_output(args)
     if getattr(args, "size_xyz", None) is not None and any(value <= 0.0 for value in args.size_xyz):
         raise SystemExit("--size-xyz requires three positive values")
