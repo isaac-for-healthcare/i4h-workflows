@@ -417,6 +417,104 @@ print("place_facing target_center_xy=" + str(center) + " target_half_extents_xy=
 """ + _visible_tail(args.prim_path, steps=args.steps)
 
 
+def _robot_names() -> dict[str, str]:
+    return {name: preset.embodiment.robot_name for name, preset in AUTHORING_ASSETS.items() if preset.embodiment}
+
+
+def _robot_joint_prelude(path: str) -> str:
+    """Kit-side: the live robot at ``path``, its registered robot name and whether Isaac Lab manages it."""
+    return f"""
+import json
+import omni.usd
+from isaacsim.core.experimental.utils import app as app_utils
+from i4h_arena.authoring_joints import pose_usd_preview, robot_joint_positions, usd_joint_positions
+from i4h_arena.ui.live import current_env
+stage = omni.usd.get_context().get_stage()
+path = {path!r}
+prim = stage.GetPrimAtPath(path)
+if not prim or not prim.IsValid():
+    raise RuntimeError("missing prim: " + path)
+robot_names = {_literal(_robot_names())}
+marker = dict(prim.GetCustomDataByKey("i4h_authoring") or {{}})
+robot_name = robot_names.get(marker.get("preset"))
+if robot_name is None:
+    env = current_env()
+    names = [name for name, robot in (env.scene.articulations.items() if env is not None else [])
+             if __import__("re").fullmatch(robot.cfg.prim_path, path)]
+    robot_name = names[0] if len(names) == 1 else None
+if robot_name is None:
+    raise RuntimeError(path + " is not a catalogued robot added with add-known-asset or a robot of the scene")
+"""
+
+
+def _joint_state_code(args: argparse.Namespace) -> str:
+    return (
+        _robot_joint_prelude(args.prim_path)
+        + """
+print("joint_positions " + json.dumps(robot_joint_positions(prim, robot_name), sort_keys=True))
+print("configured_joint_positions " + json.dumps(robot_joint_positions(prim, robot_name, initial=True), sort_keys=True))
+"""
+    )
+
+
+def _set_joints_code(args: argparse.Namespace) -> str:
+    """Pose a robot by named joints: a USD preview through Arena's forward kinematics, a robot the scene manages
+    through Isaac Lab's joint state; then read the measured joints back and refuse a pose that did not take."""
+    requested = dict(args.joint)
+    return (
+        _robot_joint_prelude(args.prim_path)
+        + f"""
+requested = {_literal(requested)}
+before = robot_joint_positions(prim, robot_name)
+unknown = sorted(set(requested) - set(before))
+if unknown:
+    raise RuntimeError("unknown joints " + str(unknown) + "; this robot's joints are " + str(sorted(before)))
+target = dict(before)
+target.update(requested)
+env = current_env()
+robot = env.scene.articulations.get(robot_name) if env is not None else None
+if robot is not None and __import__("re").fullmatch(robot.cfg.prim_path, path):
+    import torch
+    from i4h_arena.authoring_joints import _environment_row
+    from i4h_arena.tensor_utils import to_torch
+    row = _environment_row(env.scene, path)
+    if row is None:
+        raise RuntimeError("cannot tell which environment's robot is at " + path)
+    limits = to_torch(robot.data.soft_joint_pos_limits)[row].detach().cpu().tolist()
+    for index, name in enumerate(robot.joint_names):
+        lower, upper = limits[index]
+        if name in requested and not lower - 1e-6 <= requested[name] <= upper + 1e-6:
+            raise RuntimeError("joint " + name + " = " + str(requested[name]) + " is outside its limits ["
+                               + str(lower) + ", " + str(upper) + "]")
+    current = to_torch(robot.data.joint_pos)[row : row + 1].clone()
+    for index, name in enumerate(robot.joint_names):
+        current[0, index] = float(target[name])
+    robot.write_joint_position_to_sim_index(position=current, env_ids=torch.tensor([row], device=current.device))
+else:
+    pose_usd_preview(prim, target)
+    usd_joint_positions(prim)  # refuses a pose outside the joint limits or one its links cannot hold
+app_utils.update_app(steps={args.steps})
+after = robot_joint_positions(prim, robot_name)
+off = {{name: after[name] for name in requested if abs(after[name] - requested[name]) > 1e-3}}
+if off:
+    raise RuntimeError("the robot did not take the joint pose: measured " + json.dumps(off, sort_keys=True))
+print("joint_positions_before " + json.dumps(before, sort_keys=True))
+print("joint_positions " + json.dumps(after, sort_keys=True))
+"""
+        + _visible_tail(args.prim_path, steps=args.steps)
+    )
+
+
+def _joint_value(raw: str) -> tuple[str, float]:
+    name, separator, value = raw.partition("=")
+    if not separator or not name.strip():
+        raise argparse.ArgumentTypeError("expected <joint name>=<value in radians or metres>")
+    number = float(value)
+    if not math.isfinite(number):
+        raise argparse.ArgumentTypeError("expected a finite joint value")
+    return name.strip(), number
+
+
 def _scale_by_code(args: argparse.Namespace) -> str:
     return f"""
 import omni.usd
@@ -1855,6 +1953,21 @@ def build_parser() -> argparse.ArgumentParser:
     capture_viewport.add_argument("--output-path", required=True)
     capture_viewport.add_argument("--check", metavar="RUBRIC", help="judge the capture with local-agent/vlcheck.py")
     capture_viewport.set_defaults(code_builder=_capture_viewport_code, after=_visual_check)
+
+    joint_state = subparsers.add_parser(
+        "joint-state", help="print one live robot's measured and configured joint positions (radians / metres)"
+    )
+    joint_state.add_argument("--prim-path", required=True)
+    joint_state.set_defaults(code_builder=_joint_state_code)
+
+    set_joints = subparsers.add_parser(
+        "set-joints", help="pose one live robot by named joints within their limits, then print the measured joints"
+    )
+    set_joints.add_argument("--prim-path", required=True)
+    set_joints.add_argument(
+        "--joint", type=_joint_value, action="append", required=True, help="<name>=<value>, repeat per joint"
+    )
+    set_joints.set_defaults(code_builder=_set_joints_code, before=_mark_live_edit)
 
     inspect = subparsers.add_parser("inspect", help="print one live prim's type and world bounds")
     inspect.add_argument("--prim-path", required=True)
