@@ -256,9 +256,16 @@ stop_bridge() {
         return 1
     fi
     [[ -s "$(bake_file "$workflow")" || -s "$(baked_file "$workflow")" ]] && baked=1
-    rm -f "$(pid_file "$workflow")" "$(bake_file "$workflow")" "$(baked_file "$workflow")" "$(apply_file "$workflow")" "$(applied_file "$workflow")"
+    # The snapshot's apply grant outlives the stop: the sources are patched and tested between this stop and the
+    # reopen (below). The next start clears it, so it never reaches a later session.
+    rm -f "$(pid_file "$workflow")" "$(bake_file "$workflow")" "$(baked_file "$workflow")"
     echo "bridge: stopped scene=$workflow"
     run_dir="$(cat "$(run_file "$workflow")" 2>/dev/null || true)"
+    if [[ -s "$(apply_file "$workflow")" ]]; then
+        echo "bridge: the bake of $workflow is not applied yet: run arena/.venv/bin/python" \
+            "scripts/apply_authored_snapshot.py $workflow ${run_dir:-<run dir>}/live_scene.json before the reopen" \
+            "(its grant lasts until the next start)"
+    fi
     if [[ -n "$baked" && -n "$run_dir" && -f "$run_dir/live_scene.json" ]]; then
         echo "bridge: baked session; once its sources are edited and tested, reopen once with" \
             "./local-agent/bridge.sh start $workflow and run arena/.venv/bin/python scripts/live_scene_edit.py" \
@@ -266,10 +273,6 @@ stop_bridge() {
     fi
 }
 
-# Record that the user's own message asked to bake, save or persist the open session's live edits, so the
-# Local Agent may export them once (NVBug 7083316). The quote comes from the model, which this cannot check
-# against the user's messages: it is a keyword check that the quote asks for it (a verb no negation such as
-# "don't" or "no need to" comes just before), kept in the run directory as bake_request.txt.
 # Whether the words are one or more whole sentences of the user's message of this turn, which the Local Agent's
 # plugin keeps in $STATE_DIR/user-message.txt (NVBug 7083316). The same rule as the plugin's userAskedThis.
 user_words() {
@@ -298,6 +301,10 @@ sys.exit(1)
 PY
 }
 
+# Record that the user's own message asked to bake, save or persist the open session's live edits, so the
+# Local Agent may export them once (NVBug 7083316). Under the Local Agent the words must be the user's own
+# (user_words); for anyone it is also a keyword check that the quote asks for it (a verb no negation such as
+# "don't" or "no need to" comes just before), kept in the run directory as bake_request.txt.
 bake_bridge() {
     local workflow="$1" request="$2" pid run_dir remaining
     local verbs='(bake|baked|baking|save|saved|saving|persist|persisted|persisting)'
