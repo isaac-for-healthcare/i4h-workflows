@@ -335,3 +335,34 @@ def test_preview_slider_is_not_wrapped_like_an_angle():
     slider.CreateUpperLimitAttr(6.6)
     with pytest.raises(ValueError, match="outside limits"):
         usd_joint_positions(root)
+
+
+def test_a_preview_pose_outside_limits_is_refused_before_anything_moves():
+    """WF-AI-078 (Dec-19): set-joints wrote an out-of-limit pose, then every later joint read refused the robot."""
+    from i4h_arena.authoring_joints import pose_usd_preview_checked, usd_joint_limits
+
+    stage, root = robot_stage()
+    joint = UsdPhysics.RevoluteJoint(stage.GetPrimAtPath(str(root.GetPath()) + "/hinge"))
+    joint.CreateLowerLimitAttr(-30.0)
+    joint.CreateUpperLimitAttr(60.0)
+    assert usd_joint_limits(root)["hinge"] == pytest.approx((math.radians(-30), math.radians(60)))
+    before = usd_joint_positions(root)
+    with pytest.raises(ValueError, match="outside its limits.*nothing was moved"):
+        pose_usd_preview_checked(root, {"hinge": -1.0, "slider": 0.3})
+    assert usd_joint_positions(root) == pytest.approx(before)
+
+
+def test_a_preview_pose_that_fails_after_posing_is_rolled_back(monkeypatch):
+    from i4h_arena import authoring_joints
+
+    stage, root = robot_stage()
+    before = usd_joint_positions(root)
+    arm = str(root.GetPath()) + "/Arm"
+
+    def off_axis(root, joint_positions):  # a pose its links cannot hold: the arm shifted off its hinge
+        _move(stage, arm, Gf.Matrix4d().SetTranslate(Gf.Vec3d(0.5, 0, 0)))
+
+    monkeypatch.setattr(authoring_joints, "pose_usd_preview", off_axis)
+    with pytest.raises(ValueError, match="cannot hold"):
+        authoring_joints.pose_usd_preview_checked(root, {"hinge": 0.2})
+    assert usd_joint_positions(root) == pytest.approx(before)

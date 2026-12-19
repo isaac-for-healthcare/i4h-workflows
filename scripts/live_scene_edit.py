@@ -502,8 +502,9 @@ if robot is not None and __import__("re").fullmatch(robot.cfg.prim_path, path):
         current[0, index] = float(target[name])
     robot.write_joint_position_to_sim_index(position=current, env_ids=torch.tensor([row], device=current.device))
 else:
-    pose_usd_preview(prim, target)
-    usd_joint_positions(prim)  # refuses a pose outside the joint limits or one its links cannot hold
+    from i4h_arena.authoring_joints import pose_usd_preview_checked
+    # limits first, and the links put back on a failed pose: a refused edit must leave nothing behind
+    pose_usd_preview_checked(prim, target)
 app_utils.update_app(steps={args.steps})
 after = robot_joint_positions(prim, robot_name)
 off = {{name: after[name] for name in requested if abs(after[name] - requested[name]) > 1e-3}}
