@@ -191,7 +191,7 @@ export function sceneRecord(log, skills = []) {
   const applied = find(/^apply_authored_snapshot (?:applied|would apply):/);
   const refusedApply = find(/^apply_authored_snapshot: /);
   const tests = log.filter((entry) => entry.tool === "tests");
-  const visual = find(/^(?:vlcheck verdict: |visual validation deferred: |bake_visual )/);
+  const visual = find(/^(?:vlcheck verdict: |visual validation (?:deferred|unverified): |bake_visual )/);
   const verify = find(/^verify_bake (?:passed|FAILED) /);
   const mismatches = find(/^bake_mismatch /);
   const joints = find(/^(?:joint_positions|configured_joint_positions) \{/);
