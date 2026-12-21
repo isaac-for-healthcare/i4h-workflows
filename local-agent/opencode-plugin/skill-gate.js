@@ -9,7 +9,7 @@
 
 import { readFileSync } from "node:fs";
 
-import { executionPolicy, toolPaths } from "./execution-policy.js";
+import { RECORD_HEADER, executionPolicy, toolPaths } from "./execution-policy.js";
 import { profileApproval } from "./profile-approval.js";
 import { shellCommands, isInspection } from "./shell-commands.js";
 
@@ -225,8 +225,12 @@ export const I4hSkillGate = async ({ client } = {}) => {
     "experimental.text.complete": async (input, output) => {
       await safety["experimental.text.complete"]?.(input, output);
       const record = await sceneRecordFor(input.sessionID, [...await sessionSkills(input.sessionID)].sort());
-      if (record && !String(output.text ?? "").includes("Scene-edit record (from this turn's helper output):")) {
-        output.text = `${output.text ?? ""}\n\n${record}`;
+      if (record) {
+        // The record is rebuilt from the helper output every time: a section the reply already carries under its
+        // header, whether the model wrote it or an earlier call of this hook appended it, is replaced, never kept.
+        const text = String(output.text ?? "");
+        const at = text.indexOf(RECORD_HEADER);
+        output.text = `${(at >= 0 ? text.slice(0, at) : text).replace(/\s+$/, "")}\n\n${record}`;
       }
     },
     "experimental.session.compacting": async (input) => {

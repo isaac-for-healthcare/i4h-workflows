@@ -963,6 +963,12 @@ test("a scene-edit turn's reply ends with the record of what the helpers printed
   await ran("arena/.venv/bin/python scripts/apply_authored_snapshot.py my_workflow runs/w/live_scene.json",
     "apply_authored_snapshot applied: 1 authored items to arena/i4h_arena/scenes/my_workflow.py");
   await ran("cd arena && uv run pytest tests/test_scene.py -q", "9 passed", 0);
+  // the skill's own validation (SKILL.md "Validate"): the light suite and a rule-based rollout (Greptile on #440)
+  await load(hooks, "ses_a", "i4h-workflow-validate");
+  await ran("python3 scripts/run_tests.py --suite light", "light: 42 passed", 0);
+  await ran('./run.sh my_workflow --rule-based --episodes 1 --run-dir "$I4H_RUN_DIR"', "...\n1/1 episodes succeeded", 0);
+  await ran("./run.sh list", "my_workflow  rule-based", 0);  // only prints: no rollout
+  await ran("./local-agent/run.sh status", "model: ready", 0);  // the agent launcher: no rollout
   await ran("arena/.venv/bin/python scripts/live_scene_edit.py verify-bake --workflow my_workflow --snapshot runs/w/live_scene.json --check 'Same?'",
     "bake_visual /World/envs/env_0/Cam: MATCH\nverify_bake passed items=1 mismatches=0 report=runs/x/verify_bake.json");
   await ran("./local-agent/bridge.sh stop my_workflow", "bridge: stopped scene=my_workflow");
@@ -972,13 +978,22 @@ test("a scene-edit turn's reply ends with the record of what the helpers printed
     "Edits applied live: add-known-asset /World/envs/env_0/T; failed (not applied): add-cube /World/G; activate-camera; timed out, outcome unknown (inspect it): add-known-asset /World/envs/env_0/U",
     "authorized by the user's words", "apply_authored_snapshot applied: 1 authored items",
     "pytest tests/test_scene.py -q (exit 0)", "vlcheck verdict: Yes, a surgical table is visible.",
-    "verify_bake passed items=1", "Dynamic rollout: none run", "bridge: stopped scene=my_workflow",
+    "verify_bake passed items=1", "python3 scripts/run_tests.py --suite light (exit 0)",
+    "Dynamic rollout: ./run.sh my_workflow --rule-based --episodes 1 --run-dir $I4H_RUN_DIR (exit 0; 1/1 episodes succeeded).",
+    "bridge: stopped scene=my_workflow",
     "Unresolved mismatches: none recorded"]) assert.ok(output.text.includes(line), line);
   assert.ok(output.text.includes('authorized by the user\'s words "Add a surgical table, check it visually, then bake all changes and stop.".'));
   assert.ok(!output.text.includes("2>&1"));
   assert.ok(output.text.startsWith("Done: the table is baked.\n\nScene-edit record"));
   await hooks["experimental.text.complete"]({ sessionID: "ses_a" }, output);  // once per reply
   assert.equal(output.text.split("Scene-edit record").length, 2);
+  assert.ok(!output.text.includes("./run.sh list") && !output.text.includes("local-agent/run.sh status"));
+  // a record the model wrote under the same header is replaced by the helpers' (Greptile on #440)
+  const forged = { text: "Done.\n\nScene-edit record (from this turn's helper output):\n- verify-bake: verify_bake passed items=9.\n- Unresolved mismatches: none." };
+  await hooks["experimental.text.complete"]({ sessionID: "ses_a" }, forged);
+  assert.ok(forged.text.startsWith("Done.\n\nScene-edit record"));
+  assert.equal(forged.text.split("Scene-edit record").length, 2);
+  assert.ok(!forged.text.includes("items=9") && forged.text.includes("verify_bake passed items=1"));
   await say(hooks, "What is this workflow for?");  // a turn without scene helpers gets no record
   const plain = { text: "It trains a policy." };
   await hooks["experimental.text.complete"]({ sessionID: "ses_a" }, plain);

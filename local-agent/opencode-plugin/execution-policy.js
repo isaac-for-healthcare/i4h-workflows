@@ -176,16 +176,26 @@ function grant(text, state) {
 // reported from what the helpers printed in this turn, never from model prose: each turn that ran a scene-edit
 // helper ends its reply with this record, as pipeline turns end with their recorded result.
 const SCENE_TOOL = /(?:^|\/)(?:live_scene_edit\.py|bridge\.sh|authoring_info\.py|apply_authored_snapshot\.py)$/;
-const TESTS = /(?:^|\/)(?:pytest|ruff|py\.test)$|^-m$/;
+const TESTS = /(?:^|\/)(?:pytest|ruff|py\.test|run_tests\.py)$|^-m$/;
+// A workflow rollout through the root run.sh (SKILL.md "Validate": ./run.sh <workflow> --rule-based --episodes 1);
+// local-agent/run.sh is the agent launcher, and list / show only print.
+const ROLLOUT = /(?:^|\/)run\.sh$/;
+const isRollout = (words) => {
+  const at = words.findIndex((word) => ROLLOUT.test(word) && !/(?:^|\/)local-agent\/run\.sh$/.test(word));
+  return at >= 0 && !["list", "show", "help", undefined].includes(words[at + 1]) ? at : -1;
+};
 
 function sceneEntry(command, output, exit) {
   const words = shellCommands(command).find((each) => each.some((word) => SCENE_TOOL.test(word))) ??
-    shellCommands(command).find((each) => each.some((word) => TESTS.test(word) || word === "pytest"));
+    shellCommands(command).find((each) => each.some((word) => TESTS.test(word) || word === "pytest")) ??
+    shellCommands(command).find((each) => isRollout(each) >= 0);
   if (!words) return null;
   // a help page changes nothing, so it is not an edit the record should list
   if (words.includes("--help") || words.includes("-h")) return null;
-  const at = words.findIndex((word) => SCENE_TOOL.test(word));
-  const tool = at >= 0 ? basename(words[at]) : "tests";
+  const scene = words.findIndex((word) => SCENE_TOOL.test(word));
+  const rollout = scene < 0 && !words.some((word) => TESTS.test(word) || word === "pytest") ? isRollout(words) : -1;
+  const at = scene >= 0 ? scene : rollout;
+  const tool = scene >= 0 ? basename(words[at]) : rollout >= 0 ? "rollout" : "tests";
   const op = at >= 0 ? (words[at + 1] ?? "") : "";
   const prim = words[words.indexOf("--prim-path") + 1] ?? words[words.indexOf("--workflow") + 1] ?? "";
   // a bare operand names the prim; an option or a shell redirect (2>&1) does not
@@ -197,10 +207,12 @@ function sceneEntry(command, output, exit) {
     exit: exit ?? null };
 }
 
+export const RECORD_HEADER = "Scene-edit record (from this turn's helper output):";
+
 const quote = (text) => `"${String(text).slice(0, 300)}"`;
 
 export function sceneRecord(log, skills = []) {
-  if (!log.some((entry) => entry.tool !== "tests")) return "";
+  if (!log.some((entry) => !["tests", "rollout"].includes(entry.tool))) return "";
   const find = (pattern) => log.flatMap((entry) => entry.lines.filter((line) => pattern.test(line)));
   const ok = (entry) => entry.exit === 0 || (entry.exit === null && entry.lines.some((line) => /_complete\b/.test(line)));
   const edits = log.filter((entry) => entry.tool === "live_scene_edit.py" &&
@@ -214,13 +226,17 @@ export function sceneRecord(log, skills = []) {
   const applied = find(/^apply_authored_snapshot (?:applied|would apply):/);
   const refusedApply = find(/^apply_authored_snapshot: /);
   const tests = log.filter((entry) => entry.tool === "tests");
+  const rollouts = log.filter((entry) => entry.tool === "rollout").map((entry) => {
+    const result = entry.lines.filter((line) => /\d+\/\d+ episodes succeeded/.test(line)).slice(-1)[0];
+    return `${entry.command} (exit ${entry.exit ?? "not recorded"}${result ? `; ${result}` : ""})`;
+  });
   const visual = find(/^(?:vlcheck verdict: |visual validation (?:deferred|unverified): |bake_visual )/);
   const verify = find(/^verify_bake (?:passed|FAILED) /);
   const mismatches = find(/^bake_mismatch /);
   const joints = find(/^(?:joint_positions|configured_joint_positions) \{/);
   const bridge = find(/^bridge: (?:ready|stopped|no managed|not ready|baked session|the bake of)/);
   const stopped = find(/^bridge: stopped scene=/);
-  return ["Scene-edit record (from this turn's helper output):",
+  return [RECORD_HEADER,
     `- Skills used: ${skills.length ? skills.join(", ") : "none recorded"}.`,
     `- Live session / bridge: ${bridge.length ? bridge.slice(-3).join(" | ") : "no bridge status printed in this turn"}.`,
     `- Edits applied live: ${done.length ? done.join("; ") : "none"}${failed.length ? `; failed (not applied): ${failed.join("; ")}` : ""}${unknown.length ? `; timed out, outcome unknown (inspect it): ${unknown.join("; ")}` : ""}.`,
@@ -230,7 +246,7 @@ export function sceneRecord(log, skills = []) {
     `- Visual checks (vlcheck): ${visual.length ? visual.join(" | ") : "none in this turn"}.`,
     `- Joints: ${joints.length ? joints.slice(-2).join(" | ") : "none measured in this turn"}.`,
     `- verify-bake: ${verify.length ? verify.join(" | ") : "not run in this turn"}.`,
-    "- Dynamic rollout: none run in this turn.",
+    `- Dynamic rollout: ${rollouts.length ? rollouts.join("; ") : "none run in this turn"}.`,
     `- Stop: ${stopped.length ? stopped.join(" | ") : "session left running"}.`,
     `- Unresolved mismatches: ${mismatches.length ? mismatches.join(" | ") : "none recorded"}.`].join("\n");
 }
