@@ -249,3 +249,35 @@ def test_an_authored_camera_named_like_the_robot_rig_keeps_its_own_key(runtime, 
     )
     assert [asset.name for asset in assets] == [key]
     assert assets[0].cfg.prim_path == "{ENV_REGEX_NS}/Camera"
+
+
+def test_a_renamed_authored_camera_never_takes_another_authored_key(runtime):
+    """Greptile on #440: room_camera and authored_room_camera both passed the snapshot checks; renaming the first to
+    authored_room_camera left two cameras under one key, so the reopened scene kept only one."""
+    module, _, Robot = runtime
+    Robot.camera_config = SimpleNamespace(room_camera=object(), wrist_camera=object())
+
+    def camera(alias, path):
+        return item(
+            "camera",
+            path,
+            alias=alias,
+            resolution=(640, 480),
+            focal_length=47,
+            focus_distance=3,
+            horizontal_aperture=22,
+            vertical_aperture=16,
+            clipping_range_m=(0.1, 10),
+        )
+
+    assets, _ = module.build_authored_content(
+        (
+            item("known_asset", "robot", preset="franka_ultrasound"),
+            camera("room_camera", "camera_a"),
+            camera("authored_room_camera", "camera_b"),
+        ),
+        enable_cameras=True,
+    )
+    names = [asset.name for asset in assets]
+    assert len(set(names)) == len(names) == 2
+    assert "authored_room_camera" in names and "room_camera" not in names

@@ -197,8 +197,16 @@ def build_authored_content(items: tuple[dict[str, Any], ...], *, enable_cameras:
         # Arena merges the scene, the embodiment's own scene and its camera rig field by field, so an authored item
         # named like one of the robot's (the Franka rig has a room_camera) would silently replace it or be replaced.
         # Keep the authored item under its own key; its prim path and authoring marker stay as saved.
-        taken = _field_names(embodiment.scene_config) | _field_names(getattr(embodiment, "camera_config", None))
+        # The new key must be free of the robot's fields and of every authored key, and is reserved once chosen:
+        # room_camera and an authored_room_camera must not both end up as authored_room_camera (Greptile on #440).
+        robot_fields = _field_names(embodiment.scene_config) | _field_names(getattr(embodiment, "camera_config", None))
+        taken = robot_fields | {asset.name for asset in assets}
         for asset in assets:
-            if asset.name in taken:
-                asset.name = f"authored_{asset.name}"
+            if asset.name not in robot_fields:
+                continue
+            name, index = f"authored_{asset.name}", 2
+            while name in taken:
+                name, index = f"authored_{asset.name}_{index}", index + 1
+            taken.add(name)
+            asset.name = name
     return assets, embodiment
