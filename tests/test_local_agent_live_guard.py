@@ -441,6 +441,44 @@ def test_bake_records_the_request_for_the_open_session(bridge_checkout, live_pid
     assert (run_dir / "bake_request.txt").read_text() == request_text + "\n"
 
 
+def test_a_local_agent_bake_takes_the_user_words_of_this_turn(bridge_checkout, live_pid) -> None:
+    """NVBug 7083316, WF-AI-078 at afcd077e: the agent reused an earlier turn's request, then wrote its own; also when
+    bridge.sh is called from inside a script, the words must be sentences of the message the plugin recorded."""
+    root, state, _ = bridge_checkout
+    (state / "my_workflow.pid").write_text(f"{live_pid}\n")
+    agent = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"} | {"I4H_LOCAL_AGENT": "1"}
+
+    def bake(words: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["bash", str(root / "local-agent" / "bridge.sh"), "bake", "my_workflow", words],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            env=agent,
+        )
+
+    assert bake("Bake it.").returncode == 2  # no recorded message: refused
+    (state / "user-message.txt").write_text(
+        "Move G1 to another pose. Save this second edit to the owning source, stop, and reopen.\n"
+    )
+    for words in ("Persist the current live scene edits", "save", "Move G1 to another pose"):
+        result = bake(words)
+        assert result.returncode == 2, words
+        assert "user's own words" in result.stderr
+    assert not (state / "my_workflow.bake").exists()
+    assert bake("Save this second edit to the owning source, stop, and reopen.").returncode == 0
+    assert bake("“Save this second edit to the owning source, stop, and reopen”").returncode == 0
+    # WF-AI-023 at ebd4c5e1: the message as OpenCode kept it, wrapped in quotes with escaped inner quotes.
+    (state / "user-message.txt").write_text(
+        '"Edit my_workflow live: add a surgical table and a room camera from the perspective view, check it visually, '
+        'then \\"Bake all changes and stop.\\""\n'
+    )
+    assert bake("Bake all changes and stop.").returncode == 0
+    assert bake("then bake all changes and stop").returncode == 2
+    # A person at the terminal (no Local Agent) records whatever they type, as before.
+    assert _bridge(root, "bake", "my_workflow", "Bake it.").returncode == 0
+
+
 def test_bake_needs_an_open_session(bridge_checkout) -> None:
     root, state, _ = bridge_checkout
 

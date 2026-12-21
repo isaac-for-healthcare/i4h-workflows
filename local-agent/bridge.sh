@@ -31,6 +31,8 @@ run_file() { printf '%s/%s.run-dir\n' "$STATE_DIR" "$1"; }
 # Local Agent's shell adapter refuses the bake steps of an open live session without it and, once a snapshot
 # step has succeeded, renames it to <scene>.baked so the next bake needs a new request (NVBug 7083316).
 bake_file() { printf '%s/%s.bake\n' "$STATE_DIR" "$1"; }
+apply_file() { printf '%s/%s.apply\n' "$STATE_DIR" "$1"; }
+applied_file() { printf '%s/%s.applied\n' "$STATE_DIR" "$1"; }
 baked_file() { printf '%s/%s.baked\n' "$STATE_DIR" "$1"; }
 # The run directory of the scene's newest bake while no verify-bake has finished for it. verify-bake runs in the
 # reopened session, which is a session of its own, so the start after that one no longer finds the bake as the
@@ -124,7 +126,7 @@ start_bridge() {
         exit 1
     fi
     # A new session starts live-only, whatever an earlier session was allowed to bake.
-    rm -f "$(bake_file "$workflow")" "$(baked_file "$workflow")"
+    rm -f "$(bake_file "$workflow")" "$(baked_file "$workflow")" "$(apply_file "$workflow")" "$(applied_file "$workflow")"
     readiness=0
     port_ready || readiness=$?
     if [[ "$readiness" == 2 ]]; then exit 1; fi
@@ -230,7 +232,7 @@ stop_bridge() {
     local workflow="$1" pid baked="" run_dir
     validate_workflow "$workflow"
     if ! pid="$(managed_pid "$workflow")" || ! kill -0 "$pid" 2>/dev/null; then
-        rm -f "$(pid_file "$workflow")" "$(bake_file "$workflow")" "$(baked_file "$workflow")"
+        rm -f "$(pid_file "$workflow")" "$(bake_file "$workflow")" "$(baked_file "$workflow")" "$(apply_file "$workflow")" "$(applied_file "$workflow")"
         echo "bridge: no managed session for $workflow"
         return
     fi
@@ -245,9 +247,16 @@ stop_bridge() {
         return 1
     fi
     [[ -s "$(bake_file "$workflow")" || -s "$(baked_file "$workflow")" ]] && baked=1
+    # The snapshot's apply grant outlives the stop: the sources are patched and tested between this stop and the
+    # reopen (below). The next start clears it, so it never reaches a later session.
     rm -f "$(pid_file "$workflow")" "$(bake_file "$workflow")" "$(baked_file "$workflow")"
     echo "bridge: stopped scene=$workflow"
     run_dir="$(cat "$(run_file "$workflow")" 2>/dev/null || true)"
+    if [[ -s "$(apply_file "$workflow")" ]]; then
+        echo "bridge: the bake of $workflow is not applied yet: run arena/.venv/bin/python" \
+            "scripts/apply_authored_snapshot.py $workflow ${run_dir:-<run dir>}/live_scene.json before the reopen" \
+            "(its grant lasts until the next start)"
+    fi
     if [[ -n "$baked" && -n "$run_dir" && -f "$run_dir/live_scene.json" ]]; then
         echo "bridge: baked session; once its sources are edited and tested, reopen once with" \
             "./local-agent/bridge.sh start $workflow and run arena/.venv/bin/python scripts/live_scene_edit.py" \
@@ -255,9 +264,48 @@ stop_bridge() {
     fi
 }
 
+# Whether the words are one or more whole sentences of the user's message of this turn, which the Local Agent's
+# plugin keeps in $STATE_DIR/user-message.txt (NVBug 7083316). The same rule as the plugin's userAskedThis.
+user_words() {
+    python3 - "$1" "$STATE_DIR/user-message.txt" <<'PY'
+import re
+import sys
+
+def unescape(text):
+    text = re.sub(r"\\([\"'`\\])", r"\1", text)
+    return text.replace("\u201c", '"').replace("\u201d", '"').replace("\u2018", "'").replace("\u2019", "'")
+
+
+def normalize(text):
+    return re.sub(r"\s+", " ", re.sub(r'["`]', "", unescape(text).lower())).strip()
+
+
+NEGATED = re.compile(r"(?:\b(?:do|does|did)n'?t|\b(?:do|does|did) not|\bnot|\bnever|\bno need to|\bwithout)\s*$")
+
+try:
+    message = open(sys.argv[2], encoding="utf-8").read()
+except OSError:
+    sys.exit(1)
+asked = re.sub(r"^[\s.,;:!?]+|[\s,;:]+$", "", normalize(sys.argv[1])).rstrip(".!?")
+raw = unescape(message).strip()
+for body in [raw, raw[1:-1]] if len(raw) > 1 and raw[0] == raw[-1] == '"' else [raw]:
+    for match in re.finditer(r'"([^"]+)"', body):
+        if not NEGATED.search(body[: match.start()].lower().rstrip()) and normalize(match.group(1)).rstrip(".!?") == asked:
+            sys.exit(0)
+parts = [part.strip() for part in re.split(r"(?<=[.!?])\s+|\n+", normalize(message)) if part.strip()]
+for first in range(len(parts)):
+    span = ""
+    for last in range(first, len(parts)):
+        span = f"{span} {parts[last]}" if span else parts[last]
+        if asked and span.rstrip(".!?") == asked:
+            sys.exit(0)
+sys.exit(1)
+PY
+}
+
 # Record that the user's own message asked to bake, save or persist the open session's live edits, so the
-# Local Agent may export them once (NVBug 7083316). The quote comes from the model, which this cannot check
-# against the user's messages: it is a keyword check that the quote asks for it (a verb no negation such as
+# Local Agent may export them once (NVBug 7083316). Under the Local Agent the words must be the user's own
+# (user_words); for anyone it is also a keyword check that the quote asks for it (a verb no negation such as
 # "don't" or "no need to" comes just before), kept in the run directory as bake_request.txt.
 bake_bridge() {
     local workflow="$1" request="$2" pid run_dir remaining
@@ -283,6 +331,11 @@ bake_bridge() {
         exit 2
     fi
     shopt -u nocasematch
+    if [[ "${I4H_LOCAL_AGENT:-}" == "1" ]] && ! user_words "$request"; then
+        echo "bridge: under the Local Agent the bake takes the user's own words from this turn's message, quoted whole" \
+            "(one or more of its sentences); these words are not in it, so the edits stay live-only" >&2
+        exit 2
+    fi
     printf '%s\n' "$request" > "$(bake_file "$workflow")"
     run_dir="$(cat "$(run_file "$workflow")" 2>/dev/null || true)"
     if [[ -n "$run_dir" && -d "$run_dir" ]]; then

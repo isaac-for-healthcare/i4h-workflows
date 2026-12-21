@@ -64,6 +64,8 @@ The shell bake quote is still a separate, model-written receipt; it is not proof
 
 Under the Local Agent, `live_scene_edit.py export-scene` also needs a capture in the run directory that `capture-camera` or `capture-viewport` checked with `--check "<rubric>"`, which runs `vlcheck.py` and records its verdict or that the check was deferred.
 
+The capture helper records the image digest and the check it performed. Export and bake verification reject records the helper did not write, records whose image or contents changed, and checks from another run; the execution guard refuses file-tool and ordinary shell writes to those records. If every fresh check is deferred, export runs the latest check again; if the vision model is still unavailable, report visual validation as deferred. A deferred check cannot establish a verified bake.
+
 ## Long sessions and the context window
 
 `run.sh agent --continue` and `--session` chains share one OpenCode session. OpenCode compacts (summarises) it once a request reaches about `I4H_AGENT_MAX_MODEL_LEN - I4H_AGENT_OUTPUT_LIMIT - I4H_AGENT_COMPACTION_RESERVED` tokens: 208896 for the Nemotron profiles and 153600 for `nvidia-hosted`.

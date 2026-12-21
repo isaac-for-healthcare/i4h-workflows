@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // User grants come only from nonsynthetic user messages. This is an omission
 // guard, not an OS sandbox against arbitrary code with the user's permissions.
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 
 import { isPipeline, isPipelineCommand, shellCommands } from "./shell-commands.js";
@@ -10,6 +10,132 @@ import { RunEvidence } from "./run-evidence.js";
 
 const STAGES = new Set(["mimic", "annotate", "replay", "visualize"]);
 const PRIVILEGED = /(?:^|[\s;&|(`"'])\\?(?:[^\s;&|()"']*\/)?(?:sudo|doas|pkexec|su)(?=[\s;&|)"']|$)/;
+
+// NVBug 7184853: visual-check evidence is written only by scripts/live_scene_edit.py (the record beside each capture,
+// its ledger, the verify-bake report, the bridge's state). The agent may read it, never create or change it. Like the
+// rest of this guard this covers ordinary commands, not arbitrary code; the helper checks the evidence itself too.
+const CHECK_EVIDENCE = /\.vlcheck\.json\b|\bverify_bake\.json\b|\bvlcheck-ledger\.jsonl\b|\.run\/local-agent-bridge(?:\/|\b|$)/;
+const READERS = new Set(["cat", "head", "tail", "less", "more", "grep", "rg", "jq", "ls", "stat", "wc", "file",
+  "sha256sum", "md5sum", "diff", "test", "["]);
+const FIND_WRITE_ACTIONS = /^-(?:delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)$/;
+// less writes its input to a log file with -o/-O (also attached, -ofile, or in a group, -SO file) or --log-file / --LOG-FILE.
+const LESS_LOG_OPTIONS = /^(?:-[^-]*[oO]|--(?:log-file|LOG-FILE)\b)/;
+
+// NVBug 7083316: the bake is authorized by the user's own words. `bridge.sh bake <scene> "<words>"` is accepted only
+// when the words are one or more whole sentences of the user's message of this turn, so the model can neither reuse an
+// earlier turn's request nor write one, and a "don't save" sentence stays a refusal (bridge.sh reads the negation).
+// OpenCode may keep a prompt with its quotes escaped (\"...\"), as in WF-AI-023: unescape before comparing.
+const unescape = (text) => String(text ?? "").replace(/\\(["'`\\])/g, "$1").replace(/[\u201c\u201d]/g, '"')
+  .replace(/[\u2018\u2019]/g, "'");
+const normalizeWords = (text) => unescape(text).toLowerCase().replace(/["`]/g, "").replace(/\s+/g, " ").trim();
+const sentences = (text) => normalizeWords(text).split(/(?<=[.!?])\s+|\n+/).map((part) => part.trim()).filter(Boolean);
+const NEGATED = /(?:\b(?:do|does|did)n['\u2019]?t|\b(?:do|does|did) not|\bnot|\bnever|\bno need to|\bwithout)\s*$/;
+// A segment the user put in double quotes is their instruction too ('then "Bake all changes and stop."'), unless a
+// negation comes right before it.
+const quotedSegments = (text) => {
+  const raw = unescape(text).trim();
+  // The message itself may arrive wrapped in one pair of quotes: look inside it as well.
+  const bodies = /^".*"$/s.test(raw) ? [raw, raw.slice(1, -1)] : [raw];
+  return bodies.flatMap((body) => [...body.matchAll(/"([^"]+)"/g)]
+    .filter((match) => !NEGATED.test(body.slice(0, match.index).toLowerCase().trimEnd()))
+    .map((match) => normalizeWords(match[1])));
+};
+
+export function userAskedThis(words, userText) {
+  const asked = normalizeWords(words).replace(/^[\s.,;:!?]+|[\s,;:]+$/g, "");
+  if (!asked) return false;
+  if (quotedSegments(userText).some((segment) => segment.replace(/[.!?]+$/, "") === asked.replace(/[.!?]+$/, ""))) return true;
+  const parts = sentences(userText);
+  for (let first = 0; first < parts.length; first++) {
+    let span = "";
+    for (let last = first; last < parts.length; last++) {
+      span = span ? `${span} ${parts[last]}` : parts[last];
+      if (span === asked || span.replace(/[.!?]+$/, "") === asked.replace(/[.!?]+$/, "")) return true;
+    }
+  }
+  return false;
+}
+
+// The user's message of this turn, for bridge.sh bake to check the words of a bake it records however it was called
+// (also from inside a script). The agent cannot write .run/local-agent-bridge (CHECK_EVIDENCE above).
+export function recordUserMessage(root, text) {
+  try {
+    const directory = resolve(root, ".run/local-agent-bridge");
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(resolve(directory, "user-message.txt"), `${text}\n`, { mode: 0o600 });
+  } catch { /* bridge.sh then refuses a Local Agent bake: no recorded message */ }
+}
+
+export function bakeRequests(command) {
+  return shellCommands(command)
+    .filter((words) => /(?:^|\/)local-agent\/bridge\.sh$/.test(words[0] ?? "") && words[1] === "bake")
+    .map((words) => ({ scene: words[2] ?? "", words: words[3] ?? "" }));
+}
+
+// NVBug 7083316: a scene's sources change only through the bake the user asked for. While its live session runs, a
+// hand write to the scene class or its manifest is refused unless this turn recorded the user's bake for that scene;
+// a scaffold (AUTHORED_ITEMS) is written only by scripts/apply_authored_snapshot.py, never by hand.
+const SCENE_SOURCE = /(?<![A-Za-z0-9_.-])arena\/i4h_arena\/scenes\/(?:manifest\/)?([A-Za-z0-9_.-]+)\.(?:py|ya?ml)\b/;
+
+function liveScene(root, scene) {
+  try {
+    const pid = Number(readFileSync(resolve(root, ".run/local-agent-bridge", `${scene}.pid`), "utf8").trim());
+    if (!Number.isInteger(pid) || pid <= 0) return false;
+    process.kill(pid, 0);
+    return true;
+  } catch { return false; }
+}
+
+function scaffold(root, scene) {
+  try { return /^AUTHORED_ITEMS\b/m.test(readFileSync(resolve(root, "arena/i4h_arena/scenes", `${scene}.py`), "utf8")); }
+  catch { return false; }
+}
+
+export function sceneSourceRefusal(paths, root, bakedThisTurn) {
+  for (const path of paths) {
+    const scene = String(path).match(SCENE_SOURCE)?.[1];
+    if (!scene || !liveScene(root, scene)) continue;
+    if (scaffold(root, scene)) return `i4h scene guard: ${scene} is a scaffold open live; its AUTHORED_ITEMS and manifest are ` +
+      "written only by scripts/apply_authored_snapshot.py after the user's bake (bridge.sh bake, export-scene, " +
+      "authoring_info.py snapshot). Never write them by hand; if the helper refuses, do what its message says or report it.";
+    if (!bakedThisTurn.has(scene)) return `i4h scene guard: ${scene} is open live and the user has not asked to bake, save ` +
+      "or persist in this message; its sources stay unchanged. Report the live result and wait.";
+  }
+  return "";
+}
+
+// The destinations of a command's output redirections, attached (cat a>b, 2>/dev/null) or separate (> b).
+function redirectTargets(words) {
+  const targets = [];
+  for (let index = 0; index < words.length; index++) {
+    const match = words[index].match(/(?:^|[^\\])(?:\d*|&)(>\||>>|>)(.*)$/);
+    if (!match || words[index].startsWith("heredoc data:")) continue;
+    const target = match[2] || words[index + 1] || "";
+    if (!/^&\d*-?$/.test(target)) targets.push(target);
+  }
+  return targets;
+}
+
+export function checkEvidenceWrite(command) {
+  return writesTo(command, CHECK_EVIDENCE);
+}
+
+// Whether an ordinary shell command creates or changes a path the pattern names: a redirection, a writing program, or
+// a write in a heredoc. Readers, find without write actions and the scene-edit helper are not writes.
+export function writesTo(command, pattern) {
+  for (const words of shellCommands(command)) {
+    if (redirectTargets(words).some((target) => pattern.test(target))) return true;
+    if (!words.some((word) => pattern.test(word))) continue;
+    let index = 0;
+    while (/^[A-Za-z_]\w*=/.test(words[index] ?? "")) index++;
+    const program = basename(words[index] ?? "");
+    if (/^python[\d.]*$/.test(program) && /(?:^|\/)scripts\/live_scene_edit\.py$/.test(words[index + 1] ?? "")) continue;
+    if (READERS.has(program) && !(program === "less" && words.some((word) => LESS_LOG_OPTIONS.test(word)))) continue;
+    if (program === "find" && !words.some((word) => FIND_WRITE_ACTIONS.test(word))) continue;
+    return true;
+  }
+  return false;
+}
 
 function withGrants(command, skips) {
   return `__i4h_execute_with_grants() {\nunset -f __i4h_execute_with_grants\n` +
@@ -46,7 +172,89 @@ function grant(text, state) {
   }
 }
 
-function resetTurn(state) {
+// NVBug 7074730: the scene-edit completion gate (skills/i4h-workflow-scene-edit/SKILL.md, "Completion gate") is
+// reported from what the helpers printed in this turn, never from model prose: each turn that ran a scene-edit
+// helper ends its reply with this record, as pipeline turns end with their recorded result.
+const SCENE_TOOL = /(?:^|\/)(?:live_scene_edit\.py|bridge\.sh|authoring_info\.py|apply_authored_snapshot\.py)$/;
+const TESTS = /(?:^|\/)(?:pytest|ruff|py\.test|run_tests\.py)$|^-m$/;
+// A workflow rollout through the root run.sh (SKILL.md "Validate": ./run.sh <workflow> --rule-based --episodes 1);
+// local-agent/run.sh is the agent launcher, and list / show only print.
+const ROLLOUT = /(?:^|\/)run\.sh$/;
+const isRollout = (words) => {
+  const at = words.findIndex((word) => ROLLOUT.test(word) && !/(?:^|\/)local-agent\/run\.sh$/.test(word));
+  return at >= 0 && !["list", "show", "help", undefined].includes(words[at + 1]) ? at : -1;
+};
+
+function sceneEntry(command, output, exit) {
+  const words = shellCommands(command).find((each) => each.some((word) => SCENE_TOOL.test(word))) ??
+    shellCommands(command).find((each) => each.some((word) => TESTS.test(word) || word === "pytest")) ??
+    shellCommands(command).find((each) => isRollout(each) >= 0);
+  if (!words) return null;
+  // a help page changes nothing, so it is not an edit the record should list
+  if (words.includes("--help") || words.includes("-h")) return null;
+  const scene = words.findIndex((word) => SCENE_TOOL.test(word));
+  const rollout = scene < 0 && !words.some((word) => TESTS.test(word) || word === "pytest") ? isRollout(words) : -1;
+  const at = scene >= 0 ? scene : rollout;
+  const tool = scene >= 0 ? basename(words[at]) : rollout >= 0 ? "rollout" : "tests";
+  const op = at >= 0 ? (words[at + 1] ?? "") : "";
+  const prim = words[words.indexOf("--prim-path") + 1] ?? words[words.indexOf("--workflow") + 1] ?? "";
+  // a bare operand names the prim; an option or a shell redirect (2>&1) does not
+  const operand = /^[^->&|;][^>&|;]*$/.test(words[at + 2] ?? "") ? words[at + 2] : "";
+  return { tool, op, prim: words.includes("--prim-path") || words.includes("--workflow") ? prim : operand,
+    // the bake's words as the shell passed them (a trailing 2>&1 is not the user's)
+    ...(tool === "bridge.sh" && op === "bake" ? { words: words[at + 3] ?? "" } : {}),
+    command: words.join(" ").slice(0, 200), lines: String(output ?? "").split("\n").map((line) => line.trim()),
+    exit: exit ?? null };
+}
+
+export const RECORD_HEADER = "Scene-edit record (from this turn's helper output):";
+
+const quote = (text) => `"${String(text).slice(0, 300)}"`;
+
+export function sceneRecord(log, skills = []) {
+  if (!log.some((entry) => !["tests", "rollout"].includes(entry.tool))) return "";
+  const find = (pattern) => log.flatMap((entry) => entry.lines.filter((line) => pattern.test(line)));
+  const ok = (entry) => entry.exit === 0 || (entry.exit === null && entry.lines.some((line) => /_complete\b/.test(line)));
+  const edits = log.filter((entry) => entry.tool === "live_scene_edit.py" &&
+    !["capture-camera", "capture-viewport", "export-scene", "verify-bake", "inspect", "joint-state", "--help"].includes(entry.op));
+  const done = edits.filter(ok).map((entry) => `${entry.op} ${entry.prim}`.trim());
+  // a client timeout does not cancel the edit in Kit: its outcome is unknown, not "not applied" (agent-guidance.md:63)
+  const timedOut = (entry) => entry.lines.some((line) => /outcome is unknown/.test(line));
+  const failed = edits.filter((entry) => !ok(entry) && !timedOut(entry)).map((entry) => `${entry.op} ${entry.prim}`.trim());
+  const unknown = edits.filter((entry) => !ok(entry) && timedOut(entry)).map((entry) => `${entry.op} ${entry.prim}`.trim());
+  const bakes = log.filter((entry) => entry.tool === "bridge.sh" && entry.op === "bake" && ok(entry));
+  const applied = find(/^apply_authored_snapshot (?:applied|would apply):/);
+  const refusedApply = find(/^apply_authored_snapshot: /);
+  const tests = log.filter((entry) => entry.tool === "tests");
+  const rollouts = log.filter((entry) => entry.tool === "rollout").map((entry) => {
+    const result = entry.lines.filter((line) => /\d+\/\d+ episodes succeeded/.test(line)).slice(-1)[0];
+    return `${entry.command} (exit ${entry.exit ?? "not recorded"}${result ? `; ${result}` : ""})`;
+  });
+  const visual = find(/^(?:vlcheck verdict: |visual validation (?:deferred|unverified): |bake_visual )/);
+  const verify = find(/^verify_bake (?:passed|FAILED) /);
+  const mismatches = find(/^bake_mismatch /);
+  const joints = find(/^(?:joint_positions|configured_joint_positions) \{/);
+  const bridge = find(/^bridge: (?:ready|stopped|no managed|not ready|baked session|the bake of)/);
+  const stopped = find(/^bridge: stopped scene=/);
+  return [RECORD_HEADER,
+    `- Skills used: ${skills.length ? skills.join(", ") : "none recorded"}.`,
+    `- Live session / bridge: ${bridge.length ? bridge.slice(-3).join(" | ") : "no bridge status printed in this turn"}.`,
+    `- Edits applied live: ${done.length ? done.join("; ") : "none"}${failed.length ? `; failed (not applied): ${failed.join("; ")}` : ""}${unknown.length ? `; timed out, outcome unknown (inspect it): ${unknown.join("; ")}` : ""}.`,
+    `- Persistence: ${bakes.length ? `authorized by the user's words ${bakes.map((entry) => quote(entry.words ?? "")).join(", ")}` : "not requested in this turn; edits stay live, sources unchanged"}.`,
+    `- Owning sources: ${applied.length ? applied.join(" | ") : refusedApply.length ? `not changed: ${refusedApply.slice(-1)[0]}` : "no source change recorded in this turn"}.`,
+    `- Static tests: ${tests.length ? tests.map((entry) => `${entry.command} (exit ${entry.exit ?? "not recorded"})`).join("; ") : "none run in this turn"}.`,
+    `- Visual checks (vlcheck): ${visual.length ? visual.join(" | ") : "none in this turn"}.`,
+    `- Joints: ${joints.length ? joints.slice(-2).join(" | ") : "none measured in this turn"}.`,
+    `- verify-bake: ${verify.length ? verify.join(" | ") : "not run in this turn"}.`,
+    `- Dynamic rollout: ${rollouts.length ? rollouts.join("; ") : "none run in this turn"}.`,
+    `- Stop: ${stopped.length ? stopped.join(" | ") : "session left running"}.`,
+    `- Unresolved mismatches: ${mismatches.length ? mismatches.join(" | ") : "none recorded"}.`].join("\n");
+}
+
+function resetTurn(state, userText = "") {
+  state.userText = userText;
+  state.sceneLog = [];
+  state.baked = new Set();
   state.results.clear();
   state.pipelineTurn = false;
   state.pendingAttempt = false;
@@ -74,18 +282,26 @@ export async function executionPolicy({ client } = {}) {
     if (!restoring.has(id)) {
       restoring.set(id, (async () => {
         const state = { privileged: new Set(), skips: new Set(), results: new Set(), pipelineTurn: false,
-          evidence: new RunEvidence() };
+          evidence: new RunEvidence(), userText: "", baked: new Set(), sceneLog: [] };
         try {
           const response = await client?.session?.messages?.({ path: { id } });
+          let lastUser = null;
           for (const { info, parts = [] } of (response?.data ?? response) || []) {
             for (const part of parts) {
               if (info?.role === "user" && part.type === "text" && !part.synthetic) {
-                resetTurn(state);
+                // One user message may hold several text parts: the turn's words are all of them.
+                resetTurn(state, lastUser === info ? `${state.userText}\n${part.text ?? ""}` : part.text ?? "");
+                lastUser = info;
                 grant(part.text ?? "", state);
               }
               if (part.type === "tool" && part.tool === "bash" && part.state?.status === "completed") {
                 const command = part.state.input?.command;
                 state.evidence.inspect(command ?? "", part.state.input ?? {});
+                const entry = sceneEntry(command ?? "", part.state.output, part.state.metadata?.exit);
+                if (entry) state.sceneLog.push(entry);
+                for (const request of bakeRequests(command ?? "")) {
+                  if (userAskedThis(request.words, state.userText)) state.baked.add(request.scene);
+                }
                 state.privileged.delete(command);
                 for (const granted of state.privileged) {
                   if (command === withGrants(granted, state.skips)) state.privileged.delete(granted);
@@ -103,12 +319,12 @@ export async function executionPolicy({ client } = {}) {
   return {
     "chat.message": async (input, output) => {
       const state = await stateFor(input.sessionID);
-      for (const part of output?.parts ?? []) {
-        if (part.type === "text" && !part.synthetic) {
-          resetTurn(state);
-          grant(part.text ?? "", state);
-        }
-      }
+      const texts = (output?.parts ?? []).filter((part) => part.type === "text" && !part.synthetic)
+        .map((part) => part.text ?? "");
+      if (!texts.length) return;
+      resetTurn(state, texts.join("\n"));
+      for (const text of texts) grant(text, state);
+      recordUserMessage(state.evidence.cwd, state.userText);
     },
     "tool.execute.before": async (input, output) => {
       const state = await stateFor(input.sessionID);
@@ -117,9 +333,34 @@ export async function executionPolicy({ client } = {}) {
         state.evidence.contains(path, args.workdir) &&
         (existsSync(resolve(args.workdir ?? state.evidence.cwd, path)) || basename(path) === "execution.json")))
         throw new Error("i4h execution guard: run artifacts are preserved; write a new run instead of changing execution evidence.");
+      if (["edit", "write", "patch", "apply_patch", "multiedit"].includes(input.tool) && toolPaths(args).some((path) => CHECK_EVIDENCE.test(path)))
+        throw new Error("i4h execution guard: visual-check evidence is written only by scripts/live_scene_edit.py " +
+          "(capture-camera/capture-viewport --check, verify-bake --check); a hand-written record is not a check. " +
+          "If no capture works, report that visual validation could not run.");
+      const root = args.workdir ?? state.evidence.cwd;
+      if (["edit", "write", "patch", "apply_patch", "multiedit"].includes(input.tool)) {
+        const refusal = sceneSourceRefusal(toolPaths(args), root, state.baked);
+        if (refusal) throw new Error(refusal);
+      }
       if (input.tool !== "bash") return;
       const command = String(args.command ?? "");
       const normalized = command.replace(/\\\n/g, "");
+      for (const request of bakeRequests(normalized)) {
+        if (!userAskedThis(request.words, state.userText)) throw new Error("i4h scene guard: bridge.sh bake takes the " +
+          "user's own words from this turn's message, quoted whole (one or more of its sentences); these words are not " +
+          "in it. Without the user's request to bake, save or persist, the edits stay live-only: report and wait.");
+        state.baked.add(request.scene);
+      }
+      const liveSources = [...new Set(shellCommands(normalized).flat().map((word) => String(word).match(SCENE_SOURCE)?.[0])
+        .filter(Boolean))];
+      if (liveSources.length) {
+        const written = liveSources.filter((path) => writesTo(normalized, new RegExp(path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))));
+        const refusal = sceneSourceRefusal(written, root, state.baked);
+        if (refusal) throw new Error(refusal);
+      }
+      if (checkEvidenceWrite(normalized)) throw new Error("i4h execution guard: visual-check evidence is written only by " +
+        "scripts/live_scene_edit.py; read it with cat or jq, never create or change it. A hand-written record is not a check; " +
+        "if no capture works, report that visual validation could not run.");
       if (state.evidence.inspect(normalized, args)) throw new Error("i4h execution guard: preserve failed run artifacts; removing or relocating run evidence is refused.");
       if (PRIVILEGED.test(normalized)) {
         if (!state.privileged.has(command)) throw new Error(
@@ -144,8 +385,14 @@ export async function executionPolicy({ client } = {}) {
       if (PRIVILEGED.test(normalized)) state.privileged.delete(command);
     },
     "tool.execute.after": async (input, output) => {
-      if (input.tool === "bash" && isPipeline(input.args?.command ?? "")) collect(output?.output, await stateFor(input.sessionID));
+      const state = await stateFor(input.sessionID);
+      if (input.tool === "bash") {
+        const entry = sceneEntry(input.args?.command ?? "", output?.output, output?.metadata?.exit);
+        if (entry) state.sceneLog.push(entry);
+      }
+      if (input.tool === "bash" && isPipeline(input.args?.command ?? "")) collect(output?.output, state);
     },
+    sceneRecordFor: async (sessionID, skills) => sceneRecord((await stateFor(sessionID)).sceneLog, skills),
     "experimental.text.complete": async (input, output) => {
       const state = await stateFor(input.sessionID);
       if (!state.pipelineTurn) return;

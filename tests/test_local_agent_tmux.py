@@ -595,6 +595,7 @@ def test_successful_snapshot_consumes_request_even_if_a_later_command_fails(bake
 def test_queued_snapshot_checks_authorization_after_acquiring_the_lock(tmp_path, bake_session):
     state, command, env = bake_session
     (state / "my_workflow.bake").unlink()
+    (state / "user-message.txt").write_text("Bake it.\n")  # the plugin records the user's message (NVBug 7083316)
     agent = tmp_path / "local-agent"
     agent.mkdir()
     shutil.copy2(ROOT / "local-agent/bridge.sh", agent / "bridge.sh")

@@ -335,3 +335,75 @@ def test_preview_slider_is_not_wrapped_like_an_angle():
     slider.CreateUpperLimitAttr(6.6)
     with pytest.raises(ValueError, match="outside limits"):
         usd_joint_positions(root)
+
+
+def test_a_preview_pose_outside_limits_is_refused_before_anything_moves():
+    """WF-AI-078 (Dec-19): set-joints wrote an out-of-limit pose, then every later joint read refused the robot."""
+    from i4h_arena.authoring_joints import pose_usd_preview_checked, usd_joint_limits
+
+    stage, root = robot_stage()
+    joint = UsdPhysics.RevoluteJoint(stage.GetPrimAtPath(str(root.GetPath()) + "/hinge"))
+    joint.CreateLowerLimitAttr(-30.0)
+    joint.CreateUpperLimitAttr(60.0)
+    assert usd_joint_limits(root)["hinge"] == pytest.approx((math.radians(-30), math.radians(60)))
+    before = usd_joint_positions(root)
+    with pytest.raises(ValueError, match="outside its limits.*nothing was moved"):
+        pose_usd_preview_checked(root, {"hinge": -1.0, "slider": 0.3})
+    assert usd_joint_positions(root) == pytest.approx(before)
+
+
+def test_a_preview_pose_that_fails_after_posing_is_rolled_back(monkeypatch):
+    from i4h_arena import authoring_joints
+
+    stage, root = robot_stage()
+    before = usd_joint_positions(root)
+    arm = str(root.GetPath()) + "/Arm"
+
+    def off_axis(root, joint_positions):  # a pose its links cannot hold: the arm shifted off its hinge
+        _move(stage, arm, Gf.Matrix4d().SetTranslate(Gf.Vec3d(0.5, 0, 0)))
+
+    monkeypatch.setattr(authoring_joints, "pose_usd_preview", off_axis)
+    with pytest.raises(ValueError, match="cannot hold"):
+        authoring_joints.pose_usd_preview_checked(root, {"hinge": 0.2})
+    assert usd_joint_positions(root) == pytest.approx(before)
+
+
+def test_a_camera_on_a_managed_robot_link_is_measured_where_the_simulation_holds_the_link(monkeypatch):
+    # NVBug 7184853 (WF-AI-078, second G1 save): set-joints turned the waist 0.3 -> -0.2 rad on the paused managed
+    # robot; USD kept the head link where the last physics step left it, so the export put the head camera 0.5 rad off.
+    import sys
+    import types
+
+    import torch
+
+    from i4h_arena.authoring_joints import world_pose
+    from i4h_arena.ui import live
+
+    stage = Usd.Stage.CreateInMemory()
+    robot_prim = UsdGeom.Xform.Define(stage, "/World/envs/env_0/Robot").GetPrim()
+    head = UsdGeom.Xform.Define(stage, "/World/envs/env_0/Robot/head_link")
+    head.AddTranslateOp().Set(Gf.Vec3d(1.0, 0.0, 1.0))  # where USD last saw the link
+    camera = UsdGeom.Camera.Define(stage, "/World/envs/env_0/Robot/head_link/RobotHeadCam")
+    camera.AddTranslateOp().Set(Gf.Vec3d(0.1, 0.0, 0.3))  # fixed on the link
+    yaw = -0.5
+    simulated = [2.0, 0.5, 1.0, 0.0, 0.0, math.sin(yaw / 2), math.cos(yaw / 2)]  # xyzw, the link's live pose
+    robot = SimpleNamespace(
+        cfg=SimpleNamespace(prim_path="/World/envs/env_.*/Robot"),
+        body_names=["pelvis", "head_link"],
+        data=SimpleNamespace(body_link_pose_w=torch.tensor([[[0.0, 0, 0, 0, 0, 0, 1], simulated]])),
+    )
+    scene = SimpleNamespace(articulations={"robot": robot}, env_prim_paths=["/World/envs/env_0"])
+    monkeypatch.setattr(live, "current_env", lambda: SimpleNamespace(scene=scene))
+    monkeypatch.setitem(sys.modules, "i4h_arena.tensor_utils", types.SimpleNamespace(to_torch=lambda value: value))
+
+    pose = world_pose(camera.GetPrim())
+
+    # the camera's 0.1 m forward offset turned with the link: (2 + 0.1 cos yaw, 0.5 + 0.1 sin yaw, 1.3)
+    assert pose["world_position_m"] == pytest.approx(
+        [2 + 0.1 * math.cos(yaw), 0.5 + 0.1 * math.sin(yaw), 1.3], abs=1e-6
+    )
+    assert pose["world_rotation_xyzw"] == pytest.approx(simulated[3:], abs=1e-6)
+    # the robot's own prim and anything outside it stay on USD
+    assert world_pose(robot_prim)["world_position_m"] == pytest.approx([0, 0, 0])
+    monkeypatch.setattr(live, "current_env", lambda: None)
+    assert world_pose(camera.GetPrim())["world_position_m"] == pytest.approx([1.1, 0, 1.3])

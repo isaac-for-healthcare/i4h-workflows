@@ -9,7 +9,7 @@
 
 import { readFileSync } from "node:fs";
 
-import { executionPolicy, toolPaths } from "./execution-policy.js";
+import { RECORD_HEADER, executionPolicy, toolPaths } from "./execution-policy.js";
 import { profileApproval } from "./profile-approval.js";
 import { shellCommands, isInspection } from "./shell-commands.js";
 
@@ -71,7 +71,7 @@ function operationSkills(tool, args) {
           required.push("i4h-workflow-e2e");
           continue;
         }
-        if (["live_scene_edit.py", "authoring_info.py", "isaacsim_send.py"].includes(name) ||
+        if (["live_scene_edit.py", "authoring_info.py", "apply_authored_snapshot.py", "isaacsim_send.py"].includes(name) ||
             /(?:^|\/)local-agent\/bridge\.sh$/.test(words[index])) required.push("i4h-workflow-scene-edit");
         if (name === "setup.sh") required.push("i4h-workflow-setup");
         if (name === "train.sh") required.push(args[0] === "rl" ? "i4h-workflow-train-rl" : "i4h-workflow-finetune");
@@ -106,6 +106,8 @@ export const I4hSkillGate = async ({ client } = {}) => {
   const dependencies = { client: { session: { messages, get: (args) => client?.session?.get?.(args) } } };
   const execution = await executionPolicy(dependencies);
   const approval = await profileApproval(dependencies);
+  const sceneRecordFor = execution.sceneRecordFor;
+  delete execution.sceneRecordFor;
   const safety = Object.fromEntries([...new Set([...Object.keys(execution), ...Object.keys(approval)])]
     .map((hook) => [hook, async (...args) => {
       await execution[hook]?.(...args);
@@ -217,6 +219,18 @@ export const I4hSkillGate = async ({ client } = {}) => {
         otherSkill.delete(input.sessionID);
       } else {
         otherSkill.set(input.sessionID, String(name));
+      }
+    },
+    // NVBug 7074730: a turn that ran a scene-edit helper ends its reply with the record of what the helpers printed.
+    "experimental.text.complete": async (input, output) => {
+      await safety["experimental.text.complete"]?.(input, output);
+      const record = await sceneRecordFor(input.sessionID, [...await sessionSkills(input.sessionID)].sort());
+      if (record) {
+        // The record is rebuilt from the helper output every time: a section the reply already carries under its
+        // header, whether the model wrote it or an earlier call of this hook appended it, is replaced, never kept.
+        const text = String(output.text ?? "");
+        const at = text.indexOf(RECORD_HEADER);
+        output.text = `${(at >= 0 ? text.slice(0, at) : text).replace(/\s+$/, "")}\n\n${record}`;
       }
     },
     "experimental.session.compacting": async (input) => {

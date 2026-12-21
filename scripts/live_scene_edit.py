@@ -26,6 +26,7 @@ import re
 import subprocess
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 WORKFLOWS_ROOT = Path(__file__).resolve().parents[1]
@@ -97,12 +98,36 @@ def _literal(value: object) -> str:
     return json.dumps(value, separators=(",", ":"))
 
 
+def _python_literal(value: object) -> str:
+    """A value as Python source for the Kit code: None stays None (JSON would write the undefined name null)."""
+    return "None" if value is None else repr(list(value) if isinstance(value, tuple) else value)
+
+
 def _snake_name(value: str) -> str:
     value = re.sub(r"(?<!^)(?=[A-Z])", "_", value).lower()
     value = re.sub(r"[^a-z0-9_]+", "_", value).strip("_")
     if not value or not value[0].isalpha():
         raise ValueError(f"cannot derive a source identifier from {value!r}")
     return value
+
+
+SOURCE_IDENTIFIER = re.compile(r"^[a-z][a-z0-9_]*$")
+
+
+def _source_identifier(value: str) -> str:
+    """A ``--name`` or ``--alias`` the bake can use: the snapshot rule of ``arena/i4h_arena/authoring.py``.
+
+    NVBug 7184853 (WF-AI-078): ``--name G1`` was accepted live and exported, then the bake refused the snapshot.
+    """
+    if SOURCE_IDENTIFIER.fullmatch(value):
+        return value
+    try:
+        hint = f" such as {_snake_name(value)!r}"
+    except ValueError:
+        hint = ""
+    raise argparse.ArgumentTypeError(
+        f"{value!r} cannot name a baked source item: use lower case letters, digits and _, starting with a letter{hint}"
+    )
 
 
 def _logical_name(args: argparse.Namespace) -> str:
@@ -273,29 +298,94 @@ initialize_robot_preview(stage.GetPrimAtPath(path), {args.asset!r})
     return asset_code + _attached_cameras_code(args, preset) + _visible_tail(args.prim_path, steps=args.steps)
 
 
+# Kit-side: set a prim's local translate / XYZ rotation / scale, through XformCommonAPI when its op stack allows it,
+# otherwise through the prim's own translate, orient or rotate and scale ops (a robot's root carries an orient op,
+# which XformCommonAPI cannot edit and silently refuses). Raises when neither applies.
+SET_LOCAL_POSE = """
+def set_local_pose(prim, translate=None, rotate_xyz=None, scale=None):
+    common = UsdGeom.XformCommonAPI(prim)
+    done = True
+    if translate is not None:
+        done = common.SetTranslate(Gf.Vec3d(*translate)) and done
+    if rotate_xyz is not None:
+        done = common.SetRotate(Gf.Vec3f(*rotate_xyz), UsdGeom.XformCommonAPI.RotationOrderXYZ) and done
+    if scale is not None:
+        done = common.SetScale(Gf.Vec3f(*scale)) and done
+    if done:
+        return
+    ops = {op.GetOpType(): op for op in UsdGeom.Xformable(prim).GetOrderedXformOps()}
+    kinds = UsdGeom.XformOp
+    if translate is not None:
+        op = ops.get(kinds.TypeTranslate)
+        if op is None:
+            raise RuntimeError("cannot set the translation of " + str(prim.GetPath()) + ": no translate op")
+        op.Set(type(op.Get())(*translate) if op.Get() is not None else Gf.Vec3d(*translate))
+    if rotate_xyz is not None:
+        rotation = (Gf.Rotation(Gf.Vec3d(1, 0, 0), rotate_xyz[0]) * Gf.Rotation(Gf.Vec3d(0, 1, 0), rotate_xyz[1])
+                    * Gf.Rotation(Gf.Vec3d(0, 0, 1), rotate_xyz[2]))
+        if kinds.TypeOrient in ops:
+            op = ops[kinds.TypeOrient]
+            quat = rotation.GetQuat()
+            op.Set(type(op.Get())(quat.GetReal(), *quat.GetImaginary()) if op.Get() is not None else Gf.Quatd(quat))
+        elif kinds.TypeRotateXYZ in ops:
+            ops[kinds.TypeRotateXYZ].Set(Gf.Vec3f(*rotate_xyz))
+        else:
+            raise RuntimeError("cannot set the rotation of " + str(prim.GetPath()) + ": no orient or rotateXYZ op")
+    if scale is not None:
+        op = ops.get(kinds.TypeScale)
+        if op is None:
+            raise RuntimeError("cannot set the scale of " + str(prim.GetPath()) + ": no scale op")
+        op.Set(type(op.Get())(*scale) if op.Get() is not None else Gf.Vec3f(*scale))
+
+
+def check_local_pose(prim, translate=None, rotate_xyz=None, scale=None):
+    # The edit is done only when the prim's measured local transform is the requested one.
+    matrix = UsdGeom.Xformable(prim).GetLocalTransformation(Usd.TimeCode.Default())
+    measured = Gf.Transform(matrix)
+    problems = []
+    if translate is not None:
+        got = measured.GetTranslation()
+        if max(abs(got[i] - translate[i]) for i in range(3)) > 1e-4:
+            problems.append("translation " + str(tuple(round(v, 4) for v in got)) + " not " + str(tuple(translate)))
+    if scale is not None:
+        got = measured.GetScale()
+        if max(abs(got[i] - scale[i]) for i in range(3)) > 1e-4:
+            problems.append("scale " + str(tuple(round(v, 4) for v in got)) + " not " + str(tuple(scale)))
+    if rotate_xyz is not None:
+        wanted = (Gf.Rotation(Gf.Vec3d(1, 0, 0), rotate_xyz[0]) * Gf.Rotation(Gf.Vec3d(0, 1, 0), rotate_xyz[1])
+                  * Gf.Rotation(Gf.Vec3d(0, 0, 1), rotate_xyz[2])).GetQuat()
+        got = measured.GetRotation().GetQuat()
+        dot = abs(wanted.GetReal() * got.GetReal() + Gf.Dot(wanted.GetImaginary(), got.GetImaginary()))
+        if dot < math.cos(math.radians(0.5)):
+            problems.append("rotation differs from " + str(tuple(rotate_xyz)) + " deg XYZ")
+    if problems:
+        raise RuntimeError(str(prim.GetPath()) + " did not take the edit: measured " + "; ".join(problems)
+                           + ". Nothing reports it as moved; inspect the prim and report the failure.")
+"""
+
+
 def _transform_code(args: argparse.Namespace) -> str:
-    assignments: list[str] = []
-    if args.position is not None:
-        assignments.append(f"xform.SetTranslate(Gf.Vec3d(*{_literal(args.position)}))")
-    if args.rotation is not None:
-        assignments.append(
-            f"xform.SetRotate(Gf.Vec3f(*{_literal(args.rotation)}), UsdGeom.XformCommonAPI.RotationOrderXYZ)"
-        )
-    if args.scale is not None:
-        assignments.append(f"xform.SetScale(Gf.Vec3f(*{_literal(args.scale)}))")
-    if not assignments:
+    if args.position is None and args.rotation is None and args.scale is None:
         raise ValueError("set-transform requires --position, --rotation, or --scale")
+    # Python literals, not JSON: an option left out is None in the Kit code, not the name `null`
+    pose = (
+        f"translate={_python_literal(args.position)}, rotate_xyz={_python_literal(args.rotation)}, "
+        f"scale={_python_literal(args.scale)}"
+    )
     return f"""
+import math
 import omni.usd
 from isaacsim.core.experimental.utils import app as app_utils
-from pxr import Gf, UsdGeom
+from pxr import Gf, Usd, UsdGeom
+{SET_LOCAL_POSE}
 stage = omni.usd.get_context().get_stage()
 path = {args.prim_path!r}
 prim = stage.GetPrimAtPath(path)
 if not prim or not prim.IsValid():
     raise RuntimeError("missing prim: " + path)
-xform = UsdGeom.XformCommonAPI(prim)
-{chr(10).join(assignments)}
+set_local_pose(prim, {pose})
+app_utils.update_app(steps={args.steps})
+check_local_pose(prim, {pose})
 """ + _visible_tail(args.prim_path, steps=args.steps)
 
 
@@ -317,6 +407,7 @@ from isaacsim.core.experimental.utils import app as app_utils
 from pxr import Gf, Usd, UsdGeom
 
 {helpers}
+{SET_LOCAL_POSE}
 
 stage = omni.usd.get_context().get_stage()
 path = {args.prim_path!r}
@@ -345,13 +436,120 @@ position, rotation = spawn_pose_facing_rectangle(
     side=side,
 )
 yaw_deg = math.degrees(2.0 * math.atan2(rotation[2], rotation[3]))
-xform = UsdGeom.XformCommonAPI(robot)
-xform.SetTranslate(parent_to_world.GetInverse().Transform(Gf.Vec3d(*position)))
-xform.SetRotate(Gf.Vec3f(0.0, 0.0, yaw_deg), UsdGeom.XformCommonAPI.RotationOrderXYZ)
+local = tuple(parent_to_world.GetInverse().Transform(Gf.Vec3d(*position)))
+set_local_pose(robot, translate=local, rotate_xyz=(0.0, 0.0, yaw_deg))
+app_utils.update_app(steps={args.steps})
+check_local_pose(robot, translate=local, rotate_xyz=(0.0, 0.0, yaw_deg))
 print("place_facing side=" + side + " edge_distance_m={args.edge_distance!r} yaw_deg=" + str(round(yaw_deg, 3)))
 print("place_facing base_world=" + str(tuple(round(v, 4) for v in position)) + " rotation_xyzw=" + str(rotation))
 print("place_facing target_center_xy=" + str(center) + " target_half_extents_xy=" + str(half))
 """ + _visible_tail(args.prim_path, steps=args.steps)
+
+
+def _robot_names() -> dict[str, str]:
+    return {name: preset.embodiment.robot_name for name, preset in AUTHORING_ASSETS.items() if preset.embodiment}
+
+
+def _robot_joint_prelude(path: str) -> str:
+    """Kit-side: the live robot at ``path``, its registered robot name and whether Isaac Lab manages it."""
+    return f"""
+import json
+import omni.usd
+from isaacsim.core.experimental.utils import app as app_utils
+from i4h_arena.authoring_joints import pose_usd_preview, robot_joint_positions, usd_joint_positions
+from i4h_arena.ui.live import current_env
+stage = omni.usd.get_context().get_stage()
+path = {path!r}
+prim = stage.GetPrimAtPath(path)
+if not prim or not prim.IsValid():
+    raise RuntimeError("missing prim: " + path)
+robot_names = {_literal(_robot_names())}
+marker_raw = prim.GetCustomDataByKey("i4h_authoring")
+# the marker is stored as a JSON string (_authoring_marker); the export reader parses it the same way
+marker = json.loads(marker_raw) if isinstance(marker_raw, str) and marker_raw else dict(marker_raw or {{}})
+robot_name = robot_names.get(marker.get("preset"))
+if robot_name is None:
+    env = current_env()
+    names = [name for name, robot in (env.scene.articulations.items() if env is not None else [])
+             if __import__("re").fullmatch(robot.cfg.prim_path, path)]
+    robot_name = names[0] if len(names) == 1 else None
+if robot_name is None:
+    raise RuntimeError(path + " is not a catalogued robot added with add-known-asset or a robot of the scene")
+"""
+
+
+def _joint_state_code(args: argparse.Namespace) -> str:
+    return (
+        _robot_joint_prelude(args.prim_path)
+        + """
+print("joint_positions " + json.dumps(robot_joint_positions(prim, robot_name), sort_keys=True))
+print("configured_joint_positions " + json.dumps(robot_joint_positions(prim, robot_name, initial=True), sort_keys=True))
+"""
+    )
+
+
+def _set_joints_code(args: argparse.Namespace) -> str:
+    """Pose a robot by named joints: a USD preview through Arena's forward kinematics, a robot the scene manages
+    through Isaac Lab's joint state; then read the measured joints back and refuse a pose that did not take."""
+    requested = dict(args.joint)
+    return (
+        _robot_joint_prelude(args.prim_path)
+        + f"""
+requested = {_literal(requested)}
+before = robot_joint_positions(prim, robot_name)
+unknown = sorted(set(requested) - set(before))
+if unknown:
+    raise RuntimeError("unknown joints " + str(unknown) + "; this robot's joints are " + str(sorted(before)))
+target = dict(before)
+target.update(requested)
+env = current_env()
+robot = env.scene.articulations.get(robot_name) if env is not None else None
+if robot is not None and __import__("re").fullmatch(robot.cfg.prim_path, path):
+    import torch
+    from i4h_arena.authoring_joints import _environment_row
+    from i4h_arena.tensor_utils import to_torch
+    row = _environment_row(env.scene, path)
+    if row is None:
+        raise RuntimeError("cannot tell which environment's robot is at " + path)
+    limits = to_torch(robot.data.soft_joint_pos_limits)[row].detach().cpu().tolist()
+    for index, name in enumerate(robot.joint_names):
+        lower, upper = limits[index]
+        if name in requested and not lower - 1e-6 <= requested[name] <= upper + 1e-6:
+            raise RuntimeError("joint " + name + " = " + str(requested[name]) + " is outside its limits ["
+                               + str(lower) + ", " + str(upper) + "]")
+    current = to_torch(robot.data.joint_pos)[row : row + 1].clone()
+    for index, name in enumerate(robot.joint_names):
+        current[0, index] = float(target[name])
+    robot.write_joint_position_to_sim_index(position=current, env_ids=torch.tensor([row], device=current.device))
+    # The links (and the attached cameras export-scene measures) follow the joint state only after a forward pass,
+    # as prepare_live_authoring does at bridge start; without it the snapshot kept the head camera where the previous
+    # pose left it (NVBug 7184853, WF-AI-078 second save: 0.5 rad off, the waist yaw change).
+    env.sim.forward()
+    env.scene.update(0.0)
+else:
+    from i4h_arena.authoring_joints import pose_usd_preview_checked
+    # limits first, and the links put back on a failed pose: a refused edit must leave nothing behind
+    pose_usd_preview_checked(prim, target)
+app_utils.update_app(steps={args.steps})
+after = robot_joint_positions(prim, robot_name)
+off = {{name: after[name] for name in requested if abs(after[name] - requested[name]) > 1e-3}}
+if off:
+    raise RuntimeError("the robot did not take the joint pose: measured " + json.dumps(off, sort_keys=True))
+print("joint_positions_before " + json.dumps(before, sort_keys=True))
+print("joint_positions " + json.dumps(after, sort_keys=True))
+"""
+        + _visible_tail(args.prim_path, steps=args.steps)
+    )
+
+
+def _joint_value(raw: str) -> tuple[str, float]:
+    name, separator, value = raw.partition("=")
+    if not separator or not name.strip():
+        raise argparse.ArgumentTypeError("expected <joint name>=<value in radians or metres>")
+    number = float(value)
+    if not math.isfinite(number):
+        raise argparse.ArgumentTypeError("expected a finite joint value")
+    return name.strip(), number
 
 
 def _scale_by_code(args: argparse.Namespace) -> str:
@@ -674,6 +872,79 @@ def _vlcheck_record(image: Path) -> Path:
     return image.with_name(image.name + VLCHECK_SUFFIX)
 
 
+def _vlcheck_ledger() -> Path:
+    """The checks this helper wrote, one JSON line each (NVBug 7184853: a record the agent wrote itself is no check)."""
+    return _bridge_state() / "vlcheck-ledger.jsonl"
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _write_vlcheck_record(image: Path, record: dict, image_sha256: str | None = None) -> Path:
+    """Keep a check beside its image, bound to the image bytes it judged, and note it in the ledger."""
+    record = {**record, "image_sha256": image_sha256 or _sha256(image.read_bytes())}
+    path = _vlcheck_record(image)
+    text = json.dumps(record, indent=2) + "\n"
+    path.write_text(text, encoding="utf-8")
+    ledger = _vlcheck_ledger()
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    with ledger.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps({"record": str(path.resolve()), "sha256": _sha256(text.encode("utf-8"))}) + "\n")
+    return path
+
+
+def _ledger_entries() -> dict[str, str]:
+    """The latest record digest per record path: an earlier version put back at the same path is no check."""
+    try:
+        lines = _vlcheck_ledger().read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return {}
+    entries: dict[str, str] = {}
+    for line in lines:
+        try:
+            entry = json.loads(line)
+            entries[str(entry["record"])] = str(entry["sha256"])
+        except (ValueError, KeyError, TypeError):
+            continue
+    return entries
+
+
+def _trusted_check(record: Path, ledger: dict[str, str] | None = None, run_dir: Path | None = None) -> dict | None:
+    """A check this helper wrote for these image bytes, beside that image and in that run, else None.
+
+    One rule for export-scene and verify-bake (NVBug 7184853).
+    """
+    try:
+        text = record.read_text(encoding="utf-8")
+        if (_ledger_entries() if ledger is None else ledger).get(str(record.resolve())) != _sha256(
+            text.encode("utf-8")
+        ):
+            return None
+        data = json.loads(text)
+        image = Path(data["image"])
+        camera = data.get("camera")
+        if run_dir is not None and not record.resolve().is_relative_to(run_dir.resolve()):
+            return None
+        if (
+            not isinstance(data, dict)
+            or image.resolve() != record.resolve().with_name(record.name[: -len(VLCHECK_SUFFIX)])
+            or not data.get("rubric")
+            or (camera is not None and (not isinstance(camera, str) or not camera))
+            or not image.is_file()
+            or not image.stat().st_size
+            or data.get("image_sha256") != _sha256(image.read_bytes())
+        ):
+            return None
+        if data.get("status") == "verdict" and data.get("verdict"):
+            return data
+        if data.get("status") == "deferred":
+            return data
+    except (OSError, ValueError, KeyError, TypeError, UnicodeDecodeError):
+        return None
+    return None
+
+
 def _viewport_framing(image: Path, *, checked: bool = True) -> dict | None:
     """Framing tied to these image bytes, from a checked record or Kit's fresh capture sidecar."""
     path = _vlcheck_record(image) if checked else image.with_name(image.name + ".viewport.json")
@@ -695,8 +966,45 @@ def _viewport_framing(image: Path, *, checked: bool = True) -> dict | None:
         return None
 
 
+# A single capture's question is answered YES or NO first, so a reply that answers nothing (a refusal, "I couldn't
+# find a suitable match ...", WF-AI-023 at afcd077e) is told apart from an observation and never counts as one.
+SINGLE_IMAGE_ANSWER = (
+    "\n\nLook at the image and answer the question above. Start your answer with YES or NO, then say in one or two "
+    "sentences what in the image shows it."
+)
+ANSWERED = re.compile(r"^\W*(?:yes|no)\b", re.IGNORECASE)
+COMPARED = re.compile(r"\b(?:MATCH|MISMATCH)\b")
+
+
+def _answer_status(answer: dict[str, str], *, paired: bool) -> dict[str, str]:
+    """A transport failure stays deferred; a reply with no YES/NO (one image) or no MATCH/MISMATCH (a pair) is
+    unverified: kept with its text, it is neither a verdict nor the documented deferral."""
+    if answer["status"] != "verdict":
+        return answer
+    if (COMPARED if paired else ANSWERED).search(answer["verdict"]):
+        return answer
+    return {
+        "status": "unverified",
+        "verdict": answer["verdict"],
+        "error": "the vision model did not answer the question"
+        + (" with MATCH or MISMATCH" if paired else " with YES or NO"),
+    }
+
+
 def _vlcheck(images: list[Path], prompt: str) -> dict[str, str]:
-    """The vision model's verdict on the images, or why there is none (status "deferred")."""
+    """The vision model's verdict on the images, or why there is none (status "deferred" or "unverified")."""
+    paired = len(images) > 1
+    answer = _vlcheck_once(images, prompt if paired else prompt + SINGLE_IMAGE_ANSWER)
+    checked = _answer_status(answer, paired=paired)
+    if checked["status"] == "unverified":  # one more try with the same images and question
+        checked = _answer_status(
+            _vlcheck_once(images, prompt if paired else prompt + SINGLE_IMAGE_ANSWER), paired=paired
+        )
+    return checked
+
+
+def _vlcheck_once(images: list[Path], prompt: str) -> dict[str, str]:
+    """One vision-model call: its reply (status "verdict") or why there is none (status "deferred")."""
     result = subprocess.run(
         [
             sys.executable,
@@ -727,6 +1035,7 @@ def _visual_check(args: argparse.Namespace) -> int:
     if not args.check:
         return 0
     image = Path(args.output_path)
+    judged = _sha256(image.read_bytes())  # the bytes vlcheck.py is about to read
     record = {
         "image": str(image),
         # The captured camera prim, which verify-bake --check pairs with the reopened scene's; None for a viewport.
@@ -734,10 +1043,17 @@ def _visual_check(args: argparse.Namespace) -> int:
         "rubric": args.check,
         **_vlcheck([image], args.check),
     }
+    if _sha256(image.read_bytes()) != judged:
+        raise SystemExit(f"{args.command}: {image} changed while it was being checked; capture it again")
     if args.command == "capture-viewport":
         record["viewport"] = _viewport_framing(image, checked=False)
-    _vlcheck_record(image).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-    if record["status"] == "deferred":
+    _write_vlcheck_record(image, record, judged)
+    if record["status"] == "unverified":
+        print(
+            f"visual validation unverified: {record['error']} (it replied: {record['verdict'][:200]!r}); ask a "
+            "clearer yes/no question with capture again, and never report it as checked"
+        )
+    elif record["status"] == "deferred":
         print(f"visual validation deferred: {record['error']}; report it as deferred, never as verified")
     else:
         print("vlcheck verdict: " + record["verdict"])
@@ -813,8 +1129,13 @@ def _visual_check_dir(args: argparse.Namespace) -> Path:
 
 
 def _vlcheck_records(run_dir: Path) -> list[Path]:
-    """The run directory's ``--check`` records, in it and its direct subdirectories, never the whole checkout."""
-    return [*run_dir.glob("*" + VLCHECK_SUFFIX), *run_dir.glob("*/*" + VLCHECK_SUFFIX)]
+    """The run directory's ``--check`` records, in it and its direct subdirectories, never the whole checkout.
+
+    Never from ``verify_bake/``, where verify-bake writes the reopened captures: a live check there could be
+    overwritten by the reopened image it is compared with.
+    """
+    records = [*run_dir.glob("*" + VLCHECK_SUFFIX), *run_dir.glob("*/*" + VLCHECK_SUFFIX)]
+    return [record for record in records if record.parent.name != "verify_bake" or record.parent.parent != run_dir]
 
 
 def _last_live_edit() -> int:
@@ -834,62 +1155,90 @@ def _last_content_edit() -> int:
 
 
 def _capture_checks(run_dir: Path) -> list[tuple[int, str | None, Path]]:
-    """(mtime, camera prim or None for a viewport, image) of usable checked captures."""
+    """(mtime, camera prim or None for a viewport, image) of the checks this helper wrote."""
     checks = []
+    ledger = _ledger_entries()
     for record in _vlcheck_records(run_dir):
+        data = _trusted_check(record, ledger, run_dir)
+        if data is None or "camera" not in data:
+            continue
         try:
-            data = json.loads(record.read_text(encoding="utf-8"))
-            if not isinstance(data, dict) or "camera" not in data:
-                continue
+            image = Path(data["image"])
             camera = data["camera"]
-            if camera is not None and (not isinstance(camera, str) or not camera):
-                continue
-            if not data.get("rubric") or data.get("status") not in {"verdict", "deferred"}:
-                continue
-            mtime = record.stat().st_mtime_ns
-            image = Path(data.get("image") or "")
-            if not image.is_file() or not image.stat().st_size:
-                continue
-            # A fresh sidecar cannot make an old viewport image current.
-            if camera is None:
-                mtime = min(mtime, image.stat().st_mtime_ns)
-        except (OSError, ValueError, TypeError):
+            # A fresh sidecar cannot make an old image current, for a camera as for a viewport.
+            mtime = min(record.stat().st_mtime_ns, image.stat().st_mtime_ns)
+        except (OSError, KeyError, TypeError):
             continue
         checks.append((mtime, camera.rstrip("/") if camera else None, image))
     return checks
 
 
+def _require_snapshot_in_run_dir(args: argparse.Namespace, run_dir: Path) -> None:
+    """Write a bake's snapshot into the live session's run directory (NVBug 7184853).
+
+    export-scene accepts the attached cameras' checks from the session's run directory, but verify-bake looks for
+    the live captures beside the snapshot, so a snapshot written anywhere else can never be verified. The scene-edit
+    skill exports into ``$(./local-agent/bridge.sh rundir <scene>)``.
+    """
+    output_dir = Path(args.output_path).resolve().parent
+    recorded = _bridge_state() / f"{args.workflow}.run-dir"
+    if not recorded.is_file() or output_dir == run_dir:
+        return
+    raise SystemExit(
+        f"export-scene: a bake's snapshot belongs in the live session's run directory {run_dir}, where its visual "
+        f"checks are; verify-bake compares the reopened scene with the captures beside the snapshot, so nothing was "
+        f'written to {output_dir}. Export with --output-path "$(./local-agent/bridge.sh rundir {args.workflow})'
+        f'/live_scene.json" and pass that file to authoring_info.py snapshot and verify-bake.'
+    )
+
+
 def _require_visual_check(args: argparse.Namespace) -> None:
-    """Under the Local Agent, bake only a scene a capture was checked in since its last edit (NVBug 7184853)."""
+    """Under the Local Agent, bake only a scene a capture was checked in since its last edit (NVBug 7184853).
+
+    Only checks this helper wrote count (``_trusted_check``): a record the agent wrote itself, or one whose image
+    changed, is no check. A deferred check is run again here, so a vision model that answers now gives its verdict
+    instead of an old "deferred".
+    """
     if os.environ.get("I4H_LOCAL_AGENT") != "1":
         return
     run_dir = _visual_check_dir(args)
+    _require_snapshot_in_run_dir(args, run_dir)
     records = _vlcheck_records(run_dir)
     last_edit = _last_live_edit()
-
-    def usable(record: Path) -> bool:
+    ledger = _ledger_entries()
+    fresh = []
+    for record in records:
+        data = _trusted_check(record, ledger, run_dir)
         try:
-            data = json.loads(record.read_text(encoding="utf-8"))
-            image = Path(data["image"])
-            return (
-                record.stat().st_mtime_ns >= last_edit
-                and image.is_file()
-                and image.stat().st_mtime_ns >= last_edit
-                and bool(data.get("rubric"))
-                and (
-                    data.get("status") == "deferred" or (data.get("status") == "verdict" and bool(data.get("verdict")))
-                )
-            )
-        except (OSError, ValueError, KeyError, TypeError):
-            return False
-
-    if not any(usable(record) for record in records):
-        found = "only checks older than the last live edit" if records else "no visual check"
+            if (
+                data is not None
+                and record.stat().st_mtime_ns >= last_edit
+                and Path(data["image"]).stat().st_mtime_ns >= last_edit
+            ):
+                fresh.append((record.stat().st_mtime_ns, record, data))
+        except (OSError, KeyError, TypeError):
+            continue
+    if not fresh:
+        if records and not any(_trusted_check(record, ledger, run_dir) for record in records):
+            found = "no visual check made by live_scene_edit.py"
+        else:
+            found = "only checks older than the last live edit" if records else "no visual check"
         raise SystemExit(
             f"export-scene: {found} in {run_dir}. Capture the live scene into this run directory with "
             "`live_scene_edit.py capture-camera ... --check '<bounded rubric>'` (or capture-viewport) first; it "
             "runs local-agent/vlcheck.py and records the verdict, or that visual validation is deferred."
         )
+    if all(data.get("status") == "deferred" for _, _, data in fresh):
+        _, record, data = max(fresh, key=lambda item: item[0])
+        image = Path(data["image"])
+        again = _vlcheck([image], data["rubric"])
+        if _sha256(image.read_bytes()) != data["image_sha256"]:
+            raise SystemExit(f"export-scene: {image} changed while its check was run again; capture it again")
+        if again["status"] == "verdict":
+            _write_vlcheck_record(image, {**data, **again}, data["image_sha256"])
+            print(f"visual check run again at export: vlcheck verdict: {again['verdict']}")
+        else:
+            print(f"visual validation still deferred at export: {again['error']}; report it as deferred, not verified")
 
 
 def _preset_camera_optics(preset: str | None, alias: str) -> dict | None:
@@ -1516,9 +1865,22 @@ def _positive_float(raw: str) -> float:
     return value
 
 
+# Kit keeps applying an edit after the client stops waiting, so a timeout is not "did not happen"
+# (local-agent/agent-guidance.md:63). Loading an asset's USD can take longer than other edits (WF-AI-023 on DGX Spark,
+# Dec-19: add-known-asset surgical_table took over 30 s and was applied after the client gave up).
+DEFAULT_TIMEOUT_S = 30.0
+ASSET_LOAD_TIMEOUT_S = 120.0
+ASSET_LOADS = {"add-usd", "add-known-asset"}
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--timeout", type=float, default=30.0)
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=None,
+        help=f"seconds to wait for Kit (default {DEFAULT_TIMEOUT_S:g}; {ASSET_LOAD_TIMEOUT_S:g} for asset loads)",
+    )
     parser.add_argument("--steps", type=int, default=20, help="render updates after this edit")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -1528,7 +1890,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_usd.add_argument("--position", type=_vec3, default=(0.0, 0.0, 0.0))
     add_usd.add_argument("--rotation", type=_vec3, default=(0.0, 0.0, 0.0))
     add_usd.add_argument("--scale", type=_vec3, default=(1.0, 1.0, 1.0))
-    add_usd.add_argument("--name")
+    add_usd.add_argument("--name", type=_source_identifier)
     add_usd.add_argument("--physics", choices=("static", "rigid"), default="static")
     add_usd.add_argument("--mass", type=_positive_float)
     add_usd.set_defaults(code_builder=_add_usd_code, before=_mark_prim_added)
@@ -1538,7 +1900,7 @@ def build_parser() -> argparse.ArgumentParser:
     known.add_argument("--prim-path", required=True)
     known.add_argument("--position", type=_vec3, default=(0.0, 0.0, 0.0))
     known.add_argument("--rotation", type=_vec3)
-    known.add_argument("--name")
+    known.add_argument("--name", type=_source_identifier)
     known.set_defaults(code_builder=_add_known_asset_code, before=_mark_prim_added)
 
     transform = subparsers.add_parser("set-transform", help="change one live prim transform")
@@ -1579,7 +1941,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="box dimensions in metres; overrides --size and requires three positive values",
     )
     add_cube.add_argument("--color", type=_vec3, default=(1.0, 0.0, 0.0))
-    add_cube.add_argument("--name")
+    add_cube.add_argument("--name", type=_source_identifier)
     add_cube.add_argument("--physics", choices=("static", "rigid"), default="static")
     add_cube.add_argument("--mass", type=_positive_float)
     add_cube.set_defaults(code_builder=_add_cube_code, before=_mark_prim_added)
@@ -1596,7 +1958,7 @@ def build_parser() -> argparse.ArgumentParser:
     camera.add_argument("--horizontal-aperture", type=_positive_float)
     camera.add_argument("--vertical-aperture", type=_positive_float)
     camera.add_argument("--clipping-range", type=_vec2)
-    camera.add_argument("--alias")
+    camera.add_argument("--alias", type=_source_identifier)
     camera.add_argument("--width", type=int, default=640)
     camera.add_argument("--height", type=int, default=480)
     camera.set_defaults(code_builder=_camera_from_view_code, before=_mark_camera_added)
@@ -1658,6 +2020,21 @@ def build_parser() -> argparse.ArgumentParser:
     capture_viewport.add_argument("--check", metavar="RUBRIC", help="judge the capture with local-agent/vlcheck.py")
     capture_viewport.set_defaults(code_builder=_capture_viewport_code, after=_visual_check)
 
+    joint_state = subparsers.add_parser(
+        "joint-state", help="print one live robot's measured and configured joint positions (radians / metres)"
+    )
+    joint_state.add_argument("--prim-path", required=True)
+    joint_state.set_defaults(code_builder=_joint_state_code)
+
+    set_joints = subparsers.add_parser(
+        "set-joints", help="pose one live robot by named joints within their limits, then print the measured joints"
+    )
+    set_joints.add_argument("--prim-path", required=True)
+    set_joints.add_argument(
+        "--joint", type=_joint_value, action="append", required=True, help="<name>=<value>, repeat per joint"
+    )
+    set_joints.set_defaults(code_builder=_set_joints_code, before=_mark_live_edit)
+
     inspect = subparsers.add_parser("inspect", help="print one live prim's type and world bounds")
     inspect.add_argument("--prim-path", required=True)
     inspect.set_defaults(code_builder=_inspect_code)
@@ -1668,8 +2045,51 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _refuse_evidence_output(args: argparse.Namespace) -> None:
+    """No helper output may replace visual-check evidence (NVBug 7184853): records, the ledger, the bake report."""
+    path = Path(getattr(args, "output_path", None) or "")
+    if not str(path) or str(path) == ".":
+        return
+    resolved = path.resolve()
+    if (
+        path.name.endswith(VLCHECK_SUFFIX)
+        or path.name in {"verify_bake.json", _vlcheck_ledger().name}
+        or resolved.is_relative_to(_bridge_state().resolve())
+    ):
+        raise SystemExit(f"{args.command}: --output-path {path} would replace visual-check evidence; no operation ran")
+
+
+# The options whose value is a comma-separated number list (place-facing --target is a prim path, not one of them).
+VECTOR_OPTIONS = {"--position", "--rotation", "--scale", "--size-xyz", "--color", "--eye", "--clipping-range"}
+VECTOR_COMMANDS_WITH_TARGET = {"set-view"}
+# A value list that starts with a minus sign: argparse reads "-0.5,0.0,0.2" after an option as another option.
+NEGATIVE_VALUES = re.compile(r"^-(?:\d|\.\d)[\d.eE+-]*(?:,\s*[-+]?[\d.eE+-]+)*$")
+
+
+def _join_negative_values(argv: list[str]) -> list[str]:
+    """`--position -0.5,0,0.2` as `--position=-0.5,0,0.2`, so the documented vector options take negative values."""
+    joined: list[str] = []
+    vector_options = VECTOR_OPTIONS | (
+        {"--target"} if any(word in VECTOR_COMMANDS_WITH_TARGET for word in argv) else set()
+    )
+    index = 0
+    while index < len(argv):
+        word = argv[index]
+        following = argv[index + 1] if index + 1 < len(argv) else None
+        if word in vector_options and following is not None and NEGATIVE_VALUES.match(following):
+            joined.append(f"{word}={following}")
+            index += 2
+            continue
+        joined.append(word)
+        index += 1
+    return joined
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    args = build_parser().parse_args(_join_negative_values(list(sys.argv[1:] if argv is None else argv)))
+    if args.timeout is None:
+        args.timeout = ASSET_LOAD_TIMEOUT_S if args.command in ASSET_LOADS else DEFAULT_TIMEOUT_S
+    _refuse_evidence_output(args)
     if getattr(args, "size_xyz", None) is not None and any(value <= 0.0 for value in args.size_xyz):
         raise SystemExit("--size-xyz requires three positive values")
     if (
@@ -1681,7 +2101,19 @@ def main(argv: list[str] | None = None) -> int:
     before = getattr(args, "before", None)
     if before is not None:
         before(args)
-    _send(args.code_builder(args), args.timeout)
+    started = time.monotonic()
+    try:
+        _send(args.code_builder(args), args.timeout)
+    except subprocess.CalledProcessError:
+        if time.monotonic() - started >= args.timeout:
+            target = getattr(args, "prim_path", None) or "the scene"
+            print(
+                f"{args.command}: Kit did not answer within {args.timeout:g} s, so this edit's outcome is unknown: Kit "
+                f"may still apply it. Run `live_scene_edit.py inspect --prim-path {target}` before retrying or "
+                "reporting it as not applied.",
+                file=sys.stderr,
+            )
+        raise
     after = getattr(args, "after", None)
     return after(args) if after is not None else 0
 

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -113,6 +114,17 @@ def _resolved_snapshot(path: Path, workflow: str) -> dict[str, Any]:
     }
 
 
+def snapshot_file(value: str) -> Path:
+    """The live_scene.json export-scene wrote; its run directory is not a snapshot (WF-AI-078 passed the folder)."""
+    path = Path(value)
+    if path.is_dir():
+        raise argparse.ArgumentTypeError(
+            f"{path} is a directory; pass the live_scene.json that export-scene wrote in it "
+            f"({path / 'live_scene.json'})"
+        )
+    return path
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compact", action="store_true", help="emit compact JSON")
@@ -128,7 +140,7 @@ def _parser() -> argparse.ArgumentParser:
         help="validate a live snapshot and resolve its catalog and manifest facts",
     )
     snapshot.add_argument("workflow")
-    snapshot.add_argument("path", type=Path)
+    snapshot.add_argument("path", type=snapshot_file)
     return parser
 
 
@@ -155,7 +167,36 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.flush()
         with Path(receipt).open("a", encoding="utf-8") as stream:
             stream.write(args.workflow + "\n")
+    request = (
+        WORKFLOWS_ROOT / ".run" / "local-agent-bridge" / f"{args.workflow}.bake" if args.command == "snapshot" else None
+    )
+    if (
+        request is not None
+        and os.environ.get("I4H_LOCAL_AGENT") == "1"
+        and request.is_file()
+        and request.stat().st_size
+    ):
+        # NVBug 7184853: only a snapshot taken under the user's recorded bake request (bridge.sh bake, which
+        # tmux-shell.sh checks before it lets the snapshot run) may be applied, once, to this exact file; a request
+        # already applied grants nothing more, even before the shell retires it. Each `bridge.sh bake` rewrites the
+        # record, so its write time is part of the request's identity: the user asking again in the same words
+        # after an applied bake is a new request.
+        bake = f"{hashlib.sha256(request.read_bytes()).hexdigest()}:{request.stat().st_mtime_ns}"
+        applied = apply_grant(args.workflow).with_suffix(".applied")
+        if not applied.is_file() or applied.read_text(encoding="utf-8").strip() != bake:
+            grant = apply_grant(args.workflow)
+            grant.parent.mkdir(parents=True, exist_ok=True)
+            digest = hashlib.sha256(args.path.read_bytes()).hexdigest()
+            grant.write_text(
+                json.dumps({"snapshot": str(args.path.resolve()), "sha256": digest, "bake": bake}) + "\n",
+                encoding="utf-8",
+            )
     return 0
+
+
+def apply_grant(workflow: str) -> Path:
+    """Written by a successful snapshot under the Local Agent; scripts/apply_authored_snapshot.py uses it up."""
+    return WORKFLOWS_ROOT / ".run" / "local-agent-bridge" / f"{workflow}.apply"
 
 
 if __name__ == "__main__":
