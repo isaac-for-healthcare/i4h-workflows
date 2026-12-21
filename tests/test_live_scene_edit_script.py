@@ -862,7 +862,7 @@ def test_local_agent_export_looks_for_the_check_in_the_bridge_run_directory(tmp_
     # A check from an earlier session, deep under the checkout, is not one of this session's.
     _check_capture(module, tmp_path / "runs" / "my_workflow" / "20261201_090000" / "captures" / "room.png")
     sent.clear()
-    argv = [*_export_argv(run_dir)[:-1], "x.json"]
+    argv = _export_argv(run_dir)
 
     with pytest.raises(SystemExit, match=f"no visual check in {run_dir}"):
         module.main(argv)
@@ -871,6 +871,34 @@ def test_local_agent_export_looks_for_the_check_in_the_bridge_run_directory(tmp_
     _check_capture(module, run_dir / "captures" / "room.png")
     sent.clear()
     assert module.main(argv) == 0
+    assert len(sent) == 1
+
+
+def test_local_agent_export_writes_the_bake_snapshot_into_the_session_run_directory(tmp_path, monkeypatch) -> None:
+    # NVBug 7184853 (WF-AI-078): the agent exported into a new folder; export-scene took the checks from the session's
+    # run directory, verify-bake looked beside the snapshot, found no live capture and left both cameras unverified.
+    module = _load_script()
+    sent = _fake_checkout(tmp_path, module, monkeypatch)
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    monkeypatch.chdir(tmp_path)
+    run_dir = tmp_path / "runs" / "my_workflow" / "20261207_120000"
+    run_dir.mkdir(parents=True)
+    state = tmp_path / ".run" / "local-agent-bridge"
+    state.mkdir(parents=True)
+    (state / "my_workflow.run-dir").write_text(f"{run_dir}\n")
+    _check_capture(module, run_dir / "captures" / "room.png")
+    elsewhere = tmp_path / "runs" / "my_workflow" / "20261207_120500"
+    elsewhere.mkdir()
+    sent.clear()
+
+    with pytest.raises(
+        SystemExit, match=r"belongs in the live session's run directory .*bridge\.sh rundir my_workflow"
+    ):
+        module.main(_export_argv(elsewhere))
+    assert sent == []
+    assert not (elsewhere / "live_scene.json").exists()
+
+    assert module.main(_export_argv(run_dir)) == 0
     assert len(sent) == 1
 
 

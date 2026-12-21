@@ -1149,6 +1149,25 @@ def _capture_checks(run_dir: Path) -> list[tuple[int, str | None, Path]]:
     return checks
 
 
+def _require_snapshot_in_run_dir(args: argparse.Namespace, run_dir: Path) -> None:
+    """Write a bake's snapshot into the live session's run directory (NVBug 7184853).
+
+    export-scene accepts the attached cameras' checks from the session's run directory, but verify-bake looks for
+    the live captures beside the snapshot, so a snapshot written anywhere else can never be verified. The scene-edit
+    skill exports into ``$(./local-agent/bridge.sh rundir <scene>)``.
+    """
+    output_dir = Path(args.output_path).resolve().parent
+    recorded = _bridge_state() / f"{args.workflow}.run-dir"
+    if not recorded.is_file() or output_dir == run_dir:
+        return
+    raise SystemExit(
+        f"export-scene: a bake's snapshot belongs in the live session's run directory {run_dir}, where its visual "
+        f"checks are; verify-bake compares the reopened scene with the captures beside the snapshot, so nothing was "
+        f'written to {output_dir}. Export with --output-path "$(./local-agent/bridge.sh rundir {args.workflow})'
+        f'/live_scene.json" and pass that file to authoring_info.py snapshot and verify-bake.'
+    )
+
+
 def _require_visual_check(args: argparse.Namespace) -> None:
     """Under the Local Agent, bake only a scene a capture was checked in since its last edit (NVBug 7184853).
 
@@ -1159,6 +1178,7 @@ def _require_visual_check(args: argparse.Namespace) -> None:
     if os.environ.get("I4H_LOCAL_AGENT") != "1":
         return
     run_dir = _visual_check_dir(args)
+    _require_snapshot_in_run_dir(args, run_dir)
     records = _vlcheck_records(run_dir)
     last_edit = _last_live_edit()
     ledger = _ledger_entries()
