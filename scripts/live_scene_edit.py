@@ -521,6 +521,11 @@ if robot is not None and __import__("re").fullmatch(robot.cfg.prim_path, path):
     for index, name in enumerate(robot.joint_names):
         current[0, index] = float(target[name])
     robot.write_joint_position_to_sim_index(position=current, env_ids=torch.tensor([row], device=current.device))
+    # The links (and the attached cameras export-scene measures) follow the joint state only after a forward pass,
+    # as prepare_live_authoring does at bridge start; without it the snapshot kept the head camera where the previous
+    # pose left it (NVBug 7184853, WF-AI-078 second save: 0.5 rad off, the waist yaw change).
+    env.sim.forward()
+    env.scene.update(0.0)
 else:
     from i4h_arena.authoring_joints import pose_usd_preview_checked
     # limits first, and the links put back on a failed pose: a refused edit must leave nothing behind

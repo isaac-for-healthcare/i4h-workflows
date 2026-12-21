@@ -2208,6 +2208,12 @@ def test_set_joints_poses_a_robot_by_name_and_reads_the_measured_joints_back() -
     # a USD preview: Arena's forward kinematics, limits checked first and the links put back on a failed pose
     assert "pose_usd_preview_checked(prim, target)" in code
     assert "write_joint_position_to_sim_index" in code  # a robot the scene manages: Isaac Lab's joint state
+    # ... then a forward pass, so its links and attached cameras follow before anything measures them (WF-AI-078
+    # second save: the head camera was exported 0.5 rad off, where the previous waist yaw had left it)
+    written = code.index("write_joint_position_to_sim_index")
+    assert written < code.index("env.sim.forward()") < code.index("env.scene.update(0.0)")
+    assert code.index("env.scene.update(0.0)") < code.index("pose_usd_preview_checked(prim, target)")
+    assert code.index("env.scene.update(0.0)") < code.index("after = robot_joint_positions")
     assert "soft_joint_pos_limits" in code and "pose_usd_preview_checked" in code  # limits on both paths
     assert code.index("after = robot_joint_positions") < code.index("live_edit_complete")
     assert "did not take the joint pose" in code
