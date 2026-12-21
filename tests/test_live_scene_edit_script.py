@@ -912,6 +912,30 @@ def test_live_edits_outside_the_local_agent_leave_no_stamp(tmp_path, monkeypatch
     assert not (tmp_path / ".run").exists()
 
 
+@pytest.mark.parametrize(
+    ("argv", "hint"),
+    [
+        (["add-known-asset", "--asset", "g1", "--prim-path", "/World/envs/env_0/Robot", "--name", "G1"], "'g1'"),
+        (["add-cube", "--prim-path", "/World/envs/env_0/Box", "--name", "blue-box"], "'blue_box'"),
+        (["add-usd", "--usd-path", "/tmp/x.usd", "--prim-path", "/World/envs/env_0/X", "--name", "2nd"], None),
+        (["camera-from-view", "--prim-path", "/World/envs/env_0/RoomCamera", "--alias", "RoomCam"], "'room_cam'"),
+    ],
+)
+def test_a_name_the_bake_cannot_use_is_refused_before_the_edit(tmp_path, monkeypatch, capsys, argv, hint) -> None:
+    # NVBug 7184853 (WF-AI-078): `add-known-asset ... --name G1` was applied live and exported, then
+    # `authoring_info.py snapshot` refused "invalid name 'G1'" at the bake, after the whole scene was built.
+    module = _load_script()
+    sent = _fake_checkout(tmp_path, module, monkeypatch)
+    with pytest.raises(SystemExit) as refused:
+        module.main(argv)
+    assert refused.value.code == 2
+    assert sent == []
+    err = capsys.readouterr().err
+    assert "cannot name a baked source item: use lower case letters, digits and _, starting with a letter" in err
+    if hint:
+        assert f"such as {hint}" in err
+
+
 def test_local_agent_adds_prims_only_under_the_environment_root(tmp_path, monkeypatch) -> None:
     # NVBug 7184853: the Local Agent put the table at /Table and the room camera at /World/RoomCamera; export-scene
     # reads only /World/envs/env_0, so the bake kept the robot alone.

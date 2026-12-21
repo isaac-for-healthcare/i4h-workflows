@@ -111,6 +111,25 @@ def _snake_name(value: str) -> str:
     return value
 
 
+SOURCE_IDENTIFIER = re.compile(r"^[a-z][a-z0-9_]*$")
+
+
+def _source_identifier(value: str) -> str:
+    """A ``--name`` or ``--alias`` the bake can use: the snapshot rule of ``arena/i4h_arena/authoring.py``.
+
+    NVBug 7184853 (WF-AI-078): ``--name G1`` was accepted live and exported, then the bake refused the snapshot.
+    """
+    if SOURCE_IDENTIFIER.fullmatch(value):
+        return value
+    try:
+        hint = f" such as {_snake_name(value)!r}"
+    except ValueError:
+        hint = ""
+    raise argparse.ArgumentTypeError(
+        f"{value!r} cannot name a baked source item: use lower case letters, digits and _, starting with a letter{hint}"
+    )
+
+
 def _logical_name(args: argparse.Namespace) -> str:
     if getattr(args, "name", None):
         return args.name
@@ -1866,7 +1885,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_usd.add_argument("--position", type=_vec3, default=(0.0, 0.0, 0.0))
     add_usd.add_argument("--rotation", type=_vec3, default=(0.0, 0.0, 0.0))
     add_usd.add_argument("--scale", type=_vec3, default=(1.0, 1.0, 1.0))
-    add_usd.add_argument("--name")
+    add_usd.add_argument("--name", type=_source_identifier)
     add_usd.add_argument("--physics", choices=("static", "rigid"), default="static")
     add_usd.add_argument("--mass", type=_positive_float)
     add_usd.set_defaults(code_builder=_add_usd_code, before=_mark_prim_added)
@@ -1876,7 +1895,7 @@ def build_parser() -> argparse.ArgumentParser:
     known.add_argument("--prim-path", required=True)
     known.add_argument("--position", type=_vec3, default=(0.0, 0.0, 0.0))
     known.add_argument("--rotation", type=_vec3)
-    known.add_argument("--name")
+    known.add_argument("--name", type=_source_identifier)
     known.set_defaults(code_builder=_add_known_asset_code, before=_mark_prim_added)
 
     transform = subparsers.add_parser("set-transform", help="change one live prim transform")
@@ -1917,7 +1936,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="box dimensions in metres; overrides --size and requires three positive values",
     )
     add_cube.add_argument("--color", type=_vec3, default=(1.0, 0.0, 0.0))
-    add_cube.add_argument("--name")
+    add_cube.add_argument("--name", type=_source_identifier)
     add_cube.add_argument("--physics", choices=("static", "rigid"), default="static")
     add_cube.add_argument("--mass", type=_positive_float)
     add_cube.set_defaults(code_builder=_add_cube_code, before=_mark_prim_added)
@@ -1934,7 +1953,7 @@ def build_parser() -> argparse.ArgumentParser:
     camera.add_argument("--horizontal-aperture", type=_positive_float)
     camera.add_argument("--vertical-aperture", type=_positive_float)
     camera.add_argument("--clipping-range", type=_vec2)
-    camera.add_argument("--alias")
+    camera.add_argument("--alias", type=_source_identifier)
     camera.add_argument("--width", type=int, default=640)
     camera.add_argument("--height", type=int, default=480)
     camera.set_defaults(code_builder=_camera_from_view_code, before=_mark_camera_added)

@@ -146,7 +146,10 @@ def apply_capabilities(manifest: str, capabilities: dict[str, Any]) -> str:
             continue
         line, start, end = keys[key]
         if start != line or end != line or "#" in lines[line] or not re.match(rf"^{re.escape(key)}\s*:", lines[line]):
-            _refuse(f"the manifest's {key}: value has a comment, quotes or spans lines; set it to {json.dumps(value)} yourself")
+            _refuse(
+                f"the manifest's {key}: value has a comment, quotes or spans lines; "
+                f"set it to {json.dumps(value)} yourself"
+            )
         lines[line] = rendered
     return "".join(lines)
 
@@ -206,7 +209,7 @@ def _write_both(changes: list[tuple[Path, str, str]]) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("workflow")
-    parser.add_argument("snapshot", type=Path, help="the live_scene.json export-scene wrote")
+    parser.add_argument("snapshot", type=authoring_info.snapshot_file, help="the live_scene.json export-scene wrote")
     parser.add_argument("--dry-run", action="store_true", help="print the changes without writing them")
     args = parser.parse_args(argv)
 

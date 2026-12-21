@@ -114,6 +114,17 @@ def _resolved_snapshot(path: Path, workflow: str) -> dict[str, Any]:
     }
 
 
+def snapshot_file(value: str) -> Path:
+    """The live_scene.json export-scene wrote; its run directory is not a snapshot (WF-AI-078 passed the folder)."""
+    path = Path(value)
+    if path.is_dir():
+        raise argparse.ArgumentTypeError(
+            f"{path} is a directory; pass the live_scene.json that export-scene wrote in it "
+            f"({path / 'live_scene.json'})"
+        )
+    return path
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compact", action="store_true", help="emit compact JSON")
@@ -129,7 +140,7 @@ def _parser() -> argparse.ArgumentParser:
         help="validate a live snapshot and resolve its catalog and manifest facts",
     )
     snapshot.add_argument("workflow")
-    snapshot.add_argument("path", type=Path)
+    snapshot.add_argument("path", type=snapshot_file)
     return parser
 
 

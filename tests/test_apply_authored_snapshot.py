@@ -380,3 +380,17 @@ def test_the_same_words_asked_again_after_an_applied_bake_are_a_new_request(chec
     assert module.authoring_info.main(["snapshot", "my_workflow", str(snapshot)]) == 0
     assert module.authoring_info.apply_grant("my_workflow").is_file()
     assert module.main(["my_workflow", str(snapshot)]) == 0
+
+
+def test_a_run_directory_in_place_of_the_snapshot_is_refused_by_name(checkout, capsys) -> None:
+    # WF-AI-078: the agent passed "$I4H_RUN_DIR" and got an IsADirectoryError traceback.
+    root, module = checkout
+    run_dir = root / "runs" / "my_workflow" / "20261221_031838"
+    run_dir.mkdir(parents=True)
+    (run_dir / "live_scene.json").write_text(json.dumps(_snapshot()))
+    with pytest.raises(SystemExit) as refused:
+        module.main(["my_workflow", str(run_dir)])
+    assert refused.value.code == 2
+    assert f"pass the live_scene.json that export-scene wrote in it ({run_dir / 'live_scene.json'})" in (
+        capsys.readouterr().err
+    )
