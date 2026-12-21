@@ -220,11 +220,60 @@ def robot_joint_positions(root, robot_name: str, *, initial: bool = False) -> di
     return usd_joint_positions(root)
 
 
+def _managed_link_pose(prim):
+    """The link of a scene-managed robot that carries ``prim``, and that link's simulated world pose.
+
+    Paused authoring never steps physics, so USD keeps a managed robot's links where the last step left them;
+    Isaac Lab's link poses follow the joint state written since (NVBug 7184853). None for anything else.
+    """
+    from i4h_arena.ui.live import current_env
+
+    env = current_env()
+    if env is None:
+        return None
+    path = str(prim.GetPath())
+    for robot in getattr(env.scene, "articulations", {}).values():
+        robot_prim = prim
+        while robot_prim and robot_prim.GetPath().pathString != "/":
+            if re.fullmatch(robot.cfg.prim_path, str(robot_prim.GetPath())):
+                break
+            robot_prim = robot_prim.GetParent()
+        else:
+            continue
+        if not robot_prim or robot_prim.GetPath().pathString == "/":
+            continue
+        names = list(getattr(robot, "body_names", None) or ())
+        link = prim
+        while link != robot_prim and link.GetName() not in names:
+            link = link.GetParent()
+        row = _environment_row(env.scene, path)
+        if link.GetName() not in names or row is None:
+            return None
+        from i4h_arena.tensor_utils import to_torch
+
+        pose = to_torch(robot.data.body_link_pose_w)[row, names.index(link.GetName())].detach().cpu().tolist()
+        if len(pose) != 7 or not all(math.isfinite(value) for value in pose):
+            raise ValueError(f"invalid simulated pose of {link.GetPath()}")
+        return link, pose
+    return None
+
+
 def world_pose(prim) -> dict[str, list[float]]:
-    """Measure the rendered USD world transform, including the robot's link chain."""
+    """Measure a prim's world transform: through the simulated link pose for a part of a scene-managed robot, its
+    fixed offset from that link taken from USD; otherwise the rendered USD transform, including a preview's links."""
     from pxr import Gf, UsdGeom
 
-    transform = Gf.Transform(UsdGeom.XformCache().GetLocalToWorldTransform(prim))
+    cache = UsdGeom.XformCache()
+    matrix = cache.GetLocalToWorldTransform(prim)
+    managed = _managed_link_pose(prim)
+    if managed is not None:
+        link, (px, py, pz, qx, qy, qz, qw) = managed
+        offset = matrix * cache.GetLocalToWorldTransform(link).GetInverse()
+        link_world = Gf.Matrix4d(1).SetTransform(
+            Gf.Rotation(Gf.Quatd(qw, qx, qy, qz).GetNormalized()), Gf.Vec3d(px, py, pz)
+        )
+        matrix = offset * link_world
+    transform = Gf.Transform(matrix)
     quat = transform.GetRotation().GetQuat()
     return {
         "world_position_m": [float(x) for x in transform.GetTranslation()],
