@@ -93,8 +93,6 @@ def test_robot_pd_applies_the_arm_openmp_env(tmp_path: Path) -> None:
 def test_robot_pd_stops_when_the_arm_helper_fails(tmp_path: Path) -> None:
     root = _robot_pd_tree(tmp_path)
     (root / "rl" / "i4h_rl" / "runtime.py").write_text("raise SystemExit(7)\n")
-    result = subprocess.run(
-        [str(root / "run.sh"), "robot-pd", "--help"], cwd=root, capture_output=True, text=True
-    )
+    result = subprocess.run([str(root / "run.sh"), "robot-pd", "--help"], cwd=root, capture_output=True, text=True)
     assert result.returncode == 7, result.stdout + result.stderr
     assert "ARGS=" not in result.stdout
