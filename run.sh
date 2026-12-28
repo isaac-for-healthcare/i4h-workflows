@@ -17,6 +17,10 @@ cd "$ROOT"
 if [ "${1:-}" = robot-pd ]; then
   shift
   [ -x arena/.venv/bin/python ] || { echo "!! arena is not synced. Run: ./setup.sh" >&2; exit 1; }
+  # Same ARM OpenMP setup as run_workflow.py and the RL backends (rl/i4h_rl/runtime.py): on aarch64 Isaac Sim
+  # exits 1 unless the system libgomp is preloaded. It prints nothing new on x86. Assigned first so a failure stops here.
+  arm_openmp_env="$(arena/.venv/bin/python rl/i4h_rl/runtime.py --shell)"
+  eval "$arm_openmp_env"
   exec env -u VIRTUAL_ENV arena/.venv/bin/python arena/scripts/robot_pd_tune.py "$@"
 fi
 
