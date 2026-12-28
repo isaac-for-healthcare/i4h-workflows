@@ -52,6 +52,8 @@ Replay a recording with Isaac Lab's `replay_demos.py`, which runs without camera
 
 On a GPU that shares the host's memory, such as DGX Spark's GB10, the PI0 trainer runs in a low-memory mode: it keeps no EMA copy of the weights and saves only the inference `params` and `assets` the policy server loads, so the run cannot be resumed. A later run in the same `--output-dir`, in either mode, stops at the start and asks for `--overwrite` or a new `--output-dir`; a low-memory run also refuses to resume a full checkpoint. `--no-low-memory` or `I4H_PI0_LOW_MEMORY=0` turns it off, and `--low-memory` or `I4H_PI0_LOW_MEMORY=1` turns it on for any GPU. Before this mode, DGX Spark trained at about 53 s per step at batch 32, so the driver's default 500 steps would take about 7 hours; lower `FINETUNE_STEPS` or `FINETUNE_BATCH_SIZE` for a shorter run.
 
+On a discrete GPU the PI0 fine-tune needs more than 48 GB at the default settings. On a 48 GB A40 or L40S it stops in `init_train_state` with `RESOURCE_EXHAUSTED`: the training state is 51.8 GB, larger than the card, so a smaller `--batch-size` does not help, and DGX Station (GB300) completes it. Whether `--low-memory` fits a 48 GB card has not been measured.
+
 ## RL Training
 
 `ultrasound_probe_reach` supports the maintained RSL-RL PPO training profile. A trained checkpoint is not included; train one, then evaluate it as a policy in the environment.
