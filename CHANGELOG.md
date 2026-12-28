@@ -6,6 +6,8 @@ Entries describe the repository layout at the time of each release. Links to rem
 
 ## [Unreleased]
 
+- **`./run.sh robot-pd` starts on aarch64.** It applies the same ARM OpenMP setup as the other launchers (system `libgomp.so.1` preloaded, `glibc.rtld.optional_static_tls` tunable); before, Isaac Sim printed the "shared libraries must be loaded before others" warning and the tool exited 1 on DGX Spark and DGX Station.
+
 ## [0.10.0] - Workflows as IsaacLab-Arena Environments, Three-PSM Laparoscopy, Numerical Sim Catheters
 
 - **New laparoscopic workflows.** `surgical_three_psm_chole` drives two Cadiere graspers and a diathermy hook on three dVRK PSM arms in life-size chole anatomy, from the keyboard or one or two MiniMou devices (#366, #429). `liver_reach_retract` reaches, grasps, retracts, holds and releases a pinned liver patch, with a rule-based reference and a minimal RL example (#292). Both run on i4h Numerical Sim with Newton; see the [laparoscopic guide](docs/workflows/laparoscopic-robotics.md).
