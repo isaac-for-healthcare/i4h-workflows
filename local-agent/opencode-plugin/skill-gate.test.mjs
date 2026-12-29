@@ -928,13 +928,70 @@ test("a live scene's sources change only through the user's bake (NVBug 7083316)
   await assert.rejects(run("bash", { command: "sed -i s/a/b/ arena/i4h_arena/scenes/manifest/hospital.yaml" }), /not asked to bake/);
   await assert.rejects(run("bash", { command: "python3 <<'EOF'\nopen('arena/i4h_arena/scenes/franka_pose.py','w')\nEOF" }), /scaffold/);
   await run("bash", { command: "cat arena/i4h_arena/scenes/hospital.py" });
-  await run("edit", { filePath: join(root, "arena/i4h_arena/scenes/stopped.py") });  // not open live
+  await assert.rejects(run("edit", { filePath: join(root, "arena/i4h_arena/assets/hospital.py") }), /not asked to bake/);
+  await run("edit", { filePath: join(root, "arena/i4h_arena/scenes/stopped.py") });  // not open live, and no scene of its own
   await say(hooks, "Bake all changes and stop.");
   await run("bash", { command: './local-agent/bridge.sh bake hospital "Bake all changes and stop."' });
   await run("edit", { filePath: join(root, "arena/i4h_arena/scenes/hospital.py") });  // the documented bake turn
   await run("bash", { command: './local-agent/bridge.sh bake franka_pose "Bake all changes and stop."' });
   await assert.rejects(run("write", { filePath: join(root, "arena/i4h_arena/scenes/franka_pose.py") }), /apply_authored_snapshot/);
   await run("bash", { command: "arena/.venv/bin/python scripts/apply_authored_snapshot.py franka_pose runs/franka_pose/now/live_scene.json" });
+});
+
+test("an edit request does not reach the sources before a live session is open (NVBug 7083316)", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const root = mkdtempSync(join(tmpdir(), "scene-guard-"));
+  mkdirSync(join(root, "arena/i4h_arena/scenes/manifest"), { recursive: true });
+  writeFileSync(join(root, "arena/i4h_arena/scenes/manifest/my_workflow.yaml"), "id: my_workflow\n");
+  const sources = ["scenes/my_workflow.py", "scenes/manifest/my_workflow.yaml", "assets/my_workflow.py"]
+    .map((path) => `arena/i4h_arena/${path}`);
+  const session = async (...skills) => {
+    const hooks = await gate();
+    for (const skill of ["i4h-workflow-scene-edit", ...skills]) await load(hooks, "ses_a", skill);
+    const run = (tool, args) => hooks["tool.execute.before"]({ tool, sessionID: "ses_a" }, { args: { workdir: root, ...args } });
+    return { hooks, run };
+  };
+  const refused = /not asked to change my_workflow's sources/;
+  // WF-AI-053 at v0.9.0 and v0.10.0-rc4: the prompt, and the files the agent wrote
+  const { hooks, run } = await session("i4h-workflow-create");
+  for (const text of ["Add a blue cube to my_workflow.", '"Add a blue cube to my_workflow."',
+    "Move the table 20 cm left in my_workflow. Do not save it.", "Add a lamp, leave the source unchanged.",
+    "Add a lamp without baking."]) {
+    await say(hooks, text);
+    for (const path of sources) {
+      await assert.rejects(run("edit", { filePath: join(root, path) }), refused, `${text} ${path}`);
+      await assert.rejects(run("bash", { command: `sed -i s/a/b/ ${path}` }), refused, `${text} ${path}`);
+      await assert.rejects(run("bash", { command: `echo x >> ${path}` }), refused, `${text} ${path}`);
+      await assert.rejects(run("bash", { command: `python3 - <<'EOF'\nopen('${path}','w').write('')\nEOF` }), refused);
+      // reading, testing and undoing stay possible
+      for (const command of [`cat ${path}`, `git diff -- ${path}`, `git checkout -- ${path}`, `ruff check ${path}`,
+        `cp ${path} /tmp/backup`, `sed -n 1,20p ${path}`]) await run("bash", { command });
+    }
+  }
+  await say(hooks, "Add a blue cube to my_workflow.");
+  await run("edit", { filePath: join(root, "arena/i4h_arena/assets/authored_scene.py") });  // shared: no scene's own source
+  // the user asks for the source, or for work that lives there
+  for (const text of ["Bake all changes and stop.", "Edit my_workflow offline: add a blue cube.",
+    "Add a blue cube to my_workflow without live mode.", "Add the cube in arena/i4h_arena/assets/my_workflow.py.",
+    "Add a rule-based Task to my_workflow.", "Do not start a video; add a blue cube and save it."]) {
+    await say(hooks, text);
+    for (const path of sources) await run("edit", { filePath: join(root, path) });
+  }
+  // a scene created in this turn is being authored; the next turn's edit request is live again
+  await say(hooks, "Create my_workflow with a table and a robot.");
+  const command = "./scripts/create_blank_environment.py my_workflow --specialty hospital-automation-robotics";
+  await assert.rejects(run("edit", { filePath: join(root, sources[0]) }), refused);
+  await run("bash", { command });
+  await hooks["tool.execute.after"]({ tool: "bash", sessionID: "ses_a", args: { command } }, { output: "", metadata: { exit: 0 } });
+  await run("edit", { filePath: join(root, sources[0]) });
+  await say(hooks, "Add a blue cube to my_workflow.");
+  await assert.rejects(run("edit", { filePath: join(root, sources[0]) }), refused);
+  // another skill's own work on the scene is not a live edit
+  const rl = await session("i4h-workflow-train-rl");
+  await say(rl.hooks, "Make my_workflow learn to reach the marker.");
+  await rl.run("edit", { filePath: join(root, sources[0]) });
 });
 
 test("a scene-edit turn's reply ends with the record of what the helpers printed (NVBug 7074730)", async () => {

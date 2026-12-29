@@ -62,6 +62,8 @@ The maintained e2e driver additionally checks Local Agent skip flags against the
 
 The shell bake quote is still a separate, model-written receipt; it is not proof of what the user asked. The model writes the quote and the shell cannot see the user's messages: `bridge.sh bake` only checks that the quote contains bake, save or persist with no negation such as "don't" just before it. Source edits are subject to the plugin prerequisites. These omission guards are not an OS sandbox against arbitrary interpreters or code running with the same user permissions.
 
+The plugin also refuses a direct write to an existing scene's class, manifest or `assets/<scene>.py` when the user's message asks only for a live edit, whether or not a live session is open. It decides that from the words of the message (bake, save, source, offline and similar), so it can refuse a source change that was meant: ask for the source change explicitly.
+
 Under the Local Agent, `live_scene_edit.py export-scene` also needs a capture in the run directory that `capture-camera` or `capture-viewport` checked with `--check "<rubric>"`, which runs `vlcheck.py` and records its verdict or that the check was deferred.
 
 The capture helper records the image digest and the check it performed. Export and bake verification reject records the helper did not write, records whose image or contents changed, and checks from another run; the execution guard refuses file-tool and ordinary shell writes to those records. If every fresh check is deferred, export runs the latest check again; if the vision model is still unavailable, report visual validation as deferred. A deferred check cannot establish a verified bake.

@@ -202,7 +202,7 @@ export const I4hSkillGate = async ({ client } = {}) => {
       if (!skills.size && !stopAll.has(id)) {
         throw new Error(refusal(input.tool, table, otherSkill.get(id)));
       }
-      await safety["tool.execute.before"](input, output);
+      await safety["tool.execute.before"](input, output, skills);
     },
     // Only a repository skill call that ran counts: an unknown skill name or a denied permission throws
     // first, and a skill of the user's own OpenCode setup says nothing about this repository.
