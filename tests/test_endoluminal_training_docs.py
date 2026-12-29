@@ -43,6 +43,18 @@ def test_finetune_states_the_measured_step_time_and_memory_on_a_named_gpu() -> N
     assert re.search(r"peaked at about \d+ GB of GPU memory, against about \d+ GB for the base", flat[gr00t_h_timing:])
 
 
+def test_finetune_and_rollout_name_the_gated_backbone_access() -> None:
+    # NVBug 7342263: only the hospital guide named it, so the documented fine-tune ended in a 401.
+    finetune = " ".join(_section(FINETUNE).split())
+    access = finetune.index("huggingface.co/nvidia/Cosmos-Reason2-2B), which is gated on Hugging Face")
+    assert access < finetune.index("Remove `--dry-run` to train."), "the access comes after the training step"
+    assert "request access on the model page" in finetune
+    assert "hf auth login" in finetune
+    assert "`HF_TOKEN`" in finetune
+    # The policy server loads the same backbone, also for a local checkpoint.
+    assert f"[Hugging Face access](#{_github_slug(FINETUNE)})" in _section("### Policy rollout")
+
+
 def test_rollout_says_catheter_post_training_uses_the_n17_base_and_no_checkpoint_is_published() -> None:
     # NVBug 7203814: nothing said that GR00T N1.7 stands in for GR00T-H or that no checkpoint ships.
     section = " ".join(_section("### Policy rollout").split())
