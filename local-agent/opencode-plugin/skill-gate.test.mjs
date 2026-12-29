@@ -988,10 +988,17 @@ test("an edit request does not reach the sources before a live session is open (
   await run("edit", { filePath: join(root, sources[0]) });
   await say(hooks, "Add a blue cube to my_workflow.");
   await assert.rejects(run("edit", { filePath: join(root, sources[0]) }), refused);
-  // another skill's own work on the scene is not a live edit
-  const rl = await session("i4h-workflow-train-rl");
-  await say(rl.hooks, "Make my_workflow learn to reach the marker.");
-  await rl.run("edit", { filePath: join(root, sources[0]) });
+  // only a skill whose own work is in the sources lifts the guard; checking the scene does not
+  const { readdirSync } = await import("node:fs");
+  const own = new Set(["i4h-workflow-train-rl", "i4h-workflow-profile"]);
+  const names = readdirSync(new URL("../../skills/", import.meta.url)).filter((name) => name.startsWith("i4h-"));
+  assert.ok(names.includes("i4h-workflow-validate") && [...own].every((name) => names.includes(name)));
+  for (const name of names) {
+    const other = await session(name);
+    await say(other.hooks, "Add a blue cube to my_workflow.");
+    const edit = other.run("edit", { filePath: join(root, sources[0]) });
+    await (own.has(name) ? edit : assert.rejects(edit, refused, name));
+  }
 });
 
 test("a scene-edit turn's reply ends with the record of what the helpers printed (NVBug 7074730)", async () => {

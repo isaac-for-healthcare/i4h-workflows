@@ -94,8 +94,9 @@ export function asksForSourceChange(userText) {
     text.split(/[.!?;,](?=\s|$)|\n+|\b(?:but|then|and)\b/).some((clause) => ASKS_SOURCE.test(clause) && !NEGATES.test(clause));
 }
 
-// Skills whose own work changes scene sources without a live edit (an RL objective, a profile fix): not guarded here.
-const EDIT_SKILLS = new Set(["i4h-workflow", "i4h-workflow-scene-edit", "i4h-workflow-create", "i4h-workflow-setup"]);
+// The only skills whose own work changes scene sources without a live edit (an RL objective, a profile fix): not guarded
+// here. Any other skill keeps the guard: with i4h-workflow-validate loaded, an agent baked "Add a blue cube" itself.
+const SOURCE_SKILLS = new Set(["i4h-workflow-train-rl", "i4h-workflow-profile"]);
 
 // The scenes a create_blank_environment.py command names: their sources are new in this turn.
 export function createdScenes(command) {
@@ -384,7 +385,7 @@ export async function executionPolicy({ client } = {}) {
     "tool.execute.before": async (input, output, skills = new Set()) => {
       const state = await stateFor(input.sessionID);
       const turn = { baked: state.baked, created: state.created, editRequest: Boolean(state.userText) &&
-        [...skills].every((skill) => EDIT_SKILLS.has(skill)) && !asksForSourceChange(state.userText) };
+        ![...skills].some((skill) => SOURCE_SKILLS.has(skill)) && !asksForSourceChange(state.userText) };
       const args = output?.args ?? {};
       if (["edit", "write", "patch", "apply_patch", "multiedit"].includes(input.tool) && toolPaths(args).some((path) =>
         state.evidence.contains(path, args.workdir) &&
