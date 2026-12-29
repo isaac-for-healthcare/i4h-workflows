@@ -41,6 +41,20 @@ def test_run_preserves_explicit_gpu_selection(monkeypatch) -> None:
     assert _finetune.os.environ["CUDA_VISIBLE_DEVICES"] == "1"
 
 
+def test_run_cuts_a_longer_gpu_list_before_cuda_query(monkeypatch) -> None:
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "6,7")
+
+    def available_gpus() -> int:
+        assert _finetune.os.environ["CUDA_VISIBLE_DEVICES"] == "6"
+        return 1
+
+    monkeypatch.setattr(_finetune, "_available_gpus", available_gpus)
+    monkeypatch.setattr(_finetune, "_groot_root", lambda: _finetune.Path("/missing"))
+
+    with pytest.raises(SystemExit, match="source not found"):
+        _finetune.run(_finetune.TrainConfig(dataset_path=["dataset"], num_gpus=1))
+
+
 def _dict_given_to_gr00t(monkeypatch, tmp_path: Path, dataset_path: list[str]) -> dict:
     """Run the trainer up to GR00T's training loop; return what it gave GR00T's config loader."""
     loaded = []

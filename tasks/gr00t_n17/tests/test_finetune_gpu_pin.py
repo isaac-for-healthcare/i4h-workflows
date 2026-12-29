@@ -63,6 +63,14 @@ def test_an_explicit_gpu_choice_is_kept(tmp_path: Path, monkeypatch) -> None:
     assert launched == ["1"]
 
 
+def test_a_longer_gpu_list_is_cut_to_one(tmp_path: Path, monkeypatch) -> None:
+    # A GPU share on a shared host (CUDA_VISIBLE_DEVICES=6,7) with --num-gpus 1 still raised StopIteration.
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "6,7")
+    queried, launched = _launch_on_two_gpus(tmp_path, monkeypatch, num_gpus=1)
+    assert queried[0] == "6"
+    assert launched == ["6"]
+
+
 def test_a_multi_gpu_request_keeps_every_gpu_visible(tmp_path: Path, monkeypatch) -> None:
     _, launched = _launch_on_two_gpus(tmp_path, monkeypatch, num_gpus=2)
     assert launched == [None]

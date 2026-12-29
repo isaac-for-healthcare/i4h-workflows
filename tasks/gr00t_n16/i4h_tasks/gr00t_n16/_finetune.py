@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Literal
 
 from i4h_common.paths import workflow_root
-from i4h_common.training import default_base_model, train_default
+from i4h_common.training import default_base_model, pin_training_gpus, train_default
 
 logger = logging.getLogger("i4h_tasks.gr00t_n16.train")
 _TASK_ID = "gr00t_n16/locomanip_tray_pick_and_place"
@@ -366,8 +366,7 @@ def run(cfg: TrainConfig) -> None:
     # Pin visibility before the first CUDA runtime query. Otherwise a
     # single-GPU request on a multi-GPU host can still expose every device to
     # Transformers and silently activate incompatible DataParallel behavior.
-    if "CUDA_VISIBLE_DEVICES" not in os.environ:
-        os.environ["CUDA_VISIBLE_DEVICES"] = ",".join(str(i) for i in range(cfg.num_gpus))
+    pin_training_gpus(cfg.num_gpus)
     available_gpus = _available_gpus()
     if cfg.num_gpus > available_gpus:
         raise SystemExit(f"requested {cfg.num_gpus} GPUs but only {available_gpus} available")

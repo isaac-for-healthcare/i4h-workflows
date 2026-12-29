@@ -12,6 +12,7 @@ them can import each other.
 from __future__ import annotations
 
 import logging
+import os
 from typing import Any
 
 logger = logging.getLogger("i4h.training")
@@ -68,6 +69,27 @@ def train_default(task_id: str, key: str, fallback: Any, catalog: dict | None = 
         entry = catalog.get(task_id.rpartition("/")[2], {})
         value = (entry.get("train") or {}).get(key)
     return fallback if value is None else value
+
+
+def pin_training_gpus(num_gpus: int) -> None:
+    """Leave a one-process trainer only the ``num_gpus`` GPUs it was asked for.
+
+    Call it before the first CUDA query. Transformers wraps the model in ``nn.DataParallel`` when one
+    process sees more GPUs than it trains on, and GR00T fails there with ``StopIteration`` (NVBug 7049367).
+    Without CUDA_VISIBLE_DEVICES the first ``num_gpus`` GPUs are used; a longer list the caller set, such as
+    their share of a shared host, is cut to its first ``num_gpus`` entries, never replaced by other GPUs.
+    """
+    chosen = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if chosen is None:
+        os.environ["CUDA_VISIBLE_DEVICES"] = ",".join(str(index) for index in range(num_gpus))
+        return
+    devices = [device.strip() for device in chosen.split(",")]
+    if len(devices) > num_gpus:
+        kept = ",".join(devices[:num_gpus])
+        os.environ["CUDA_VISIBLE_DEVICES"] = kept
+        logger.warning(
+            "--num-gpus %d: training on CUDA_VISIBLE_DEVICES=%s, the first of the %s you set", num_gpus, kept, chosen
+        )
 
 
 def require_trainable(task_id: str) -> Any:
