@@ -48,39 +48,66 @@ def _assignments(tree: ast.Module) -> list[str]:
     return found
 
 
-# A saved item (or a part of one) under any name must not be changed in place. A new container that holds saved items,
-# such as ``list(item["position_m"])``, may be; what it holds is saved again.
-NEW, SAVED = 1, 2
+# A saved item (or a part of one) under any name must not be changed in place; a copy may be. So a value is known by how
+# many new containers lie around the saved part: 0 is saved itself, 1 a copy such as ``list(item["position_m"])`` whose
+# elements are saved, 2 a list of copies. ``None`` has nothing to do with the saved items.
 COLLECTS = {"dict", "enumerate", "filter", "iter", "list", "reversed", "set", "sorted", "tuple", "zip"}
-SCOPES = ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | ast.ClassDef
+COMPREHENSIONS = ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp
+SCOPES = ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | ast.ClassDef | COMPREHENSIONS
 
 
-def _kind(node: ast.AST | None, names: dict[str, int]) -> int:
-    """SAVED when the value can be a saved item or a part of one, NEW for a new container of them, else 0."""
+def _least(depths) -> int | None:
+    return min((depth for depth in depths if depth is not None), default=None)
+
+
+def _inside(depth: int | None) -> int | None:
+    """The depth of an element of a value."""
+    return None if depth is None else max(depth - 1, 0)
+
+
+def _depth(node: ast.AST | None, names: dict[str, int]) -> int | None:
     if isinstance(node, ast.Attribute | ast.Subscript | ast.Starred):
-        return SAVED if _kind(node.value, names) else 0
+        return _inside(_depth(node.value, names))
     if isinstance(node, ast.Name):
-        return names.get(node.id, 0)
+        return names.get(node.id)
     if isinstance(node, ast.IfExp):
-        return max(_kind(node.body, names), _kind(node.orelse, names))
+        return _least([_depth(node.body, names), _depth(node.orelse, names)])
     if isinstance(node, ast.BoolOp):
-        return max(_kind(value, names) for value in node.values)
+        return _least(_depth(value, names) for value in node.values)
     if isinstance(node, ast.NamedExpr):
-        return _kind(node.value, names)
+        return _depth(node.value, names)
     if isinstance(node, ast.Tuple | ast.List):
-        return NEW if any(_kind(item, names) for item in node.elts) else 0
+        held = _least(_depth(item, names) for item in node.elts)
+        return None if held is None else held + 1
     if isinstance(node, ast.GeneratorExp | ast.ListComp):
         inner = dict(names)
         for loop in node.generators:
-            if _kind(loop.iter, inner):
-                inner |= dict.fromkeys(_names(loop.target), SAVED)
-        return NEW if _kind(node.elt, inner) else 0
+            _bind(loop.target, _inside(_depth(loop.iter, inner)), inner)
+        held = _depth(node.elt, inner)
+        return None if held is None else held + 1
     if isinstance(node, ast.Call):
-        if isinstance(node.func, ast.Name) and any(_kind(value, names) for value in node.args):
-            return SAVED if node.func.id == "next" else NEW if node.func.id in COLLECTS else 0
-        if isinstance(node.func, ast.Attribute) and _kind(node.func.value, names):
-            return {"get": SAVED, "copy": NEW, "items": NEW, "values": NEW}.get(node.func.attr, 0)
-    return 0
+        if isinstance(node.func, ast.Name):
+            given = _least(_depth(value, names) for value in node.args)
+            if given is None or node.func.id not in COLLECTS | {"next"}:
+                return None
+            return _inside(given) if node.func.id == "next" else max(given, 1)
+        if isinstance(node.func, ast.Attribute):
+            given = _depth(node.func.value, names)
+            if given is None or node.func.attr not in {"get", "copy", "items", "values"}:
+                return None
+            return _inside(given) if node.func.attr == "get" else max(given, 1)
+    return None
+
+
+def _bind(target: ast.AST, depth: int | None, names: dict[str, int]) -> None:
+    if depth is None:
+        return
+    if isinstance(target, ast.Name):
+        names[target.id] = min(names.get(target.id, depth), depth)
+    elif isinstance(target, ast.Tuple | ast.List):
+        # the tuples of enumerate, zip and items() are not counted as a layer, so their parts are as deep as they are
+        for name in _names(target):
+            names[name] = min(names.get(name, depth), depth)
 
 
 def _names(target: ast.AST) -> set[str]:
@@ -105,26 +132,20 @@ def _alias_changes(scope: ast.AST, outer: dict[str, int]) -> int:
     while before != names:  # a name can be bound from a name bound further down
         before = dict(names)
         for node in nodes:
-            if isinstance(node, ast.Assign | ast.AnnAssign | ast.NamedExpr):
-                targets, kind = (
-                    node.targets if isinstance(node, ast.Assign) else [node.target],
-                    _kind(node.value, names),
-                )
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    depth = _depth(node.value, names)
+                    _bind(target, depth if isinstance(target, ast.Name) else _inside(depth), names)
+            elif isinstance(node, ast.AnnAssign | ast.NamedExpr):
+                _bind(node.target, _depth(node.value, names), names)
             elif isinstance(node, ast.For | ast.AsyncFor | ast.comprehension):
-                targets, kind = [node.target], SAVED if _kind(node.iter, names) else 0
-            else:
-                continue
-            for target in targets if kind else []:
-                if isinstance(target, ast.Name):
-                    names[target.id] = max(names.get(target.id, 0), kind)
-                elif isinstance(target, ast.Tuple | ast.List):
-                    names |= dict.fromkeys(_names(target), SAVED)
+                _bind(node.target, _inside(_depth(node.iter, names)), names)
     count = 0
     for node in nodes:
         if isinstance(node, ast.Attribute | ast.Subscript) and isinstance(node.ctx, ast.Store | ast.Del):
-            count += _root(node) != NAME and _kind(node.value, names) == SAVED
+            count += _root(node) != NAME and _depth(node.value, names) == 0
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in MUTATORS:
-            count += _root(node.func) != NAME and _kind(node.func.value, names) == SAVED
+            count += _root(node.func) != NAME and _depth(node.func.value, names) == 0
         elif isinstance(node, SCOPES):
             count += _alias_changes(node, names)
     return count
@@ -132,7 +153,7 @@ def _alias_changes(scope: ast.AST, outer: dict[str, int]) -> int:
 
 def _changes(tree: ast.Module) -> int:
     """How often the name, or a part of its value, is assigned, deleted or changed in place anywhere."""
-    count = _alias_changes(tree, {NAME: SAVED})
+    count = _alias_changes(tree, {NAME: 0})
     for node in ast.walk(tree):
         if isinstance(node, ast.Name | ast.Attribute | ast.Subscript) and isinstance(node.ctx, ast.Store | ast.Del):
             count += _root(node) == NAME

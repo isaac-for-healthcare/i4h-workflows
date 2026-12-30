@@ -575,8 +575,8 @@ export function sceneRecord(log, skills = [], changed = null, asked = "", early 
     // Runs of one call share its output, and a summary does not name its run: they are given once, for all of them.
     const same = runs.filter((other) => other.seen === entry.seen);
     const counts = entry.seen.filter((line) => /\d+\/\d+ episodes succeeded/.test(line));
-    const result = same.length === 1 ? counts.at(-1) : !counts.length ? undefined : same[0] === entry ?
-      `its result is one of these, printed by the ${same.length} runs of this call: ${counts.join(" | ")}` : "result among those of the run before it";
+    const result = same.length === 1 || !counts.length ? counts.at(-1) : "its own result, and whether it ran, is not known: " +
+      (same[0] === entry ? `the call lists ${same.length} runs and printed ${counts.length} result${counts.length > 1 ? "s" : ""}: ${counts.join(" | ")}` : "see the first run of the call");
     return `${entry.command} ${result ? outcome(entry).replace(/\)$/, `; ${result})`) : outcome(entry)}`;
   });
   const visual = find(/^(?:vlcheck verdict: |visual validation (?:deferred|unverified): )/);
