@@ -178,14 +178,21 @@ def release_viewport(path):
         print("viewport=/OmniverseKit_Persp (it was looking through a camera under " + path + ")")
 """
 
-# Kit-side: a path that is no scene camera, with the way to make one.
+# Kit-side: a path that is no scene camera, with the cameras the scene has and the way to make one. A reopened scene
+# holds a robot's camera without the /Asset level the live add gave it; told only that the old path was missing, the
+# agent added the robot again to get its camera back (NVBug 7184853, WF-AI-078).
 CAMERA_PRIM = """
 def require_camera(prim, path):
+    from pxr import Usd
     if prim and prim.IsValid() and prim.GetTypeName() == "Camera":
         return
     found = "missing camera prim: " + path
     if prim and prim.IsValid():
         found += " (it is a " + (str(prim.GetTypeName()) or "prim without a type") + ", not a Camera)"
+    world = omni.usd.get_context().get_stage().GetPrimAtPath("/World/envs/env_0")
+    cameras = [str(p.GetPath()) for p in Usd.PrimRange(world) if p.GetTypeName() == "Camera"] if world else []
+    if cameras:
+        found += ". This scene's cameras: " + ", ".join(cameras)
     raise RuntimeError(
         found + ". To create a scene camera, frame the view with set-view --eye <x,y,z> --target <x,y,z>, "
         "then run camera-from-view --prim-path " + path
@@ -304,6 +311,25 @@ print("attached_camera={attached.alias}:" + camera_path)
     return "".join(statements)
 
 
+def _refuse_managed_robot_code(path: str, robot_name: str) -> str:
+    """Kit-side: leave a robot the running scene simulates in place. Replacing its prims under the simulation makes
+    every later set-joints fail with "Failed to set DOF positions in backend" (NVBug 7184853, WF-AI-078)."""
+    return f"""
+import re
+import omni.usd
+from i4h_arena.ui.live import current_env
+env = current_env()
+robot = env.scene.articulations.get({robot_name!r}) if env is not None else None
+if (robot is not None and re.fullmatch(robot.cfg.prim_path, {path!r})
+        and omni.usd.get_context().get_stage().GetPrimAtPath({path!r})):
+    raise RuntimeError(
+        "the scene already holds a robot at " + {path!r} + ", and adding one over it would break its joint control. "
+        "Nothing was changed. Pose it with set-joints, move it with set-transform, and list its prims with inspect. "
+        "A different robot is a change of the scene's sources."
+    )
+"""
+
+
 def _add_known_asset_code(args: argparse.Namespace) -> str:
     preset = authoring_asset(args.asset)
     if preset.embodiment is not None:
@@ -334,6 +360,8 @@ from i4h_arena.authoring_joints import initialize_robot_preview
 initialize_robot_preview(stage.GetPrimAtPath(path), {args.asset!r})
 """
     asset_code = _add_usd_code(args, finish=not (preset.attached_cameras or robot_pose)) + robot_pose
+    if preset.embodiment is not None:
+        asset_code = _refuse_managed_robot_code(args.prim_path.rstrip("/"), preset.embodiment.robot_name) + asset_code
     if not preset.attached_cameras:
         return asset_code + (_visible_tail(args.prim_path, steps=args.steps) if robot_pose else "")
     return asset_code + _attached_cameras_code(args, preset) + _visible_tail(args.prim_path, steps=args.steps)

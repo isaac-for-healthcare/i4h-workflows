@@ -375,3 +375,38 @@ def test_bridge_start_clears_a_bake_grant_and_stop_keeps_it_for_the_sources(chec
         assert not grant.exists()
     finally:
         assert bridge(checkout, "stop", "granted").returncode == 0
+
+
+def test_a_local_agent_stop_sh_keeps_unsaved_live_edits(checkout):
+    """WF-AI-078 at 3d23a15b (NVBug 7184853): bridge.sh refused the stop, and ./stop.sh then ended the session."""
+    root, _, env = checkout
+    state = root / ".run" / "local-agent-bridge"
+
+    def stop_sh(target, **extra):
+        return subprocess.run(
+            [sys.executable, str(root / "scripts/run_workflow.py"), "stop", target],
+            env={**env, **extra},
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    try:
+        assert bridge(checkout, "start", "edited").returncode == 0
+        (state / "live_edit.stamp").touch()
+        (state / "user-message.txt").write_text("Move G1 again. Leave the bridge running.\n")
+        for target in ("edited", "all"):
+            refused = stop_sh(target, I4H_LOCAL_AGENT="1")
+            assert refused.returncode == 1 and "not saved" in refused.stderr, refused
+            assert bridge(checkout, "status", "edited").returncode == 0
+        # The user's own stop goes through, and a person at the terminal is not asked.
+        (state / "user-message.txt").write_text("Stop the bridge.\n")
+        assert stop_sh("edited", I4H_LOCAL_AGENT="1").returncode == 0
+        assert bridge(checkout, "status", "edited").returncode == 1
+        assert bridge(checkout, "start", "edited").returncode == 0
+        (state / "live_edit.stamp").touch()
+        (state / "user-message.txt").write_text("Move G1 again.\n")
+        assert stop_sh("edited").returncode == 0
+        assert bridge(checkout, "status", "edited").returncode == 1
+    finally:
+        bridge(checkout, "stop", "edited")

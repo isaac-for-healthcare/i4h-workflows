@@ -2490,6 +2490,19 @@ def test_a_camera_command_on_no_camera_says_how_to_make_one(usd_stage, monkeypat
         with pytest.raises(RuntimeError, match=rf"{found}.*set-view.*camera-from-view --prim-path {path}"):
             _run_on_usd(monkeypatch, usd_stage, _Viewport(), "activate-camera", "--prim-path", path)
 
+    # WF-AI-078 at 3d23a15b: a reopened scene has the head camera under another path than the live add gave it.
+    head = "/World/envs/env_0/Robot/head_link/RobotHeadCam"
+    usd_stage.DefinePrim(head, "Camera")
+    with pytest.raises(RuntimeError, match=rf"This scene's cameras: {head}\. To create"):
+        _run_on_usd(
+            monkeypatch,
+            usd_stage,
+            _Viewport(),
+            "activate-camera",
+            "--prim-path",
+            "/World/envs/env_0/Robot/Asset/head_link/RobotHeadCam",
+        )
+
     # Replacing the camera the viewport looks through would read the camera after removing it.
     viewport = _Viewport()
     usd_stage.DefinePrim(CAMERA_PATH, "Camera")
@@ -2659,6 +2672,21 @@ def test_moving_a_managed_robot_moves_it_in_the_simulator_too(managed_robot) -> 
     UsdGeom.XformCommonAPI(prim).SetTranslate(Gf.Vec3d(3.0, 2.0, 0.8))
     with pytest.raises(RuntimeError, match="did not take the pose"):
         joints.sync_managed_root(prim)
+
+
+def test_a_robot_the_scene_simulates_is_not_added_again(managed_robot, monkeypatch) -> None:
+    """WF-AI-078 at 3d23a15b: after it, each set-joints failed with "Failed to set DOF positions in backend"."""
+    _, stage, _, _ = managed_robot
+    robot = "/World/envs/env_0/Robot"
+    add = ("add-known-asset", "--asset", "g1", "--prim-path", robot)
+    with pytest.raises(RuntimeError, match=r"already holds .*Nothing was changed.*set-joints"):
+        _run_on_usd(monkeypatch, stage, _Viewport(), *add)
+    assert stage.GetPrimAtPath(robot + "/head")
+    # Without a robot there, the add goes on: here to the asset it cannot load offline.
+    stage.RemovePrim(robot)
+    with pytest.raises(Exception) as other:
+        _run_on_usd(monkeypatch, stage, _Viewport(), *add)
+    assert "already holds" not in str(other.value)
 
 
 def test_a_moved_part_of_an_asset_is_named_before_a_bake_drops_it(managed_robot) -> None:
