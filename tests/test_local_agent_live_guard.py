@@ -502,6 +502,44 @@ def test_stop_clears_the_bake_request(bridge_checkout, live_pid) -> None:
     assert not _alive(live_pid)
 
 
+def test_a_local_agent_stop_does_not_discard_a_bake_the_user_asked_for(bridge_checkout, live_pid, monkeypatch) -> None:
+    """NVBug 7184853, WF-AI-004 at 6803bf11: bake, then stop with no snapshot, three times; every edit was lost."""
+    root, state, run_dir = bridge_checkout
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    (state / "my_workflow.pid").write_text(f"{live_pid}\n")
+    (state / "user-message.txt").write_text("Bake all changes and stop.\n")
+    baked = _bridge(root, "bake", "my_workflow", "Bake all changes and stop.")
+    assert baked.returncode == 0, baked.stderr
+    assert "nothing is saved yet" in baked.stdout and f"snapshot my_workflow {run_dir}/live_scene.json" in baked.stdout
+
+    refused = _bridge(root, "stop", "my_workflow")
+
+    assert refused.returncode == 1
+    assert "was not stopped" in refused.stderr and "export-scene --workflow my_workflow" in refused.stderr
+    assert _alive(live_pid) and (state / "my_workflow.bake").exists()
+
+    # A bake that cannot be done does not keep the simulator open: the repeated stop runs and says what was lost.
+    stopped = _bridge(root, "stop", "my_workflow")
+
+    assert stopped.returncode == 0, stopped.stderr
+    assert "live edits of my_workflow are discarded" in stopped.stdout
+    assert not _alive(live_pid)
+    assert not list(state.glob("my_workflow.bake")) and not list(state.glob("my_workflow.stop-asked"))
+
+
+def test_a_local_agent_stop_after_the_snapshot_runs_at_once(bridge_checkout, live_pid, monkeypatch) -> None:
+    root, state, _ = bridge_checkout
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    (state / "my_workflow.pid").write_text(f"{live_pid}\n")
+    (state / "my_workflow.baked").write_text("Bake it.\n")
+
+    result = _bridge(root, "stop", "my_workflow")
+
+    assert result.returncode == 0, result.stderr
+    assert "discarded" not in result.stdout
+    assert not _alive(live_pid)
+
+
 def test_stop_reports_a_used_bake_and_clears_it(bridge_checkout, live_pid) -> None:
     root, state, run_dir = bridge_checkout
     (state / "my_workflow.pid").write_text(f"{live_pid}\n")

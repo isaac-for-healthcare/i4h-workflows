@@ -1111,3 +1111,46 @@ test("the scene-edit record names the sources that changed on disk, whatever cha
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("a first load of the general skill gets the routing rows once, then runs (NVBug 7184853)", async () => {
+  // WF-AI-004 and WF-AI-023 at 974917f0: an edit request started with i4h-workflow, whose orientation permits reads
+  const hooks = await gate();
+  const first = (session = "ses_a", name = "i4h-workflow", from = hooks) =>
+    from["tool.execute.before"]({ tool: "skill", sessionID: session, callID: "c" }, { args: { name } });
+  await assert.rejects(first(), (error) => {
+    assert.match(error.message, /Edit a Scene, camera, task contract, or success rule: i4h-workflow-scene-edit/);
+    assert.doesNotMatch(error.message, /: i4h-workflow$/m);
+    assert.match(error.message, /If none matches, or the user asks for an overview, repeat this call/);
+    return true;
+  });
+  await assert.rejects(call(hooks, "read"), /no repository skill is loaded/);  // the refused load does not count
+  await first();  // an overview request: the repeated call runs
+  await load(hooks, "ses_a", "i4h-workflow");
+  await call(hooks, "read");
+  await first("ses_b", "i4h-workflow-scene-edit");  // a task skill is never held back
+  await load(hooks, "ses_c", "i4h-workflow-scene-edit");
+  await first("ses_c");  // the general skill beside a loaded task skill is not either
+  const resumed = await gate({}, { ses_d: [user("Overview?"), toolCall("skill", "completed", { name: "i4h-workflow" })] });
+  await first("ses_d", "i4h-workflow", resumed);
+  const child = await gate({ ses_child: "ses_parent" }, { ses_parent: [user("Edit"), toolCall("skill")] });
+  await first("ses_child", "i4h-workflow", child);
+  process.env.I4H_AGENT_SKILL_GATE = "0";
+  try {
+    const off = await I4hSkillGate({ client: client() });
+    await first("ses_e", "i4h-workflow", off);
+  } finally {
+    delete process.env.I4H_AGENT_SKILL_GATE;
+  }
+});
+
+test("a scene-edit record the model wrote without running a helper is removed (NVBug 7074730)", async () => {
+  // WF-AI-004 at 974917f0, turn 9: no helper ran, yet the reply ended with a record of its own
+  const hooks = await gate();
+  await load(hooks, "ses_a", "i4h-workflow-scene-edit");
+  await say(hooks, "Add a rule-based mode.");
+  const output = { text: "Modes added.\n\nScene-edit record (from this turn's helper output):\n- verify-bake: verify_bake passed items=9.\n  report=x\n\n- Unresolved mismatches: none.\n\nNext: train the policy." };
+  await hooks["experimental.text.complete"]({ sessionID: "ses_a" }, output);
+  assert.equal(output.text, "Modes added.\n\nScene-edit record: none, no scene-edit helper ran in this turn.\n\nNext: train the policy.");
+  await hooks["experimental.text.complete"]({ sessionID: "ses_a" }, output);
+  assert.equal(output.text.split("Scene-edit record").length, 2);
+});

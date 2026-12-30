@@ -59,7 +59,12 @@ def main() -> int:
     ap.add_argument("--prompt", required=True, help="validation rubric / question for the VL model")
     ap.add_argument("--url", default=default_vl_url())
     ap.add_argument("--model", default=os.environ.get("I4H_AGENT_VL_MODEL", "nvidia/nvidia/nemotron-nano-12b-v2-vl"))
-    ap.add_argument("--max-tokens", type=int, default=500)
+    ap.add_argument(
+        "--max-tokens",
+        type=int,
+        default=2048,
+        help="reply limit, reasoning included; doubled when the model reaches it before finishing its answer",
+    )
     ap.add_argument("--timeout", type=int, default=120, help="per-attempt request timeout (s)")
     ap.add_argument(
         "--retries",
@@ -103,8 +108,18 @@ def main() -> int:
         made = attempt + 1
         try:
             resp = json.load(urllib.request.urlopen(req, timeout=a.timeout))
-            print(resp["choices"][0]["message"]["content"])
-            return 0
+            choice = resp["choices"][0]
+            verdict = (choice["message"].get("content") or "").strip()
+            # A reasoning model can spend the whole limit before its answer; what it wrote by then is no verdict.
+            if verdict and choice.get("finish_reason") != "length":
+                print(verdict)
+                return 0
+            limit = payload["max_tokens"]
+            if choice.get("finish_reason") == "length":
+                last_err = f"the reply was cut off at --max-tokens {limit}"
+                payload["max_tokens"] = 2 * limit
+            else:
+                last_err = "the model returned an empty reply"
         except urllib.error.HTTPError as exc:
             last_err = exc
             if exc.code in (400, 401, 403, 404):  # deterministic — don't retry

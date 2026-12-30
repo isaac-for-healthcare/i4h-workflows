@@ -155,3 +155,23 @@ def test_scene_edit_verification_names_the_tools_that_do_it() -> None:
     gate = scene_edit.split("\n## Completion gate\n", 1)[1]
     assert "`vlcheck` verdicts (or deferred)" in gate
     assert "`verify-bake` result" in gate
+
+
+def test_a_task_or_run_mode_names_its_modules_policy_and_checks() -> None:
+    # NVBug 7184853 (WF-AI-004): the agent imported isaaclab_arena.envcfg, used HoldPolicy and skipped the light suite.
+    rules = _section("Tasks, policies and run modes")
+    for text in (
+        "`arena/i4h_arena/envcfg/<scene>.py`",
+        "`PolicyBase` in `arena/i4h_arena/policies/`",
+        "`HoldPolicy` only holds",
+        "`TASKS`",
+        "do not run `./setup.sh`",
+        "`python3 scripts/run_tests.py --suite light`",
+    ):
+        assert text in rules, text
+
+
+def test_the_general_skill_is_the_last_row_of_the_routing_table() -> None:
+    # NVBug 7184853: as the first row it was loaded for edit requests, before the row that matches them.
+    rows = [line for line in _section("Load the matching skill first").splitlines() if line.startswith("| ")]
+    assert rows[-1].endswith("| `i4h-workflow` |")

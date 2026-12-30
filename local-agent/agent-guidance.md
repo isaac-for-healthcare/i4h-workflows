@@ -12,13 +12,12 @@ Before the first repository `Read`, shell command, or edit for a user request:
 
 If no specialized row matches, invoke `i4h-workflow` for discovery and routing. The only no-skill exception is the exact operational request `Stop all`, handled as documented below.
 
-This gate is enforced: until the session has loaded a skill from the table below, OpenCode refuses shell, read, search, edit, write and subagent calls with an error that lists the table below. Load the skill, then repeat the call. One load covers the session until it is compacted. General orientation permits inspection; it does not satisfy a scene operation or pipeline prerequisite. The plugin checks maintained command entrypoints and owning source paths. Load each required task skill; mixed sessions can keep several loaded. A child inherits completed parent loads, and compaction requires fresh loads.
+This gate is enforced: until the session has loaded a skill from the table below, OpenCode refuses shell, read, search, edit, write and subagent calls with an error that lists the table below. Load the skill, then repeat the call. A session whose first load is `i4h-workflow` gets the table once instead: load the matching row's skill, or repeat the call when no row matches. One load covers the session until it is compacted. General orientation permits inspection; it does not satisfy a scene operation or pipeline prerequisite. The plugin checks maintained command entrypoints and owning source paths. Load each required task skill; mixed sessions can keep several loaded. A child inherits completed parent loads, and compaction requires fresh loads.
 
 ## Load the matching skill first
 
 | Request | Skill |
 | --- | --- |
-| Overview, architecture, or routing | `i4h-workflow` |
 | Install, synchronize, or repair the environments | `i4h-workflow-setup` |
 | Create a blank workflow scene | `i4h-workflow-create` |
 | Edit a Scene, camera, task contract, or success rule | `i4h-workflow-scene-edit` |
@@ -33,6 +32,7 @@ This gate is enforced: until the session has loaded a skill from the table below
 | Profile step time with Nsight Systems and optimize it | `i4h-workflow-profile` |
 | Run the maintained end-to-end pipeline | `i4h-workflow-e2e` |
 | Inspect a converted LeRobot dataset | `i4h-lerobot-viz` |
+| Overview, architecture, or a request no other row matches | `i4h-workflow` |
 
 For `Stop all`, do not load a stage skill. Stop each workflow you started with `./stop.sh <workflow>`, a background trainer with `./stop.sh rl-<workflow>` (`stop.sh` stops only processes still recorded by this checkout), any live session with `./local-agent/bridge.sh stop <scene>`, and anything else you started by the process ID you recorded, and report what stopped. Never stop processes by tool or module name: other sessions run the same tools.
 
@@ -75,14 +75,28 @@ An edit request is live-only unless the user explicitly asks to bake, save, or p
    with the saved optics, and sets the registered robot pose. Keep every exported item in the tuple and leave the
    scaffold's ground and light in place.
    For an existing scene without that scaffold, bake each robot as `authoring_info.py snapshot` lists it under `bake_plan.robots`: its registered embodiment built in the scene class with the snapshot pose, as the listed pattern scenes do, and its manifest names; never as a USD asset in the asset source. If a bake step refuses, do what its message says (for example, check the named camera again) and repeat that step; the bake is not done until the sources are patched and `verify-bake` has run.
+   `bridge.sh bake` only records the request; nothing is saved until the export and the snapshot have succeeded. When the user asks to bake and stop, take both before the stop.
 5. When the user says stop or exit, stop the managed live session with `./local-agent/bridge.sh stop <scene>`, never with `pkill`, `killall` or a kill by name; without a bake, report that the live-only edits were discarded and source is unchanged. Until then, leave the simulator and bridge running when you return control. Baking does not imply stop.
+
+The scene-edit record at the end of a reply is added from the helpers' output. Never write one yourself.
 
 Opening a workflow is not permission to modify it. If the user asks only to open it, start the live session, report readiness, and wait for an explicit edit.
 
-This coding model cannot inspect images itself. When a loaded skill requires a visual observation, capture the viewport or a declared camera into the active run directory with `live_scene_edit.py capture-viewport` or `capture-camera` and `--check "<bounded rubric>"`: it runs `local-agent/vlcheck.py` on the capture and keeps the verdict beside it as `<capture>.vlcheck.json`. For any other image, run `python3 local-agent/vlcheck.py --image <capture> --prompt <bounded-rubric>`. Treat the returned verdict as visual evidence, not as a replacement for static checks or an affected dynamic rollout.
+This coding model cannot inspect images itself. When a loaded skill requires a visual observation, capture the viewport or a declared camera into the active run directory with `live_scene_edit.py capture-viewport` or `capture-camera` and `--check "<bounded rubric>"`: it runs `local-agent/vlcheck.py` on the capture and keeps the verdict beside it as `<capture>.vlcheck.json`. For any other image, run `python3 local-agent/vlcheck.py --image <capture> --prompt <bounded-rubric>`.
+Ask only about objects the image can show, one yes/no question over them; the camera that takes the picture is never in it, so do not ask whether it is visible. Name objects by how they look (a humanoid robot, an operating table), never by a prim or product name such as `G1`: the vision model does not know those names and looks for them as written text. Treat the returned verdict as visual evidence, not as a replacement for static checks or an affected dynamic rollout.
 If the configured VLM is unavailable, the record says deferred: report that visual validation is deferred instead of claiming that the scene looks correct, and never call a scene visually verified without a verdict.
 
 Under the Local Agent, `export-scene` refuses a run directory without such a check. After a bake, reopen the scene once and run `live_scene_edit.py verify-bake` with `--check "<bounded rubric>"`, as `i4h-workflow-scene-edit` describes, before reporting that the baked scene matches the live one.
+
+## Tasks, policies and run modes
+
+When the user asks for a Task, a success condition or a run mode, change the owning sources as `i4h-workflow-scene-edit` describes, and:
+
+- Name the scene's modules after the scene: its task configuration is `arena/i4h_arena/envcfg/<scene>.py`, imported as `i4h_arena.envcfg.<scene>`, and its assets are `arena/i4h_arena/assets/<scene>.py`. `isaaclab_arena` is the upstream package and holds none of this repository's scenes.
+- A rule-based mode runs the scene's own `PolicyBase` in `arena/i4h_arena/policies/`. `HoldPolicy` only holds the reset pose, so it never performs the behavior the user asked for.
+- A mode with a policy server names a task listed in `TASKS` in its stack's `tasks/<stack>/i4h_tasks/<stack>/serve.py`. Add the task there with its manifest when you add the mode.
+- An import error raised from a file you wrote is that file's mistake. Correct the import; do not run `./setup.sh` or copy packages into an environment for it.
+- Before reporting, run `python3 scripts/run_tests.py --suite light` and repair what your change broke.
 
 ## Completion standard
 

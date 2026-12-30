@@ -56,6 +56,33 @@ function refusal(tool, table, other) {
   ].join("\n");
 }
 
+// The model's first call was often the general skill for a request that has a row of its own; that skill permits
+// inspection, so the turn went on without the task's procedure (NVBug 7184853).
+function routingCheck(table) {
+  return [
+    `i4h skill gate: ${FALLBACK_SKILL} is the overview and routing skill, so this first load did not run. Compare the user's request with these rows:`,
+    ...table.filter(([, skill]) => skill !== FALLBACK_SKILL).map(([request, skill]) => `- ${request}: ${skill}`),
+    `If a row matches, load that skill instead. If none matches, or the user asks for an overview, repeat this call: it will run.`,
+  ].join("\n");
+}
+
+// A record section the model wrote in a turn that ran no scene-edit helper: its header and the list under it.
+function withoutModelRecord(text) {
+  const kept = [];
+  let inRecord = false;
+  for (const line of text.split("\n")) {
+    if (line.includes(RECORD_HEADER)) {
+      inRecord = true;
+      kept.push("Scene-edit record: none, no scene-edit helper ran in this turn.");
+    } else if (!inRecord || !/^\s*(?:[-*+]\s.*|\s+\S.*)?$/.test(line)) {
+      if (inRecord) kept.push("");
+      inRecord = false;
+      kept.push(line);
+    }
+  }
+  return kept.join("\n");
+}
+
 // Match maintained entrypoints and source ownership, not the user's vocabulary.
 function operationSkills(tool, args) {
   const required = [];
@@ -124,6 +151,8 @@ export const I4hSkillGate = async ({ client } = {}) => {
   // The last skill outside the repository a session loaded, named in the refusal.
   const otherSkill = new Map();
   const stopAll = new Set();
+  // Sessions whose first load of the general skill was answered with the routing rows.
+  const routed = new Set();
   const children = new Map();
   // One stored-message lookup per session, shared by the parallel tool calls of a --continue turn.
   const restoring = new Map();
@@ -190,6 +219,10 @@ export const I4hSkillGate = async ({ client } = {}) => {
     },
     "tool.execute.before": async (input, output) => {
       const id = input.sessionID;
+      if (input.tool === "skill" && output?.args?.name === FALLBACK_SKILL && table.length && !routed.has(id)) {
+        routed.add(id);
+        if (!(await sessionSkills(id)).size) throw new Error(routingCheck(table));
+      }
       if (!GATED_TOOLS.has(input.tool)) return;
       const skills = await sessionSkills(id);
       const stoppingBridge = stopAll.has(id) && input.tool === "bash" &&
@@ -231,6 +264,8 @@ export const I4hSkillGate = async ({ client } = {}) => {
         const text = String(output.text ?? "");
         const at = text.indexOf(RECORD_HEADER);
         output.text = `${(at >= 0 ? text.slice(0, at) : text).replace(/\s+$/, "")}\n\n${record}`;
+      } else if (String(output.text ?? "").includes(RECORD_HEADER)) {
+        output.text = withoutModelRecord(String(output.text));
       }
     },
     "experimental.session.compacting": async (input) => {

@@ -174,7 +174,8 @@ if LC_ALL=C grep -qE "${bake_re}" <<< "${git_text}"; then
         echo "tmux-shell: BLOCKED bake: scene ${scene} is open live and the user has not asked to bake, save or" \
             "persist. An edit request changes only the live stage: report the live result and wait. Only when the" \
             "user's own message asks to bake, save or persist, run ./local-agent/bridge.sh bake ${scene}" \
-            "\"<their words>\" first." >&2
+            "\"<their words>\" first. A request recorded before the session was stopped or restarted ended with that" \
+            "session: if this turn's message asks for the bake, repeat the live edits and record it again." >&2
         exit 1
     done
 fi

@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from i4h_arena import environments
-from i4h_arena.scenes.base import Scene, load_scene, scene_specs
+from i4h_arena.scenes.base import Scene, load_scene, scene_class, scene_specs
 from i4h_common.manifest import SceneSpec
 
 
@@ -89,3 +89,26 @@ def test_direct_scene_uses_its_own_backend_default_and_help(name, expected):
     parser = argparse.ArgumentParser()
     scene.add_cli_args(parser)
     assert f"default: {expected}" in parser.format_help()
+
+
+@pytest.mark.parametrize("wrong", [True, False])
+def test_a_wrong_import_in_a_scene_is_not_reported_as_a_missing_install(tmp_path, monkeypatch, wrong: bool) -> None:
+    """NVBug 7184853 (WF-AI-004): ``No module named 'isaaclab_arena.envcfg'`` sent the agent to reinstall packages."""
+    from i4h_arena.scenes import base
+
+    module = "importlib.envcfg" if wrong else "i4h_package_not_installed"
+    source = tmp_path / "scene_with_wrong_import.py"
+    source.write_text(f"import os\nimport {module}\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    spec = SimpleNamespace(impl="scene_with_wrong_import:X", source="x.yaml")
+    monkeypatch.setattr(base, "scene_specs", lambda: {"blank": spec})
+
+    with pytest.raises(ModuleNotFoundError) as raised:
+        scene_class("blank")
+
+    assert raised.value.name == module
+    if wrong:
+        assert f"scene blank: {source}:2 imports 'importlib.envcfg'" in str(raised.value)
+        assert "not a missing install" in str(raised.value) and "i4h_arena.envcfg" in str(raised.value)
+    else:
+        assert str(raised.value) == f"No module named {module!r}"

@@ -31,6 +31,8 @@ run_file() { printf '%s/%s.run-dir\n' "$STATE_DIR" "$1"; }
 # Local Agent's shell adapter refuses the bake steps of an open live session without it and, once a snapshot
 # step has succeeded, renames it to <scene>.baked so the next bake needs a new request (NVBug 7083316).
 bake_file() { printf '%s/%s.bake\n' "$STATE_DIR" "$1"; }
+# Present once a stop was refused because the recorded bake had not been taken; the next stop goes ahead.
+stop_asked_file() { printf '%s/%s.stop-asked\n' "$STATE_DIR" "$1"; }
 apply_file() { printf '%s/%s.apply\n' "$STATE_DIR" "$1"; }
 applied_file() { printf '%s/%s.applied\n' "$STATE_DIR" "$1"; }
 baked_file() { printf '%s/%s.baked\n' "$STATE_DIR" "$1"; }
@@ -126,7 +128,8 @@ start_bridge() {
         exit 1
     fi
     # A new session starts live-only, whatever an earlier session was allowed to bake.
-    rm -f "$(bake_file "$workflow")" "$(baked_file "$workflow")" "$(apply_file "$workflow")" "$(applied_file "$workflow")"
+    rm -f "$(bake_file "$workflow")" "$(baked_file "$workflow")" "$(apply_file "$workflow")" \
+        "$(applied_file "$workflow")" "$(stop_asked_file "$workflow")"
     readiness=0
     port_ready || readiness=$?
     if [[ "$readiness" == 2 ]]; then exit 1; fi
@@ -217,6 +220,29 @@ sys.exit(0 if response.get("status") == "ok" and response.get("output", "").stri
     exit 1
 }
 
+# The commands that take a recorded bake, for the messages of bake and stop.
+bake_steps() {
+    local workflow="$1" run_dir="$2"
+    echo "arena/.venv/bin/python scripts/live_scene_edit.py export-scene --workflow $workflow" \
+        "--root-path /World/envs/env_0 --output-path $run_dir/live_scene.json &&" \
+        "arena/.venv/bin/python scripts/authoring_info.py snapshot $workflow $run_dir/live_scene.json"
+}
+
+# The Local Agent recorded a bake and then stopped the session without taking it, three times in one turn, so every
+# live edit the user asked to keep was lost (NVBug 7184853, WF-AI-004). The adapter renames the request once a
+# snapshot succeeds, so one still here was not taken: refuse the first stop and say what is missing.
+check_bake_taken() {
+    local workflow="$1" pid run_dir
+    [[ "${I4H_LOCAL_AGENT:-}" == "1" && -s "$(bake_file "$workflow")" && ! -e "$(stop_asked_file "$workflow")" ]] || return 0
+    pid="$(managed_pid "$workflow")" && kill -0 "$pid" 2>/dev/null || return 0
+    run_dir="$(cat "$(run_file "$workflow")" 2>/dev/null || true)"
+    : > "$(stop_asked_file "$workflow")"
+    echo "bridge: $workflow was not stopped: the user asked to bake and nothing is saved yet. A stop now loses every" \
+        "live edit. Run $(bake_steps "$workflow" "${run_dir:-<run dir>}"). If the bake cannot be done, repeat this" \
+        "stop: it will run, and report that the edits were discarded." >&2
+    return 1
+}
+
 status_bridge() {
     local workflow="$1" pid
     validate_workflow "$workflow"
@@ -249,7 +275,11 @@ stop_bridge() {
     [[ -s "$(bake_file "$workflow")" || -s "$(baked_file "$workflow")" ]] && baked=1
     # The snapshot's apply grant outlives the stop: the sources are patched and tested between this stop and the
     # reopen (below). The next start clears it, so it never reaches a later session.
-    rm -f "$(pid_file "$workflow")" "$(bake_file "$workflow")" "$(baked_file "$workflow")"
+    if [[ "${I4H_LOCAL_AGENT:-}" == "1" && -s "$(bake_file "$workflow")" ]]; then
+        echo "bridge: the bake the user asked for was not taken: the live edits of $workflow are discarded and its sources" \
+            "are unchanged"
+    fi
+    rm -f "$(pid_file "$workflow")" "$(bake_file "$workflow")" "$(baked_file "$workflow")" "$(stop_asked_file "$workflow")"
     echo "bridge: stopped scene=$workflow"
     run_dir="$(cat "$(run_file "$workflow")" 2>/dev/null || true)"
     if [[ -s "$(apply_file "$workflow")" ]]; then
@@ -337,11 +367,13 @@ bake_bridge() {
         exit 2
     fi
     printf '%s\n' "$request" > "$(bake_file "$workflow")"
+    rm -f "$(stop_asked_file "$workflow")"
     run_dir="$(cat "$(run_file "$workflow")" 2>/dev/null || true)"
     if [[ -n "$run_dir" && -d "$run_dir" ]]; then
         printf '%s\n' "$request" > "$run_dir/bake_request.txt"
     fi
     echo "bridge: bake authorized for scene=$workflow by: $request"
+    echo "bridge: nothing is saved yet. With the session still open, run $(bake_steps "$workflow" "${run_dir:-<run dir>}")"
 }
 
 show_rundir() {
@@ -380,6 +412,7 @@ case "$command" in
         ;;
     stop)
         [[ "$#" -eq 2 ]] || { usage; exit 2; }
+        check_bake_taken "$workflow"
         stop_bridge "$workflow"
         ;;
     rundir)
