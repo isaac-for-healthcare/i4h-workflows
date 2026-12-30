@@ -4,10 +4,14 @@
 
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
-GUIDANCE = Path(__file__).resolve().parents[1] / "local-agent" / "agent-guidance.md"
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+GUIDANCE = ROOT / "local-agent" / "agent-guidance.md"
 
 
 def _section(title: str) -> str:
@@ -169,6 +173,33 @@ def test_a_task_or_run_mode_names_its_modules_policy_and_checks() -> None:
         "`python3 scripts/run_tests.py --suite light`",
     ):
         assert text in rules, text
+
+
+def test_the_task_example_is_complete_and_names_what_exists() -> None:
+    # NVBug 7184853 (WF-AI-004 at 8777325e): with no example the agent guessed Arena's Task API over 15 failed launches.
+    assert "`local-agent/references/arena-task-example.md`" in _section("Tasks, policies and run modes")
+    example = (ROOT / "local-agent" / "references" / "arena-task-example.md").read_text()
+    task, policy, scene = re.findall(r"```python\n(.*?)```", example, re.S)
+    classes = {
+        node.name: {item.name for item in node.body if isinstance(item, ast.FunctionDef)}
+        for source in (task, policy)
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.ClassDef)
+    }
+    abstract = {"get_scene_cfg", "get_termination_cfg", "get_events_cfg", "get_mimic_env_cfg"}
+    assert abstract <= classes["ClinicWalkTask"]
+    assert {"get_action", "reset"} <= classes["ClinicWalkPolicy"]
+    # Its imports from this repository exist, apart from the example scene's own modules.
+    for module, names in re.findall(r"^from (i4h_arena[\w.]*) import (.+)$", task + policy, re.M):
+        if module.endswith(".clinic_walk"):
+            continue
+        source = (ROOT / "arena" / Path(*module.split("."))).with_suffix(".py").read_text()
+        for name in names.split(", "):
+            assert re.search(rf"^(?:class|def) {name}\b", source, re.M), f"{module}.{name}"
+    assert "ClinicWalkTask(table_box(AUTHORED_ITEMS))" in scene
+    modes = yaml.safe_load("".join(re.findall(r"```yaml\n(.*?)```", example, re.S)))["modes"]
+    assert modes["rule-based"]["policy"] == "i4h_arena.policies.clinic_walk.ClinicWalkPolicy"
+    assert modes["policy"]["server"]["stack"] == "gr00t_n16"
 
 
 def test_the_general_skill_is_the_last_row_of_the_routing_table() -> None:

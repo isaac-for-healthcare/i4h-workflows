@@ -155,6 +155,25 @@ def _reset_to_saved_joints(embodiment: Any) -> None:
     )
 
 
+def _run_at_control_rate(embodiment: Any, control_hz: float) -> None:
+    """Control the robot at the rate its catalogue entry and the baked manifest declare.
+
+    Arena's default is 15 Hz. G1's whole-body controller balances at 50 Hz, and only the shipped G1 scenes asked for
+    it: a baked G1 declared 50 Hz, ran at 15 Hz, and could not walk 2 m straight (NVBug 7184853). An embodiment with a
+    ``tune_env_cfg`` of its own keeps it.
+    """
+    if callable(getattr(embodiment, "tune_env_cfg", None)):
+        return
+
+    def tune_env_cfg(env_cfg: Any) -> Any:
+        env_cfg.sim.dt = 1 / 200
+        env_cfg.decimation = round(200 / control_hz)
+        env_cfg.sim.render_interval = env_cfg.decimation
+        return env_cfg
+
+    embodiment.tune_env_cfg = tune_env_cfg
+
+
 def build_authored_content(items: tuple[dict[str, Any], ...], *, enable_cameras: bool) -> tuple[list[ConfigAsset], Any]:
     """Build the props and cameras and instantiate the registered robot, if declared.
 
@@ -181,6 +200,7 @@ def build_authored_content(items: tuple[dict[str, Any], ...], *, enable_cameras:
                 # The scan task's phantom location is not part of a free-form authored scene.
                 embodiment.observation_config.policy.object_position = None
             _reset_to_saved_joints(embodiment)
+            _run_at_control_rate(embodiment, metadata.control_hz)
             continue
 
         prim_path = "{ENV_REGEX_NS}/" + item["relative_prim_path"]

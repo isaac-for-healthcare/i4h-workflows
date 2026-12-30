@@ -281,3 +281,19 @@ def test_a_renamed_authored_camera_never_takes_another_authored_key(runtime):
     names = [asset.name for asset in assets]
     assert len(set(names)) == len(names) == 2
     assert "authored_room_camera" in names and "room_camera" not in names
+
+
+def test_a_baked_robot_runs_at_its_declared_control_rate(runtime):
+    """A baked G1 declared 50 Hz and ran at Arena's 15 Hz default, where its walking controller falls."""
+    module, _, robot = runtime
+    robot_item = item("known_asset", "robot", preset="g1")
+    _, embodiment = module.build_authored_content((robot_item,), enable_cameras=False)
+    env_cfg = SimpleNamespace(sim=SimpleNamespace(dt=1 / 120, render_interval=2), decimation=8)
+    assert embodiment.tune_env_cfg(env_cfg) is env_cfg
+    assert 1 / (env_cfg.sim.dt * env_cfg.decimation) == pytest.approx(50)
+    assert env_cfg.sim.render_interval == env_cfg.decimation
+
+    # A robot that tunes its own environment, as the Franka does, keeps its settings.
+    robot.tune_env_cfg = lambda self, env_cfg: "own"
+    _, embodiment = module.build_authored_content((robot_item,), enable_cameras=False)
+    assert embodiment.tune_env_cfg(env_cfg) == "own"

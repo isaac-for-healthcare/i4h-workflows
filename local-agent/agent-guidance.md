@@ -94,6 +94,7 @@ Under the Local Agent, `export-scene` refuses a run directory without such a che
 When the user asks for a Task, a success condition or a run mode, change the owning sources as `i4h-workflow-scene-edit` describes, and:
 
 - Name the scene's modules after the scene: its task configuration is `arena/i4h_arena/envcfg/<scene>.py`, imported as `i4h_arena.envcfg.<scene>`, and its assets are `arena/i4h_arena/assets/<scene>.py`. `isaaclab_arena` is the upstream package and holds none of this repository's scenes.
+- Read `local-agent/references/arena-task-example.md` before you write the first Task or policy, and start from its files: a complete Task, walking policy, scene change and run modes for a G1 beside a table. Change its names, conditions and motion to what the user asked for.
 - A rule-based mode runs the scene's own `PolicyBase` in `arena/i4h_arena/policies/`. `HoldPolicy` only holds the reset pose, so it never performs the behavior the user asked for.
 - A mode with a policy server names a task listed in `TASKS` in its stack's `tasks/<stack>/i4h_tasks/<stack>/serve.py`. Add the task there with its manifest when you add the mode.
 - An import error raised from a file you wrote is that file's mistake. Correct the import; do not run `./setup.sh` or copy packages into an environment for it.
