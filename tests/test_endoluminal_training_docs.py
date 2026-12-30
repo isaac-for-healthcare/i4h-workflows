@@ -46,11 +46,10 @@ def test_finetune_states_the_measured_step_time_and_memory_on_a_named_gpu() -> N
 def test_finetune_and_rollout_name_the_gated_backbone_access() -> None:
     # NVBug 7342263: only the hospital guide named it, so the documented fine-tune ended in a 401.
     finetune = " ".join(_section(FINETUNE).split())
-    access = finetune.index("huggingface.co/nvidia/Cosmos-Reason2-2B), which is gated on Hugging Face")
-    assert access < finetune.index("Remove `--dry-run` to train."), "the access comes after the training step"
-    assert "request access on the model page" in finetune
-    assert "hf auth login" in finetune
-    assert "`HF_TOKEN`" in finetune
+    before_training = finetune[: finetune.index("Remove `--dry-run` to train.")]
+    for needed in ("huggingface.co/nvidia/Cosmos-Reason2-2B", "gated", "request access", "hf auth login", "`HF_TOKEN`"):
+        assert needed in before_training, f"{needed} is not named before the training step"
+    assert "dry run does not load the backbone or check this access" in before_training
     # The policy server loads the same backbone, also for a local checkpoint.
     assert f"[Hugging Face access](#{_github_slug(FINETUNE)})" in _section("### Policy rollout")
 
