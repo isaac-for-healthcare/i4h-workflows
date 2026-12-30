@@ -899,6 +899,18 @@ test("bridge.sh bake takes the user's own words from this turn (NVBug 7083316)",
   await bash('./local-agent/bridge.sh bake my_workflow "Edit my_workflow live: add a surgical table and a room camera ' +
     'from the perspective view, check it visually, then Bake all changes and stop."');
   await assert.rejects(bash('./local-agent/bridge.sh bake my_workflow "then bake all changes and stop"'), /user's own words/);
+  // WF-AI-023 at 8777325e: the request quoted without its first words was refused four times; the refusal now names it
+  await assert.rejects(bash('./local-agent/bridge.sh bake my_workflow "add a surgical table, then Bake all changes and stop."'),
+    /The user did ask for it\. Run: \.\/local-agent\/bridge\.sh bake my_workflow "bake all changes and stop\."/);
+  await bash('./local-agent/bridge.sh bake my_workflow "bake all changes and stop."');
+  await say(hooks, "Edit my_workflow live.\n  - Add a surgical table.\n  - Bake all changes and stop.");
+  await assert.rejects(bash('./local-agent/bridge.sh bake my_workflow "Add a table and bake"'), /bake my_workflow "- bake all changes and stop\."/);
+  await bash('./local-agent/bridge.sh bake my_workflow "- bake all changes and stop."');
+  for (const message of ["Add a cube. Do not save it.", "Add a cube without baking it.", "Add a cube. Should we save it?", "Add a cube."]) {
+    await say(hooks, message);
+    await assert.rejects(bash('./local-agent/bridge.sh bake my_workflow "Bake it."'), (error) =>
+      /stay live-only: report and wait/.test(error.message) && !/did ask/.test(error.message), message);
+  }
   await say(hooks, 'Do not "Bake it." yet; add a box.');
   await assert.rejects(bash('./local-agent/bridge.sh bake my_workflow "Bake it."'), /user's own words/);
   await say(hooks, "Work in the workflow franka_pose. Create a scene with a table. Leave the bridge running and report the joints.");
@@ -1153,4 +1165,22 @@ test("a scene-edit record the model wrote without running a helper is removed (N
   assert.equal(output.text, "Modes added.\n\nScene-edit record: none, no scene-edit helper ran in this turn.\n\nNext: train the policy.");
   await hooks["experimental.text.complete"]({ sessionID: "ses_a" }, output);
   assert.equal(output.text.split("Scene-edit record").length, 2);
+});
+
+test("the scene-edit record says when a bake the user asked for was not recorded (NVBug 7074730)", async () => {
+  const hooks = await gate();
+  await load(hooks, "ses_a", "i4h-workflow-scene-edit");
+  const reply = async () => {
+    const command = "./local-agent/bridge.sh stop my_workflow";
+    await hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses_a" }, { args: { command } });
+    await hooks["tool.execute.after"]({ tool: "bash", sessionID: "ses_a", args: { command } },
+      { output: "bridge: stopped scene=my_workflow", metadata: { exit: 0 } });
+    const output = { text: "Done." };
+    await hooks["experimental.text.complete"]({ sessionID: "ses_a" }, output);
+    return output.text;
+  };
+  await say(hooks, "Add a table. Bake all changes and stop.");
+  assert.match(await reply(), /Persistence: the user asked \("bake all changes and stop\."\), but no bake was recorded/);
+  await say(hooks, "Add a table. Do not save it.");
+  assert.match(await reply(), /Persistence: not requested in this turn/);
 });

@@ -57,6 +57,16 @@ export function userAskedThis(words, userText) {
   return false;
 }
 
+// The user's own sentence or quoted instruction that asks for a bake, as bridge.sh bake takes it, or "" when the message
+// has none. A refusal names it: in WF-AI-023 at 8777325e the user had asked, the agent quoted the request without its
+// first words four times and gave up. Only a plain request counts: no negation, no question.
+const ASKS_BAKE = /\b(?:bake|baked|baking|save|saved|saving|persist|persisted|persisting)\b/;
+export function bakeWords(userText) {
+  return [...quotedSegments(userText), ...sentences(userText)]
+    .filter((words) => ASKS_BAKE.test(words) && !NEGATES.test(words) && !/\?$|[$\\]/.test(words) && userAskedThis(words, userText))
+    .sort((a, b) => a.length - b.length)[0] ?? "";
+}
+
 // The user's message of this turn, for bridge.sh bake to check the words of a bake it records however it was called
 // (also from inside a script). The agent cannot write .run/local-agent-bridge (CHECK_EVIDENCE above).
 export function recordUserMessage(root, text) {
@@ -295,7 +305,7 @@ function changedSources(before, root) {
   return [...new Set([...before.keys(), ...now.keys()])].filter((path) => before.get(path) !== now.get(path)).sort();
 }
 
-export function sceneRecord(log, skills = [], changed = null) {
+export function sceneRecord(log, skills = [], changed = null, asked = "") {
   if (!log.some((entry) => !["tests", "rollout"].includes(entry.tool))) return "";
   const find = (pattern) => log.flatMap((entry) => entry.lines.filter((line) => pattern.test(line)));
   const ok = (entry) => entry.exit === 0 || (entry.exit === null && entry.lines.some((line) => /_complete\b/.test(line)));
@@ -327,7 +337,7 @@ export function sceneRecord(log, skills = [], changed = null) {
     `- Skills used: ${skills.length ? skills.join(", ") : "none recorded"}.`,
     `- Live session / bridge: ${bridge.length ? bridge.slice(-3).join(" | ") : "no bridge status printed in this turn"}.`,
     `- Edits applied live: ${done.length ? done.join("; ") : "none"}${failed.length ? `; failed (not applied): ${failed.join("; ")}` : ""}${unknown.length ? `; timed out, outcome unknown (inspect it): ${unknown.join("; ")}` : ""}.`,
-    `- Persistence: ${bakes.length ? `authorized by the user's words ${bakes.map((entry) => quote(entry.words ?? "")).join(", ")}` : `not requested in this turn${unbaked}`}.`,
+    `- Persistence: ${bakes.length ? `authorized by the user's words ${bakes.map((entry) => quote(entry.words ?? "")).join(", ")}` : `${asked ? `the user asked (${quote(asked)}), but no bake was recorded` : "not requested in this turn"}${unbaked}`}.`,
     `- Owning sources: ${[...(applied.length ? applied : refusedApply.slice(-1)), onDisk].join(" | ")}.`,
     `- Static tests: ${tests.length ? tests.map((entry) => `${entry.command} (exit ${entry.exit ?? "not recorded"})`).join("; ") : "none run in this turn"}.`,
     `- Visual checks (vlcheck): ${visual.length ? visual.join(" | ") : "none in this turn"}.`,
@@ -439,9 +449,13 @@ export async function executionPolicy({ client } = {}) {
       const command = String(args.command ?? "");
       const normalized = command.replace(/\\\n/g, "");
       for (const request of bakeRequests(normalized)) {
-        if (!userAskedThis(request.words, state.userText)) throw new Error("i4h scene guard: bridge.sh bake takes the " +
-          "user's own words from this turn's message, quoted whole (one or more of its sentences); these words are not " +
-          "in it. Without the user's request to bake, save or persist, the edits stay live-only: report and wait.");
+        if (!userAskedThis(request.words, state.userText)) {
+          const words = bakeWords(state.userText);
+          throw new Error("i4h scene guard: bridge.sh bake takes the " +
+            "user's own words from this turn's message, quoted whole (one or more of its sentences); these words are not in it. " +
+            (words ? `The user did ask for it. Run: ./local-agent/bridge.sh bake ${request.scene} "${words}"` :
+              "Without the user's request to bake, save or persist, the edits stay live-only: report and wait."));
+        }
         state.baked.add(request.scene);
       }
       const liveSources = [...new Set(shellCommands(normalized).flat().map((word) => String(word).match(SCENE_SOURCE)?.[0])
@@ -490,7 +504,7 @@ export async function executionPolicy({ client } = {}) {
     },
     sceneRecordFor: async (sessionID, skills) => {
       const state = await stateFor(sessionID);
-      return state.sceneLog.length ? sceneRecord(state.sceneLog, skills, changedSources(state.sources, state.evidence.cwd)) : "";
+      return state.sceneLog.length ? sceneRecord(state.sceneLog, skills, changedSources(state.sources, state.evidence.cwd), bakeWords(state.userText)) : "";
     },
     "experimental.text.complete": async (input, output) => {
       const state = await stateFor(input.sessionID);

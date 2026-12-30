@@ -567,3 +567,17 @@ def test_start_clears_a_bake_request_left_by_an_earlier_session(bridge_checkout)
     assert result.returncode == 1
     assert not (state / "my_workflow.bake").exists()
     assert not (state / "my_workflow.baked").exists()
+
+
+@pytest.mark.parametrize("words", ["- bake all changes and stop.", "bake all changes and stop."])
+def test_the_words_a_refused_bake_names_pass_the_bridge_too(bridge_checkout, live_pid, monkeypatch, words) -> None:
+    """The plugin's refusal prints the user's sentence in lower case, a list marker included (WF-AI-023, WF-AI-004)."""
+    root, state, _ = bridge_checkout
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    (state / "my_workflow.pid").write_text(f"{live_pid}\n")
+    message = 'Add a table.\n  - Bake all changes and stop.\nThen "Bake all changes and stop."\n'
+    (state / "user-message.txt").write_text(message)
+
+    result = _bridge(root, "bake", "my_workflow", words)
+
+    assert result.returncode == 0, result.stderr
