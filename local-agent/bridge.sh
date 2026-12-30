@@ -37,6 +37,7 @@ apply_file() { printf '%s/%s.apply\n' "$STATE_DIR" "$1"; }
 applied_file() { printf '%s/%s.applied\n' "$STATE_DIR" "$1"; }
 baked_file() { printf '%s/%s.baked\n' "$STATE_DIR" "$1"; }
 # The user message (as the plugin numbered it) that authorized the scene's newest bake.
+spent_file() { printf '%s/%s.bake-spent\n' "$STATE_DIR" "$1"; }
 message_file() { printf '%s/%s.bake-message\n' "$STATE_DIR" "$1"; }
 # The run directory of the scene's newest bake while no verify-bake has finished for it. verify-bake runs in the
 # reopened session, which is a session of its own, so the start after that one no longer finds the bake as the
@@ -161,7 +162,9 @@ start_bridge() {
     fi
     echo "$run_dir" > "$(run_file "$workflow")"
     # A grant to apply the last snapshot stays valid until this launch, so a start that fails before it loses nothing.
-    rm -f "$(apply_file "$workflow")" "$(applied_file "$workflow")"
+    # The message whose bake was applied stays used up in the new session, and an older export is no bake of this one.
+    [[ ! -s "$(applied_file "$workflow")" ]] || cp -f "$(message_file "$workflow")" "$(spent_file "$workflow")" 2>/dev/null || true
+    rm -f "$(apply_file "$workflow")" "$(applied_file "$workflow")" "$STATE_DIR/$workflow.export"
     # run.sh --live holds the robot still, keeps the episode as long as the session so a
     # reset never undoes an edit, and opens Isaac Sim's Python server.
     setsid "$ROOT/run.sh" "$workflow" --live --run-dir "$run_dir" "$@" >"$log" 2>&1 {bridge_lock}>&- &
@@ -334,17 +337,25 @@ try:
 except OSError:
     sys.exit(1)
 asked = re.sub(r"^[\s.,;:!?]+|[\s,;:]+$", "", normalize(sys.argv[1])).rstrip(".!?")
+question = sys.argv[1].strip().rstrip("\"'").endswith("?")
+
+
+def same(words):
+    """The user's words, their question mark included: "Save it?" is no "Save it."."""
+    return words.rstrip(".!?") == asked and (question or not words.endswith("?"))
+
+
 raw = unescape(message).strip()
 for body in [raw, raw[1:-1]] if len(raw) > 1 and raw[0] == raw[-1] == '"' else [raw]:
     for match in re.finditer(r'"([^"]+)"', body):
-        if not NEGATED.search(body[: match.start()].lower().rstrip()) and normalize(match.group(1)).rstrip(".!?") == asked:
+        if not NEGATED.search(body[: match.start()].lower().rstrip()) and same(normalize(match.group(1))):
             sys.exit(0)
 parts = [part.strip() for part in re.split(r"(?<=[.!?])\s+|\n+", normalize(message)) if part.strip()]
 for first in range(len(parts)):
     span = ""
     for last in range(first, len(parts)):
         span = f"{span} {parts[last]}" if span else parts[last]
-        if asked and span.rstrip(".!?") == asked:
+        if asked and same(span):
             sys.exit(0)
 sys.exit(1)
 PY
@@ -363,7 +374,7 @@ OTHER = (
     r"(?:screen ?shots?|images?|pictures?|photos?|captures?|videos?|recordings?|logs?|reports?|frames?|renders?|"
     r"episodes?|datasets?|demos?|checkpoints?|time|memory|space|energy)"
 )
-PREPOSITION = r"(?:in|into|to|onto|from|of|for|with|on|at|under|by)"
+PREPOSITION = r"(?:in|into|to|onto|from|of|for|with|on|at|under|by|before|after|while|when|once)"
 QUESTION = re.compile(r"^(?:should|shall|did|does|is|are|was|were|has|how|why|what|which|who|(?:do|have) (?:we|i|you|they))\b")
 POLITE = re.compile(r"^(?:please )?(?:can|could|would|will) you\b")
 REFUSED = re.compile(
@@ -382,23 +393,34 @@ for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
     polite = POLITE.search(sentence)
     if (sentence.endswith("?") and not polite) or QUESTION.search(sentence):
         continue
-    carried = False  # "do not bake or save it", "don't bake, save or persist it"
+    negated = carried = False  # "do not move the cube or save it", "don't bake, save or persist it"
     for clause in re.split(r"[,;:]|\b(?=(?:but|then|and|or|nor)\b)", sentence):
         clause = clause.strip()
         joined = re.match(r"(?:or|nor)\b", clause)
         first = re.match(rf"(?:(?:and|or|nor) )?{VERB}\b", clause)
         for verb in ASKS.finditer(clause):
-            refused = REFUSED.search(clause[: verb.start()]) or (carried and (joined or first))
+            refused = REFUSED.search(clause[: verb.start()]) or (negated and joined) or (carried and first)
             if refused:
                 carried = True
             elif not (verb[0] in ("baked", "saved", "persisted") and DONE.search(clause[: verb.start()])) and not (
                 UNRELATED.search(clause[verb.end() :])
             ):
                 sys.exit(0)
-        if not joined and not ASKS.search(clause):
-            carried = bool(REFUSED.search(clause)) and carried
+        if not joined:
+            refuses = bool(REFUSED.search(clause))
+            carried = carried and (refuses or bool(first))
+            negated = refuses or (negated and not re.match(r"(?:but|then|and)\b", clause))
 sys.exit(1)
 PY
+}
+
+# Whether the last verify-bake of the scene's newest bake ended with a mismatch.
+bake_failed() {
+    local bake_dir
+    bake_dir="$(cat "$(unverified_file "$1")" 2>/dev/null || true)"
+    [[ -n "$bake_dir" ]] || bake_dir="$(cat "$(run_file "$1")" 2>/dev/null || true)"
+    python3 -c 'import json, sys; sys.exit(json.load(open(sys.argv[1])).get("passed") is not False)' \
+        "$bake_dir/verify_bake.json" 2>/dev/null
 }
 
 # Record that the user's own message asked to bake, save or persist the open session's live edits, so the
@@ -423,8 +445,12 @@ bake_bridge() {
         fi
         # One message asks for one bake: once its snapshot was applied, the same message cannot authorize another.
         message_id="$(cat "$STATE_DIR/user-message.id" 2>/dev/null || true)"
-        if [[ -n "$message_id" && -s "$(applied_file "$workflow")" \
-            && "$(cat "$(message_file "$workflow")" 2>/dev/null || true)" == "$message_id" ]]; then
+        # A bake that verify-bake found wrong may be repaired and saved again under the message that asked for it.
+        if [[ -n "$message_id" ]] && ! bake_failed "$workflow" && {
+            [[ "$(cat "$(spent_file "$workflow")" 2>/dev/null || true)" == "$message_id" ]] ||
+                [[ -s "$(applied_file "$workflow")" \
+                    && "$(cat "$(message_file "$workflow")" 2>/dev/null || true)" == "$message_id" ]]
+        }; then
             echo "bridge: the bake this message asked for was already applied to $workflow; edits made since then stay" \
                 "live until the user asks again. Report the live result and wait" >&2
             exit 2

@@ -47,13 +47,15 @@ const quotedSegments = (text) => {
 export function userAskedThis(words, userText) {
   const asked = normalizeWords(words).replace(/^[\s.,;:!?]+|[\s,;:]+$/g, "");
   if (!asked) return false;
-  if (quotedSegments(userText).some((segment) => segment.replace(/[.!?]+$/, "") === asked.replace(/[.!?]+$/, ""))) return true;
+  // The question mark is part of the user's words: "Save it?" is no "Save it.".
+  const same = (part) => part.replace(/[.!?]+$/, "") === asked.replace(/[.!?]+$/, "") && (asked.endsWith("?") || !part.endsWith("?"));
+  if (quotedSegments(userText).some(same)) return true;
   const parts = sentences(userText);
   for (let first = 0; first < parts.length; first++) {
     let span = "";
     for (let last = first; last < parts.length; last++) {
       span = span ? `${span} ${parts[last]}` : parts[last];
-      if (span === asked || span.replace(/[.!?]+$/, "") === asked.replace(/[.!?]+$/, "")) return true;
+      if (same(span)) return true;
     }
   }
   return false;
@@ -70,14 +72,14 @@ const POLITE = /^(?:please )?(?:can|could|would|will) you\b/;
 const REFUSED = new RegExp("\\b(?:not|never|no|without|neither|nor|avoid|skip|instead of|rather than|unless|until|whether|ask|wait|" +
   "confirm)\\b|n't\\b|\\b(?:dont|cannot)\\b|\\b(?:stop|pause|hold)\\b.*\\bbefore\\b");
 const ALREADY_DONE = /\b(?:the|a|an|my|our|this|that|last|previously|already|was|were|been|i|we|you|they) $/;
-const UNRELATED = new RegExp(`^(?: (?!(?:in|into|to|onto|from|of|for|with|on|at|under|by)\\b)[\\w'-]+){0,4}? ${OTHER_TARGET}\\b`);
+const UNRELATED = new RegExp(`^(?: (?!(?:in|into|to|onto|from|of|for|with|on|at|under|by|before|after|while|when|once)\\b)[\\w'-]+){0,4}? ${OTHER_TARGET}\\b`);
 
 export function asksToPersist(words) {
   const text = unescape(words).replace(/["`\\]/g, "").toLowerCase().replace(/[ \t\r\f\v]+/g, " ");
   for (const raw of text.split(/(?<=[.!?])\s+|\n+/)) {
     const sentence = raw.replace(/^[\s\-*+.,;:]+/, "").trim().replaceAll("go ahead and ", "go ahead ");
     if ((sentence.endsWith("?") && !POLITE.test(sentence)) || QUESTION.test(sentence)) continue;
-    let carried = false;  // "do not bake or save it", "don't bake, save or persist it"
+    let negated = false, carried = false;  // "do not move the cube or save it", "don't bake, save or persist it"
     for (const part of sentence.split(/[,;:]|\b(?=(?:but|then|and|or|nor)\b)/)) {
       const clause = part.trim();
       const joined = /^(?:or|nor)\b/.test(clause);
@@ -85,11 +87,15 @@ export function asksToPersist(words) {
       const verbs = [...clause.matchAll(new RegExp(`\\b${VERB}\\b`, "g"))];
       for (const verb of verbs) {
         const before = clause.slice(0, verb.index);
-        if (REFUSED.test(before) || (carried && (joined || first))) carried = true;
+        if (REFUSED.test(before) || (negated && joined) || (carried && first)) carried = true;
         else if (!(["baked", "saved", "persisted"].includes(verb[0]) && ALREADY_DONE.test(before)) &&
           !UNRELATED.test(clause.slice(verb.index + verb[0].length))) return true;
       }
-      if (!joined && !verbs.length) carried &&= REFUSED.test(clause);
+      if (!joined) {
+        const refuses = REFUSED.test(clause);
+        carried &&= refuses || first;
+        negated = refuses || (negated && !/^(?:but|then|and)\b/.test(clause));
+      }
     }
   }
   return false;
@@ -162,9 +168,13 @@ export function asksForSourceWork(userText) {
   if (ASKS_OFFLINE.test(text)) return true;
   const clauses = text.split(/[!?;,](?=\s|$)|\.(?=\s|["']|$)|\n+|\b(?:but|then|and)\b/).filter((clause) => !NEGATES.test(clause));
   if (clauses.some((clause) => NAMES_FILE.test(clause))) return true;
-  // The user said that the change stays live: only a file named above outweighs it.
-  if (/\blive[- ]only\b|\b(?:only|just) live\b/.test(text)) return false;
-  return clauses.some((clause) => ASKS_SOURCE.test(clause));
+  // The user said that nothing is saved: only a file named above outweighs it.
+  const persists = new RegExp(`\\b${VERB}\\b`);
+  if (/\blive[- ]only\b|\b(?:only|just) live\b/.test(text) ||
+    sentences(userText).some((sentence) => persists.test(sentence) && REFUSED.test(sentence) && !asksToPersist(sentence))) return false;
+  // The Task or mode has to be what is worked on: "move the cart live for the reach task" changes the cart.
+  return clauses.some((clause) => !/\blive\b/.test(clause) && !/^\s*(?:move|turn|rotate|place|put|shift|raise|lower|pose|scale)\b/.test(clause) &&
+    ASKS_SOURCE.test(clause.replace(/\bfor (?:the|a|an|its|this|that)\b.*$/, "")));
 }
 
 export function asksForSourceChange(userText) {
@@ -201,21 +211,33 @@ function scaffold(root, scene) {
   catch { return false; }
 }
 
+// Where the AUTHORED_ITEMS assignment starts and ends: to its closing bracket, brackets in strings and comments apart.
+function authoredItems(source) {
+  const match = source.match(/^AUTHORED_ITEMS\b[^=\n]*=\s*(?=[([])/m);
+  if (!match) return null;
+  let depth = 0;
+  for (const token of source.slice(match.index + match[0].length).matchAll(/"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|#[^\n]*|[()[\]{}]/g)) {
+    if (/^[([{]$/.test(token[0])) depth++;
+    else if (/^[)\]}]$/.test(token[0]) && --depth === 0)
+      return { start: match.index, end: match.index + match[0].length + token.index + 1 };
+  }
+  return null;
+}
+
 // Whether an edit-tool call changes a scaffold only outside its AUTHORED_ITEMS, such as wiring the Task the user asked for.
 function outsideAuthoredItems(root, path, args) {
   const edits = args?.edits ?? (args?.oldString === undefined ? [] : [args]);
   if (!edits.length) return false;
   let source;
   try { source = readFileSync(resolve(root, path), "utf8"); } catch { return false; }
-  // The assignment ends at its closing bracket at the start of a line, or on its own line when it is a one-liner.
-  const block = source.match(/^AUTHORED_ITEMS\b[^\n]*\([^\n]*\)[ \t]*$|^AUTHORED_ITEMS\b[\s\S]*?^\)[^\n]*$/m);
+  const block = authoredItems(source);
   if (!block) return false;
   return edits.every(({ oldString, newString }) => {
     const old = String(oldString ?? "");
     if (!old || /AUTHORED_ITEMS\s*(?::|=)/.test(`${old}\n${newString ?? ""}`)) return false;
     const places = [];
     for (let at = source.indexOf(old); at >= 0; at = source.indexOf(old, at + 1)) places.push(at);
-    return places.length > 0 && places.every((at) => at + old.length <= block.index || at >= block.index + block[0].length);
+    return places.length > 0 && places.every((at) => at + old.length <= block.start || at >= block.end);
   });
 }
 
@@ -278,6 +300,21 @@ export function writesTo(command, pattern) {
   return false;
 }
 
+// The command's segments with their relative source paths resolved: after "cd arena/i4h_arena/scenes" a bare g1_cart.py
+// is the scene class.
+function located(command, cwd) {
+  if (!cwd) return shellCommands(command);
+  let at = cwd;
+  return shellCommands(command).map((words) => {
+    const here = at;
+    if (words[0] === "cd" && words[1] && !words[1].startsWith("-")) at = resolve(at, words[1]);
+    return words.map((word) => {
+      const [, redirect, path] = word.match(/^((?:\d*|&)>{1,2}\|?)?([A-Za-z0-9_./-]+\.(?:py|ya?ml))$/) ?? [];
+      return path ? `${redirect ?? ""}${resolve(here, path)}` : word;
+    });
+  });
+}
+
 // A command segment that only reads or checks its files: git's readers, sed without -i, linters without a fix, tests.
 function onlyChecks(words) {
   let rest = words.slice(words.findIndex((word) => !/^[A-Za-z_]\w*=/.test(word)));
@@ -286,7 +323,8 @@ function onlyChecks(words) {
     rest = rest.slice(runner === "uv" && rest[1] === "run" ? 2 : 1);
     while (/^-/.test(rest[0] ?? "")) rest = rest.slice(1);
   }
-  let program = basename(rest[0] ?? "");
+  // "uvx ruff==0.5.2 check" pins the tool's version
+  let program = basename(rest[0] ?? "").replace(/(?:==|@).*$/, "");
   if (/^python[\d.]*$/.test(program) && rest[1] === "-m") { rest = rest.slice(2); program = rest[0] ?? ""; }
   if (isInspection([program, ...rest.slice(1)]) || READERS.has(program)) return true;
   if (program === "sed") return !rest.some((word) => /^-[A-Za-z]*i|^--in-place/.test(word)) && !rest.some((word) => /(?:^|[;\d$/])w\s/.test(word));
@@ -297,18 +335,18 @@ function onlyChecks(words) {
 }
 
 // Whether a command changes a scene source the pattern names while its session is open.
-function changesSource(command, pattern) {
-  return shellCommands(command).some((words) => redirectTargets(words).some((target) => pattern.test(target)) ||
+function changesSource(command, pattern, cwd) {
+  return located(command, cwd).some((words) => redirectTargets(words).some((target) => pattern.test(target)) ||
     (words.some((word) => pattern.test(word)) && !onlyChecks(words)));
 }
 
 // Whether a command writes this path itself: a redirection, an in-place editor, a copy over it, or inline Python.
-function plainWrite(command, path) {
-  return plainWrites(command, new RegExp(path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+function plainWrite(command, path, cwd) {
+  return plainWrites(command, new RegExp(path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), cwd);
 }
 
-export function plainWrites(command, pattern) {
-  return shellCommands(command).some((words) => {
+export function plainWrites(command, pattern, cwd) {
+  return located(command, cwd).some((words) => {
     if (redirectTargets(words).some((target) => pattern.test(target))) return true;
     if (!words.some((word) => pattern.test(word))) return false;
     const program = basename(words.find((word) => !/^[A-Za-z_]\w*=/.test(word)) ?? "");
@@ -358,7 +396,7 @@ function grant(text, state) {
 // reported from what the helpers printed in this turn, never from model prose: each turn that ran a scene-edit
 // helper ends its reply with this record, as pipeline turns end with their recorded result.
 const SCENE_TOOL = /(?:^|\/)(?:live_scene_edit\.py|bridge\.sh|authoring_info\.py|apply_authored_snapshot\.py)$/;
-const TESTS = /(?:^|\/)(?:pytest|ruff|py\.test|run_tests\.py)$|^-m$/;
+const TESTS = /(?:^|\/)(?:pytest|ruff|py\.test|run_tests\.py)(?:(?:==|@)\S+)?$|^-m$/;
 // A workflow rollout through the root run.sh (SKILL.md "Validate": ./run.sh <workflow> --rule-based --episodes 1);
 // local-agent/run.sh is the agent launcher, and list / show only print.
 const ROLLOUT = /(?:^|\/)run\.sh$/;
@@ -449,7 +487,7 @@ function outcome(entry) {
   const result = entry.seen.filter((line) => /^(?:=+ )?(?:\d+ (?:failed|passed|error)|failed: |all selected test suites passed)/.test(line))
     .slice(-2).map((line) => line.replace(/^=+ | =+$/g, ""));
   const exit = entry.piped ? "exit status not known, the output was piped" : entry.shared && entry.exit !== 0 ?
-    `the call that ran it with other commands ended with exit ${entry.exit ?? "not recorded"}` : `exit ${entry.exit ?? "not recorded"}`;
+    `one of several commands in a call that ended with exit ${entry.exit ?? "not recorded"}; it may not have run` : `exit ${entry.exit ?? "not recorded"}`;
   return `(${[exit, ...result].join("; ")})`;
 }
 
@@ -460,8 +498,16 @@ export function sceneRecord(log, skills = [], changed = null, asked = "") {
   const edits = log.filter((entry) => entry.tool === "live_scene_edit.py" && entry.op &&
     !["capture-camera", "capture-viewport", "export-scene", "verify-bake", "inspect", "joint-state"].includes(entry.op));
   // An edit is applied when the helper printed so for that prim. An exit status alone does not show it: a pipe hides it.
-  const completed = (entry) => entry.seen.some((line) => /^live_edit_complete\b/.test(line) &&
-    (!entry.shared || !entry.prim || line.split(/[\s=]/).includes(entry.prim)));
+  // Commands of one call share its output, so each completion counts for one edit.
+  const used = new Map();
+  const complete = new Set(edits.filter((entry) => {
+    const taken = used.get(entry.seen) ?? used.set(entry.seen, new Set()).get(entry.seen);
+    const at = entry.seen.findIndex((line, index) => !taken.has(index) && /^live_edit_complete\b/.test(line) &&
+      (!entry.shared || !entry.prim || line.split(/[\s=]/).includes(entry.prim)));
+    if (at >= 0) taken.add(at);
+    return at >= 0;
+  }));
+  const completed = (entry) => complete.has(entry);
   // a client timeout does not cancel the edit in Kit: its outcome is unknown, not "not applied"
   const timedOut = (entry) => entry.seen.some((line) => /outcome is unknown/.test(line));
   const failure = (entry) => !entry.piped && entry.exit !== null && entry.exit !== 0;
@@ -497,8 +543,9 @@ export function sceneRecord(log, skills = [], changed = null, asked = "") {
   const stopped = find(/^bridge: stopped scene=/);
   // The state each scene was left in: a start after a stop (the reopen) leaves a session running again.
   const sessions = new Map();
+  let scene = "";
   for (const line of bridge) {
-    const scene = line.match(/scene=([A-Za-z0-9_.-]+)/)?.[1] ?? [...sessions.keys()].at(-1) ?? "";
+    scene = line.match(/scene=([A-Za-z0-9_.-]+)/)?.[1] ?? scene;  // [bridge] READY follows its launching line
     if (/^bridge: (?:stopped|not ready|no managed)|^\[bridge\] FAILED/.test(line)) sessions.set(scene, false);
     else if (/^bridge: ready|^\[bridge\] READY/.test(line)) sessions.set(scene, true);
   }
@@ -590,7 +637,7 @@ export async function executionPolicy({ client } = {}) {
                 // One user message may hold several text parts: the turn's words are all of them.
                 resetTurn(state, lastUser === info ? `${state.userText}\n${part.text ?? ""}` : part.text ?? "");
                 lastUser = info;
-                state.messageID = info?.id ?? "";
+                state.messageID = `${id}:${info?.id ?? ""}`;
                 if (!child) grant(part.text ?? "", state);
               }
               if (part.type === "tool" && part.tool === "bash" && part.state?.status === "completed") {
@@ -622,7 +669,7 @@ export async function executionPolicy({ client } = {}) {
       const child = Boolean(await parentOf(input.sessionID));
       if (!child) retireBakes(home, state);
       resetTurn(state, texts.join("\n"));
-      state.messageID = `${input.sessionID}:${input.messageID ?? output?.message?.id ?? Date.now()}`;
+      state.messageID = `${input.sessionID}:${output?.message?.id ?? input.messageID ?? Date.now()}`;
       state.sources = sourceDigests(home);
       if (child) return;
       for (const text of texts) grant(text, state);
@@ -663,13 +710,14 @@ export async function executionPolicy({ client } = {}) {
               "Without the user's request to bake, save or persist, the edits stay live-only: report and wait."));
         }
       }
-      const liveSources = [...new Set(shellCommands(normalized).flat().map((word) => String(word).match(SCENE_SOURCE)?.[0])
+      const shellAt = resolve(args.workdir ?? state.evidence.cwd);
+      const liveSources = [...new Set(located(normalized, shellAt).flat().map((word) => String(word).match(SCENE_SOURCE)?.[0])
         .filter(Boolean))];
       if (liveSources.length) {
-        const written = liveSources.filter((path) => changesSource(normalized, new RegExp(path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))));
+        const written = liveSources.filter((path) => changesSource(normalized, new RegExp(path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), shellAt));
         // Reading, tests and linters are never refused. Without a live session, git is allowed too: only a plain write is refused.
         const refusal = sceneSourceRefusal(written.filter((path) =>
-          liveScene(root, path.match(SCENE_SOURCE)[2]) || plainWrite(normalized, path)), root, turn);
+          liveScene(root, path.match(SCENE_SOURCE)[2]) || plainWrite(normalized, path, shellAt)), root, turn);
         if (refusal) throw new Error(refusal);
       }
       if (checkEvidenceWrite(normalized)) throw new Error("i4h execution guard: visual-check evidence is written only by " +

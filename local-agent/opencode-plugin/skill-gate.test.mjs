@@ -32,7 +32,7 @@ const user = (text, extra = []) => ({
 });
 const toolCall = (tool, status = "completed", input = tool === "skill" ? { name: "i4h-workflow-scene-edit" } : {}) => ({
   info: { role: "assistant" },
-  parts: [{ type: "tool", tool, state: { status, input } }],
+  parts: [{ type: "tool", tool, state: { status, input, output: "x".repeat(2000) } }],
 });
 const summary = { info: { role: "assistant", summary: true }, parts: [{ type: "text", text: "Summary." }] };
 
@@ -920,6 +920,8 @@ test("bridge.sh bake takes the user's own words from this turn (NVBug 7083316)",
     await assert.rejects(bash('./local-agent/bridge.sh bake my_workflow "Bake it."'), (error) =>
       /stay live-only: report and wait/.test(error.message) && !/did ask/.test(error.message), message);
   }
+  await say(hooks, "Save it?");
+  await assert.rejects(bash('./local-agent/bridge.sh bake my_workflow "Save it."'), /stay live-only/);
   await say(hooks, 'Do not "Bake it." yet; add a box.');
   await assert.rejects(bash('./local-agent/bridge.sh bake my_workflow "Bake it."'), /user's own words/);
   await say(hooks, "Work in the workflow franka_pose. Create a scene with a table. Leave the bridge running and report the joints.");
@@ -1283,7 +1285,8 @@ test("only a request to save the scene counts as one, as in bridge.sh (NVBug 708
 
 test("a live-only request is not a request to change the sources (NVBug 7083316)", () => {
   for (const text of ["Add a cube in live mode. Do not save it.", "Add a blue cube and test it live.", "Save a screenshot of the cube.",
-    "Add a cube live-only for the reach task.", "Add a cube; do not touch my_workflow.py."]) assert.equal(asksForSourceChange(text), false, text);
+    "Add a cube live-only for the reach task.", "Move the cart live for the reach task. Do not save it.", "Move the cart for the reach task.",
+    "Add a cube for the reach task. Do not save it.", "Add a cube; do not touch my_workflow.py."]) assert.equal(asksForSourceChange(text), false, text);
   for (const text of ["Continue authoring my_workflow with a rule-based G1 reach-table Task.",
     "Define the goal and success condition for my_workflow.", "Add these run modes to my_workflow:\n  - rule-based",
     "Change the light in my_workflow.py.", 'Add a table, then "Bake all changes and stop."']) assert.equal(asksForSourceChange(text), true, text);
@@ -1298,7 +1301,7 @@ async function checkout(live = false) {
   for (const path of [".run/local-agent-bridge", "arena/i4h_arena/scenes/manifest"]) mkdirSync(join(root, path), { recursive: true });
   writeFileSync(join(root, "arena/i4h_arena/scenes/manifest/my_workflow.yaml"), "id: my_workflow\n");
   writeFileSync(join(root, "arena/i4h_arena/scenes/my_workflow.py"),
-    'AUTHORED_ITEMS: tuple = (\n    {"name": "table"},\n)\n\n\nclass MyWorkflow:\n    task = None\n');
+    'AUTHORED_ITEMS: tuple = ({"name": "table",\n  "note": ")"},)\n\n\nclass MyWorkflow:\n    task = None\n');
   if (live) writeFileSync(join(root, ".run/local-agent-bridge/my_workflow.pid"), `${process.pid}\n`);
   return { root, scene: join(root, "arena/i4h_arena/scenes/my_workflow.py"), join };
 }
@@ -1307,15 +1310,15 @@ test("a scaffold open live can be read, checked and given the Task the user aske
   const { root, scene } = await checkout(true);
   const hooks = await gate();
   const run = (tool, args) => hooks["tool.execute.before"]({ tool, sessionID: "ses_a" }, { args: { workdir: root, ...args } });
-  const wire = { filePath: scene, oldString: "    task = None", newString: "    task = ReachTask()" };
+  const wire = { filePath: scene, oldString: "    task = None", newString: "    task = ReachTask(table_box(AUTHORED_ITEMS))" };
   await request(hooks, "Add a rule-based Task to my_workflow.");
   const path = "arena/i4h_arena/scenes/my_workflow.py";
-  for (const command of [`git diff -- ${path}`, `sed -n 1,20p ${path}`, `uvx ruff check ${path}`, `uv run ruff format --check ${path}`,
+  for (const command of [`git diff -- ${path}`, `sed -n 1,20p ${path}`, `uvx ruff check ${path}`, `uvx ruff==0.5.2 check --config pyproject.toml ${path}`, `uv run ruff format --check ${path}`,
     `python3 -m py_compile ${path}`]) await run("bash", { command });
   for (const command of [`sed -i s/a/b/ ${path}`, `ruff check --fix ${path}`, `ruff format ${path}`, `git checkout -- ${path}`, `cp /tmp/x ${path}`])
     await assert.rejects(run("bash", { command }), /scaffold/, command);
   await run("edit", wire);
-  await assert.rejects(run("edit", { filePath: scene, oldString: '{"name": "table"}', newString: "" }), /scaffold/);
+  await assert.rejects(run("edit", { filePath: scene, oldString: '{"name": "table",', newString: "" }), /scaffold/);
   await assert.rejects(run("edit", { filePath: scene, oldString: "    task = None", newString: "AUTHORED_ITEMS = ()" }), /scaffold/);
   await assert.rejects(run("write", { filePath: scene, content: "" }), /scaffold/);
   await assert.rejects(run("edit", { ...wire, filePath: `${root}/arena/i4h_arena/scenes/manifest/my_workflow.yaml` }), /scaffold/);
@@ -1333,8 +1336,10 @@ test("changing the shell's directory does not lift the scene guard (NVBug 708331
     const hooks = await gate();
     await request(hooks, "Add a blue cube to my_workflow.");
     const run = (tool, args) => hooks["tool.execute.before"]({ tool, sessionID: "ses_a" }, { args });
-    await run("bash", { command: "cd arena" });
     const refused = /not asked to change my_workflow's sources/;
+    await assert.rejects(run("bash", { command: "cd arena/i4h_arena/scenes && sed -i s/a/b/ my_workflow.py" }), refused);
+    await assert.rejects(run("bash", { command: "cd arena/i4h_arena/scenes; echo x >my_workflow.py" }), refused);
+    await run("bash", { command: "cd arena" });
     await assert.rejects(run("bash", { command: "sed -i s/a/b/ i4h_arena/scenes/my_workflow.py" }), refused);
     await assert.rejects(run("edit", { filePath: join(root, "arena/i4h_arena/scenes/my_workflow.py") }), refused);
     await assert.rejects(run("edit", { filePath: "arena/i4h_arena/scenes/my_workflow.py", workdir: join(root, "arena") }), refused);
@@ -1397,10 +1402,10 @@ test("the skill and the worked example are asked for on every way to write (NVBu
   await assert.rejects(run(hooks, "bash", { command: `sed -i s/a/b/ ${source}` }), /new user request/);
   await load(hooks);
   const write = { command: "cat > arena/i4h_arena/policies/some_new_scene.py <<'EOF'\nclass P: ...\nEOF" };
-  for (const [command, exit] of [[`ls ${example}`, 0], [`cat ${example}`, 1]])
-    await hooks["tool.execute.after"]({ tool: "bash", sessionID: "ses_a", args: { command } }, { output: "", metadata: { exit } });
+  for (const [command, exit] of [[`ls ${example}`, 0], [`cat ${example}`, 1], [`head -n 0 ${example}`, 0]])
+    await hooks["tool.execute.after"]({ tool: "bash", sessionID: "ses_a", args: { command } }, { output: exit ? "x".repeat(2000) : "", metadata: { exit } });
   await assert.rejects(run(hooks, "bash", write), /before you write a new Task/);
-  await hooks["tool.execute.after"]({ tool: "bash", sessionID: "ses_a", args: { command: `cat ${example}` } }, { output: "", metadata: { exit: 0 } });
+  await hooks["tool.execute.after"]({ tool: "bash", sessionID: "ses_a", args: { command: `nl -ba ${example}` } }, { output: "x".repeat(2000), metadata: { exit: 0 } });
   await run(hooks, "bash", write);
 });
 
@@ -1414,15 +1419,20 @@ test("the record lists an edit as applied only when the helper said so (NVBug 70
   await ran(`${live} set-transform --prim-path /World/A --position 0,0,0 2>&1 | tail -5`, "RuntimeError: missing prim: /World/A");
   await ran(`${live} --timeout 60 add-cube --prim-path /World/B`, "live_edit_complete prim=/World/B");
   await ran(`${live} remove --prim-path /World/C && ${live} remove --prim-path /World/D`, "live_edit_complete removed=/World/C\nmissing prim: /World/D", 1);
+  await ran(`${live} add-cube --prim-path /World/E && ${live} set-transform --prim-path /World/E`, "live_edit_complete prim=/World/E", 1);
+  await ran("python3 scripts/run_tests.py --suite light && ./run.sh w --rule-based --episodes 1", "2 failed, 3 passed", 1);
+  await ran("./local-agent/bridge.sh stop other", "bridge: stopped scene=other");
   await ran(`${live} verify-bake --workflow w --snapshot s.json --check 'Same?'`, "verify-bake: w has not been reopened", 1);
   await ran("./local-agent/bridge.sh stop w", "bridge: stopped scene=w");
   await ran("./local-agent/bridge.sh start w", "[bridge] launching scene=w pid=7\n[bridge] READY — 127.0.0.1:8226 (timeline paused)");
   const output = { text: "Done." };
   await hooks["experimental.text.complete"]({ sessionID: "ses_a" }, output);
-  for (const line of ["Edits applied live: add-cube /World/B; remove /World/C; failed (inspect before the next edit, part of one may show): remove /World/D; " +
+  for (const line of ["Edits applied live: add-cube /World/B; remove /World/C; add-cube /World/E; failed (inspect before the next edit, part of one may show): " +
+    "remove /World/D; set-transform /World/E; " +
     "no completion printed, outcome unknown (inspect it): set-transform /World/A.",
     "verify-bake: run without a verdict (exit 1): verify-bake: w has not been reopened.",
-    "Stop: bridge: stopped scene=w | session left running: w.",
+    "Dynamic rollout: ./run.sh w --rule-based --episodes 1 (one of several commands in a call that ended with exit 1; it may not have run",
+    "Stop: bridge: stopped scene=other | bridge: stopped scene=w | session left running: w.",
     "Unresolved mismatches: the last verify-bake ended without a verdict."]) assert.ok(output.text.includes(line), `${line}\n${output.text}`);
 });
 

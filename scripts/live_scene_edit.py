@@ -930,6 +930,9 @@ payload = {
     "items": items,
     "execution_state": execution_state,
     "exported_ns": time.time_ns(),
+    "session_ns": """
+        + repr(_running_session())
+        + """,
     "last_live_edit_ns": """
         + repr(_last_live_edit())
         + """,
@@ -1087,7 +1090,9 @@ def compared_verdict(reply: str) -> str | None:
     leading = LEADING_VERDICT.match(reply)
     if leading:
         found.add(leading[1].upper())
-    return found.pop() if len(found) == 1 else None
+    verdict = found.pop() if len(found) == 1 else None
+    # A reply that says MATCH and names a MISMATCH anywhere contradicts itself.
+    return None if verdict == "MATCH" and re.search(r"\bMISMATCH\b", reply) else verdict
 
 
 def _answer_status(answer: dict[str, str], *, paired: bool) -> dict[str, str]:
@@ -1155,6 +1160,7 @@ def _visual_check(args: argparse.Namespace) -> int:
         # The captured camera prim, which verify-bake --check pairs with the reopened scene's; None for a viewport.
         "camera": getattr(args, "prim_path", None),
         "rubric": args.check,
+        "session_ns": _running_session(),
         **_vlcheck([image], args.check),
     }
     if _sha256(image.read_bytes()) != judged:
@@ -1621,8 +1627,11 @@ def _reopened_since(workflow: str) -> int | None:
     One bridge session serves the port, so without a session of this very name any running one is it.
     """
     own = _session_started(_bridge_state() / f"{workflow}.pid")
-    if own is not None:
-        return own
+    return own if own is not None else _running_session()
+
+
+def _running_session() -> int | None:
+    """When the bridge session that serves the port was launched: it tells one session's captures from another's."""
     return max(filter(None, map(_session_started, _bridge_state().glob("*.pid"))), default=None)
 
 
@@ -1698,20 +1707,31 @@ def declared_cameras(expected: dict, actual: dict) -> list[dict[str, str | None]
     return cameras
 
 
+def _capture_session(image: Path) -> int | None:
+    try:
+        return json.loads(_vlcheck_record(image).read_text(encoding="utf-8")).get("session_ns")
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 def _live_capture(
-    run_dir: Path, camera: str | None, last_edit: int, reopened: int | None = None
+    run_dir: Path, camera: str | None, last_edit: int, exported: int | None = None, session: int | None = None
 ) -> tuple[Path | None, bool]:
     """The newest checked capture of a camera (None for the viewport), and whether it is stale.
 
     A capture older than the bake's last live edit shows the scene before that edit, not the one that was baked;
-    prefer a newer one, and flag an older one so its MISMATCH is not read as the bake's. A capture made since the
-    scene was ``reopened`` shows the baked scene, not the live one, and is never the live side of the comparison.
+    prefer a newer one, and flag an older one so its MISMATCH is not read as the bake's. A capture made after the
+    snapshot was ``exported`` may show a reopened scene: it is the live side only if the exporting ``session`` made it.
     """
+
+    def live(mtime: int, image: Path) -> bool:
+        return exported is None or mtime <= exported or (session is not None and _capture_session(image) == session)
+
     captures = sorted(
         (
             (mtime >= last_edit, mtime, image)
             for mtime, prim, image in _capture_checks(run_dir)
-            if prim == (camera.rstrip("/") if camera is not None else None) and (reopened is None or mtime < reopened)
+            if prim == (camera.rstrip("/") if camera is not None else None) and live(mtime, image)
         ),
         key=lambda capture: capture[:2],
     )
@@ -1751,7 +1771,11 @@ def _compare_captures(args: argparse.Namespace, expected: dict, actual: dict) ->
     for camera in cameras:
         check = {"camera": camera["name"], "live_prim": camera["live"], "reopened_prim": camera["reopened"]}
         live_image, stale = _live_capture(
-            run_dir, None if viewport else camera["live"] or "", last_edit, _reopened_since(args.workflow)
+            run_dir,
+            None if viewport else camera["live"] or "",
+            last_edit,
+            _exported_ns(Path(args.snapshot)),
+            expected.get("session_ns"),
         )
         framing = _viewport_framing(live_image) if viewport and live_image else None
         check["live_image"] = str(live_image or "")

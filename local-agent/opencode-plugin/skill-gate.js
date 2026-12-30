@@ -98,10 +98,10 @@ function changedTargets(tool, args) {
 // "rule-based" mode only held the pose. A new Task or policy module starts from the example.
 const TASK_EXAMPLE = "local-agent/references/arena-task-example.md";
 // Reading its content counts; listing it, or a command that failed, does not.
-function readsExample(tool, args, exit = 0) {
+function readsExample(tool, args, exit = 0, output = "") {
   if (tool === "read") return [args?.filePath, args?.path].some((value) => String(value ?? "").includes(TASK_EXAMPLE));
-  return tool === "bash" && exit === 0 && shellCommands(String(args?.command ?? "")).some((words) =>
-    ["cat", "less", "more", "head", "tail", "sed"].includes(words[0]) && words.some((word) => word.includes(TASK_EXAMPLE)));
+  return tool === "bash" && exit === 0 && String(output ?? "").length > 1000 && shellCommands(String(args?.command ?? "")).some((words) =>
+    ["cat", "nl", "less", "more", "head", "tail", "sed", "awk"].includes(words[0]) && words.some((word) => word.includes(TASK_EXAMPLE)));
 }
 const TASK_MODULE = /(?<![A-Za-z0-9_.-])(?:arena\/)?i4h_arena\/(?:envcfg|policies)\/[^/\s"'`]+\.py/;
 const isNew = (path) => !existsSync(resolve(path)) && !existsSync(resolve(path.replace(/^(?:\.\/)?i4h_arena\//, "arena/i4h_arena/")));
@@ -216,7 +216,7 @@ export const I4hSkillGate = async ({ client } = {}) => {
         turn?.add(part.state.input.name);
       }
       if (parts.some((part) => part?.type === "tool" && part.state?.status === "completed" &&
-        readsExample(part.tool, part.state.input, part.state.metadata?.exit ?? 0)))
+        readsExample(part.tool, part.state.input, part.state.metadata?.exit ?? 0, part.state.output)))
         exampleRead.add(sessionID);
     }
     // A message this process received itself (chat.message) already began its own turn.
@@ -300,7 +300,7 @@ export const I4hSkillGate = async ({ client } = {}) => {
     // first, and a skill of the user's own OpenCode setup says nothing about this repository.
     "tool.execute.after": async (input, output) => {
       await safety["tool.execute.after"](input, output);
-      if (readsExample(input.tool, input.args, output?.metadata?.exit ?? 0)) exampleRead.add(input.sessionID);
+      if (readsExample(input.tool, input.args, output?.metadata?.exit ?? 0, output?.output)) exampleRead.add(input.sessionID);
       if (input.tool !== "skill") {
         return;
       }

@@ -1514,7 +1514,9 @@ def test_verify_bake_flags_a_live_capture_older_than_the_last_edit(tmp_path, mon
     module._write_vlcheck_record(newer, record)  # a later check, made by the helper
     for path in (newer, run_dir / "captures" / "room-after-move.png.vlcheck.json"):
         os.utime(path, ns=(edit + 1_000_000,) * 2)
-    argv = ["verify-bake", "--workflow", "my_workflow", "--snapshot", str(run_dir / "live_scene.json")]
+    snapshot = run_dir / "live_scene.json"
+    snapshot.write_text(json.dumps({**json.loads(snapshot.read_text()), "exported_ns": edit + 2_000_000}))
+    argv = ["verify-bake", "--workflow", "my_workflow", "--snapshot", str(snapshot)]
 
     assert module.main([*argv, "--check", "Is the blue cube on the table?"]) == 1
 
@@ -1540,7 +1542,8 @@ def test_verify_bake_judges_staleness_by_the_edit_the_snapshot_recorded(tmp_path
         for path in (run_dir / "captures" / f"{name}.png", run_dir / "captures" / f"{name}.png.vlcheck.json"):
             os.utime(path, ns=(edit + 1_000_000,) * 2)
     snapshot = run_dir / "live_scene.json"
-    snapshot.write_text(json.dumps({**json.loads(snapshot.read_text()), "last_live_edit_ns": edit}))
+    recorded = {"last_live_edit_ns": edit, "exported_ns": edit + 2_000_000}
+    snapshot.write_text(json.dumps({**json.loads(snapshot.read_text()), **recorded}))
     # An edit in the reopened session, after the bake.
     os.utime(stamp, ns=(edit + 5_000_000_000,) * 2)
     argv = ["verify-bake", "--workflow", "my_workflow", "--snapshot", str(snapshot)]
@@ -2493,6 +2496,7 @@ def test_a_no_verdict_is_explained_as_a_finding(tmp_path, monkeypatch, capsys, v
         ("MATCH cannot be determined.", None),
         ("It is either MATCH or MISMATCH.", None),
         ("VERDICT: MATCH\nVERDICT: MISMATCH", None),
+        ("MATCH.\nVERDICT: MISMATCH \u2014 the cube is gone.", None),
         ("The images look alike.", None),
     ],
 )
@@ -2530,8 +2534,12 @@ def test_a_capture_of_the_reopened_scene_is_not_the_live_side(tmp_path, monkeypa
     images = [(100, None, Path("live.png")), (300, None, Path("reopened.png"))]
     monkeypatch.setattr(module, "_capture_checks", lambda run_dir: images)
     assert module._live_capture(tmp_path, None, 50) == (Path("reopened.png"), False)
-    assert module._live_capture(tmp_path, None, 50, reopened=200) == (Path("live.png"), False)
-    assert module._live_capture(tmp_path, None, 50, reopened=90) == (None, False)
+    assert module._live_capture(tmp_path, None, 50, exported=200) == (Path("live.png"), False)
+    assert module._live_capture(tmp_path, None, 50, exported=90) == (None, False)
+    # a check made after the export counts only in the session that exported, not in a first reopened one
+    sessions = {"live.png": 7, "reopened.png": 250}
+    monkeypatch.setattr(module, "_capture_session", lambda image: sessions[image.name])
+    assert module._live_capture(tmp_path, None, 50, exported=90, session=7) == (Path("live.png"), False)
 
 
 def test_a_local_agent_export_leaves_a_receipt_of_what_it_wrote(tmp_path, monkeypatch) -> None:

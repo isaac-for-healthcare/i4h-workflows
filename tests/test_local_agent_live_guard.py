@@ -561,7 +561,7 @@ def test_the_words_a_refused_bake_names_pass_the_bridge_too(bridge_checkout, liv
 
 def test_one_message_authorizes_one_applied_bake(bridge_checkout, live_pid, monkeypatch) -> None:
     """NVBug 7083316: repeating bridge.sh bake with the same words opened a second bake for later edits."""
-    root, state, _ = bridge_checkout
+    root, state, run_dir = bridge_checkout
     monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
     (state / "my_workflow.pid").write_text(f"{live_pid}\n")
     (state / "user-message.txt").write_text("Bake it.\n")
@@ -573,6 +573,18 @@ def test_one_message_authorizes_one_applied_bake(bridge_checkout, live_pid, monk
     again = _bridge(root, "bake", "my_workflow", "Bake it.")
     assert again.returncode == 2
     assert "already applied" in again.stderr
+    # a restart does not make the same message a new request, and drops the old session's export
+    (state / "my_workflow.export").write_text("{}\n")
+    (state / "my_workflow.pid").unlink()
+    _bridge(root, "start", "my_workflow", str(run_dir))
+    assert not (state / "my_workflow.applied").exists() and not (state / "my_workflow.export").exists()
+    (state / "my_workflow.pid").write_text(f"{live_pid}\n")
+    assert _bridge(root, "bake", "my_workflow", "Bake it.").returncode == 2
+    # unless verify-bake found that bake wrong: it may be repaired and saved again
+    (run_dir / "verify_bake.json").write_text('{"passed": false}\n')
+    assert _bridge(root, "bake", "my_workflow", "Bake it.").returncode == 0
+    (run_dir / "verify_bake.json").write_text('{"passed": true}\n')
+    assert _bridge(root, "bake", "my_workflow", "Bake it.").returncode == 2
     (state / "user-message.id").write_text("ses_a:2\n")  # the user asks again
     assert _bridge(root, "bake", "my_workflow", "Bake it.").returncode == 0
 
