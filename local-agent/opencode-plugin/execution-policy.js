@@ -340,7 +340,7 @@ export function sceneRecord(log, skills = [], changed = null, asked = "") {
     `- Persistence: ${bakes.length ? `authorized by the user's words ${bakes.map((entry) => quote(entry.words ?? "")).join(", ")}` : `${asked ? `the user asked (${quote(asked)}), but no bake was recorded` : "not requested in this turn"}${unbaked}`}.`,
     `- Owning sources: ${[...(applied.length ? applied : refusedApply.slice(-1)), onDisk].join(" | ")}.`,
     `- Static tests: ${tests.length ? tests.map((entry) => `${entry.command} (exit ${entry.exit ?? "not recorded"})`).join("; ") : "none run in this turn"}.`,
-    `- Visual checks (vlcheck): ${visual.length ? visual.join(" | ") : "none in this turn"}.`,
+    `- Visual and camera checks (vlcheck): ${visual.length ? visual.join(" | ") : "none in this turn"}.`,
     `- Joints: ${joints.length ? joints.slice(-2).join(" | ") : "none measured in this turn"}.`,
     `- verify-bake: ${verify.length ? verify.join(" | ") : "not run in this turn"}.`,
     `- Dynamic rollout: ${rollouts.length ? rollouts.join("; ") : "none run in this turn"}.`,

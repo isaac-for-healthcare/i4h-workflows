@@ -1057,7 +1057,7 @@ test("a scene-edit turn's reply ends with the record of what the helpers printed
     "verify_bake passed items=1", "python3 scripts/run_tests.py --suite light (exit 0)",
     "Dynamic rollout: ./run.sh my_workflow --rule-based --episodes 1 --run-dir $I4H_RUN_DIR (exit 0; 1/1 episodes succeeded).",
     "bridge: stopped scene=my_workflow",
-    "Unresolved mismatches: none recorded"]) assert.ok(output.text.includes(line), line);
+    "Visual and camera checks (vlcheck): vlcheck verdict: Yes", "Unresolved mismatches: none recorded"]) assert.ok(output.text.includes(line), line);
   assert.ok(output.text.includes('authorized by the user\'s words "Add a surgical table, check it visually, then bake all changes and stop.".'));
   assert.ok(!output.text.includes("2>&1"));
   assert.ok(output.text.startsWith("Done: the table is baked.\n\nScene-edit record"));
