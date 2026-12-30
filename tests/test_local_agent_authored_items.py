@@ -88,6 +88,8 @@ def test_no_edit_that_changes_a_saved_item_is_allowed(reach: str) -> None:
         "x, y, z = ITEMS[0]['p']\nz += 0.05\n",
         "goal = dict(ITEMS[0])\ngoal['p'] = [0, 0, 1]\n",
         "goal = {}\ngoal.update(ITEMS[0])\nitems = []\nitems.extend(ITEMS)\n",
+        "CLEARANCE = 0.05\nxyz = list(ITEMS[0]['p'])\nxyz[2] += CLEARANCE\n",
+        "import copy\ngoals = [copy.deepcopy(i) for i in ITEMS]\ngoals[0]['p'][2] += 0.05\n",
         "import copy\ngoal = copy.deepcopy(ITEMS[0])\ngoal['p'][2] += 0.05\ngoal['d']['k'].append(1)\n",
         "class Task:\n    def __init__(self):\n        self.items = ITEMS\n        self.sizes = {}\n"
         "    def reset(self):\n        for item in self.items:\n            self.sizes[item['name']] = item['p']\n",
@@ -109,6 +111,9 @@ def test_ordinary_task_code_may_use_the_saved_items(code: str) -> None:
         "    def __init__(self):\n        self.items = list(ITEMS)\n",
         "def f():\n    for item in ITEMS:\n        item['p'][0] = 1\n",
         "pos = ITEMS[0]['p']\npos += [1]\n",
+        "pos = ITEMS[0]['p']\npos *= 2\n",
+        "class T:\n    def f(self):\n        self.cfg.target = ITEMS[0]\n        self.cfg.target['name'] = 'goal'\n",
+        "cfg = {}\ncfg.setdefault('t', []).append(ITEMS[0])\ncfg['t'][0]['name'] = 'goal'\n",
         "[i.update(name='x') for i in ITEMS]\n",
     ],
 )

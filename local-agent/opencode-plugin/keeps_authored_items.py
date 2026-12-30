@@ -65,19 +65,61 @@ def _is_new(node: ast.AST | None) -> bool:
 
 def _key(node: ast.AST) -> str | None:
     """A variable, or a field such as ``self.items``, which every method of the class shares."""
-    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
-        return f"{node.value.id}.{node.attr}"
+    if isinstance(node, ast.Attribute):
+        owner = _key(node.value)
+        return owner and f"{owner}.{node.attr}"
     return node.id if isinstance(node, ast.Name) else None
 
 
 def _mentions(node: ast.AST | None, names: set[str]) -> bool:
     if node is None or (isinstance(node, ast.Call) and "deepcopy" in ast.dump(node.func)):
         return False
+    if isinstance(node, COMPREHENSIONS):  # it holds what it yields: "[copy.deepcopy(i) for i in items]" is free
+        inner = set(names)
+        for loop in node.generators:
+            bound = {name for target in _targets(loop.target) if (name := _key(target))}
+            inner = inner | bound if _mentions(loop.iter, inner) else inner - bound
+        return _mentions(node.value if isinstance(node, ast.DictComp) else node.elt, inner)
     return _key(node) in names or any(_mentions(child, names) for child in ast.iter_child_nodes(node))
 
 
 def _targets(node: ast.AST) -> list[ast.AST]:
     return [part for each in node.elts for part in _targets(each)] if isinstance(node, ast.Tuple | ast.List) else [node]
+
+
+def _holder(node: ast.AST) -> str | None:
+    """The variable or field behind ``cfg["targets"][0]`` or ``cfg.setdefault("targets", [])``."""
+    while _key(node) is None:
+        if isinstance(node, ast.Subscript | ast.Starred | ast.Attribute):
+            node = node.value
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            node = node.func.value
+        else:
+            return None
+    return _key(node)
+
+
+def _is_number(node: ast.AST, numbers: set[str]) -> bool:
+    if isinstance(node, ast.BinOp):
+        return _is_number(node.left, numbers) and _is_number(node.right, numbers)
+    if isinstance(node, ast.UnaryOp):
+        return _is_number(node.operand, numbers)
+    return _key(node) in numbers or (isinstance(node, ast.Constant) and isinstance(node.value, int | float))
+
+
+def _numbers(tree: ast.Module) -> set[str]:
+    """The variables that only ever hold a number written in the code, such as ``CLEARANCE = 0.05``."""
+    found: dict[str, bool] = {}
+    for node in ast.walk(tree):
+        for target, value in _takes(node):
+            if key := _key(target.value if isinstance(target, ast.Starred) else target):
+                written = (
+                    isinstance(node, ast.Assign | ast.AnnAssign) and value is not None and _is_number(value, set())
+                )
+                found[key] = found.get(key, True) and written
+        if isinstance(node, ast.arg):
+            found[node.arg] = False
+    return {key for key, number in found.items() if number}
 
 
 def _own_nodes(scope: ast.AST) -> list[ast.AST]:
@@ -104,7 +146,7 @@ def _takes(node: ast.AST) -> list[tuple[ast.AST, ast.AST | None]]:
     return []
 
 
-def _alias_changes(scope: ast.AST, outer: set[str], fields: dict[str, bool]) -> int:
+def _alias_changes(scope: ast.AST, outer: set[str], fields: dict[str, bool], numbers: set[str]) -> int:
     """How often something made from the saved items is changed in place. ``fields`` collects the ``self.x`` that hold
     them, or, with True, that only ever were new containers."""
     nodes, held, own = _own_nodes(scope), set(outer), {}
@@ -125,9 +167,7 @@ def _alias_changes(scope: ast.AST, outer: set[str], fields: dict[str, bool]) -> 
         for node in nodes:
             for target, value in _takes(node):
                 if _mentions(value, held | {key[1:] for key in fields if key[0] == "*"}):
-                    while isinstance(target, ast.Subscript | ast.Starred):
-                        target = target.value
-                    key = _key(target)
+                    key = _holder(target)
                     if key and "." in key:
                         fields["*" + key] = True
                     elif key:
@@ -140,10 +180,11 @@ def _alias_changes(scope: ast.AST, outer: set[str], fields: dict[str, bool]) -> 
             changed = node.value
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in MUTATORS:
             changed = node.func.value
-        elif isinstance(node, ast.AugAssign) and not isinstance(node.value, ast.Constant):
-            changed = node.target  # "position += [1]" changes the list itself; "z += 0.05" makes a new number
+        elif isinstance(node, ast.AugAssign) and (isinstance(node.op, ast.Mult) or not _is_number(node.value, numbers)):
+            # "position += [1]" and "position *= 2" change the list itself; a number can only be added to a number
+            changed = node.target
         else:
-            count += _alias_changes(node, held, fields) if isinstance(node, SCOPES) else 0
+            count += _alias_changes(node, held, fields, numbers) if isinstance(node, SCOPES) else 0
             continue
         new = own.get(_key(changed), fields.get(_key(changed), False))
         count += not new and _root(changed) != NAME and _mentions(changed, held)
@@ -153,8 +194,9 @@ def _alias_changes(scope: ast.AST, outer: set[str], fields: dict[str, bool]) -> 
 def _changes(tree: ast.Module) -> int:
     """How often the name, or a part of its value, is assigned, deleted or changed in place anywhere."""
     fields: dict[str, bool] = {}
+    numbers = _numbers(tree)
     for _ in range(3):  # a method may read a field that a later one sets
-        count = _alias_changes(tree, {NAME}, fields)
+        count = _alias_changes(tree, {NAME}, fields, numbers)
     for node in ast.walk(tree):
         if isinstance(node, ast.Name | ast.Attribute | ast.Subscript) and isinstance(node.ctx, ast.Store | ast.Del):
             count += _root(node) == NAME
