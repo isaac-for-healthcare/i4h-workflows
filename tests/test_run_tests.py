@@ -238,13 +238,29 @@ def test_the_end_of_a_failed_run_names_the_failed_tests(tmp_path, monkeypatch, c
         return subprocess.CompletedProcess(argv, 1)
 
     (tmp_path / run_tests.SUITES["arena"][0].requires_checkout).mkdir(parents=True)
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_a.py").touch()
     _record_suite_runs(monkeypatch, tmp_path)
     monkeypatch.setattr(run_tests, "_run_command", fake)
     assert run_tests.main() == 1
     said = capsys.readouterr().err.splitlines()
-    assert "failed test: tests/test_a::test_b[x]: AssertionError: add x" in said
+    assert "failed test: tests/test_a.py::test_b[x]: AssertionError: add x" in said
     assert said[-1] == "failed: IsaacLab Arena"
     assert run_tests._failed_tests(tmp_path / "none.xml") == []
+
+
+def test_a_failed_test_is_named_as_pytest_takes_it(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(run_tests, "ROOT", tmp_path)
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_a.py").write_text(
+        "class TestB:\n    def test_c(self):\n        assert 0\n\n\ndef test_d():\n    assert 0\n"
+    )
+    pytest_run = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+    subprocess.run([*pytest_run, "--junitxml=r.xml", "tests"], cwd=tmp_path, capture_output=True)
+    named = [line.split(": ")[0] for line in run_tests._failed_tests(tmp_path / "r.xml")]
+    assert named == ["tests/test_a.py::TestB::test_c", "tests/test_a.py::test_d"]
+    again = subprocess.run([*pytest_run, *named], cwd=tmp_path, capture_output=True, text=True)
+    assert "2 failed" in again.stdout, again.stdout
 
 
 def test_a_suite_is_skipped_without_its_component_checkout(tmp_path, monkeypatch, capsys) -> None:

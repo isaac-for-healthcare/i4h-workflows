@@ -329,7 +329,11 @@ def _failed_tests(report: Path) -> list[str]:
         problem = next((child for child in case if child.tag in ("failure", "error")), None)
         if problem is not None:
             reason = (problem.get("message") or problem.text or "").strip().splitlines()
-            where = f"{case.get('classname', '').replace('.', '/')}::{case.get('name')}"
+            # "tests.test_a.TestB" is tests/test_a.py::TestB, as pytest takes it
+            parts = case.get("classname", "").split(".")
+            files = [n for n in range(len(parts), 0, -1) if (ROOT / Path(*parts[:n])).with_suffix(".py").is_file()]
+            path = f"{'/'.join(parts[: files[0]])}.py" if files else "/".join(parts)
+            where = "::".join([path, *(parts[files[0] :] if files else []), str(case.get("name"))])
             failed.append(f"{where}: {reason[0][:300]}" if reason else where)
     return failed
 
