@@ -366,7 +366,9 @@ def run(cfg: TrainConfig) -> None:
     # Pin visibility before the first CUDA runtime query. Otherwise a
     # single-GPU request on a multi-GPU host can still expose every device to
     # Transformers and silently activate incompatible DataParallel behavior.
-    pin_training_gpus(cfg.num_gpus)
+    # A list the caller set for a multi-GPU run is left alone.
+    if cfg.num_gpus == 1 or "CUDA_VISIBLE_DEVICES" not in os.environ:
+        pin_training_gpus(cfg.num_gpus)
     available_gpus = _available_gpus()
     if cfg.num_gpus > available_gpus:
         raise SystemExit(f"requested {cfg.num_gpus} GPUs but only {available_gpus} available")

@@ -29,9 +29,11 @@ def test_inference_only_task_reports_its_manifest():
         ("6,7", 1, "6"),  # a GPU share on a shared host (NVBug 7049367)
         ("6, 7, 5", 2, "6,7"),
         ("GPU-aaa,GPU-bbb", 1, "GPU-aaa"),
+        ("MIG-GPU-aaa/1/2,MIG-GPU-bbb/1/2", 1, "MIG-GPU-aaa/1/2"),
         ("6,7", 2, "6,7"),
         ("3", 2, "3"),  # too few: the trainer's own check reports it
         ("", 1, ""),  # no GPU at all stays the caller's choice
+        ("-1", 1, "-1"),
     ],
 )
 def test_a_trainer_sees_only_the_gpus_it_was_asked_for(monkeypatch, chosen, num_gpus, left):
