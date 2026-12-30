@@ -397,7 +397,7 @@ def test_capture_camera_uses_synchronous_viewport_file_capture() -> None:
     assert "FileCapture" in code
     assert "viewport.schedule_capture" in code
     assert "capture_viewport_screenshot_async" not in code
-    assert "camera capture did not create a non-empty file" in code
+    assert "camera capture did not create a complete picture" in code
 
 
 def test_camera_from_view_copies_optics_unless_explicitly_overridden() -> None:
@@ -2573,7 +2573,7 @@ def test_a_negative_rotation_may_say_degrees(tmp_path, monkeypatch) -> None:
 
 
 @pytest.mark.parametrize("command", ["capture-camera", "capture-viewport"])
-@pytest.mark.parametrize("written", ["at once", "late", "never"])
+@pytest.mark.parametrize("written", ["at once", "late", "jpeg", "cut off", "never"])
 def test_a_capture_does_not_show_the_selection_outline(usd_stage, monkeypatch, tmp_path, command, written) -> None:
     """WF-AI-078 at 9c256478: the outline of the edited robot was in the live image only, so equal scenes mismatched."""
     module = _load_script()
@@ -2582,6 +2582,9 @@ def test_a_capture_does_not_show_the_selection_outline(usd_stage, monkeypatch, t
     selected = [robot]
     image.write_bytes(b"the picture of an earlier capture")
     pending = []
+    picture = bytes.fromhex("89504e470d0a1a0a") + b"pixels" * 20 + bytes.fromhex("0000000049454e44ae426082")
+    if written == "jpeg":
+        picture = bytes.fromhex("ffd8ffe000104a46") + b"pixels" * 20 + bytes.fromhex("ffd9")
 
     class Selection:
         def get_selected_prim_paths(self):
@@ -2597,11 +2600,12 @@ def test_a_capture_does_not_show_the_selection_outline(usd_stage, monkeypatch, t
             seen.append(list(selected))
             assert capture != str(image)  # a file that comes too late must not pass for the next capture's
             if written == "at once":
-                Path(capture).write_bytes(b"png")
-            elif written == "late":  # WF-AI-023 at 783e15de: Kit wrote it after the 20 updates, in pieces
-                pending.extend(
-                    [lambda: None, lambda: Path(capture).write_bytes(b"p"), lambda: Path(capture).write_bytes(b"png")]
-                )
+                Path(capture).write_bytes(picture)
+            elif written == "cut off":
+                Path(capture).write_bytes(picture[:-20])
+            elif written != "never":  # WF-AI-023 at 783e15de: after the 20 updates; and in pieces, with a pause
+                part = lambda size: lambda: Path(capture).write_bytes(picture[:size])  # noqa: E731
+                pending.extend([lambda: None, part(30), lambda: None, lambda: None, part(None)])
 
     context = SimpleNamespace(get_stage=lambda: usd_stage, get_selection=Selection)
     updates = []
@@ -2627,16 +2631,16 @@ def test_a_capture_does_not_show_the_selection_outline(usd_stage, monkeypatch, t
         "isaacsim.core.experimental.utils": SimpleNamespace(app=app),
     }.items():
         monkeypatch.setitem(sys.modules, name, stub)
-    argv = ["--timeout", "1", command, "--output-path", str(image)] + (
+    argv = ["--timeout", "2", command, "--output-path", str(image)] + (
         ["--prim-path", CAMERA_PATH] if command == "capture-camera" else []
     )
     args = module.build_parser().parse_args(argv)
     code = compile(args.code_builder(args), command, "exec")
-    if written != "never":
+    if written not in ("cut off", "never"):
         exec(code, {})  # noqa: S102 - the generated Kit script
-        assert image.read_bytes() == b"png"
+        assert image.read_bytes() == picture
     else:
-        with pytest.raises(RuntimeError, match="did not create a non-empty file within 0.6 s"):
+        with pytest.raises(RuntimeError, match="did not create a complete picture within 1.2 s"):
             exec(code, {})  # noqa: S102 - the generated Kit script
         assert image.read_bytes() == b"the picture of an earlier capture"
     assert seen == [[]] and updates and not any(updates)

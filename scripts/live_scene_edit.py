@@ -2131,19 +2131,33 @@ finally:
 # Kit writes the picture on a thread of its own. On a DGX Spark that shared its GPU with the model, 20 updates were over
 # before the file was there: every capture was reported as failed, and nothing could be saved (NVBug 7184853,
 # WF-AI-023 at 783e15de). Such a late file could also pass for the next capture's. So each capture has a file of its
-# own, is waited for until it stops growing, and takes its place only then.
+# own, is waited for until its last bytes are there, and takes its place only then.
 TAKE_PICTURE = """
+def picture_complete(path, last_size):
+    size = os.path.getsize(path) if os.path.isfile(path) else 0
+    if size < 16:
+        return False, size
+    with open(path, "rb") as stream:
+        start = stream.read(8)
+        stream.seek(-12, os.SEEK_END)
+        end = stream.read()
+    if start == bytes.fromhex("89504e470d0a1a0a"):  # a PNG ends with its empty IEND chunk
+        return end == bytes.fromhex("0000000049454e44ae426082"), size
+    if start[:2] == bytes.fromhex("ffd8"):  # a JPEG ends with its end-of-image marker
+        return end[-2:] == bytes.fromhex("ffd9"), size
+    return size == last_size, size
+
+
 capture_path = os.path.join(parent, ".capturing-" + str(time.time_ns()) + "-" + os.path.basename(output_path))
+capture_deadline, capture_size = time.monotonic() + WAIT, 0
 viewport.schedule_capture(FileCapture(capture_path))
 app_utils.update_app(steps=STEPS)
-capture_deadline, capture_size = time.monotonic() + WAIT, 0
 while True:
-    current_size = os.path.getsize(capture_path) if os.path.isfile(capture_path) else 0
-    if current_size and current_size == capture_size:
+    complete, capture_size = picture_complete(capture_path, capture_size)
+    if complete:
         break
-    capture_size = current_size
     if time.monotonic() > capture_deadline:
-        raise RuntimeError("KIND capture did not create a non-empty file within WAIT s: " + output_path)
+        raise RuntimeError("KIND capture did not create a complete picture within WAIT s: " + output_path)
     app_utils.update_app(steps=1)
     time.sleep(0.1)
 os.replace(capture_path, output_path)

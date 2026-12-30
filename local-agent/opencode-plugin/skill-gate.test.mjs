@@ -1654,6 +1654,8 @@ test("a run that ends by itself keeps run.sh's time limit, whatever shorter one 
     assert.equal(await allowed("python3 scripts/run_tests.py --suite light", 7200000), 7200000);
     assert.equal(await allowed("python3 scripts/run_tests.py --suite light"), undefined);
     assert.equal(await allowed("./run.sh my_workflow --mode demo --episodes 1", 120000), 3600000);
+    assert.equal(await allowed("arena/.venv/bin/python scripts/live_scene_edit.py verify-bake --workflow w --snapshot s.json --check 'Same?'", 120000), 3600000);
+    assert.equal(await allowed("arena/.venv/bin/python scripts/live_scene_edit.py inspect --prim-path /World", 120000), 120000);
     assert.equal(await allowed("python3 scripts/run_tests.py --suite light && tail -f a.log", 120000), 120000);
     assert.equal(await allowed('export I4H_WORKFLOWS="/x" && ./local-agent/bridge.sh start my_workflow 2>&1 || echo "EXIT CODE: $?"', 120000), 3600000);
     assert.equal(await allowed("./local-agent/bridge.sh status my_workflow", 5000), 5000);

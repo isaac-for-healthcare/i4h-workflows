@@ -372,11 +372,16 @@ const startsBridge = (words) => {
   const at = helperAt(words);
   return at >= 0 && basename(words[at]) === "bridge.sh" && words[at + 1] === "start";
 };
+// A capture waits for Kit's picture and for the vision model, verify-bake does so for each camera.
+const takesPictures = (words) => {
+  const at = helperAt(words);
+  return at >= 0 && ["capture-camera", "capture-viewport", "verify-bake"].includes(helperEntry(words, at).op);
+};
 function endsByItself(command) {
   const commands = shellCommands(command);
   if (commands.some((words) => (isRollout(words) >= 0 && !finite(words)) || words[0] === "watch" ||
     (words[0] === "tail" && words.some((word) => /^(?:-\w*[fF]|--follow)/.test(word))))) return false;
-  return commands.some((words) => isRollout(words) >= 0 || startsBridge(words) || (testAt(words) >= 0 && /run_tests\.py$/.test(words[testAt(words)])));
+  return commands.some((words) => isRollout(words) >= 0 || startsBridge(words) || takesPictures(words) || (testAt(words) >= 0 && /run_tests\.py$/.test(words[testAt(words)])));
 }
 
 // Where a segment runs a test tool: the program itself, or what uv, uvx or Python runs. "which pytest" runs none.
