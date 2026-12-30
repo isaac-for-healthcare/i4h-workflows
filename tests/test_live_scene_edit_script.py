@@ -10,6 +10,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1685,6 +1686,15 @@ def test_local_agent_export_needs_a_fresh_check_of_the_room_camera_too(tmp_path,
     capture(f"{ROOT}/RoomCamera", "room2.png")
     sent.clear()
     assert module.main(_export_argv(run_dir)) == 0
+
+
+def test_a_person_adds_a_camera_without_any_agent_state(tmp_path, monkeypatch) -> None:
+    module = _load_script()
+    sent = _fake_checkout(tmp_path, module, monkeypatch)
+    monkeypatch.delenv("I4H_LOCAL_AGENT", raising=False)
+    shutil.rmtree(module._bridge_state(), ignore_errors=True)
+    assert module.main(["camera-from-view", "--prim-path", f"{ROOT}/RoomCamera"]) == 0
+    assert len(sent) == 1 and not module._bridge_state().exists()
 
 
 def test_a_camera_aimed_again_needs_a_new_check_and_others_keep_theirs(tmp_path, monkeypatch) -> None:

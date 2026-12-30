@@ -1362,8 +1362,13 @@ def _mark_camera_added(args: argparse.Namespace) -> None:
     other cameras: it changes no geometry they see (NVBug 7184853). Aimed again under its name, it needs a new one."""
     _require_environment_prim(args)
     _touch(_live_edit_stamp())
+    if os.environ.get("I4H_LOCAL_AGENT") != "1":
+        return  # edits are stamped only under the Local Agent
     edits = {**_camera_edits(), args.prim_path.rstrip("/"): _last_live_edit()}
-    (_bridge_state() / "camera-edits.json").write_text(json.dumps(edits) + "\n", encoding="utf-8")
+    target = _bridge_state() / "camera-edits.json"
+    written = target.with_suffix(f".{os.getpid()}.tmp")  # a write that fails leaves the earlier times as they were
+    written.write_text(json.dumps(edits) + "\n", encoding="utf-8")
+    os.replace(written, target)
 
 
 def _camera_edits() -> dict[str, int]:
