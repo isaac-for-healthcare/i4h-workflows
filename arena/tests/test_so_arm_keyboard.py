@@ -8,15 +8,18 @@ key had to undo all of them before the joint moved again (NVBug 7096990).
 
 from __future__ import annotations
 
+import ast
 import dataclasses
 import importlib
 import sys
 import types
+from pathlib import Path
 
 import numpy as np
 import pytest
 import torch
 
+SO_ARM_EMBODIMENT = Path(__file__).resolve().parents[1] / "i4h_arena/embodiments/so_arm.py"
 LIMITS_DEG = ((-10.0, 10.0),) * 5 + ((-10.0, 100.0),)
 
 
@@ -116,7 +119,8 @@ def test_contact_blocked_joint_reverses_without_unwinding(so_arm, monkeypatch, j
     _Se3Keyboard.command[joint] = direction
     for _ in range(1000):
         held = keyboard.advance()
-    assert abs(held[joint].item()) <= keyboard.cfg.max_tracking_error_rad + 1e-6
+    band = keyboard.cfg.max_tracking_error_rad
+    assert held[joint].item() == pytest.approx(direction * band), "the held key uses the whole band, and no more"
 
     _Se3Keyboard.command[joint] = -direction
     assert keyboard.advance()[joint].item() * direction < 0, "the first reverse command crosses the measured pose"
@@ -138,7 +142,46 @@ def test_feedback_uses_joint_names_and_preserves_a_stationary_hold(so_arm, monke
     # Small existing errors are holding targets, not a request to drift with measurements.
     expected = keyboard.advance().numpy()
     np.testing.assert_array_equal(keyboard.advance().numpy(), expected)
-    _Se3Keyboard.command[0] = 1
+    _Se3Keyboard.command[0] = 2  # one step past the band
     output = keyboard.advance().numpy()
-    assert output[0] == pytest.approx(0.05)
+    assert output[0] == pytest.approx(keyboard.cfg.max_tracking_error_rad)
     np.testing.assert_array_equal(output[1:5], expected[1:5])
+
+
+def _arm_drive_and_step() -> tuple[dict[str, float], float]:
+    """The arm drive's gains and the control step [s], read from the embodiment without Isaac Lab."""
+    tree = ast.parse(SO_ARM_EMBODIMENT.read_text())
+    drives = [
+        value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Dict)
+        for key, value in zip(node.keys, node.values, strict=True)
+        if isinstance(key, ast.Constant) and key.value == "arm_joints" and isinstance(value, ast.Call)
+    ]
+    assert len(drives) == 1, "one arm_joints actuator"
+    names = ("effort_limit_sim", "stiffness", "damping")
+    gains = {word.arg: float(ast.literal_eval(word.value)) for word in drives[0].keywords if word.arg in names}
+
+    def assigned(target: str) -> float:
+        values = [
+            node.value
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == target
+        ]
+        assert len(values) == 1, f"one assignment of {target}"
+        return float(eval(compile(ast.Expression(values[0]), str(SO_ARM_EMBODIMENT), "eval"), {}))
+
+    return gains, assigned("env_cfg.sim.dt") * assigned("env_cfg.decimation")
+
+
+def test_the_band_leaves_the_arm_drive_its_full_effort(so_arm, monkeypatch) -> None:
+    """A narrower band caps the pull below the effort limit, and the arm cannot lift what it holds (NVBug 7362891)."""
+    keyboard_cfg = {}
+    monkeypatch.setattr(so_arm, "Se3KeyboardCfg", lambda **kwargs: keyboard_cfg.update(kwargs))
+    cfg = so_arm.SoArmKeyboardCfg(home_joint_pos_rad=(0.0,) * 6)
+    so_arm.SoArmKeyboard(cfg)
+    gains, step_s = _arm_drive_and_step()
+    fastest = max(keyboard_cfg["pos_sensitivity"], keyboard_cfg["rot_sensitivity"]) * cfg.step_rad / step_s
+
+    pull = gains["stiffness"] * cfg.max_tracking_error_rad - gains["damping"] * fastest
+    assert pull >= gains["effort_limit_sim"]

@@ -24,7 +24,7 @@ from i4h_common.config import get_robot_config
 
 
 class reset_xform_root_pose_uniform(ManagerTermBase):
-    """Reset event: offset an authoring-only asset's world position uniformly per env.
+    """Reset event: offset an authoring-only asset uniformly per env from its authored world position.
 
     Isaac Lab 3 keeps such assets in ``scene.extras`` without a runtime view, so the
     term moves them through a :class:`~isaaclab.sim.views.FrameView` over their prims.
@@ -36,10 +36,14 @@ class reset_xform_root_pose_uniform(ManagerTermBase):
         super().__init__(cfg, env)
         asset = env.scene[cfg.params["asset_cfg"].name]
         self._view = FrameView(asset.cfg.prim_path, device=env.device)
+        self._authored_pose: tuple[torch.Tensor, torch.Tensor] | None = None
 
     def __call__(self, env, env_ids, pose_range, velocity_range, asset_cfg: SceneEntityCfg) -> None:
-        positions_wp, orientations_wp = self._view.get_world_poses()
-        positions, orientations = to_torch(positions_wp), to_torch(orientations_wp)
+        if self._authored_pose is None:
+            # Read once, before any reset moves the asset: offsets drawn from the current pose add up.
+            positions_wp, orientations_wp = self._view.get_world_poses()
+            self._authored_pose = to_torch(positions_wp).clone(), to_torch(orientations_wp).clone()
+        positions, orientations = self._authored_pose
 
         if hasattr(env_ids, "to"):
             idx_tensor = env_ids.to(dtype=torch.long, device=positions.device)
@@ -79,7 +83,9 @@ class reset_xform_root_pose_uniform(ManagerTermBase):
         )
 
 
-_TRAY_SUCCESS_HALF_EXTENTS_XY = (0.08, 0.08)
+# The scissors' origin must be between the tray walls. SurgicalTray.usd at the scene's 0.7 scale and
+# quarter turn has its inner wall faces 0.092 m from the origin in x and 0.063 m in y (rim: 0.069 m).
+_TRAY_SUCCESS_HALF_EXTENTS_XY = (0.08, 0.063)
 _TRAY_SUCCESS_Z_RANGE = (-0.02, 0.09)
 _SCISSORS_SETTLE_MOVE_M = 0.004
 _SCISSORS_HOME_TOLERANCE_M = 0.03

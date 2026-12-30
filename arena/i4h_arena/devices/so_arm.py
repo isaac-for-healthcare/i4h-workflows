@@ -35,8 +35,13 @@ class SoArmKeyboardCfg(DeviceCfg):
     step_rad: float = 0.02
     """Joint step per keyboard tick [rad]."""
 
-    max_tracking_error_rad: float = 0.05
-    """Maximum arm target lead or lag relative to measured joints during teleoperation [rad]."""
+    max_tracking_error_rad: float = 0.12
+    """Maximum arm target lead or lag relative to measured joints during teleoperation [rad].
+
+    The lead is also what the arm drive pulls with. Full effort at the fastest key speed (wrist
+    keys, 0.18 rad/s) needs (effort limit + damping * speed) / stiffness = (5.2 + 20 * 0.18) / 80
+    = 0.11 rad. At 0.05 rad the shoulder stalled with the scissors in the jaw.
+    """
 
     joint_pos_limit_range_deg: tuple[tuple[float, float], ...] = ()
     """Per-joint (low, high) limits [deg] the targets are held inside, arm joints first.
