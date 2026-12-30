@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import math
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -260,12 +261,19 @@ def test_a_session_opened_for_authoring_is_paused_before_its_first_step(monkeypa
     from i4h_arena.authoring_joints import pause_before_first_step
 
     timeline = _timeline(monkeypatch, paused=False)
+    updates = []
+    app = SimpleNamespace(update=lambda: updates.append(timeline.paused))
+    kit = SimpleNamespace(app=SimpleNamespace(get_app=lambda: app))
+    sys.modules["omni"].kit = kit
+    monkeypatch.setitem(sys.modules, "omni.kit", kit)
+    monkeypatch.setitem(sys.modules, "omni.kit.app", kit.app)
     monkeypatch.delenv("I4H_LIVE_START_PAUSED", raising=False)
     pause_before_first_step()
-    assert not timeline.paused
+    assert not timeline.paused and not updates
     monkeypatch.setenv("I4H_LIVE_START_PAUSED", "1")
     pause_before_first_step()
-    assert timeline.paused
+    # Kit applies a pause with its next update: without one a physics step still ran.
+    assert timeline.paused and updates == [True]
 
 
 def test_attached_camera_world_pose_reflects_joint_link_rotation():

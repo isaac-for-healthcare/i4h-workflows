@@ -379,9 +379,12 @@ def pause_before_first_step() -> None:
     """
     if os.environ.get("I4H_LIVE_START_PAUSED") != "1":
         return
+    import omni.kit.app
     import omni.timeline
 
     omni.timeline.get_timeline_interface().pause()
+    # The pause takes effect with the next app update; without one, a physics step still ran and folded the arm.
+    omni.kit.app.get_app().update()
 
 
 def prepare_live_authoring() -> None:
