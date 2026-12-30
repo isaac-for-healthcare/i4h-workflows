@@ -1114,6 +1114,38 @@ def test_verify_bake_rejects_extra_prims_and_changed_focus(tmp_path, monkeypatch
     assert report["mismatches"][0].startswith(expected)
 
 
+@pytest.mark.parametrize("reopened", [False, True])
+def test_verify_bake_refuses_the_session_the_bake_came_from(tmp_path, monkeypatch, reopened) -> None:
+    """WF-AI-023: with the session never stopped, verify-bake compared the live scene with itself and passed."""
+    module = _load_script()
+    monkeypatch.setattr(module, "WORKFLOWS_ROOT", tmp_path)
+    live = _snapshot(_item("BlueCube"))
+    snapshot = tmp_path / "live_scene.json"
+    snapshot.write_text(json.dumps(live))
+    pid_file = tmp_path / ".run" / "local-agent-bridge" / "my_workflow.pid"
+    pid_file.parent.mkdir(parents=True)
+    pid_file.write_text(f"{os.getpid()}\n")
+    exported = snapshot.stat().st_mtime_ns
+    started = exported + (10**9 if reopened else -(10**9))
+    os.utime(pid_file, ns=(started, started))
+    sent: list[str] = []
+
+    def fake_kit(code, timeout):
+        sent.append(code)
+        (tmp_path / "reopened_scene.json").write_text(json.dumps(live))
+
+    monkeypatch.setattr(module, "_send", fake_kit)
+    argv = ["verify-bake", "--workflow", "my_workflow", "--snapshot", str(snapshot)]
+    if reopened:
+        assert module.main(argv) == 0
+        assert sent
+    else:
+        with pytest.raises(SystemExit, match="has not been reopened.*bridge.sh stop my_workflow"):
+            module.main(argv)
+        assert not sent
+        assert not (tmp_path / "verify_bake.json").exists()
+
+
 def test_verify_bake_needs_the_bake_snapshot(tmp_path) -> None:
     module = _load_script()
 

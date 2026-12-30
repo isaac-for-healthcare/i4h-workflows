@@ -285,6 +285,24 @@ def test_bridge_does_not_report_ready_when_remote_preparation_returns_json_error
         bridge(checkout, "stop", "failed_prepare")
 
 
+def test_bridge_reports_a_missing_gpu_device_at_once(checkout):
+    """WF-AI-053 on DGX Spark: with the GPU's memory full, Kit waited on a dialog until the 900 s start timeout."""
+    root, _, _ = checkout
+    (root / "kit.py").write_text(
+        "import time; print('| Total Memory (MB): 124610 | Free Memory: 20123'); "
+        "print('[Error] [omni.gpu_foundation_factory.plugin] Failed to create any GPU devices, including an attempt "
+        "with compatibility mode.', flush=True); time.sleep(60)"
+    )
+    result = bridge(checkout, "start", "no_gpu")
+    assert result.returncode == 1
+    assert "could not create a GPU device" in result.stderr
+    assert "Free Memory: 20123" in result.stderr
+    assert "do not run setup.sh" in result.stderr
+    assert "timed out" not in result.stderr
+    assert "stopped scene=no_gpu" in result.stdout
+    assert bridge(checkout, "status", "no_gpu").returncode == 1
+
+
 def test_bridge_start_clears_a_bake_grant_and_stop_keeps_it_for_the_sources(checkout):
     """NVBug 7184853: a grant left by an earlier session's snapshot must not let a later session persist; the stop
     between snapshot and reopen keeps it, since the sources are patched then (WF-AI-078: stop, then the helper refused).

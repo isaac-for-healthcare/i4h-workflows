@@ -124,7 +124,8 @@ start_bridge() {
     exec {bridge_lock}>"$STATE_DIR/$workflow.start.lock"
     flock -n "$bridge_lock" || { echo "bridge: $workflow startup already in progress" >&2; exit 1; }
     if pid="$(managed_pid "$workflow")" && kill -0 "$pid" 2>/dev/null; then
-        echo "bridge: $workflow already managed by pid $pid" >&2
+        echo "bridge: $workflow already managed by pid $pid; it still shows the session's live scene. To reopen the" \
+            "scene from its sources, run ./local-agent/bridge.sh stop $workflow first" >&2
         exit 1
     fi
     # A new session starts live-only, whatever an earlier session was allowed to bake.
@@ -172,6 +173,18 @@ start_bridge() {
             echo "[bridge] FAILED before ready; see $log" >&2
             tail -80 "$log" >&2 || true
             rm -f "$(pid_file "$workflow")"
+            exit 1
+        fi
+        # Without a GPU device Kit opens a dialog and waits for a click that never comes, so the start only ended at
+        # the timeout, 15 minutes later, and the agent tried setup.sh and more starts (NVBug 7083316, DGX Spark).
+        if grep -qF "Failed to create any GPU devices" "$log"; then
+            echo "[bridge] FAILED: Isaac Sim could not create a GPU device; see $log" >&2
+            grep -E "cudaErrorMemoryAllocation|Free Memory:" "$log" | tail -2 >&2 || true
+            echo "[bridge] Usually the GPU's memory is full, often because the local model server shares the GPU. The" \
+                "scene and the environments are fine: do not run setup.sh or edit sources, and another start fails the" \
+                "same way until memory is free. Tell the user that no live session could start and why, and that" \
+                "local-agent/README.md (Requirements) lists the settings that use less GPU memory." >&2
+            stop_bridge "$workflow" || true
             exit 1
         fi
         readiness=0

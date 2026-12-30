@@ -1543,10 +1543,34 @@ def _verify_bake_paths(args: argparse.Namespace) -> tuple[Path, Path]:
     return snapshot.with_name("reopened_scene.json"), snapshot.with_name("verify_bake.json")
 
 
+def _require_reopened_session(workflow: str, snapshot: Path) -> None:
+    """Refuse to verify a bake in the session it was exported from: that compares the live scene with itself.
+
+    WF-AI-023 (NVBug 7184853): `bridge.sh start` refused because the session was still open, verify-bake then
+    passed in that same session, and the report said the reopened scene matched. bridge.sh writes the pid file when it
+    launches, so a running session whose file is older than the snapshot is the one that was exported. A session
+    started without bridge.sh has no pid file and is not checked.
+    """
+    pid_file = _bridge_state() / f"{workflow}.pid"
+    try:
+        os.kill(int(pid_file.read_text()), 0)
+        started = pid_file.stat().st_mtime_ns
+    except (OSError, ValueError):
+        return
+    if started <= snapshot.stat().st_mtime_ns:
+        raise SystemExit(
+            f"verify-bake: {workflow} has not been reopened: the bake was exported from this same live session, "
+            "so it would be compared with itself. Nothing was verified. Once the sources hold the bake, run "
+            f"./local-agent/bridge.sh stop {workflow}, then ./local-agent/bridge.sh start {workflow}, then repeat this "
+            "command"
+        )
+
+
 def _verify_bake_code(args: argparse.Namespace) -> str:
     snapshot = Path(args.snapshot).resolve()
     if not snapshot.is_file():
         raise SystemExit(f"verify-bake: no snapshot at {snapshot}; export-scene writes it when baking")
+    _require_reopened_session(args.workflow, snapshot)
     reopened, _ = _verify_bake_paths(args)
     export = argparse.Namespace(
         workflow=args.workflow,
