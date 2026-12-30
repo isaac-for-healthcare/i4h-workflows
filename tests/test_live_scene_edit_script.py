@@ -1696,6 +1696,30 @@ def test_bake_success_requires_a_fresh_match_for_every_camera(tmp_path, monkeypa
     assert json.loads((run_dir / "verify_bake.json").read_text())["verified"] is (expected == 0)
 
 
+@pytest.mark.parametrize("state", ["starting", "gone", "prepared"])
+def test_no_edit_reaches_a_scene_whose_start_has_not_finished(tmp_path, monkeypatch, state) -> None:
+    """WF-AI-023: edits made after an interrupted start landed on running physics and could not be exported."""
+    module = _load_script()
+    monkeypatch.setattr(module, "WORKFLOWS_ROOT", tmp_path)
+    bridge = tmp_path / ".run" / "local-agent-bridge"
+    bridge.mkdir(parents=True)
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    (bridge / "my_workflow.pid").write_text(f"{gone.pid if state == 'gone' else os.getpid()}\n")
+    if state != "prepared":
+        (bridge / "my_workflow.preparing").touch()
+    sent: list[str] = []
+    monkeypatch.setattr(module, "_send", lambda code, timeout: sent.append(code))
+    argv = ["set-view", "--eye", "0,0,2", "--target", "0,0,0"]
+    if state == "starting":
+        with pytest.raises(SystemExit, match="nothing ran.*bridge.sh start my_workflow"):
+            module.main(argv)
+        assert not sent
+    else:
+        assert module.main(argv) == 0
+        assert sent
+
+
 def _reopen(root: Path, snapshot: Path, workflow: str = "my_workflow", after_s: int = 1) -> Path:
     """The pid file of a running bridge session launched ``after_s`` seconds after the snapshot was written."""
     pid_file = root / ".run" / "local-agent-bridge" / f"{workflow}.pid"

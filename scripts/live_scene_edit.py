@@ -1215,6 +1215,21 @@ def _bridge_state() -> Path:
     return WORKFLOWS_ROOT / ".run" / "local-agent-bridge"
 
 
+def _require_prepared_scene() -> None:
+    """Refuse while a bridge session's start is unfinished: its physics still runs, so the scene moves and cannot be
+    exported, and the reset that ends the start would undo an edit (NVBug 7184853, WF-AI-023)."""
+    for marker in sorted(_bridge_state().glob("*.preparing")):
+        try:
+            os.kill(int(marker.with_suffix(".pid").read_text(encoding="utf-8")), 0)
+        except (OSError, ValueError):
+            continue  # that session is gone
+        scene = marker.name.removesuffix(".preparing")
+        raise SystemExit(
+            f"the live scene {scene} is not ready: its start has not finished, so nothing ran. Run "
+            f"./local-agent/bridge.sh start {scene} and wait for READY; it continues an interrupted start."
+        )
+
+
 def _live_edit_stamp() -> Path:
     """Touched by every edit to the live stage under the Local Agent; one bridge session serves port 8226."""
     return _bridge_state() / "live_edit.stamp"
@@ -2371,6 +2386,7 @@ def main(argv: list[str] | None = None) -> int:
         and not args.check
     ):
         raise SystemExit(f"{args.command}: Local Agent requires --check '<bounded rubric>'; no operation ran")
+    _require_prepared_scene()
     before = getattr(args, "before", None)
     if before is not None:
         before(args)

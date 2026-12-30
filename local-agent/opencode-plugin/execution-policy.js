@@ -331,11 +331,16 @@ function finite(words) {
   const mode = at < 0 ? "" : words[at].split("=")[1] ?? words[at + 1] ?? "";
   return mode ? !/^(?:idle|live|teleop)/.test(mode) : words.some((word) => /^--(?:rule-based|policy|replay)(?:=|$)/.test(word));
 }
+// bridge.sh start ends with READY or FAILED; cut short, it left the scene unprepared (WF-AI-023 on DGX Spark).
+const startsBridge = (words) => {
+  const at = helperAt(words);
+  return at >= 0 && basename(words[at]) === "bridge.sh" && words[at + 1] === "start";
+};
 function endsByItself(command) {
   const commands = shellCommands(command);
   if (commands.some((words) => (isRollout(words) >= 0 && !finite(words)) || words[0] === "watch" ||
     (words[0] === "tail" && words.some((word) => /^(?:-\w*[fF]|--follow)/.test(word))))) return false;
-  return commands.some((words) => isRollout(words) >= 0 || (testAt(words) >= 0 && /run_tests\.py$/.test(words[testAt(words)])));
+  return commands.some((words) => isRollout(words) >= 0 || startsBridge(words) || (testAt(words) >= 0 && /run_tests\.py$/.test(words[testAt(words)])));
 }
 
 // Where a segment runs a test tool: the program itself, or what uv, uvx or Python runs. "which pytest" runs none.
@@ -526,14 +531,15 @@ export function sceneRecord(log, skills = [], changed = null, asked = "", early 
   const mismatches = [...[...checked.values()].flat(),
     ...verifyOpen, ...[...tilts.values()].filter((line) => / not upright/.test(line))];
   const joints = find(/^(?:joint_positions|configured_joint_positions) \{/);
-  const bridge = find(/^(?:bridge: (?:ready|stopped|no managed|not ready|baked session|the bake of|\S+ was not stopped)|\[bridge\] (?:launching scene=|READY|FAILED))/);
+  const bridge = find(/^(?:bridge: (?:ready|stopped|no managed|not ready|baked session|the bake of|\S+ was not stopped)|\[bridge\] (?:launching scene=|continuing the interrupted start of scene=|READY|FAILED))/);
   const stopped = find(/^bridge: stopped scene=/);
   // The state each scene was left in: a start after a stop (the reopen) leaves a session running again.
   const sessions = new Map();
   let scene = "";
   for (const line of bridge) {
     scene = line.match(/(?:scene=|no managed session for |^bridge: (?=\S+ was not stopped))([A-Za-z0-9_.-]+)/)?.[1] ?? scene;  // [bridge] READY follows its launching line
-    if (/^bridge: (?:stopped|not ready|no managed)|^\[bridge\] FAILED/.test(line)) sessions.set(scene, false);
+    if (/^bridge: not ready .*(?:still starting|start was interrupted)/.test(line)) sessions.set(scene, true);  // Kit is up
+    else if (/^bridge: (?:stopped|not ready|no managed)|^\[bridge\] FAILED/.test(line)) sessions.set(scene, false);
     else if (/^bridge: (?:ready|\S+ was not stopped)|^\[bridge\] READY/.test(line)) sessions.set(scene, true);
   }
   const running = [...sessions].filter(([, up]) => up).map(([scene]) => scene || "the scene");
@@ -544,12 +550,13 @@ export function sceneRecord(log, skills = [], changed = null, asked = "", early 
     [early && (early.length ? `NOT only during the bake: changed before it: ${listed(early)}` : "none had changed when the bake started"),
       late && (late.length ? `NOT only during the bake: changed after verify-bake: ${listed(late)}` : "none changed after verify-bake"),
       early && late && !early.length && !late.length && "so they changed only during the bake"].filter(Boolean).map((text) => `; ${text}`).join("");
+  const lost = find(/^bridge: the bake the user asked for was not taken: /).length ? "; NOT saved: the session was stopped before the bake was taken, so its live edits are lost" : "";
   const unbaked = !changed ? "" : changed.length ? "; sources changed without a bake (see Owning sources)" : "; edits stay live, sources unchanged";
   return [RECORD_HEADER,
     `- Skills used: ${skills.length ? skills.join(", ") : "none recorded"}.`,
     `- Live session / bridge: ${bridge.length ? bridge.slice(-3).join(" | ") : "no bridge status printed in this turn"}.`,
     `- Edits applied live: ${done.length ? done.join("; ") : "none"}${failed.length ? `; failed (inspect before the next edit, part of one may show): ${failed.join("; ")}` : ""}${unreported.length ? `; no completion printed, outcome unknown (inspect it): ${unreported.join("; ")}` : ""}${unknown.length ? `; timed out, outcome unknown (inspect it): ${unknown.join("; ")}` : ""}.`,
-    `- Persistence: ${bakes.length ? `authorized by the user's words ${bakes.map((entry) => quote(entry.words ?? "")).join(", ")}` : `${asked ? `the user asked (${quote(asked)}), but no bake was recorded` : "not requested in this turn"}${unbaked}`}.`,
+    `- Persistence: ${bakes.length ? `authorized by the user's words ${bakes.map((entry) => quote(entry.words ?? "")).join(", ")}${lost}` : `${asked ? `the user asked (${quote(asked)}), but no bake was recorded` : "not requested in this turn"}${unbaked}`}.`,
     `- Owning sources: ${[...(applied.length ? applied : refusedApply.slice(-1)), onDisk].join(" | ")}${duringBake}.`,
     `- Static tests: ${tests.length ? tests.map((entry) => `${entry.command} ${outcome(entry)}`).join("; ") : "none run in this turn"}.`,
     `- Visual and camera checks (vlcheck): ${visual.length ? visual.join(" | ") : "none in this turn"}.`,

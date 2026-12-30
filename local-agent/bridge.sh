@@ -26,6 +26,10 @@ validate_workflow() {
 }
 
 pid_file() { printf '%s/%s.pid\n' "$STATE_DIR" "$1"; }
+# Holds the scene from its launch until its pose is reset and its timeline paused. The Local Agent's shell ended a start
+# after 120 s; Kit went on alone with physics running, status said ready, and the bake the user asked for could not be
+# exported (NVBug 7184853, WF-AI-023). While it is there the scene is not ready, and another start finishes the work.
+preparing_file() { printf '%s/%s.preparing\n' "$STATE_DIR" "$1"; }
 run_file() { printf '%s/%s.run-dir\n' "$STATE_DIR" "$1"; }
 # Present while the model has quoted the user asking to bake, save or persist this session's live edits; the
 # Local Agent's shell adapter refuses the bake steps of an open live session without it and, once a snapshot
@@ -122,13 +126,19 @@ env_ready() {
 }
 
 start_bridge() {
-    local workflow="$1" requested_run_dir="${2:-}" pid run_dir log deadline bridge_lock readiness previous unverified
-    local bake_dir
+    local workflow="$1" requested_run_dir="${2:-}" pid run_dir log bridge_lock readiness previous
     shift 2 || shift $#
     validate_workflow "$workflow"
     exec {bridge_lock}>"$STATE_DIR/$workflow.start.lock"
     flock -n "$bridge_lock" || { echo "bridge: $workflow startup already in progress" >&2; exit 1; }
     if pid="$(managed_pid "$workflow")" && kill -0 "$pid" 2>/dev/null; then
+        if [[ -e "$(preparing_file "$workflow")" ]]; then
+            run_dir="$(cat "$(run_file "$workflow")")"
+            echo "[bridge] continuing the interrupted start of scene=$workflow pid=$pid"
+            echo "RUN_DIR=$run_dir"
+            await_ready "$workflow" "$pid" "$run_dir"
+            return
+        fi
         echo "bridge: $workflow already managed by pid $pid; it still shows the session's live scene. To reopen the" \
             "scene from its sources, run ./local-agent/bridge.sh stop $workflow first" >&2
         exit 1
@@ -156,12 +166,7 @@ start_bridge() {
     log="$run_dir/local-agent-live.log"
     previous="$(cat "$(run_file "$workflow")" 2>/dev/null || true)"
     # The bake to verify: the previous session's when it baked, else the one an earlier start kept.
-    if has_bake "$previous"; then
-        bake_dir="$previous"
-        echo "$bake_dir" > "$(unverified_file "$workflow")"
-    else
-        bake_dir="$(cat "$(unverified_file "$workflow")" 2>/dev/null || true)"
-    fi
+    if has_bake "$previous"; then echo "$previous" > "$(unverified_file "$workflow")"; fi
     echo "$run_dir" > "$(run_file "$workflow")"
     # A grant to apply the last snapshot stays valid until this launch, so a start that fails before it loses nothing.
     # The message whose bake was applied stays used up in the new session, and an older export is no bake of this one.
@@ -169,12 +174,20 @@ start_bridge() {
     rm -f "$(apply_file "$workflow")" "$(applied_file "$workflow")" "$STATE_DIR/$workflow.export"
     # run.sh --live holds the robot still, keeps the episode as long as the session so a
     # reset never undoes an edit, and opens Isaac Sim's Python server.
+    : > "$(preparing_file "$workflow")"
     setsid "$ROOT/run.sh" "$workflow" --live --run-dir "$run_dir" "$@" >"$log" 2>&1 {bridge_lock}>&- &
     pid=$!
     echo "$pid" > "$(pid_file "$workflow")"
     echo "[bridge] launching scene=$workflow pid=$pid"
     echo "RUN_DIR=$run_dir"
+    await_ready "$workflow" "$pid" "$run_dir"
+}
 
+# Wait for the launched scene, reset it into its saved pose and pause it, then announce READY.
+await_ready() {
+    local workflow="$1" pid="$2" run_dir="$3" log deadline readiness bake_dir unverified
+    log="$run_dir/local-agent-live.log"
+    bake_dir="$(cat "$(unverified_file "$workflow")" 2>/dev/null || true)"
     deadline=$((SECONDS + STARTUP_TIMEOUT))
     while ((SECONDS < deadline)); do
         if ! kill -0 "$pid" 2>/dev/null; then
@@ -218,6 +231,7 @@ sys.exit(0 if response.get("status") == "ok" and response.get("output", "").stri
                 stop_bridge "$workflow" || true
                 return 1
             fi
+            rm -f "$(preparing_file "$workflow")"
             echo "[bridge] READY — 127.0.0.1:$PORT (timeline paused)"
             echo "[bridge] follow skills/i4h-workflow-scene-edit: one live_scene_edit.py operation per edit, check what" \
                 "it shows with capture-camera --check '<rubric>', bake only when the user asks (bridge.sh bake)"
@@ -268,8 +282,18 @@ check_bake_taken() {
 }
 
 status_bridge() {
-    local workflow="$1" pid
+    local workflow="$1" pid start_lock
     validate_workflow "$workflow"
+    if [[ -e "$(preparing_file "$workflow")" ]] && pid="$(managed_pid "$workflow")" && kill -0 "$pid" 2>/dev/null; then
+        exec {start_lock}>"$STATE_DIR/$workflow.start.lock"
+        if flock -n "$start_lock"; then
+            echo "bridge: not ready scene=$workflow: its start was interrupted before the scene was reset and paused." \
+                "Run ./local-agent/bridge.sh start $workflow again: it continues that start and waits for READY"
+        else
+            echo "bridge: not ready scene=$workflow: still starting"
+        fi
+        return 1
+    fi
     if pid="$(managed_pid "$workflow")" && kill -0 "$pid" 2>/dev/null && port_ready "$pid" && env_ready; then
         echo "bridge: ready scene=$workflow pid=$pid port=$PORT"
         return
@@ -331,7 +355,7 @@ stop_bridge() {
     validate_workflow "$workflow"
     if ! pid="$(managed_pid "$workflow")" || ! kill -0 "$pid" 2>/dev/null; then
         # A repeated stop keeps the grant the first one left for the snapshot already taken (below).
-        rm -f "$(pid_file "$workflow")" "$(bake_file "$workflow")" "$(baked_file "$workflow")"
+        rm -f "$(pid_file "$workflow")" "$(preparing_file "$workflow")" "$(bake_file "$workflow")" "$(baked_file "$workflow")"
         echo "bridge: no managed session for $workflow"
         return
     fi
@@ -352,7 +376,8 @@ stop_bridge() {
         echo "bridge: the bake the user asked for was not taken: the live edits of $workflow are discarded and its sources" \
             "are unchanged"
     fi
-    rm -f "$(pid_file "$workflow")" "$(bake_file "$workflow")" "$(baked_file "$workflow")" "$(stop_asked_file "$workflow")"
+    rm -f "$(pid_file "$workflow")" "$(preparing_file "$workflow")" "$(bake_file "$workflow")" "$(baked_file "$workflow")" \
+        "$(stop_asked_file "$workflow")"
     cp -f "$STATE_DIR/user-message.id" "$(stopped_file "$workflow")" 2>/dev/null || true
     echo "bridge: stopped scene=$workflow"
     run_dir="$(cat "$(run_file "$workflow")" 2>/dev/null || true)"

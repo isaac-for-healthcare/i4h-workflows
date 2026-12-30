@@ -286,6 +286,55 @@ def test_bridge_does_not_report_ready_when_remote_preparation_returns_json_error
         bridge(checkout, "stop", "failed_prepare")
 
 
+def test_an_interrupted_start_is_not_ready_until_another_start_finishes_it(checkout):
+    """NVBug 7184853 (WF-AI-023): the agent's shell ended the start after 120 s, before the scene was reset and paused.
+    Status then said ready, the agent edited a scene with running physics, and the bake could not be exported."""
+    root, _, env = checkout
+    state = root / ".run/local-agent-bridge"
+    client = root / "third_party/IsaacSim-fixture/skills/isaac-sim-remote/scripts/isaacsim_send.py"
+    answering = client.read_text()
+    client.write_text("raise SystemExit(1)\n")  # Kit is up, its scene is not built yet
+    start = subprocess.Popen(
+        ["bash", str(root / "local-agent/bridge.sh"), "start", "cut"],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        for line in start.stdout:
+            if line.startswith("RUN_DIR="):
+                break
+        during = bridge(checkout, "status", "cut")
+        assert during.returncode == 1
+        assert "still starting" in during.stdout
+        os.killpg(start.pid, signal.SIGTERM)
+        start.communicate(timeout=10)
+        client.write_text(answering)  # the scene is built, with nobody left to pause it
+        pid = (state / "cut.pid").read_text()
+
+        status = bridge(checkout, "status", "cut")
+        assert status.returncode == 1
+        assert "bridge.sh start cut again" in status.stdout
+
+        again = bridge(checkout, "start", "cut")
+        assert again.returncode == 0, again.stderr
+        assert "continuing the interrupted start" in again.stdout
+        assert "[bridge] READY" in again.stdout
+        assert line.strip() in again.stdout  # the same run directory and process, not a second launch
+        assert (state / "cut.pid").read_text() == pid
+        assert bridge(checkout, "status", "cut").returncode == 0
+        third = bridge(checkout, "start", "cut")
+        assert third.returncode == 1
+        assert "already managed" in third.stderr
+    finally:
+        if start.poll() is None:
+            os.killpg(start.pid, signal.SIGKILL)
+        assert bridge(checkout, "stop", "cut").returncode == 0
+    assert not (state / "cut.preparing").exists()
+
+
 def test_bridge_reports_a_missing_gpu_device_at_once(checkout):
     """WF-AI-053 on DGX Spark: with the GPU's memory full, Kit waited on a dialog until the 900 s start timeout."""
     root, _, _ = checkout

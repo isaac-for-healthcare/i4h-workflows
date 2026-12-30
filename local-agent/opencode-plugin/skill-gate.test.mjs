@@ -1524,6 +1524,30 @@ test("the record lists an edit as applied only when the helper said so (NVBug 70
     "Unresolved mismatches: the last verify-bake ended without a verdict."]) assert.ok(output.text.includes(line), `${line}\n${output.text}`);
 });
 
+test("the record says when an authorized bake was lost and when a start was cut short (WF-AI-023)", async () => {
+  const hooks = await gate();
+  await load(hooks, "ses_a", "i4h-workflow-scene-edit");
+  await request(hooks, "Bake all changes and stop.");
+  const ran = async (command, output, exit = 0) => {
+    await hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses_a" }, { args: { command } });
+    await hooks["tool.execute.after"]({ tool: "bash", sessionID: "ses_a", args: { command } }, { output, metadata: { exit } });
+  };
+  const record = async () => {
+    const output = { text: "Done." };
+    await hooks["experimental.text.complete"]({ sessionID: "ses_a" }, output);
+    return output.text;
+  };
+  await ran("./local-agent/bridge.sh status w", "bridge: not ready scene=w: its start was interrupted before the scene was reset and paused.", 1);
+  assert.match(await record(), /Stop: session left running: w\./);
+  await ran("./local-agent/bridge.sh start w", "[bridge] continuing the interrupted start of scene=w pid=7\n[bridge] READY — 127.0.0.1:8226 (timeline paused)");
+  await ran('./local-agent/bridge.sh bake w "Bake all changes and stop."', "bridge: bake authorized for scene=w by: Bake all changes and stop.");
+  assert.doesNotMatch(await record(), /NOT saved/);
+  await ran("./local-agent/bridge.sh stop w", "bridge: the bake the user asked for was not taken: the live edits of w are discarded and its sources are unchanged\nbridge: stopped scene=w");
+  const text = await record();
+  assert.match(text, /Persistence: authorized by the user's words "Bake all changes and stop\."; NOT saved: the session was stopped before the bake was taken/);
+  assert.match(text, /Stop: bridge: stopped scene=w\./);
+});
+
 test("a turn that only changed sources ends with the record (NVBug 7074730)", () => {
   const tests = { tool: "tests", op: "", prim: "", command: "pytest -q", piped: false, exit: 1, shared: false, lines: ["1 failed"], seen: ["1 failed"] };
   assert.equal(sceneRecord([tests], [], []), "");
@@ -1549,6 +1573,9 @@ test("a run that ends by itself keeps run.sh's time limit, whatever shorter one 
     assert.equal(await allowed("python3 scripts/run_tests.py --suite light"), undefined);
     assert.equal(await allowed("./run.sh my_workflow --mode demo --episodes 1", 120000), 3600000);
     assert.equal(await allowed("python3 scripts/run_tests.py --suite light && tail -f a.log", 120000), 120000);
+    assert.equal(await allowed('export I4H_WORKFLOWS="/x" && ./local-agent/bridge.sh start my_workflow 2>&1 || echo "EXIT CODE: $?"', 120000), 3600000);
+    assert.equal(await allowed("./local-agent/bridge.sh status my_workflow", 5000), 5000);
+    assert.equal(await allowed("cat local-agent/bridge.sh start", 5000), 5000);
     // runs until it is stopped, so the agent's limit is what ends it
     assert.equal(await allowed("./run.sh my_workflow --idle", 120000), 120000);
     assert.equal(await allowed("./run.sh my_workflow --mode live --episodes 1", 120000), 120000);
