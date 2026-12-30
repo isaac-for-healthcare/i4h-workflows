@@ -276,7 +276,9 @@ STOPS_SESSION = re.compile(
 STOPS = re.compile(
     rf"{LEAD}(?:(?:stop|exit|quit)(?: (?:it|all|everything))?|"
     rf"(?:close|end|finish|kill|shut ?down) (?:it|all|everything)|"
-    rf"shut it down|start over)(?: (?:now|here|please))*(?: without (?:saving|baking)\b.*)?$"
+    rf"shut it down|start over)(?: (?:now|here|please))*"
+    r"(?: without (?:saving|baking)\b.*|"
+    r" (?:once|after|when) (?:that's|it's|this is|the (?:bake|save|checks?|export))\b.*)?$"
 )
 ABOUT_SESSION = re.compile(
     r"\b(?:bake|baking|save|saving|persist|unsaved|discard|"

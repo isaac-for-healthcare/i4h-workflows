@@ -320,8 +320,8 @@ check_stop_asked() {
     fi
     bake_dir="$(cat "$(unverified_file "$workflow")" 2>/dev/null || true)"
     if [[ "$asked" != stop && -n "$answered" ]] && has_bake "$bake_dir" && [[ -z "$(bake_unverified "$bake_dir")" ]]; then
-        echo "bridge: $workflow was not stopped: this is the scene the user asked to reopen, and its bake is verified. Leave" \
-            "it running and say so in your reply." >&2
+        echo "bridge: $workflow was not stopped: this is the reopened scene, its bake is verified, and the user did not ask to" \
+            "stop it now. Leave it running and say so in your reply." >&2
         return 1
     fi
 }

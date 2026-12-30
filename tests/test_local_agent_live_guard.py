@@ -622,7 +622,7 @@ def test_the_scene_the_user_asked_to_reopen_stays_open_once_verified(bridge_chec
 
     refused = _bridge(root, "stop", "my_workflow")
 
-    assert refused.returncode == 1 and "asked to reopen" in refused.stderr
+    assert refused.returncode == 1 and "did not ask to stop it now" in refused.stderr
     assert _alive(live_pid)
     # a bake that did not verify needs another stop to be repaired; so does "Bake it and stop." at the end
     (run_dir / "verify_bake.json").write_text('{"verified": false}\n')

@@ -442,7 +442,9 @@
     "Bake all changes and stop.",
     "Save the scene and stop the bridge.",
     "Add a table.\n- Bake all changes and stop.",
-    "Bake the edits. Stop the session."
+    "Bake the edits. Stop the session.",
+    "Save the current scene and stop once that's done.",
+    "Save my edits and stop once the checks pass."
   ],
   "save + reopen": [
     "Save the scene and authored pose into the owning source, then stop. Reopen in a fresh simulator process and run verify-bake with visual checks for both cameras. Report the saved and reopened measured joints.",

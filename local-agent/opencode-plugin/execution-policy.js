@@ -312,7 +312,7 @@ function grant(text, state) {
 // helper ends its reply with this record, as pipeline turns end with their recorded result.
 const SCENE_TOOL = /(?:^|\/)(?:live_scene_edit\.py|bridge\.sh|authoring_info\.py|apply_authored_snapshot\.py)$/;
 const TESTS = /(?:^|\/)(?:pytest|ruff|py\.test|run_tests\.py)(?:(?:==|@)\S+)?$/;
-const NO_TEST_RUN = /^(?:--collect-only|--co|--fixtures|--markers|--list|--version|-h|--help)$/;
+const NO_TEST_RUN = /^(?:--collect-?only|--co|--fixtures|--markers|--list|--version|-h|--help)$/;
 // A workflow rollout through the root run.sh (SKILL.md "Validate": ./run.sh <workflow> --rule-based --episodes 1);
 // local-agent/run.sh is the agent launcher, and list / show only print.
 const ROLLOUT = /(?:^|\/)run\.sh$/;
@@ -325,13 +325,27 @@ const isRollout = (words) => {
 // OpenCode stopped both and the turn ended without a result. A shorter limit on a run that ends by itself is raised to
 // run.sh's default; one on a mode that runs until it is stopped (idle, live, teleop) stays.
 // Without a mode, run.sh opens the idle scene, which never ends.
-const MODES = /^--(?:rule-based|policy|replay|mode=(?:rule-based|policy|replay))(?:=|$)/;
+function finite(words) {
+  if (words.some((word) => /^--(?:idle|live|teleop)(?:=|$)/.test(word))) return false;
+  const at = words.findIndex((word) => /^--mode(?:=|$)/.test(word));
+  const mode = at < 0 ? "" : words[at].split("=")[1] ?? words[at + 1] ?? "";
+  return mode ? !/^(?:idle|live|teleop)/.test(mode) : words.some((word) => /^--(?:rule-based|policy|replay)(?:=|$)/.test(word));
+}
 function endsByItself(command) {
   const commands = shellCommands(command);
-  const finite = (words) => words.some((word, at) => MODES.test(word) || (word === "--mode" && /^(?:rule-based|policy|replay)$/.test(words[at + 1] ?? ""))) &&
-    !words.some((word) => /^--(?:idle|live|teleop)(?:=|$)/.test(word));
-  if (commands.some((words) => isRollout(words) >= 0 && !finite(words))) return false;
-  return commands.some((words) => isRollout(words) >= 0 || words.some((word) => /(?:^|\/)run_tests\.py$/.test(word)));
+  if (commands.some((words) => (isRollout(words) >= 0 && !finite(words)) || words[0] === "watch" ||
+    (words[0] === "tail" && words.some((word) => /^(?:-\w*[fF]|--follow)/.test(word))))) return false;
+  return commands.some((words) => isRollout(words) >= 0 || (testAt(words) >= 0 && /run_tests\.py$/.test(words[testAt(words)])));
+}
+
+// Where a segment runs a test tool: the program itself, or what uv, uvx or Python runs. "which pytest" runs none.
+function testAt(words) {
+  const at = words.findIndex((word) => TESTS.test(word));
+  if (at < 0 || words.some((word) => NO_TEST_RUN.test(word))) return -1;
+  const before = words.slice(0, at).filter((word) => !/^(?:[A-Za-z_]\w*=.*|env|time|nice)$/.test(word));
+  if (/(?:^|\/)uvx$/.test(before[0] ?? "") || (/(?:^|\/)uv$/.test(before[0] ?? "") && before[1] === "run")) return at;
+  if (before[0] === "timeout") before.splice(0, 2);
+  return before.every((word, n) => n ? /^-[A-Za-z]+$/.test(word) : /(?:^|\/)python[\d.]*$/.test(word)) ? at : -1;
 }
 
 // Where a segment runs a helper: the program itself or Python's script. "cat scripts/live_scene_edit.py" runs none.
@@ -355,15 +369,16 @@ function helperEntry(words, at) {
 }
 
 // Whether nothing but a "cd" or an export runs before the bake in this call.
-const bakesFirst = (command) => /(?:^|\/)bridge\.sh$/.test(shellCommands(command)
-  .find((words) => !/^(?:cd|export|set)$/.test(words[0] ?? ""))?.find((word) => !/^(?:bash|[A-Za-z_]\w*=.*)$/.test(word)) ?? "");
+const bakesFirst = (command) => /(?:^|\/)bridge\.sh bake$/.test(shellCommands(command)
+  .find((words) => !/^(?:cd|export|set)$/.test(words[0] ?? ""))?.filter((word) => !/^(?:bash|[A-Za-z_]\w*=.*)$/.test(word))
+  .slice(0, 2).join(" ") ?? "");
 
 // What a shell call ran, one entry per helper, test run or rollout in it. Several share the call's output and exit status.
 function sceneEntries(command, output, exit) {
   const text = String(command ?? "").replace(/\\\n/g, "");
   const found = [];
   // A "cd" or "export" before the commands leaves their exit status alone; one after them ("...; cd ..") supplies it.
-  const commands = shellCommands(text);
+  const commands = shellCommands(text), all = commands.length;
   while (commands.length && /^(?:cd|pushd|popd|export|set|source|\.)$/.test(commands[0][0] ?? "")) commands.shift();
   for (const words of commands) {
     // a help page changes nothing, so it is not an edit the record should list
@@ -371,19 +386,21 @@ function sceneEntries(command, output, exit) {
     const at = helperAt(words);
     const short = { command: words.join(" ").replace(/ 2>&1$/, "").slice(0, 200) };
     if (at >= 0) found.push({ ...helperEntry(words, at), ...short });
-    else if (isInspection(words) || /^(?:uv )?pip3? |^(?:\S*python[\d.]*) -m pip /.test(short.command)) continue;
-    else if (words.some((word) => TESTS.test(word))) { if (!words.some((word) => NO_TEST_RUN.test(word))) found.push({ tool: "tests", op: "", prim: "", ...short }); }
+    else if (testAt(words) >= 0) found.push({ tool: "tests", op: "", prim: "", ...short });
+    else if (isInspection(words)) continue;
     else if (isRollout(words) >= 0) found.push({ tool: "rollout", op: words[isRollout(words) + 1] ?? "", prim: "", ...short });
   }
   const bare = text.trim().replace(/(["'])(?:\\.|(?!\1)[^\\])*\1/g, "");
-  const piped = /(?<!\|)\|(?![|&])/.test(bare);
+  const piped = /(?<!\|)\|(?!\|)/.test(bare);
+  const nested = /(?:^|[\s;&|])(?:\S*\/)?(?:ba|da|z)?sh\s+(?:-\w+\s+)*-\w*c\b|\beval\s/.test(bare);  // the quoted commands are not in `bare`
+  const setup = all > commands.length;  // a "source ..." that fails ends "source ... && pytest" too
   // Only in an "a && b" chain does the call's exit status 0 say that every command ran and passed.
-  const chained = !/\|\||[;\n]|(?<![&>])&(?![&>])/.test(bare);
-  const background = /(?<![&>])&(?![&>])/.test(bare);  // its exit status says only that it was started
+  const chained = !/\|\||[;\n]|(?<![&>|])&(?![&>])/.test(bare);
+  const background = /(?<![&>|])&(?![&>])/.test(bare);  // its exit status says only that it was started
   const suites = found.filter((entry) => entry.tool === "tests" && !/\bruff\b/.test(entry.command)).length;
   const lines = String(output ?? "").split("\n").map((line) => line.trim());
   // Shared output lines are listed once: the first entry holds them, the others point to them.
-  return found.map((entry, index) => ({ ...entry, piped, chained, background, suites, exit: exit ?? null, shared: commands.length > 1, seen: lines, lines: index ? [] : lines }));
+  return found.map((entry, index) => ({ ...entry, piped, chained, background, nested, setup, suites, exit: exit ?? null, shared: commands.length > 1, seen: lines, lines: index ? [] : lines }));
 }
 
 export const RECORD_HEADER = "Scene-edit record (from this turn's helper output):";
@@ -432,24 +449,24 @@ function changedSources(before, root) {
 function outcome(entry) {
   // Test counts in the output of several commands belong to the one test suite among them, never to a rollout.
   const own = !entry.shared || (entry.tool === "tests" && entry.suites === 1 && !/\bruff\b/.test(entry.command));
-  const result = !own ? [] : entry.seen.filter((line) => /^(?:=+ )?(?:\d+ (?:failed|passed|error)|failed: |all selected test suites passed)/.test(line))
+  const result = !own ? [] : entry.seen.filter((line) => /^(?:=+ )?(?:\d+ (?:failed|passed|error)|failed: |all selected test suites passed|All checks passed!|Found \d+ errors?)/.test(line))
     .slice(-2).map((line) => line.replace(/^=+ | =+$/g, ""));
-  const exit = entry.background ? "started in the background, its exit status is not known" : entry.piped ? "exit status not known, the output was piped" : entry.shared && !(entry.chained && entry.exit === 0) ?
+  const exit = entry.background ? "started in the background, its exit status is not known" : entry.nested ? "exit status not known, run in a nested shell" : entry.piped ? "exit status not known, the output was piped" : entry.shared && !(entry.chained && entry.exit === 0) ?
     `one of several commands in a call that ended with exit ${entry.exit ?? "not recorded"}; it may have failed or not run` :
     `exit ${entry.exit ?? "not recorded"}`;
   const cut = entry.seen.some((line) => /^shell tool terminated command after exceeding timeout/.test(line));
   return `(${[...(entry.tool === "tests" ? [verdict(entry, result, cut)] : []), ...(cut ? ["the call was stopped at its time limit"] : []), exit, ...result].join("; ")})`;
 }
 
-// Whether a test run passed, from its own last line and its own exit status; not known when neither shows it.
+// Whether a test run passed. Only the tool's own result line shows a pass: an exit status can be another command's
+// ("pytest ... || true"), or that of a run that tested nothing.
 function verdict(entry, result, cut) {
-  if (result.some((line) => /\b(?:failed|errors?)\b/.test(line))) return "FAILED";
-  const known = !entry.background && !entry.piped && !cut && entry.exit !== null;
-  if (known && entry.exit !== 0) return entry.shared ? "result not known" : "FAILED";  // whatever its lines say
   const suites = /\brun_tests\.py\b/.test(entry.command);  // its suites print their own counts before its last line
+  if (result.some((line) => /\b(?:[1-9]\d* )?(?:failed|errors?)\b/.test(line))) return "FAILED";
+  const own = !entry.background && !entry.nested && !entry.piped && !cut && entry.exit !== null && !entry.shared;
+  if (own && entry.exit !== 0) return entry.setup && !result.length ? "result not known" : "FAILED";  // whatever its lines say
   if (result.some((line) => suites ? /^all selected test suites passed/.test(line) : /\bpassed\b/.test(line))) return "passed";
-  if (cut) return "no result";
-  return known && (!entry.shared || entry.chained) && !entry.seen.some((line) => /\bno tests ran\b/.test(line)) ? "passed" : "result not known";
+  return cut ? "no result" : "result not known";
 }
 
 // `early`: the sources that had changed when the bake command started; `late`: those that changed after the last
@@ -503,7 +520,10 @@ export function sceneRecord(log, skills = [], changed = null, asked = "", early 
   const verifyOpen = lastVerify && !lastVerify.seen.some((line) => /^verify_bake (?:passed|FAILED) /.test(line)) ? ["the last verify-bake ended without a verdict"] : [];
   // The last measured tilt of each robot: one left lying down is a finding, whatever the reply says about it.
   const tilts = new Map(find(/^robot_tilt /).map((line) => [line.match(/prim=(\S+)/)?.[1], line]));
-  const mismatches = [...find(/^bake_mismatch /), ...verify.slice(-1).filter((line) => /^verify_bake FAILED /.test(line)),
+  // What the last finished verify-bake of each scene found: a repaired bake has no open mismatch.
+  const checked = new Map(log.filter((entry) => entry.op === "verify-bake" && entry.seen.some((line) => /^verify_bake (?:passed|FAILED) /.test(line)))
+    .map((entry) => [entry.prim, entry.seen.filter((line) => /^(?:bake_mismatch|verify_bake FAILED) /.test(line))]));
+  const mismatches = [...[...checked.values()].flat(),
     ...verifyOpen, ...[...tilts.values()].filter((line) => / not upright/.test(line))];
   const joints = find(/^(?:joint_positions|configured_joint_positions) \{/);
   const bridge = find(/^(?:bridge: (?:ready|stopped|no managed|not ready|baked session|the bake of|\S+ was not stopped)|\[bridge\] (?:launching scene=|READY|FAILED))/);
@@ -536,7 +556,8 @@ export function sceneRecord(log, skills = [], changed = null, asked = "", early 
     `- Joints: ${joints.length ? joints.slice(-2).join(" | ") : "none measured in this turn"}.`,
     `- verify-bake: ${verify.length || cutShort.length ? [...verify, ...cutShort].join(" | ") : "not run in this turn"}.`,
     `- Dynamic rollout: ${rollouts.length ? rollouts.join("; ") : "none run in this turn"}.`,
-    `- Stop: ${[...stopped, ...(running.length ? [`session left running: ${running.join(", ")}`] : [])].join(" | ") || (bridge.length || edits.length ? "no session was stopped in this turn" : "no live session used in this turn")}.`,
+    `- Stop: ${[...stopped, ...(running.length ? [`session left running: ${running.join(", ")}`] : [])].join(" | ") || (bridge.length || edits.length ? "no session was stopped in this turn" :
+      log.some((entry) => entry.tool === "live_scene_edit.py") ? "no stop recorded, the session's final state is not known" : "no live session used in this turn")}.`,
     `- Unresolved mismatches: ${mismatches.length ? mismatches.join(" | ") : "none recorded"}.`].join("\n");
 }
 

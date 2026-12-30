@@ -1098,7 +1098,7 @@ test("a scene-edit turn's reply ends with the record of what the helpers printed
     "Edits applied live: add-known-asset /World/envs/env_0/T; failed (inspect before the next edit, part of one may show): add-cube /World/G; activate-camera; timed out, outcome unknown (inspect it): add-known-asset /World/envs/env_0/U",
     "authorized by the user's words", "apply_authored_snapshot applied: 1 authored items",
     "pytest tests/test_scene.py -q (passed; exit 0; 9 passed)", "vlcheck verdict: Yes, a surgical table is visible.",
-    "verify_bake passed items=1", "python3 scripts/run_tests.py --suite light (passed; exit 0)",
+    "verify_bake passed items=1", "python3 scripts/run_tests.py --suite light (result not known; exit 0)",
     "Dynamic rollout: ./run.sh my_workflow --rule-based --episodes 1 --run-dir $I4H_RUN_DIR (exit 0; 1/1 episodes succeeded).",
     "bridge: stopped scene=my_workflow",
     "Visual and camera checks (vlcheck): vlcheck verdict: Yes", "Unresolved mismatches: none recorded"]) assert.ok(output.text.includes(line), line);
@@ -1186,11 +1186,11 @@ test("the scene-edit record names the sources that changed on disk, whatever cha
       text = await record();
       assert.ok(text.includes("NOT only during the bake: changed after verify-bake: arena/i4h_arena/scenes/my_workflow.py.") && !text.includes("so they"), text);
     }
-    {
+    for (const first of ["ruff format arena", "./local-agent/bridge.sh status my_workflow && ruff format arena"]) {
       await say(hooks, "Bake all changes.");  // a command before the bake in one call may have changed them: nothing is claimed
-      const args = { command: 'ruff format arena && ./local-agent/bridge.sh bake my_workflow "Bake all changes."' };
+      const args = { command: `${first} && ./local-agent/bridge.sh bake my_workflow "Bake all changes."` };
       await hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses_a" }, { args });
-      writeFileSync(join(scenes, "my_workflow.py"), "task = Formatted()\n");
+      writeFileSync(join(scenes, "my_workflow.py"), `task = Formatted(${first.length})\n`);
       await hooks["tool.execute.after"]({ tool: "bash", sessionID: "ses_a", args }, { output: "bridge: bake authorized for scene=my_workflow", metadata: { exit: 0 } });
       text = await record();
       assert.ok(!text.includes("during the bake") && !text.includes("when the bake started"), text);
@@ -1547,6 +1547,8 @@ test("a run that ends by itself keeps run.sh's time limit, whatever shorter one 
     assert.equal(await allowed("python3 scripts/run_tests.py --suite light", 300000), 3600000);
     assert.equal(await allowed("python3 scripts/run_tests.py --suite light", 7200000), 7200000);
     assert.equal(await allowed("python3 scripts/run_tests.py --suite light"), undefined);
+    assert.equal(await allowed("./run.sh my_workflow --mode demo --episodes 1", 120000), 3600000);
+    assert.equal(await allowed("python3 scripts/run_tests.py --suite light && tail -f a.log", 120000), 120000);
     // runs until it is stopped, so the agent's limit is what ends it
     assert.equal(await allowed("./run.sh my_workflow --idle", 120000), 120000);
     assert.equal(await allowed("./run.sh my_workflow --mode live --episodes 1", 120000), 120000);
@@ -1564,8 +1566,18 @@ test("the record says whether each test run passed, and never guesses (NVBug 707
     ["python3 scripts/run_tests.py --suite light | tail -3", "9 passed in 1s\nall selected test suites passed", 0, "(passed; "],
     ["python3 scripts/run_tests.py --suite light | tail -3", "9 passed in 1s", 0, "(result not known; "],
     ["python3 scripts/run_tests.py --suite light", "shell tool terminated command after exceeding timeout 120000 ms.", null, "(no result; the call was stopped at its time limit; "],
-    ["uvx ruff check a.py", "All checks passed!", 0, "(passed; exit 0)"],
-    ["uvx ruff check a.py", "a.py:1:1: E501", 1, "(FAILED; exit 1)"],
+    ["uvx ruff check a.py", "All checks passed!", 0, "(passed; exit 0; "],
+    ["uvx ruff check a.py", "a.py:1:1: E501", 1, "(FAILED; exit 1"],
+    ["uvx ruff format a.py", "1 file left unchanged", 0, "(result not known; exit 0)"],  // an exit status alone shows no pass
+    ["bash -c 'ruff check a.py 2>&1 | tail -5'", "Found 11 errors.", 0, "(result not known; exit status not known, run in a nested shell"],
+    ["bash -c 'ruff check a.py || true'", "a.py:1:1: E501", 0, "(result not known; "],
+    ["bash -c 'python3 -m pytest -q a.py 2>&1 | grep ERROR'", "ERROR: file not found", 0, "(result not known; "],
+    ["source arena/.venv/bin/activate && python -m pytest -q a.py", "No such file or directory", 1, "(result not known; "],
+    ["python3 -m pytest -q a.py |& tail -3", "16 passed in 1s", 0, "(passed; exit status not known, the output was piped; "],
+    ["command -v ruff", "/usr/bin/ruff", 0, "none run in this turn"],
+    ["which pytest", "", 1, "none run in this turn"],
+    ["ls -l scripts/run_tests.py", "-rw-r--r-- 1", 0, "none run in this turn"],
+    ["python3 -m pytest --collectonly -q a.py", "16 tests collected", 0, "none run in this turn"],
     ["uvx ruff check a.py | tail -1", "Found 1 error.", 0, "(result not known; "],
     ["pytest -q a.py; ls", "ok", 0, "(result not known; "],
     ["pytest -q a.py | tail -1", "1 failed, 3 passed in 1s", 0, "(FAILED; "],
@@ -1603,4 +1615,15 @@ test("the record says whether sources changed only during the bake (NVBug 707473
   assert.match(owning([bake], [], [source], "", ["tasks/a.py"], []), /NOT only during the bake: changed before it: tasks\/a\.py/);
   assert.doesNotMatch(owning([bake], [], [source], "", null, null), /bake/);
   assert.doesNotMatch(owning([], [], [source], "", [], []), /bake/);
+});
+
+test("the record's open findings and stop line say what was seen (NVBug 7074730)", () => {
+  const entry = (op, seen, prim = "w") => ({ tool: "live_scene_edit.py", op, prim, command: op, exit: 0, lines: seen, seen });
+  const failed = entry("verify-bake", ["bake_mismatch Table: missing from the reopened scene", "verify_bake FAILED items=1 mismatches=1 report=a.json"]);
+  const passed = entry("verify-bake", ["verify_bake passed items=1 mismatches=0 report=a.json"]);
+  const line = (log, name) => sceneRecord(log).split("\n").find((text) => text.startsWith(`- ${name}:`));
+  assert.match(line([failed], "Unresolved mismatches"), /missing from the reopened scene/);
+  assert.match(line([failed, passed], "Unresolved mismatches"), /none recorded/);  // repaired
+  assert.match(line([failed, { ...passed, prim: "other" }], "Unresolved mismatches"), /missing from/);  // another scene's pass
+  assert.match(line([entry("capture-viewport", ["live_edit_complete captured_viewport=a.png"])], "Stop"), /no stop recorded, the session's final state is not known/);
 });
