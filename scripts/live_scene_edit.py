@@ -1271,16 +1271,10 @@ def _visual_check(args: argparse.Namespace) -> int:
             if args.command == "capture-camera" and "/Robot/" not in args.prim_path:
                 print(
                     f"To aim {args.prim_path}: set-view --eye <x,y,z> --target <x,y,z>, with a target such as the "
-                    f"middle of the table top, then camera-from-view --prim-path {args.prim_path}. It replaces "
-                    "the camera; do not guess its angles with set-transform, and do not remove a camera the user "
-                    "asked for."
+                    f"middle of the table top, then camera-from-view --prim-path {args.prim_path}. Repeat the "
+                    "--alias, size and lens options it was made with, if any. It replaces the camera; do not guess "
+                    "its angles with set-transform, and do not remove a camera the user asked for."
                 )
-    if args.command == "capture-viewport":
-        print(
-            "This is the editor's view. It is not in the scene and is not saved. When the user asked for a camera, "
-            "make one from this view: camera-from-view --prim-path /World/envs/env_0/<Name>, then capture-camera "
-            "--check."
-        )
     print(f"vlcheck_record={_vlcheck_record(image)}")
     return 0
 
@@ -2279,6 +2273,11 @@ print(
     + " bytes="
     + str(os.path.getsize(output_path))
 )
+if str(viewport.camera_path).startswith("/OmniverseKit_"):
+    print(
+        "This is the editor's view. It is not in the scene and is not saved. When the user asked for a camera, make "
+        "one from this view: camera-from-view --prim-path /World/envs/env_0/<Name>, then capture-camera --check."
+    )
 """
 
 

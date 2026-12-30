@@ -2574,7 +2574,9 @@ def test_a_negative_rotation_may_say_degrees(tmp_path, monkeypatch) -> None:
 
 @pytest.mark.parametrize("command", ["capture-camera", "capture-viewport"])
 @pytest.mark.parametrize("written", ["at once", "late", "jpeg", "cut off", "never"])
-def test_a_capture_does_not_show_the_selection_outline(usd_stage, monkeypatch, tmp_path, command, written) -> None:
+def test_a_capture_does_not_show_the_selection_outline(
+    usd_stage, monkeypatch, tmp_path, capsys, command, written
+) -> None:
     """WF-AI-078 at 9c256478: the outline of the edited robot was in the live image only, so equal scenes mismatched."""
     module = _load_script()
     usd_stage.DefinePrim(CAMERA_PATH, "Camera")
@@ -2640,6 +2642,16 @@ def test_a_capture_does_not_show_the_selection_outline(usd_stage, monkeypatch, t
     if written not in ("cut off", "never"):
         exec(code, {})  # noqa: S102 - the generated Kit script
         assert image.read_bytes() == picture
+        # only a picture of the editor's own view is no picture of a scene camera
+        assert "It is not in the scene" not in capsys.readouterr().out
+        if command == "capture-viewport":
+            usd_stage.DefinePrim("/OmniverseKit_Persp", "Camera")
+            Viewport.camera_path = "/OmniverseKit_Persp"
+            pending.clear()
+            seen.clear()
+            exec(code, {})  # noqa: S102 - the generated Kit script
+            assert "It is not in the scene and is not saved" in capsys.readouterr().out
+            Viewport.camera_path = CAMERA_PATH
     else:
         with pytest.raises(RuntimeError, match="did not create a complete picture within 1.2 s"):
             exec(code, {})  # noqa: S102 - the generated Kit script
@@ -2653,28 +2665,24 @@ def test_a_capture_does_not_show_the_selection_outline(usd_stage, monkeypatch, t
 
 
 @pytest.mark.parametrize(
-    ("command", "prim", "verdict", "aims", "names_viewport"),
+    ("prim", "verdict", "aims"),
     [
-        ("capture-camera", "/World/envs/env_0/RoomCamera", "NO, only the floor.", True, False),
-        ("capture-camera", "/World/envs/env_0/RoomCamera", "YES, a table.", False, False),
-        ("capture-camera", "/World/envs/env_0/Robot/head_link/RobotHeadCam", "NO, only the floor.", False, False),
-        ("capture-viewport", None, "YES, a table.", False, True),
+        ("/World/envs/env_0/RoomCamera", "NO, only the floor.", True),
+        ("/World/envs/env_0/RoomCamera", "YES, a table.", False),
+        ("/World/envs/env_0/Robot/head_link/RobotHeadCam", "NO, only the floor.", False),
     ],
 )
-def test_a_check_says_how_to_aim_a_camera(
-    tmp_path, monkeypatch, capsys, command, prim, verdict, aims, names_viewport
-) -> None:
+def test_a_check_says_how_to_aim_a_camera(tmp_path, monkeypatch, capsys, prim, verdict, aims) -> None:
     """WF-AI-078 at 783e15de: four captures missed the scene, then the agent removed the camera it was asked for."""
     module = _load_script()
     image = tmp_path / "view.png"
     image.write_bytes(b"png")
-    (tmp_path / "view.png.viewport.json").write_text(json.dumps({"image_sha256": module._sha256(b"png")}))
     monkeypatch.setattr(module, "_vlcheck", lambda *a: {"status": "verdict", "verdict": verdict, "error": ""})
-    argv = [command, "--output-path", str(image), "--check", "A table?"] + (["--prim-path", prim] if prim else [])
+    argv = ["capture-camera", "--output-path", str(image), "--check", "A table?", "--prim-path", prim]
     assert module._visual_check(module.build_parser().parse_args(argv)) == 0
     said = capsys.readouterr().out
     assert (f"To aim {prim}: set-view --eye <x,y,z> --target <x,y,z>" in said) is aims
-    assert ("It is not in the scene and is not saved" in said) is names_viewport
+    assert ("Repeat the --alias, size and lens options" in said) is aims
 
 
 def test_a_refused_edit_leaves_the_scene_without_unsaved_edits(tmp_path, monkeypatch) -> None:
