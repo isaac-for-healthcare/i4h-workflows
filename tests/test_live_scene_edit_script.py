@@ -2285,3 +2285,121 @@ def test_asset_loads_wait_longer_for_kit_and_a_timeout_says_the_outcome_is_unkno
         module.main(asset)
     err = capsys.readouterr().err
     assert "outcome is unknown" in err and "inspect --prim-path /World/envs/env_0/Table" in err
+
+
+class _Viewport:
+    camera_path = "/OmniverseKit_Persp"
+
+
+def _run_on_usd(monkeypatch, stage, viewport, *argv: str) -> None:
+    """Run the code Kit would run for one command on a real USD stage; only Kit's app and viewport are stand-ins."""
+    module = _load_script()
+    context = SimpleNamespace(
+        get_stage=lambda: stage, get_selection=lambda: SimpleNamespace(set_selected_prim_paths=lambda *a: None)
+    )
+    utils = SimpleNamespace(app=SimpleNamespace(update_app=lambda steps: None))
+    stubs = {
+        "omni": SimpleNamespace(usd=SimpleNamespace(get_context=lambda: context)),
+        "omni.usd": SimpleNamespace(get_context=lambda: context),
+        "omni.kit": SimpleNamespace(),
+        "omni.kit.viewport": SimpleNamespace(),
+        "omni.kit.viewport.utility": SimpleNamespace(get_active_viewport=lambda: viewport),
+        "isaacsim": SimpleNamespace(),
+        "isaacsim.core": SimpleNamespace(),
+        "isaacsim.core.experimental": SimpleNamespace(),
+        "isaacsim.core.experimental.utils": utils,
+    }
+    for name, stub in stubs.items():
+        monkeypatch.setitem(sys.modules, name, stub)
+    args = module.build_parser().parse_args(list(argv))
+    exec(compile(args.code_builder(args), argv[0], "exec"), {})  # noqa: S102 - the generated Kit script
+
+
+CAMERA_PATH = "/World/envs/env_0/RoomCamera"
+
+
+@pytest.fixture
+def usd_stage():
+    usd = pytest.importorskip("pxr.Usd", reason="needs USD (usd-core or Isaac Sim)")
+    stage = usd.Stage.CreateInMemory()
+    stage.DefinePrim("/OmniverseKit_Persp", "Camera")
+    stage.DefinePrim("/World/envs/env_0", "Xform")
+    return stage
+
+
+def test_removing_the_camera_the_viewport_looks_through_leaves_a_working_viewport(usd_stage, monkeypatch) -> None:
+    """WF-AI-023 at 1e28dcf2: capture-camera, then remove, then every capture said "active viewport has no camera"."""
+    viewport = _Viewport()
+    usd_stage.DefinePrim(CAMERA_PATH, "Camera")
+    viewport.camera_path = CAMERA_PATH
+    _run_on_usd(monkeypatch, usd_stage, viewport, "remove", "--prim-path", CAMERA_PATH)
+    assert viewport.camera_path == "/OmniverseKit_Persp"
+    assert not usd_stage.GetPrimAtPath(CAMERA_PATH)
+
+    # A sibling whose name only starts the same is not the viewport's camera.
+    usd_stage.DefinePrim(CAMERA_PATH + "2", "Camera")
+    usd_stage.DefinePrim(CAMERA_PATH, "Camera")
+    viewport.camera_path = CAMERA_PATH + "2"
+    _run_on_usd(monkeypatch, usd_stage, viewport, "remove", "--prim-path", CAMERA_PATH)
+    assert viewport.camera_path == CAMERA_PATH + "2"
+
+
+def test_add_usd_refuses_a_file_that_does_not_load_and_keeps_the_scene(usd_stage, monkeypatch, tmp_path) -> None:
+    """WF-AI-023 at 1e28dcf2: add-usd of a missing file said live_edit_complete with bounds of 3.4e38."""
+    usd = pytest.importorskip("pxr.Usd")
+    path = "/World/envs/env_0/Tray"
+    usd_stage.DefinePrim(path, "Cube")
+    add = ("add-usd", "--prim-path", path, "--usd-path")
+    with pytest.raises(RuntimeError, match=r"cannot reference .*missing\.usda.*Nothing was changed"):
+        _run_on_usd(monkeypatch, usd_stage, _Viewport(), *add, str(tmp_path / "missing.usda"))
+    assert usd_stage.GetPrimAtPath(path).GetTypeName() == "Cube"
+
+    # A file with no geometry is legitimate: only the reference has to compose.
+    light = usd.Stage.CreateNew(str(tmp_path / "light.usda"))
+    light.SetDefaultPrim(light.DefinePrim("/Light", "SphereLight"))
+    light.GetRootLayer().Save()
+    _run_on_usd(monkeypatch, usd_stage, _Viewport(), *add, str(tmp_path / "light.usda"))
+    assert usd_stage.GetPrimAtPath(path).GetTypeName() == "Xform"
+    assert usd_stage.GetPrimAtPath(path + "/Asset")
+
+
+def test_a_camera_from_the_view_can_be_moved_and_turned(usd_stage, monkeypatch) -> None:
+    """WF-AI-023 at 1e28dcf2: set-transform on a camera from camera-from-view failed with "no translate op"."""
+    gf, usd_geom = pytest.importorskip("pxr.Gf"), pytest.importorskip("pxr.UsdGeom")
+    viewport = _Viewport()
+    _run_on_usd(monkeypatch, usd_stage, viewport, "camera-from-view", "--prim-path", CAMERA_PATH)
+    move = ("set-transform", "--prim-path", CAMERA_PATH, "--position=1,-2,3")
+    _run_on_usd(monkeypatch, usd_stage, viewport, *move, "--rotation=90,0,30")
+    camera = usd_geom.Xformable(usd_stage.GetPrimAtPath(CAMERA_PATH))
+    pose = gf.Transform(camera.GetLocalTransformation())
+    assert tuple(pose.GetTranslation()) == pytest.approx((1, -2, 3))
+    # X by 90 degrees points the camera's -Z along +Y; Z by 30 then turns it towards -X.
+    assert tuple(pose.GetRotation().TransformDir(gf.Vec3d(0, 0, -1))) == pytest.approx((-0.5, 0.8660254, 0))
+
+
+def test_a_camera_command_on_no_camera_says_how_to_make_one(usd_stage, monkeypatch) -> None:
+    usd_stage.DefinePrim("/World/envs/env_0/Mesh", "Xform")
+    for path, found in ((CAMERA_PATH, "missing camera prim"), ("/World/envs/env_0/Mesh", "it is a Xform")):
+        with pytest.raises(RuntimeError, match=rf"{found}.*set-view.*camera-from-view --prim-path {path}"):
+            _run_on_usd(monkeypatch, usd_stage, _Viewport(), "activate-camera", "--prim-path", path)
+
+    # Replacing the camera the viewport looks through would read the camera after removing it.
+    viewport = _Viewport()
+    usd_stage.DefinePrim(CAMERA_PATH, "Camera")
+    viewport.camera_path = CAMERA_PATH
+    with pytest.raises(RuntimeError, match=r"looking through .*set-view.*Nothing was changed"):
+        _run_on_usd(monkeypatch, usd_stage, viewport, "camera-from-view", "--prim-path", CAMERA_PATH)
+    assert usd_stage.GetPrimAtPath(CAMERA_PATH)
+
+
+@pytest.mark.parametrize(("verdict", "explained"), [("NO, there is no room.", True), ("YES, a table.", False)])
+def test_a_no_verdict_is_explained_as_a_finding(tmp_path, monkeypatch, capsys, verdict, explained) -> None:
+    """WF-AI-023 at 1e28dcf2: after a NO the agent re-framed the camera until the run ended, and never baked."""
+    module = _load_script()
+    _fake_checkout(tmp_path, module, monkeypatch)
+    image = tmp_path / "run" / "room.png"
+    image.parent.mkdir()
+    image.write_bytes(b"png")
+    monkeypatch.setattr(module, "_vlcheck", lambda *a: {"status": "verdict", "verdict": verdict, "error": ""})
+    assert module.main(["capture-viewport", "--output-path", str(image), "--check", "Is a room visible?"]) == 0
+    assert ("needs a recorded check, not a YES" in capsys.readouterr().out) is explained

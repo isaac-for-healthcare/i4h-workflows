@@ -164,6 +164,35 @@ print("live_edit_complete prim={path}")
 """
 
 
+# Kit-side, before a prim is removed: a viewport left looking through a camera at or under it (capture-camera and
+# activate-camera leave it there) would have no camera afterwards, and every later capture would fail.
+RELEASE_VIEWPORT = """
+def release_viewport(path):
+    try:
+        from omni.kit.viewport.utility import get_active_viewport
+    except ImportError:
+        return
+    viewport = get_active_viewport()
+    if viewport is not None and (str(viewport.camera_path) + "/").startswith(path.rstrip("/") + "/"):
+        viewport.camera_path = "/OmniverseKit_Persp"
+        print("viewport=/OmniverseKit_Persp (it was looking through a camera under " + path + ")")
+"""
+
+# Kit-side: a path that is no scene camera, with the way to make one.
+CAMERA_PRIM = """
+def require_camera(prim, path):
+    if prim and prim.IsValid() and prim.GetTypeName() == "Camera":
+        return
+    found = "missing camera prim: " + path
+    if prim and prim.IsValid():
+        found += " (it is a " + (str(prim.GetTypeName()) or "prim without a type") + ", not a Camera)"
+    raise RuntimeError(
+        found + ". To create a scene camera, frame the view with set-view --eye <x,y,z> --target <x,y,z>, "
+        "then run camera-from-view --prim-path " + path
+    )
+"""
+
+
 def _add_usd_code(args: argparse.Namespace, *, finish: bool = True) -> str:
     marker = getattr(args, "authoring_marker", None)
     if marker is None:
@@ -207,11 +236,23 @@ from isaacsim.core.experimental.utils import app as app_utils
 from pxr import Gf, Usd, UsdGeom, UsdPhysics
 stage = omni.usd.get_context().get_stage()
 path = {args.prim_path!r}
+usd_path = {args.usd_path!r}
+# Compose the reference on a scratch stage first: USD only warns about a missing file, and the edit would say complete.
+scratch = Usd.Stage.CreateInMemory("i4h_probe.usda", Usd.Stage.LoadNone)
+probe = scratch.DefinePrim("/Probe")
+probe.GetReferences().AddReference(stage.GetEditTarget().GetLayer().ComputeAbsolutePath(usd_path))
+if len(probe.GetPrimStack()) < 2:
+    raise RuntimeError(
+        "cannot reference " + usd_path + ": the file does not exist, cannot be opened or has no default prim. "
+        "Nothing was changed."
+    )
+{RELEASE_VIEWPORT}
+release_viewport(path)
 stage.RemovePrim(path)
 wrapper = stage.DefinePrim(path, "Xform")
 wrapper.SetCustomDataByKey("i4h_authoring", {_literal(marker)})
 asset = stage.DefinePrim(path + "/Asset", "Xform")
-asset.GetReferences().AddReference({args.usd_path!r})
+asset.GetReferences().AddReference(usd_path)
 xform = UsdGeom.XformCommonAPI(wrapper)
 xform.SetTranslate(Gf.Vec3d(*{_literal(args.position)}))
 xform.SetRotate(
@@ -315,14 +356,26 @@ def set_local_pose(prim, translate=None, rotate_xyz=None, scale=None):
         return
     ops = {op.GetOpType(): op for op in UsdGeom.Xformable(prim).GetOrderedXformOps()}
     kinds = UsdGeom.XformOp
+    if rotate_xyz is not None:
+        rotation = (Gf.Rotation(Gf.Vec3d(1, 0, 0), rotate_xyz[0]) * Gf.Rotation(Gf.Vec3d(0, 1, 0), rotate_xyz[1])
+                    * Gf.Rotation(Gf.Vec3d(0, 0, 1), rotate_xyz[2]))
+    if set(ops) == {kinds.TypeTransform}:  # a camera from camera-from-view carries one matrix
+        op = ops[kinds.TypeTransform]
+        pose = Gf.Transform(op.Get())
+        if translate is not None:
+            pose.SetTranslation(Gf.Vec3d(*translate))
+        if rotate_xyz is not None:
+            pose.SetRotation(rotation)
+        if scale is not None:
+            pose.SetScale(Gf.Vec3d(*scale))
+        op.Set(pose.GetMatrix())
+        return
     if translate is not None:
         op = ops.get(kinds.TypeTranslate)
         if op is None:
             raise RuntimeError("cannot set the translation of " + str(prim.GetPath()) + ": no translate op")
         op.Set(type(op.Get())(*translate) if op.Get() is not None else Gf.Vec3d(*translate))
     if rotate_xyz is not None:
-        rotation = (Gf.Rotation(Gf.Vec3d(1, 0, 0), rotate_xyz[0]) * Gf.Rotation(Gf.Vec3d(0, 1, 0), rotate_xyz[1])
-                    * Gf.Rotation(Gf.Vec3d(0, 0, 1), rotate_xyz[2]))
         if kinds.TypeOrient in ops:
             op = ops[kinds.TypeOrient]
             quat = rotation.GetQuat()
@@ -596,6 +649,8 @@ from isaacsim.core.experimental.utils import app as app_utils
 from pxr import Gf, Sdf, UsdGeom, UsdPhysics, UsdShade
 stage = omni.usd.get_context().get_stage()
 path = {args.prim_path!r}
+{RELEASE_VIEWPORT}
+release_viewport(path)
 stage.RemovePrim(path)
 cube = UsdGeom.Cube.Define(stage, path)
 cube.GetPrim().SetCustomDataByKey("i4h_authoring", {_literal(marker)})
@@ -653,6 +708,11 @@ source = stage.GetPrimAtPath(source_path)
 if not source or not source.IsValid():
     raise RuntimeError("missing active viewport camera: " + source_path)
 target_path = {args.prim_path!r}
+if (source_path + "/").startswith(target_path.rstrip("/") + "/"):
+    raise RuntimeError(
+        "the viewport is looking through " + source_path + ", which this command replaces. Frame the new view with "
+        "set-view --eye <x,y,z> --target <x,y,z> first. Nothing was changed."
+    )
 stage.RemovePrim(target_path)
 camera = UsdGeom.Camera.Define(stage, target_path)
 camera.GetPrim().SetCustomDataByKey("i4h_authoring", {_literal(marker)})
@@ -1057,6 +1117,12 @@ def _visual_check(args: argparse.Namespace) -> int:
         print(f"visual validation deferred: {record['error']}; report it as deferred, never as verified")
     else:
         print("vlcheck verdict: " + record["verdict"])
+        if re.match(r"^\W*no\b", record["verdict"], re.IGNORECASE):
+            print(
+                "vlcheck NO is a recorded finding, not a failed command. If the view or the question is wrong (it asks "
+                "for something the scene does not hold), correct it and check once more; then report the verdict as it "
+                "is. export-scene needs a recorded check, not a YES."
+            )
     print(f"vlcheck_record={_vlcheck_record(image)}")
     return 0
 
@@ -1695,8 +1761,8 @@ from omni.kit.viewport.utility import get_active_viewport
 stage = omni.usd.get_context().get_stage()
 path = {args.prim_path!r}
 prim = stage.GetPrimAtPath(path)
-if not prim or not prim.IsValid() or prim.GetTypeName() != "Camera":
-    raise RuntimeError("missing camera prim: " + path)
+{CAMERA_PRIM}
+require_camera(prim, path)
 get_active_viewport().camera_path = path
 app_utils.update_app(steps={args.steps})
 print("live_edit_complete active_camera=" + path)
@@ -1713,8 +1779,8 @@ from omni.kit.widget.viewport.capture import FileCapture
 stage = omni.usd.get_context().get_stage()
 path = {args.prim_path!r}
 prim = stage.GetPrimAtPath(path)
-if not prim or not prim.IsValid() or prim.GetTypeName() != "Camera":
-    raise RuntimeError("missing camera prim: " + path)
+{CAMERA_PRIM}
+require_camera(prim, path)
 output_path = {args.output_path!r}
 parent = os.path.dirname(output_path)
 if parent:
@@ -1776,7 +1842,7 @@ if framing is not None:
 app_utils.update_app(steps={args.steps})
 source = UsdGeom.Camera(stage.GetPrimAtPath(viewport.camera_path))
 if not source:
-    raise RuntimeError("active viewport has no camera")
+    raise RuntimeError("active viewport has no camera; run set-view --eye <x,y,z> --target <x,y,z> first")
 # GetCamera records the world transform, including the live camera's parent transforms.
 saved = Usd.Stage.CreateInMemory()
 UsdGeom.Camera.Define(saved, "/Camera").SetFromCamera(
@@ -1835,6 +1901,8 @@ stage = omni.usd.get_context().get_stage()
 path = {args.prim_path!r}
 if not stage.GetPrimAtPath(path).IsValid():
     raise RuntimeError("missing prim: " + path)
+{RELEASE_VIEWPORT}
+release_viewport(path)
 stage.RemovePrim(path)
 omni.usd.get_context().get_selection().set_selected_prim_paths([], True)
 app_utils.update_app(steps={args.steps})
