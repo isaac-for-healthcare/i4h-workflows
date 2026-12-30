@@ -634,6 +634,8 @@ if robot is not None and __import__("re").fullmatch(robot.cfg.prim_path, path):
     # pose left it (NVBug 7184853, WF-AI-078 second save: 0.5 rad off, the waist yaw change).
     env.sim.forward()
     env.scene.update(0.0)
+    from i4h_arena.authoring_joints import draw_managed_robots
+    draw_managed_robots(env)
 else:
     from i4h_arena.authoring_joints import pose_usd_preview_checked
     # limits first, and the links put back on a failed pose: a refused edit must leave nothing behind

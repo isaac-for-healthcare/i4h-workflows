@@ -248,8 +248,9 @@ def test_startup_resets_and_renders_before_ready_without_advancing_physics(monke
         scene=SimpleNamespace(update=record("update")),
     )
     monkeypatch.setattr(live, "current_env", lambda: env)
+    monkeypatch.setattr("i4h_arena.authoring_joints.draw_managed_robots", record("draw"))
     prepare_live_authoring()
-    assert calls == ["reset", "forward", "update", "render"]
+    assert calls == ["reset", "forward", "update", "draw", "render"]
     assert authoring_execution_state(require_paused=True) == {
         "timeline_paused": True,
         "timeline_time_s": 1.25,
@@ -427,3 +428,116 @@ def test_a_camera_on_a_managed_robot_link_is_measured_where_the_simulation_holds
     assert world_pose(robot_prim)["world_position_m"] == pytest.approx([0, 0, 0])
     monkeypatch.setattr(live, "current_env", lambda: None)
     assert world_pose(camera.GetPrim())["world_position_m"] == pytest.approx([1.1, 0, 1.3])
+
+
+def _edge(parent, child, fixed=True):
+    edge = SimpleNamespace(parent=parent, child=child, fixed=fixed)
+    edge.reversed = lambda: _edge(child, parent)
+    return edge
+
+
+def test_a_fixed_joint_written_backwards_still_carries_its_body():
+    """The Franka's asset has TCP -> hand -> link 8: the hand stayed at the elbow of a posed arm (WF-AI-078)."""
+    from i4h_arena.authoring_joints import joints_away_from_base
+
+    edges = [
+        _edge("TCP", "hand"),
+        _edge("hand", "link8"),
+        _edge("link7", "link8"),
+        _edge("base", "link1", fixed=False),
+        _edge("link1", "link7", fixed=False),
+        _edge("hand", "finger", fixed=False),
+        _edge("", "base"),
+    ]
+    walked = [(edge.parent, edge.child) for edge in joints_away_from_base(edges, {"link1", "link7", "finger"})]
+    assert walked == [
+        ("base", "link1"),
+        ("link1", "link7"),
+        ("link7", "link8"),
+        ("link8", "hand"),
+        ("hand", "TCP"),
+        ("hand", "finger"),
+    ]
+
+
+def test_joints_the_usual_way_round_keep_their_direction():
+    from i4h_arena.authoring_joints import joints_away_from_base
+
+    edges = [_edge("base", "mount"), _edge("mount", "link1", fixed=False), _edge("link1", "tool")]
+    assert joints_away_from_base(edges, {"link1"}) == edges
+    # a slider that stands in the world has no body0; a second path to a body (a closed loop) is dropped
+    rail = [
+        _edge("", "cart", fixed=False),
+        _edge("cart", "arm", fixed=False),
+        _edge("cart", "arm2"),
+        _edge("arm2", "arm"),
+    ]
+    walked = joints_away_from_base(rail, {"cart", "arm"})
+    assert walked[0] is rail[0] and len({edge.child for edge in walked}) == len(walked) == 3
+
+
+def test_paused_robots_are_drawn_at_their_simulated_links(monkeypatch):
+    """A set-joints in a reopened scene moved the robot in physics and left the picture as it was (WF-AI-078)."""
+    from i4h_arena import authoring_joints
+
+    stage = Usd.Stage.CreateInMemory()
+    for env in (0, 1):
+        UsdGeom.Xform.Define(stage, f"/World/envs/env_{env}")
+        UsdGeom.Xform.Define(stage, f"/World/envs/env_{env}/Robot")
+        for link in ("base", "hand"):
+            prim = UsdGeom.Xform.Define(stage, f"/World/envs/env_{env}/Robot/{link}").GetPrim()
+            UsdPhysics.RigidBodyAPI.Apply(prim)
+        UsdGeom.Xform.Define(stage, f"/World/envs/env_{env}/Robot/base/hand")  # same name, no body
+    drawn, updated = {}, []
+
+    class Matrix:
+        def __init__(self, _):
+            pass
+
+        def SetRotateOnly(self, quat):
+            self.quat = quat
+
+        def SetTranslateOnly(self, at):
+            self.at = at
+
+    hierarchy = SimpleNamespace(
+        set_world_xform=lambda path, world: drawn.__setitem__(path, (world.at, world.quat)),
+        update_world_xforms=lambda: updated.append(len(drawn)),
+    )
+    fabric = SimpleNamespace(GetFabricId=lambda: 1, GetStageIdAsStageId=lambda: 2)
+    usdrt = SimpleNamespace(
+        Usd=SimpleNamespace(Stage=SimpleNamespace(Attach=lambda _: fabric)),
+        Gf=SimpleNamespace(Matrix4d=Matrix, Quatd=lambda *v: v, Vec3d=lambda *v: v),
+        Sdf=SimpleNamespace(Path=str),
+        hierarchy=SimpleNamespace(IFabricHierarchy=lambda: SimpleNamespace(get_fabric_hierarchy=lambda *_: hierarchy)),
+    )
+    context = SimpleNamespace(get_stage=lambda: stage, get_stage_id=lambda: 7)
+    omni = SimpleNamespace(usd=SimpleNamespace(get_context=lambda: context))
+    tensors = SimpleNamespace(to_torch=lambda value: value)
+    for name, module in {
+        "omni": omni,
+        "omni.usd": omni.usd,
+        "usdrt": usdrt,
+        "i4h_arena.tensor_utils": tensors,
+    }.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    torch = pytest.importorskip("torch")
+    poses = torch.tensor(
+        [[[0, 0, 0, 0, 0, 0, 1.0], [1, 2, 3, 0, 0, 1, 0]], [[5, 0, 0, 0, 0, 0, 1.0], [6, 2, 3, 0, 0, 1, 0]]]
+    )
+    robot = SimpleNamespace(
+        body_names=["base", "hand"],
+        cfg=SimpleNamespace(prim_path="/World/envs/env_.*/Robot"),
+        data=SimpleNamespace(body_link_pose_w=poses),
+    )
+    scene = SimpleNamespace(articulations={"robot": robot}, env_prim_paths=["/World/envs/env_0", "/World/envs/env_1"])
+    authoring_joints.draw_managed_robots(SimpleNamespace(scene=scene))
+    assert {path: at for path, (at, _) in drawn.items()} == {
+        "/World/envs/env_0/Robot/base": (0, 0, 0),
+        "/World/envs/env_0/Robot/hand": (1, 2, 3),
+        "/World/envs/env_1/Robot/base": (5, 0, 0),
+        "/World/envs/env_1/Robot/hand": (6, 2, 3),
+    }
+    assert drawn["/World/envs/env_0/Robot/hand"][1] == (0, 0, 0, 1)  # w first
+    assert updated == [4]
+    authoring_joints.draw_managed_robots(SimpleNamespace(scene=SimpleNamespace()))  # a scene without robots

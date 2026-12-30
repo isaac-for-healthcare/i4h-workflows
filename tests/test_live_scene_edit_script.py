@@ -2753,6 +2753,7 @@ def managed_robot(monkeypatch):
         articulations={"robot": robot}, env_prim_paths=["/World/envs/env_0"], update=lambda dt: calls.append("update")
     )
     env = SimpleNamespace(scene=scene, sim=SimpleNamespace(forward=lambda: calls.append("forward")))
+    monkeypatch.setattr(authoring_joints, "draw_managed_robots", lambda _env: calls.append("draw"))
     live = ModuleType("i4h_arena.ui.live")
     live.current_env = lambda: env
     monkeypatch.setitem(sys.modules, "i4h_arena.ui.live", live)
@@ -2773,7 +2774,7 @@ def test_moving_a_managed_robot_moves_it_in_the_simulator_too(managed_robot) -> 
     assert joints.sync_managed_root(prim) is True
     measured = robot.data.root_link_pose_w[0].tolist()
     assert measured == pytest.approx([1.0, 2.0, 0.8, 0.0, 0.0, 0.7071068, 0.7071068], abs=1e-5)
-    assert calls == ["forward", "update"]
+    assert calls == ["forward", "update", "draw"]
     assert joints.sync_managed_root(stage.GetPrimAtPath("/World/envs/env_0")) is False
     robot.obeys = False
     UsdGeom.XformCommonAPI(prim).SetTranslate(Gf.Vec3d(3.0, 2.0, 0.8))

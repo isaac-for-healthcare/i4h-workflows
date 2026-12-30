@@ -96,13 +96,103 @@ def usd_joint_positions(root) -> dict[str, float]:
     return dict(sorted(positions.items()))
 
 
+def joints_away_from_base(edges: list, movable: set[str]) -> list:
+    """The articulation's joints in walking order from its base, a fixed joint turned around where it points inwards.
+
+    Arena walks a joint from body0 to body1 only. The Franka's asset fixes its hand the other way round (TCP -> hand ->
+    link 8), so its hand, TCP and wrist camera were a second base and stayed behind when the arm was posed: the live images
+    showed a gripper at the elbow, and no reopened scene could match them (NVBug 7184853, WF-AI-078). ``movable`` holds the
+    bodies a hinge or slider drives, as ``body1``; the base is a body no joint drives, directly or through fixed joints.
+    """
+    fixed_to: dict[str, list[tuple[str, object, bool]]] = {}
+    driven: dict[str, list] = {}
+    for edge in edges:
+        if not edge.fixed:
+            driven.setdefault(edge.parent, []).append(edge)
+        elif edge.parent:  # a joint to the world holds the base where it is
+            fixed_to.setdefault(edge.parent, []).append((edge.child, edge, False))
+            fixed_to.setdefault(edge.child, []).append((edge.parent, edge, True))
+
+    def group(body: str) -> list[str]:
+        members, queue = [body], [body]
+        while queue:
+            for other, _, _ in fixed_to.get(queue.pop(), ()):
+                if other not in members:
+                    members.append(other)
+                    queue.append(other)
+        return members
+
+    bodies = dict.fromkeys(
+        body for edge in edges if edge.parent or not edge.fixed for body in (edge.parent, edge.child)
+    )
+    walked, reached = [], set()
+    for base in bodies:
+        if base in reached or any(member in movable for member in group(base)):
+            continue
+        reached.add(base)
+        queue = [base]
+        while queue:
+            body = queue.pop(0)
+            for other, edge, inwards in fixed_to.get(body, ()):
+                if other not in reached:
+                    walked.append(edge.reversed() if inwards else edge)
+                    reached.add(other)
+                    queue.append(other)
+            for edge in driven.get(body, ()):
+                if edge.child not in reached:
+                    walked.append(edge)
+                    reached.add(edge.child)
+                    queue.append(edge.child)
+    return walked
+
+
+def _posed_world_deltas(root, joint_positions: dict[str, float]) -> dict:
+    """Each body's world delta for ``joint_positions``: Arena's joint frames and motions, along every fixed joint."""
+    from dataclasses import dataclass
+
+    import numpy as np
+    from isaaclab_arena.utils.usd import articulation as arena
+    from pxr import Usd, UsdGeom
+
+    @dataclass(frozen=True)
+    class Edge:
+        parent: str
+        child: str
+        motion: np.ndarray
+        local_0: np.ndarray
+        local_1: np.ndarray
+        fixed: bool
+
+        def reversed(self):
+            return Edge(self.child, self.parent, np.linalg.inv(self.motion), self.local_1, self.local_0, True)
+
+    joints = arena.articulation_joint_prims(root)
+    unknown = sorted(set(joint_positions) - set(joints))
+    if unknown:
+        raise ValueError(f"unknown joints {unknown}; this robot's joints are {sorted(joints)}")
+    driven = {arena._joint_body_paths(prim)[1] for prim in joints.values()}
+    moving = {(parent or "", child) for parent, child in map(arena._joint_body_paths, joints.values())}
+    edges = [
+        Edge(e.parent, e.child, e.motion, e.local_0, e.local_1, (e.parent, e.child) not in moving)
+        for e in arena._joint_edges(root, joints, joint_positions)
+    ]
+    walked = joints_away_from_base(edges, driven)
+    stage, cache = root.GetStage(), UsdGeom.XformCache(Usd.TimeCode.Default())
+    rest = {
+        path: np.array(cache.GetLocalToWorldTransform(stage.GetPrimAtPath(path)), dtype=np.float64)
+        for path in {body for edge in walked for body in (edge.parent, edge.child) if body}
+    }
+    posed = arena._propagate_joint_motion(walked, rest)
+    return {path: np.linalg.inv(rest[path]) @ world for path, world in posed.items()}
+
+
 def pose_usd_preview(root, joint_positions: dict[str, float]) -> None:
     """Apply Arena's forward kinematics to the preview's USD links, without stepping physics."""
-    from isaaclab_arena.utils.usd.articulation import compute_posed_prim_world_deltas, resolve_prim_world_delta
+    from isaaclab_arena.utils.usd.articulation import resolve_prim_world_delta
     from pxr import Gf, UsdGeom
 
     stage = root.GetStage()
-    deltas = compute_posed_prim_world_deltas(stage, str(root.GetPath()), joint_positions)
+    deltas = _posed_world_deltas(root, joint_positions)
     cache = UsdGeom.XformCache()
     local_poses = {}
     for path, delta in deltas.items():
@@ -299,6 +389,7 @@ def sync_managed_root(prim) -> bool:
     robot.write_root_link_pose_to_sim_index(root_pose=pose, env_ids=torch.tensor([row], device=before.device))
     env.sim.forward()
     env.scene.update(0.0)
+    draw_managed_robots(env)
     after = to_torch(robot.data.root_link_pose_w)[row].detach().cpu().tolist()
     same_turn = abs(sum(a * b for a, b in zip(after[3:], wanted[3:], strict=True)))
     if math.dist(after[:3], wanted[:3]) > 1e-3 or same_turn < 1 - 1e-6:
@@ -387,6 +478,51 @@ def pause_before_first_step() -> None:
     omni.kit.app.get_app().update()
 
 
+def draw_managed_robots(env) -> None:
+    """Draw every simulated robot at its links' simulated poses while the timeline is paused.
+
+    PhysX stops writing link transforms to Fabric, which the renderer reads, when the timeline pauses, and Isaac Lab
+    catches up only on resume (isaac-sim/IsaacLab issue 4279). In a reopened scene each ``set-joints`` moved the robot in
+    physics and left the picture as it was, so correct edits looked refused (NVBug 7184853, WF-AI-078).
+    """
+    import omni.usd
+    import usdrt
+    from pxr import Usd, UsdPhysics
+
+    from i4h_arena.tensor_utils import to_torch
+
+    robots = getattr(env.scene, "articulations", {})
+    if not robots:
+        return
+    context = omni.usd.get_context()
+    stage, fabric = context.get_stage(), usdrt.Usd.Stage.Attach(context.get_stage_id())
+    hierarchy = usdrt.hierarchy.IFabricHierarchy().get_fabric_hierarchy(
+        fabric.GetFabricId(), fabric.GetStageIdAsStageId()
+    )
+    for robot in robots.values():
+        poses = to_torch(robot.data.body_link_pose_w).detach().cpu().tolist()
+        for row, env_path in enumerate(env.scene.env_prim_paths):
+            links = dict(zip(robot.body_names, poses[row], strict=True))
+            root = next(
+                (
+                    p
+                    for p in Usd.PrimRange(stage.GetPrimAtPath(env_path))
+                    if re.fullmatch(robot.cfg.prim_path, str(p.GetPath()))
+                ),
+                None,
+            )
+            for prim in Usd.PrimRange(root) if root else ():
+                pose = links.get(prim.GetName()) if prim.HasAPI(UsdPhysics.RigidBodyAPI) else None
+                if pose is None:
+                    continue
+                x, y, z, qx, qy, qz, qw = pose
+                world = usdrt.Gf.Matrix4d(1.0)
+                world.SetRotateOnly(usdrt.Gf.Quatd(qw, qx, qy, qz))
+                world.SetTranslateOnly(usdrt.Gf.Vec3d(x, y, z))
+                hierarchy.set_world_xform(usdrt.Sdf.Path(str(prim.GetPath())), world)
+    hierarchy.update_world_xforms()
+
+
 def prepare_live_authoring() -> None:
     """Once at bridge startup, reset into the saved pose and render it before announcing READY."""
     import omni.timeline
@@ -402,6 +538,7 @@ def prepare_live_authoring() -> None:
     timeline.pause()
     env.sim.forward()
     env.scene.update(0.0)
+    draw_managed_robots(env)
     env.sim.render()
     if timeline.is_playing() or timeline.is_stopped():
         raise RuntimeError("live authoring initialization resumed physics unexpectedly")
