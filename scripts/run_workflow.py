@@ -194,18 +194,31 @@ def _declared_modes(path: Path, declared: Any) -> dict[str, dict[str, Any]]:
     return {str(name): dict(spec or {}) for name, spec in declared.items()}
 
 
-def _mode_policy(workflow: Workflow, mode: str, spec: dict[str, Any]) -> str:
-    """The policy class a mode runs, once its declaration is complete enough to run it."""
+def _check_mode(workflow: Workflow, mode: str, spec: dict[str, Any]) -> None:
+    """Refuse a mode whose declaration is not complete enough to run it, and say what to write."""
     where = f"workflows/{workflow.specialty}/{workflow.name}.yaml: mode {mode!r}"
-    if not spec.get("policy"):
+
+    def named(value: Any) -> bool:
+        return isinstance(value, str) and bool(value.strip())
+
+    for key in ("args", "environment_args", "devices"):
+        if key in spec and not isinstance(spec[key], list):
+            raise UsageError(f"{where}: {key} is a list, such as {key}: [a, b]")
+    if mode == "teleop" and not spec.get("xr") and not spec.get("devices"):
+        raise UsageError(f"{where} names no device. Add devices: [keyboard], or xr: true for Isaac Teleop")
+    if mode not in (*BUILTIN_MODES, "teleop") and not named(spec.get("policy")):
         raise UsageError(
             f"{where} names no policy. Add the class that drives the robot under it, "
             "policy: i4h_arena.policies.<module>.<Class>"
         )
     server = spec.get("server")
-    if "server" in spec and not (isinstance(server, dict) and server.get("task") and server.get("stack") in STACKS):
+    if "server" in spec and not (
+        isinstance(server, dict)
+        and named(server.get("task"))
+        and named(server.get("stack"))
+        and server["stack"] in STACKS
+    ):
         raise UsageError(f"{where} needs server: {{stack: <{', '.join(STACKS)}>, task: <name>}}")
-    return str(spec["policy"])
 
 
 def load_workflows(root: Path = WORKFLOWS) -> dict[str, Workflow]:
@@ -528,6 +541,7 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
                     "it may only be lowered (replay may match a longer recording)"
                 )
     spec = workflow.modes.get(mode, {})
+    _check_mode(workflow, mode, spec)
     if mode == "replay":
         if native_args.dataset_file is not None:
             raise UsageError(
@@ -780,7 +794,7 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
         policy = HOLD_POLICY
         environment += ["--episode_steps", UNBOUNDED_STEPS]
     else:
-        policy = _mode_policy(workflow, mode, spec)
+        policy = str(spec["policy"])
     checkpoint = _caller_path(args.checkpoint) if args.checkpoint else None
     if spec.get("checkpoint") == "required" and checkpoint is None and not args.policy_endpoint:
         raise UsageError(f"{workflow.name} {mode} needs --checkpoint: its task names no published checkpoint")

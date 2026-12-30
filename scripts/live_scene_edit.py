@@ -1945,7 +1945,11 @@ def _compare_captures(args: argparse.Namespace, expected: dict, actual: dict) ->
             image = captures / (re.sub(r"[^A-Za-z0-9_.-]+", "_", camera["name"]) + ".png")
             check["reopened_image"] = str(image)
             capture = argparse.Namespace(
-                prim_path=camera["reopened"], output_path=str(image), steps=args.steps, framing=framing
+                prim_path=camera["reopened"],
+                output_path=str(image),
+                steps=args.steps,
+                framing=framing,
+                timeout=args.timeout,
             )
             try:
                 code = _capture_viewport_code(capture) if viewport else _capture_camera_code(capture)
@@ -2124,14 +2128,41 @@ finally:
 """
 
 
+# Kit writes the picture on a thread of its own. On a DGX Spark that shared its GPU with the model, 20 updates were over
+# before the file was there: every capture was reported as failed, and nothing could be saved (NVBug 7184853,
+# WF-AI-023 at 783e15de). Such a late file could also pass for the next capture's. So each capture has a file of its
+# own, is waited for until it stops growing, and takes its place only then.
+TAKE_PICTURE = """
+capture_path = os.path.join(parent, ".capturing-" + str(time.time_ns()) + "-" + os.path.basename(output_path))
+viewport.schedule_capture(FileCapture(capture_path))
+app_utils.update_app(steps=STEPS)
+capture_deadline, capture_size = time.monotonic() + WAIT, 0
+while True:
+    current_size = os.path.getsize(capture_path) if os.path.isfile(capture_path) else 0
+    if current_size and current_size == capture_size:
+        break
+    capture_size = current_size
+    if time.monotonic() > capture_deadline:
+        raise RuntimeError("KIND capture did not create a non-empty file within WAIT s: " + output_path)
+    app_utils.update_app(steps=1)
+    time.sleep(0.1)
+os.replace(capture_path, output_path)
+"""
+
+
+def _picture(args: argparse.Namespace, kind: str, before: str = "") -> str:
+    """The code that takes one picture after ``before``, with nothing selected."""
+    wait = min(CAPTURE_WAIT_S, 0.6 * (args.timeout or CAPTURE_TIMEOUT_S))
+    code = "app_utils.update_app(steps=STEPS)\n" + before.strip("\n") + TAKE_PICTURE
+    return _without_selection(
+        code.replace("STEPS", str(int(args.steps))).replace("WAIT", f"{wait:g}").replace("KIND", kind)
+    )
+
+
 def _capture_camera_code(args: argparse.Namespace) -> str:
-    capture = _without_selection(f"""
-app_utils.update_app(steps={args.steps})
-viewport.schedule_capture(FileCapture(output_path))
-app_utils.update_app(steps={args.steps})
-""")
     return f"""
 import os
+import time
 import omni.usd
 from isaacsim.core.experimental.utils import app as app_utils
 from omni.kit.viewport.utility import get_active_viewport
@@ -2145,15 +2176,9 @@ output_path = {args.output_path!r}
 parent = os.path.dirname(output_path)
 if parent:
     os.makedirs(parent, exist_ok=True)
-previous_mtime = os.stat(output_path).st_mtime_ns if os.path.exists(output_path) else None
 viewport = get_active_viewport()
 viewport.camera_path = path
-{capture}
-if not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
-    raise RuntimeError("camera capture did not create a non-empty file: " + output_path)
-current_mtime = os.stat(output_path).st_mtime_ns
-if previous_mtime is not None and current_mtime == previous_mtime:
-    raise RuntimeError("camera capture did not update the existing file: " + output_path)
+{_picture(args, "camera")}
 print(
     "live_edit_complete captured_camera="
     + path
@@ -2165,8 +2190,7 @@ print(
 """
 
 
-VIEWPORT_CAPTURE = """
-app_utils.update_app(steps=STEPS)
+VIEWPORT_FRAMING = """
 source = UsdGeom.Camera(stage.GetPrimAtPath(viewport.camera_path))
 if not source:
     raise RuntimeError("active viewport has no camera; run set-view --eye <x,y,z> --target <x,y,z> first")
@@ -2176,17 +2200,15 @@ UsdGeom.Camera.Define(saved, "/Camera").SetFromCamera(
     source.GetCamera(Usd.TimeCode.Default()), Usd.TimeCode.Default()
 )
 framing = {"camera": saved.GetRootLayer().ExportToString(), "resolution": [int(v) for v in viewport.resolution]}
-viewport.schedule_capture(FileCapture(output_path))
-app_utils.update_app(steps=STEPS)
 """
 
 
 def _capture_viewport_code(args: argparse.Namespace) -> str:
-    capture = _without_selection(VIEWPORT_CAPTURE.replace("STEPS", str(int(args.steps))))
     return f"""
 import hashlib
 import json
 import os
+import time
 import omni.usd
 from isaacsim.core.experimental.utils import app as app_utils
 from omni.kit.viewport.utility import get_active_viewport
@@ -2196,7 +2218,6 @@ output_path = {args.output_path!r}
 parent = os.path.dirname(output_path)
 if parent:
     os.makedirs(parent, exist_ok=True)
-previous_mtime = os.stat(output_path).st_mtime_ns if os.path.exists(output_path) else None
 viewport = get_active_viewport()
 stage = omni.usd.get_context().get_stage()
 framing = {getattr(args, 'framing', None)!r}
@@ -2214,12 +2235,7 @@ if framing is not None:
     viewport.camera_path = "/OmniverseKit_Persp"
     viewport.fill_frame = False
     viewport.resolution = tuple(framing["resolution"])
-{capture}
-if not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
-    raise RuntimeError("viewport capture did not create a non-empty file: " + output_path)
-current_mtime = os.stat(output_path).st_mtime_ns
-if previous_mtime is not None and current_mtime == previous_mtime:
-    raise RuntimeError("viewport capture did not update the existing file: " + output_path)
+{_picture(args, "viewport", VIEWPORT_FRAMING)}
 with open(output_path, "rb") as stream:
     framing["image_sha256"] = hashlib.sha256(stream.read()).hexdigest()
 with open(output_path + ".viewport.json", "w", encoding="utf-8") as stream:
@@ -2325,6 +2341,10 @@ def _positive_float(raw: str) -> float:
 # (local-agent/agent-guidance.md:63). Loading an asset's USD can take longer than other edits (WF-AI-023 on DGX Spark,
 # Dec-19: add-known-asset surgical_table took over 30 s and was applied after the client gave up).
 DEFAULT_TIMEOUT_S = 30.0
+# A picture may take this long on a busy GPU, and Kit's answer a little longer.
+CAPTURE_WAIT_S = 60.0
+CAPTURE_TIMEOUT_S = 120.0
+CAPTURES = {"capture-camera", "capture-viewport", "verify-bake"}
 ASSET_LOAD_TIMEOUT_S = 120.0
 ASSET_LOADS = {"add-usd", "add-known-asset"}
 
@@ -2335,7 +2355,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--timeout",
         type=float,
         default=None,
-        help=f"seconds to wait for Kit (default {DEFAULT_TIMEOUT_S:g}; {ASSET_LOAD_TIMEOUT_S:g} for asset loads)",
+        help=f"seconds to wait for Kit (default {DEFAULT_TIMEOUT_S:g}; {ASSET_LOAD_TIMEOUT_S:g} for asset loads, "
+        f"{CAPTURE_TIMEOUT_S:g} for captures and verify-bake)",
     )
     parser.add_argument("--steps", type=int, default=20, help="render updates after this edit")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -2546,7 +2567,13 @@ def _join_negative_values(argv: list[str]) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(_join_negative_values(list(sys.argv[1:] if argv is None else argv)))
     if args.timeout is None:
-        args.timeout = ASSET_LOAD_TIMEOUT_S if args.command in ASSET_LOADS else DEFAULT_TIMEOUT_S
+        args.timeout = (
+            ASSET_LOAD_TIMEOUT_S
+            if args.command in ASSET_LOADS
+            else CAPTURE_TIMEOUT_S
+            if args.command in CAPTURES
+            else DEFAULT_TIMEOUT_S
+        )
     _refuse_evidence_output(args)
     if getattr(args, "size_xyz", None) is not None and any(value <= 0.0 for value in args.size_xyz):
         raise SystemExit("--size-xyz requires three positive values")

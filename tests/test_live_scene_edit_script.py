@@ -2573,13 +2573,15 @@ def test_a_negative_rotation_may_say_degrees(tmp_path, monkeypatch) -> None:
 
 
 @pytest.mark.parametrize("command", ["capture-camera", "capture-viewport"])
-@pytest.mark.parametrize("written", [True, False])
+@pytest.mark.parametrize("written", ["at once", "late", "never"])
 def test_a_capture_does_not_show_the_selection_outline(usd_stage, monkeypatch, tmp_path, command, written) -> None:
     """WF-AI-078 at 9c256478: the outline of the edited robot was in the live image only, so equal scenes mismatched."""
     module = _load_script()
     usd_stage.DefinePrim(CAMERA_PATH, "Camera")
     image, robot, seen = tmp_path / "view.png", "/World/envs/env_0/Robot", []
     selected = [robot]
+    image.write_bytes(b"the picture of an earlier capture")
+    pending = []
 
     class Selection:
         def get_selected_prim_paths(self):
@@ -2591,14 +2593,25 @@ def test_a_capture_does_not_show_the_selection_outline(usd_stage, monkeypatch, t
     class Viewport(_Viewport):
         camera_path, resolution, fill_frame = CAMERA_PATH, (64, 48), False
 
-        def schedule_capture(self, _capture):
+        def schedule_capture(self, capture):
             seen.append(list(selected))
-            if written:
-                image.write_bytes(b"png")
+            assert capture != str(image)  # a file that comes too late must not pass for the next capture's
+            if written == "at once":
+                Path(capture).write_bytes(b"png")
+            elif written == "late":  # WF-AI-023 at 783e15de: Kit wrote it after the 20 updates, in pieces
+                pending.extend(
+                    [lambda: None, lambda: Path(capture).write_bytes(b"p"), lambda: Path(capture).write_bytes(b"png")]
+                )
 
     context = SimpleNamespace(get_stage=lambda: usd_stage, get_selection=Selection)
     updates = []
-    app = SimpleNamespace(update_app=lambda steps: updates.append(list(selected)))
+
+    def update_app(steps):
+        updates.append(list(selected))
+        if steps == 1 and pending:
+            pending.pop(0)()
+
+    app = SimpleNamespace(update_app=update_app)
     for name, stub in {
         "omni": SimpleNamespace(usd=SimpleNamespace(get_context=lambda: context)),
         "omni.usd": SimpleNamespace(get_context=lambda: context),
@@ -2614,16 +2627,18 @@ def test_a_capture_does_not_show_the_selection_outline(usd_stage, monkeypatch, t
         "isaacsim.core.experimental.utils": SimpleNamespace(app=app),
     }.items():
         monkeypatch.setitem(sys.modules, name, stub)
-    argv = [command, "--output-path", str(image)] + (
+    argv = ["--timeout", "1", command, "--output-path", str(image)] + (
         ["--prim-path", CAMERA_PATH] if command == "capture-camera" else []
     )
     args = module.build_parser().parse_args(argv)
     code = compile(args.code_builder(args), command, "exec")
-    if written:
+    if written != "never":
         exec(code, {})  # noqa: S102 - the generated Kit script
+        assert image.read_bytes() == b"png"
     else:
-        with pytest.raises(RuntimeError, match="did not create a non-empty file"):
+        with pytest.raises(RuntimeError, match="did not create a non-empty file within 0.6 s"):
             exec(code, {})  # noqa: S102 - the generated Kit script
+        assert image.read_bytes() == b"the picture of an earlier capture"
     assert seen == [[]] and updates and not any(updates)
     assert selected == [robot]
     usd_stage.RemovePrim(CAMERA_PATH)

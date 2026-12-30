@@ -160,19 +160,31 @@ def test_a_malformed_declaration_is_named_not_a_traceback(tmp_path, text: str, m
 
 
 @pytest.mark.parametrize(
-    "spec,message",
+    "mode,spec,message",
     [
-        ({}, "names no policy.*policy: i4h_arena.policies.<module>.<Class>"),
-        ({"policy": "a.B", "server": {"stack": "gr00t_n16"}}, "needs server: {stack: <gr00t_n15,.*task: <name>}"),
-        ({"policy": "a.B", "server": {"stack": "gr00t", "task": "t"}}, "needs server: {stack: <gr00t_n15,"),
+        ("rule-based", {}, "names no policy.*policy: i4h_arena.policies.<module>.<Class>"),
+        ("rule-based", {"policy": {"a": 1}}, "names no policy"),
+        ("rule-based", {"args": None}, r"args is a list, such as args: \[a, b\]"),
+        (
+            "policy",
+            {"policy": "a.B", "server": {"stack": "gr00t_n16"}},
+            "needs server: {stack: <gr00t_n15,.*task: <name>}",
+        ),
+        ("policy", {"policy": "a.B", "server": {"stack": ["gr00t_n16"], "task": "t"}}, "needs server: {stack: <"),
+        ("policy", {"policy": "a.B", "server": {"stack": "gr00t", "task": "t"}}, "needs server: {stack: <"),
+        ("live", {"server": {"stack": "gr00t_n16"}}, "needs server: {stack: <"),
+        ("teleop", {}, r"names no device. Add devices: \[keyboard\], or xr: true"),
     ],
 )
-def test_an_incomplete_mode_says_what_to_add(spec, message: str) -> None:
-    workflow = run_workflow.Workflow("my_workflow", "x", specialty="hospital-automation-robotics", modes={"m": spec})
+def test_an_incomplete_mode_says_what_to_add(monkeypatch, mode, spec, message: str) -> None:
+    draft = run_workflow.Workflow(
+        "draft", "soarm_scissors", specialty="hospital-automation-robotics", modes={mode: spec}
+    )
+    monkeypatch.setattr(run_workflow, "load_workflows", lambda: {"draft": draft})
+    option = {"rule-based": "--rule-based", "policy": "--policy", "live": "--live", "teleop": "--teleop"}[mode]
     with pytest.raises(run_workflow.UsageError, match=message) as raised:
-        run_workflow._mode_policy(workflow, "m", spec)
-    assert "workflows/hospital-automation-robotics/my_workflow.yaml: mode 'm'" in str(raised.value)
-    assert run_workflow._mode_policy(workflow, "m", {"policy": "a.B"}) == "a.B"
+        run_workflow.plan(["draft", option], check_hardware=False)
+    assert f"workflows/hospital-automation-robotics/draft.yaml: mode '{mode}'" in str(raised.value)
 
 
 @pytest.mark.parametrize("second", ["scene: soarm_scissors\n", "scene: [\n"])
