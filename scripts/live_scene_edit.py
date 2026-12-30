@@ -1095,6 +1095,12 @@ def compared_verdict(reply: str) -> str | None:
         found.add(leading[1].upper())
     verdict = found.pop() if len(found) == 1 else None
     # A reply that says MATCH and names a MISMATCH anywhere contradicts itself.
+    # So does one whose verdict line says anything else ("VERDICT: NO MATCH").
+    if verdict == "MATCH" and (
+        re.search(r"(?i)\b(?:no|not(?: an?)?) match\b", reply)
+        or not all(re.match(r"\W*MATCH\b", line) for line in re.findall(r"(?im)\bverdict\b([^\n]*)", reply))
+    ):
+        return None
     named = re.sub(r"(?i)\b(?:no|not an?|without(?: an?| any)?)(?: \w+)? mismatch\b", "", reply)
     return None if verdict == "MATCH" and re.search(r"(?i)\bmismatch\b", named) else verdict
 

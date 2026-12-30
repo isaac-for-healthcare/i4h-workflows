@@ -19,7 +19,8 @@
     "Save the scene and authored pose into the owning source, then stop. Reopen in a fresh simulator process.",
     "Save this second edit to the owning source, stop, and reopen in a fresh simulator process.",
     "Save the scene before taking screenshots.",
-    "Save the scene before the screenshot."
+    "Save the scene before the screenshot.",
+    "Save this before taking a screenshot."
   ],
   "does_not_ask": [
     "Add a blue cube to my_workflow.",
@@ -55,6 +56,7 @@
     "Do not move the cube or save it.",
     "Do not move the cube, turn it or save it.",
     "Save the scene image.",
-    "Save the before screenshot."
+    "Save the before screenshot.",
+    "Save before and after screenshots."
   ]
 }

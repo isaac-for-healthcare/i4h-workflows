@@ -73,14 +73,14 @@ const REFUSED = new RegExp("\\b(?:not|never|no|without|neither|nor|avoid|skip|in
   "confirm)\\b|n't\\b|\\b(?:dont|cannot)\\b|\\b(?:stop|pause|hold)\\b.*\\bbefore\\b");
 const ALREADY_DONE = /\b(?:the|a|an|my|our|this|that|last|previously|already|was|were|been|i|we|you|they) $/;
 // "before" after an article names a thing ("the before screenshot"), elsewhere it starts another part of the sentence
-const WORD = "(?:(?:the|a|an|my|our|this|that) (?:before|after)\\b|" +
+const WORD = "(?:(?:the|a|an|my|our) (?:before|after)\\b|" +
   "(?!(?:in|into|to|onto|from|of|for|with|on|at|under|by|before|after|while|when|once)\\b)[\\w'-]+)";
 const UNRELATED = new RegExp(`^(?: ${WORD}){0,4}? ${OTHER_TARGET}\\b`);
 
 export function asksToPersist(words) {
   const text = unescape(words).replace(/["`\\]/g, "").toLowerCase().replace(/[ \t\r\f\v]+/g, " ");
   for (const raw of text.split(/(?<=[.!?])\s+|\n+/)) {
-    const sentence = raw.replace(/^[\s\-*+.,;:]+/, "").trim().replaceAll("go ahead and ", "go ahead ");
+    const sentence = raw.replace(/^[\s\-*+.,;:]+/, "").trim().replaceAll("go ahead and ", "go ahead ").replaceAll("before and after", "both");
     if ((sentence.endsWith("?") && !POLITE.test(sentence)) || QUESTION.test(sentence)) continue;
     let negated = false, carried = false;  // "do not move the cube or save it", "don't bake, save or persist it"
     for (const part of sentence.split(/[,;:]|\b(?=(?:but|then|and|or|nor)\b)/)) {
@@ -161,11 +161,11 @@ const ASKS_OFFLINE = /\b(?:offline|(?:no|non|without(?: an?| the)?|disable(?: th
 // file") do not count: "Add a cube in live mode. Do not save it." wrote the sources when no session was open.
 const ASKS_SOURCE = new RegExp("\\b(?:sources?|code|class|python|manifest|yaml|envcfg|env cfg|tasks?|(?:run|rule-based|policy|" +
   "teleop|replay|demo|control|these|following)(?: \\w+)? modes?|modes:|run modes?|polic(?:y|ies)|rewards?|observations?|objectives?|" +
-  "terminations?|success (?:conditions?|criteri(?:a|on)|rules?|terms?)|rule-based|revert|undo)\\b|\\.(?:py|ya?ml)\\b");
+  "terminations?|success (?:conditions?|criteri(?:a|on)|rules?|terms?)|rule-based|(?:revert|undo)\\b.*\\b(?:bake|baked|save|saved|commit|git))\\b|\\.(?:py|ya?ml)\\b");
 const NEGATES = /\b(?:not|never|no|without|un(?:changed|touched|modified)|leave|keep)\b|n't\b/;
 const NAMES_FILE = /\.(?:py|ya?ml)\b/;
 // A file the user points to, not one to change: "Use g1_cart.py as a reference."
-const POINTS_TO_FILE = /\bas (?:an? |the |your )?(?:reference|example|guide|template|model|basis)\b|^\s*(?:please )?(?:read|see|look|inspect|open|check|show|compare|refer|follow|run|use)\b/;
+const POINTS_TO_FILE = /\bas (?:an? |the |your )?(?:reference|example|guide|template|model|basis)\b|^\s*(?:please )?(?:read|see|look|inspect|open|check|show|compare|refer|follow|run|use (?:the )?[\w./-]+\.(?:py|ya?ml))\b/;
 
 // Whether the message asks for work in the sources other than a bake: a Task, a run mode, a named file, offline work.
 export function asksForSourceWork(userText) {
@@ -433,7 +433,8 @@ function helperEntry(words, at) {
 function sceneEntries(command, output, exit) {
   const text = String(command ?? "").replace(/\\\n/g, "");
   const found = [];
-  for (const words of shellCommands(text)) {
+  const commands = shellCommands(text).filter((words) => !/^(?:cd|pushd|popd|export|set|source|\.)$/.test(words[0] ?? ""));
+  for (const words of commands) {
     // a help page changes nothing, so it is not an edit the record should list
     if (words.includes("--help") || words.includes("-h") || words.at(-1) === "--version") continue;
     const at = helperAt(words);
@@ -450,7 +451,7 @@ function sceneEntries(command, output, exit) {
   const suites = found.filter((entry) => entry.tool === "tests" && !/\bruff\b/.test(entry.command)).length;
   const lines = String(output ?? "").split("\n").map((line) => line.trim());
   // Shared output lines are listed once: the first entry holds them, the others point to them.
-  return found.map((entry, index) => ({ ...entry, piped, chained, suites, exit: exit ?? null, shared: found.length > 1, seen: lines, lines: index ? [] : lines }));
+  return found.map((entry, index) => ({ ...entry, piped, chained, suites, exit: exit ?? null, shared: commands.length > 1, seen: lines, lines: index ? [] : lines }));
 }
 
 export const RECORD_HEADER = "Scene-edit record (from this turn's helper output):";
@@ -514,9 +515,11 @@ export function sceneRecord(log, skills = [], changed = null, asked = "") {
   const complete = new Set(), unclear = new Set();
   for (const entry of edits) {
     if (complete.has(entry) || unclear.has(entry)) continue;
-    const same = edits.filter((other) => other.seen === entry.seen && other.prim === entry.prim && (other.op === "remove") === (entry.op === "remove"));
-    const count = entry.seen.filter((line) => /^live_edit_complete\b/.test(line) && (!entry.shared ||
-      (!entry.prim || line.split(/[\s=]/).includes(entry.prim)) && / removed=/.test(line) === (entry.op === "remove"))).length;
+    const same = edits.filter((other) => other.seen === entry.seen && other.prim === entry.prim &&
+      ["remove", "set-view", "activate-camera"].every((op) => (other.op === op) === (entry.op === op)));
+    const field = { remove: "removed=", "set-view": "view=", "activate-camera": "active_camera=" }[entry.op] ?? "prim=";
+    const count = entry.seen.filter((line) => /^live_edit_complete\b/.test(line) && (!entry.shared || (line.includes(` ${field}`) &&
+      (entry.op === "set-view" || (entry.prim && line.split(/[\s=]/).includes(entry.prim)))))).length;
     if (count >= same.length || entry.chained) same.slice(0, count).forEach((other) => complete.add(other));
     else if (count) same.forEach((other) => unclear.add(other));
   }

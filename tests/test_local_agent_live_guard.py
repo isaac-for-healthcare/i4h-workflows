@@ -503,6 +503,62 @@ def test_a_local_agent_stop_does_not_discard_a_bake_the_user_asked_for(bridge_ch
     assert not list(state.glob("my_workflow.bake")) and not list(state.glob("my_workflow.stop-asked"))
 
 
+@pytest.mark.parametrize(
+    ("message", "stops"),
+    [
+        ("Create a scene with a table. Report the pose, but leave the bridge running.", False),
+        ("Add a cube. Do not stop the session.", False),
+        ("Have G1 walk forward and stop near the table.", False),
+        ("Place the cube close to it.", False),
+        ("Stop.", True),
+        ("Discard the edits.", True),
+        ("Close the live session.", True),
+    ],
+)
+def test_a_local_agent_stop_keeps_unsaved_edits_the_user_did_not_give_up(
+    bridge_checkout, live_pid, monkeypatch, message, stops
+) -> None:
+    """WF-AI-078 at caf51fee: told to leave the bridge running, the agent stopped it and lost every edit."""
+    root, state, _ = bridge_checkout
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    pid_file = state / "my_workflow.pid"
+    pid_file.write_text(f"{live_pid}\n")
+    (state / "user-message.txt").write_text(message + "\n")
+    (state / "live_edit.stamp").touch()
+    edited = pid_file.stat().st_mtime_ns + 1_000_000_000
+    os.utime(state / "live_edit.stamp", ns=(edited, edited))
+
+    result = _bridge(root, "stop", "my_workflow")
+
+    assert (result.returncode == 0) is stops, result.stderr
+    assert _alive(live_pid) is not stops
+    assert ("its live edits are not saved" in result.stderr) is not stops
+    if not stops:  # nothing is lost without an edit since the session opened
+        os.utime(state / "live_edit.stamp", ns=(1, 1))
+        assert _bridge(root, "stop", "my_workflow").returncode == 0
+
+
+def test_the_scene_the_user_asked_to_reopen_stays_open_once_verified(bridge_checkout, live_pid, monkeypatch) -> None:
+    root, state, run_dir = bridge_checkout
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    (state / "my_workflow.pid").write_text(f"{live_pid}\n")
+    (state / "user-message.txt").write_text("Save the scene, then stop. Reopen it in a fresh simulator process.\n")
+    (state / "user-message.id").write_text("ses_a:1\n")
+    (state / "my_workflow.stop-message").write_text("ses_a:1\n")  # the stop before the reopen
+    for name in ("live_scene.json", "bake_request.txt"):
+        (run_dir / name).write_text("{}\n")
+    (run_dir / "verify_bake.json").write_text('{"verified": true, "visual_checks": []}\n')
+    (state / "my_workflow.unverified-bake").write_text(f"{run_dir}\n")
+
+    refused = _bridge(root, "stop", "my_workflow")
+
+    assert refused.returncode == 1 and "asked to reopen" in refused.stderr
+    assert _alive(live_pid)
+    # a bake that did not verify needs another stop to be repaired; so does "Bake it and stop." at the end
+    (run_dir / "verify_bake.json").write_text('{"verified": false}\n')
+    assert _bridge(root, "stop", "my_workflow").returncode == 0
+
+
 def test_a_local_agent_stop_after_the_snapshot_runs_at_once(bridge_checkout, live_pid, monkeypatch) -> None:
     root, state, _ = bridge_checkout
     monkeypatch.setenv("I4H_LOCAL_AGENT", "1")

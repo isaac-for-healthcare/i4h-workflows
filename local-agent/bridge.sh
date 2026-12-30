@@ -33,6 +33,8 @@ run_file() { printf '%s/%s.run-dir\n' "$STATE_DIR" "$1"; }
 bake_file() { printf '%s/%s.bake\n' "$STATE_DIR" "$1"; }
 # Present once a stop was refused because the recorded bake had not been taken; the next stop goes ahead.
 stop_asked_file() { printf '%s/%s.stop-asked\n' "$STATE_DIR" "$1"; }
+# The user message whose stop request the scene's last stop answered.
+stopped_file() { printf '%s/%s.stop-message\n' "$STATE_DIR" "$1"; }
 apply_file() { printf '%s/%s.apply\n' "$STATE_DIR" "$1"; }
 applied_file() { printf '%s/%s.applied\n' "$STATE_DIR" "$1"; }
 baked_file() { printf '%s/%s.baked\n' "$STATE_DIR" "$1"; }
@@ -273,6 +275,52 @@ status_bridge() {
     return 1
 }
 
+# What the user's message of this turn says about the live session: "stop", "reopen" when it asks to open the scene
+# again after the stop, or nothing. "Stop near the table" and "do not stop" ask for no stop.
+stop_request() {
+    python3 - "$STATE_DIR/user-message.txt" <<'PY'
+import re
+import sys
+
+STOP = re.compile(
+    r"\b(?:stop|exit|quit|discard|restart|shut ?down|start over|(?:close(?! to)|end|finish|kill|reset)(?: \w+){0,3}? "
+    r"(?:session|bridge|simulator|simulation|scene|app|isaac|kit|it|everything))\b"
+    r"(?! (?:\w+ ){0,2}?(?:near|at|in front|before|beside|next to|within|upright|close to|when|once)\b)"
+)
+NEGATED = re.compile(r"(?:\b(?:not|never|without|no need to)|n['\u2019]t|\bdont)\b[^.!?;\n]*$")
+REOPEN = re.compile(r"\b(?:re-?open|restart|start (?:it |the \w+ )?again|fresh (?:\w+ )?(?:process|session|simulator))\b")
+text = open(sys.argv[1], encoding="utf-8").read().lower()
+stops = [found for found in STOP.finditer(text) if not NEGATED.search(text[: found.start()])]
+if stops:
+    print("reopen" if REOPEN.search(text, stops[-1].start()) else "stop")
+PY
+}
+
+# WF-AI-078 (NVBug 7184853): the user said to leave the bridge running, the agent stopped it at the end of the turn, and
+# every unsaved edit was gone. The next turn baked the empty scene that was left. agent-guidance.md asks to leave the
+# session running until the user says stop, so a Local Agent stop needs that when it would lose edits. A request to
+# stop and reopen is answered by one stop: the reopened scene stays open once its bake is verified.
+check_stop_asked() {
+    local workflow="$1" pid asked bake_dir
+    [[ "${I4H_LOCAL_AGENT:-}" == "1" && -s "$STATE_DIR/user-message.txt" ]] || return 0
+    pid="$(managed_pid "$workflow")" && kill -0 "$pid" 2>/dev/null || return 0
+    asked="$(stop_request)" || return 0
+    if [[ -z "$asked" && ! -s "$(baked_file "$workflow")" && "$STATE_DIR/live_edit.stamp" -nt "$(pid_file "$workflow")" ]]; then
+        echo "bridge: $workflow was not stopped: its live edits are not saved and the user did not ask to stop, so a stop" \
+            "would lose them. Leave the session running and say so in your reply; the user can go on editing, save or stop" \
+            "in the next message." >&2
+        return 1
+    fi
+    bake_dir="$(cat "$(unverified_file "$workflow")" 2>/dev/null || true)"
+    if [[ "$asked" == reopen && -s "$(stopped_file "$workflow")" ]] \
+        && cmp -s "$STATE_DIR/user-message.id" "$(stopped_file "$workflow")" \
+        && has_bake "$bake_dir" && [[ -z "$(bake_unverified "$bake_dir")" ]]; then
+        echo "bridge: $workflow was not stopped: this is the scene the user asked to reopen, and its bake is verified. Leave" \
+            "it running and say so in your reply." >&2
+        return 1
+    fi
+}
+
 stop_bridge() {
     local workflow="$1" pid baked="" run_dir
     validate_workflow "$workflow"
@@ -300,6 +348,7 @@ stop_bridge() {
             "are unchanged"
     fi
     rm -f "$(pid_file "$workflow")" "$(bake_file "$workflow")" "$(baked_file "$workflow")" "$(stop_asked_file "$workflow")"
+    cp -f "$STATE_DIR/user-message.id" "$(stopped_file "$workflow")" 2>/dev/null || true
     echo "bridge: stopped scene=$workflow"
     run_dir="$(cat "$(run_file "$workflow")" 2>/dev/null || true)"
     if [[ -s "$(apply_file "$workflow")" ]]; then
@@ -384,14 +433,14 @@ REFUSED = re.compile(
 DONE = re.compile(r"\b(?:the|a|an|my|our|this|that|last|previously|already|was|were|been|i|we|you|they) $")
 ASKS = re.compile(rf"\b{VERB}\b")
 # "before" after an article names a thing ("the before screenshot"), elsewhere it starts another part of the sentence
-WORD = rf"(?:(?:the|a|an|my|our|this|that) (?:before|after)\b|(?!{PREPOSITION}\b)[\w'-]+)"
+WORD = rf"(?:(?:the|a|an|my|our) (?:before|after)\b|(?!{PREPOSITION}\b)[\w'-]+)"
 UNRELATED = re.compile(rf"^(?: {WORD}){{0,4}}? {OTHER}\b")
 
 text = sys.argv[1].replace("\u2018", "'").replace("\u2019", "'")
 text = re.sub(r"[ \t\r\f\v]+", " ", re.sub(r'["`\u201c\u201d\\]', "", text).lower())
 for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
     sentence = re.sub(r"^[\s\-*+.,;:]+", "", sentence).strip()
-    sentence = sentence.replace("go ahead and ", "go ahead ")
+    sentence = sentence.replace("go ahead and ", "go ahead ").replace("before and after", "both")
     polite = POLITE.search(sentence)
     if (sentence.endswith("?") and not polite) or QUESTION.search(sentence):
         continue
@@ -515,6 +564,7 @@ case "$command" in
     stop)
         [[ "$#" -eq 2 ]] || { usage; exit 2; }
         check_bake_taken "$workflow"
+        check_stop_asked "$workflow"
         stop_bridge "$workflow"
         ;;
     rundir)

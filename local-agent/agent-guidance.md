@@ -78,7 +78,7 @@ An edit request is live-only unless the user explicitly asks to bake, save, or p
    scaffold's ground and light in place.
    For an existing scene without that scaffold, bake each robot as `authoring_info.py snapshot` lists it under `bake_plan.robots`: its registered embodiment built in the scene class with the snapshot pose, as the listed pattern scenes do, and its manifest names; never as a USD asset in the asset source. If a bake step refuses, do what its message says (for example, check the named camera again) and repeat that step; the bake is not done until the sources are patched and `verify-bake` has run.
    `bridge.sh bake` only records the request; nothing is saved until the export and the snapshot have succeeded. When the user asks to bake and stop, take both before the stop.
-5. When the user says stop or exit, stop the managed live session with `./local-agent/bridge.sh stop <scene>`, never with `pkill`, `killall` or a kill by name; without a bake, report that the live-only edits were discarded and source is unchanged. Until then, leave the simulator and bridge running when you return control. Baking does not imply stop.
+5. When the user says stop or exit, stop the managed live session with `./local-agent/bridge.sh stop <scene>`, never with `pkill`, `killall` or a kill by name; without a bake, report that the live-only edits were discarded and source is unchanged. Until then, leave the simulator and bridge running when you return control; `bridge.sh stop` refuses a stop the user did not ask for while edits are unsaved. Baking does not imply stop.
 
 The scene-edit record at the end of a reply is added from the helpers' output. Never write one yourself.
 

@@ -144,7 +144,8 @@ export class RunEvidence {
         const match = word.match(assignment);
         if (match) state.variables.set(match[1], this.expand(match[2], state.variables));
       }
-      if (name === "cd" && argv[0] && !argv[0].startsWith("-")) state.cwd = resolve(state.cwd, this.expand(argv[0], state.variables));
+      const folder = name === "cd" ? argv.find((word) => !/^-/.test(word)) : "";  // "cd -- scenes"
+      if (folder) state.cwd = resolve(state.cwd, this.expand(folder, state.variables));
       if (isPipelineCommand(words)) {
         for (let i = 0; i < words.length; i++) {
           const path = words[i] === "--run-dir" ? words[i + 1] : words[i].startsWith("--run-dir=") ? words[i].slice(10) : null;

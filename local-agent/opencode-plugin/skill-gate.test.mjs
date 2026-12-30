@@ -1287,10 +1287,10 @@ test("only a request to save the scene counts as one, as in bridge.sh (NVBug 708
 test("a live-only request is not a request to change the sources (NVBug 7083316)", () => {
   for (const text of ["Add a cube in live mode. Do not save it.", "Add a blue cube and test it live.", "Save a screenshot of the cube.",
     "Add a cube live-only for the reach task.", "Move the cart live for the reach task. Do not save it.", "Move the cart for the reach task.",
-    "Use g1_cart.py as a reference. Move the cart live. Do not save it.", "Add a cube for the reach task. Do not save it.", "Add a cube; do not touch my_workflow.py."]) assert.equal(asksForSourceChange(text), false, text);
+    "Undo the last edit. Do not save it.", "Use g1_cart.py as a reference. Move the cart live. Do not save it.", "Add a cube for the reach task. Do not save it.", "Add a cube; do not touch my_workflow.py."]) assert.equal(asksForSourceChange(text), false, text);
   for (const text of ["Continue authoring my_workflow with a rule-based G1 reach-table Task.",
     "Define the goal and success condition for my_workflow.", "Add these run modes to my_workflow:\n  - rule-based",
-    "Add a rule-based task to my_workflow. Do not bake the live edits.", "Change the light in my_workflow.py.", 'Add a table, then "Bake all changes and stop."']) assert.equal(asksForSourceChange(text), true, text);
+    "Add a rule-based task to my_workflow. Do not bake the live edits.", "Use ClinicWalkTask in clinic_walk.py.", "Undo the last bake.", "Change the light in my_workflow.py.", 'Add a table, then "Bake all changes and stop."']) assert.equal(asksForSourceChange(text), true, text);
 });
 
 // A checkout with one scaffold; `live` opens its session with this process as the simulator.
@@ -1342,7 +1342,7 @@ test("changing the shell's directory does not lift the scene guard (NVBug 708331
     await assert.rejects(run("bash", { command: "cd -- arena/i4h_arena/scenes && sed -i s/a/b/ my_workflow.py" }), refused);
     await run("bash", { command: "cd arena/i4h_arena/scenes && nl -ba my_workflow.py" });
     await assert.rejects(run("bash", { command: "cd arena/i4h_arena/scenes; echo x >my_workflow.py" }), refused);
-    await run("bash", { command: "cd arena" });
+    await run("bash", { command: "cd -- arena" });
     await assert.rejects(run("bash", { command: "sed -i s/a/b/ i4h_arena/scenes/my_workflow.py" }), refused);
     await assert.rejects(run("edit", { filePath: join(root, "arena/i4h_arena/scenes/my_workflow.py") }), refused);
     await assert.rejects(run("edit", { filePath: "arena/i4h_arena/scenes/my_workflow.py", workdir: join(root, "arena") }), refused);
@@ -1427,6 +1427,9 @@ test("the record lists an edit as applied only when the helper said so (NVBug 70
   await ran(`${live} set-transform --prim-path /World/F --position 0,0,0 || ${live} add-cube --prim-path /World/F`, "missing prim: /World/F\nlive_edit_complete prim=/World/F");
   await ran("pytest -q || ./run.sh w --policy --episodes 1", "3 passed");
   await ran("uvx ruff==0.5.2 --version", "ruff 0.5.2");
+  await ran(`${live} add-cube --prim-path /World/G && ${live} set-view --eye 1,2,3`, "live_edit_complete prim=/World/G\nerror: --target is required", 2);
+  await ran("test -x arena/.venv/bin/python && ./run.sh w --episodes 1 || echo 'Cannot run'", "Cannot run");
+  await ran("cd arena && ./run.sh w --episodes 2", "2/2 episodes succeeded");
   await ran("./local-agent/bridge.sh stop other", "bridge: stopped scene=other");
   await ran(`${live} verify-bake --workflow w --snapshot s.json --check 'Same?'`, "verify-bake: w has not been reopened", 1);
   await ran("./local-agent/bridge.sh stop w", "bridge: stopped scene=w");
@@ -1434,12 +1437,14 @@ test("the record lists an edit as applied only when the helper said so (NVBug 70
   await ran("./local-agent/bridge.sh stop other", "bridge: no managed session for other");
   const output = { text: "Done." };
   await hooks["experimental.text.complete"]({ sessionID: "ses_a" }, output);
-  for (const line of ["Edits applied live: add-cube /World/B; remove /World/C; add-cube /World/E; failed (inspect before the next edit, part of one may show): " +
-    "remove /World/D; set-transform /World/E; " +
+  for (const line of ["Edits applied live: add-cube /World/B; remove /World/C; add-cube /World/E; add-cube /World/G; failed (inspect before the next edit, part of one may show): " +
+    "remove /World/D; set-transform /World/E; set-view; " +
     "no completion printed, outcome unknown (inspect it): set-transform /World/A; set-transform /World/F; add-cube /World/F.",
     "verify-bake: run without a verdict (exit 1): verify-bake: w has not been reopened.",
     "Dynamic rollout: ./run.sh w --rule-based --episodes 1 (one of several commands in a call that ended with exit 1; it may have failed or not run); " +
-    "./run.sh w --policy --episodes 1 (one of several commands in a call that ended with exit 0; it may have failed or not run).",
+    "./run.sh w --policy --episodes 1 (one of several commands in a call that ended with exit 0; it may have failed or not run); " +
+    "./run.sh w --episodes 1 (one of several commands in a call that ended with exit 0; it may have failed or not run); " +
+    "./run.sh w --episodes 2 (exit 0; 2/2 episodes succeeded).",
     "Stop: bridge: stopped scene=other | bridge: stopped scene=w | session left running: w.",
     "Unresolved mismatches: the last verify-bake ended without a verdict."]) assert.ok(output.text.includes(line), `${line}\n${output.text}`);
 });
