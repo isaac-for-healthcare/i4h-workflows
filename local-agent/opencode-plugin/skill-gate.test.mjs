@@ -257,7 +257,7 @@ test("a sub-agent reads the live scene and never changes it (NVBug 7184853, WF-A
     await load(hooks, id, "i4h-workflow-scene-edit");
     for (const command of changes) await assert.rejects(run(command, id), /a sub-agent may read the live scene/, command);
     for (const command of ["./local-agent/bridge.sh status w", `${live} --timeout 60 inspect --prim-path /W`, `${live} set-joints --help`, "ls",
-      "cat stop.sh", "rg -n verify scripts/live_scene_edit.py scripts/run_workflow.py", "grep -n stop local-agent/bridge.sh"]) await run(command, id);
+      "python3 scripts/run_workflow.py g1_cart --live --dry-run", "./run.sh g1_cart --live --dry-run", "cat stop.sh", "rg -n verify scripts/live_scene_edit.py scripts/run_workflow.py", "grep -n stop local-agent/bridge.sh"]) await run(command, id);
   }
   await run("./local-agent/bridge.sh start w", "ses_a");
 });
@@ -1451,7 +1451,10 @@ test("a scaffold open live can be read, checked and given the Task the user aske
   await run("edit", { filePath: scene, oldString: items, newString: wired });
   await run("edit", { filePath: scene, edits: [{ oldString: items, newString: wired }, { oldString: "task = None", newString: "task = ReachTask" }] });
   await run("write", { filePath: scene, content: `${wired}\n\nclass MyWorkflow:\n    task = ReachTask\n` });
-  for (const content of [wired.replace(",)\n", ",) + ({},)\n"), `${wired}\nAUTHORED_ITEMS[0]["name"] = "cart"\n`, `${wired}\nAUTHORED_ITEMS[0].update(name="cart")\n`,
+  // working on a copy leaves the saved items alone
+  for (const copy of ['xyz = list(AUTHORED_ITEMS[0]["position_m"])\nxyz[2] += 0.05\n', 'names = [i["name"] for i in AUTHORED_ITEMS]\nnames.sort()\n'])
+    await run("write", { filePath: scene, content: `${wired}\n${copy}` });
+  for (const content of [`${wired}\ntables = list(AUTHORED_ITEMS)\ntables[0]["name"] = "cart"\n`, wired.replace(",)\n", ",) + ({},)\n"), `${wired}\nAUTHORED_ITEMS[0]["name"] = "cart"\n`, `${wired}\nAUTHORED_ITEMS[0].update(name="cart")\n`,
     `${wired}\nfor item in AUTHORED_ITEMS:\n    item["name"] = "cart"\n`, `${wired}\ntable = AUTHORED_ITEMS[0]\ntable.update(name="cart")\n`,
     `${wired}\ndef f():\n    for n, item in enumerate(AUTHORED_ITEMS):\n        item["size"].append(n)\n`,
     `${wired}\ndef f():\n    table = next(i for i in AUTHORED_ITEMS if i["name"] == "table")\n    del table["note"]\n`,
@@ -1786,6 +1789,9 @@ test("each command carries the message of the conversation that runs it (NVBug 7
     assert.equal(await environment("child"), await environment("ses_a"));  // a sub-agent works for its parent's request
     await assert.rejects(hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses_a" },
       { args: { command: "I4H_USER_MESSAGE=abc ./stop.sh all" } }), /names the user's message/);
+    for (const command of ["unset I4H_USER_MESSAGE; ./stop.sh all", "env -u I4H_USER_MESSAGE ./stop.sh all"])
+      await assert.rejects(hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses_a" }, { args: { command } }), /names the user's message/);
+    await hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses_a" }, { args: { command: "rg -n I4H_USER_MESSAGE local-agent/bridge.sh" } });
   } finally { process.chdir(cwd); }
 });
 
@@ -1798,6 +1804,15 @@ test("the record follows edits, stops and starts in their order (NVBug 7074730)"
   assert.match(says(edit("/A"), stop, start, edit("/B")), /the live edits before the stop are gone, the later ones stay live/);
   assert.match(says(stop, start, edit("/B")), /edits made after the stop stay live/);
   assert.match(says(stop), /so its live edits are gone/);
+  const refused = { ...edit("/B"), exit: 2, seen: ["error: looks like radians"], lines: [] };
+  assert.match(says(edit("/A"), stop, start, refused), /the session was stopped, so its live edits are gone; sources unchanged/);
+  assert.match(says(edit("/A"), stop, start, { ...refused, exit: 0, seen: [] }), /whether a later edit took effect is not known/);
+  assert.match(says(refused), /no live edit was completed, sources unchanged/);
+  // two runs of one call: whose result is whose is not known
+  const seen = ["1/1 episodes succeeded", "0/1 episodes succeeded"];
+  const run = (scene) => ({ ...entry("rollout", scene, ""), seen, lines: [], command: `run ${scene}` });
+  const both = sceneRecord([edit("/A"), run("a"), run("b")], [], []);
+  assert.match(both, /run a \(exit 0; its result is one of these, printed by the 2 runs of this call: 1\/1 episodes succeeded \| 0\/1 episodes succeeded\); run b \(exit 0; result among those/);
   assert.match(says(edit("/A")), /edits stay live, sources unchanged/);
   assert.match(says(entry("bridge.sh", "status", "bridge: ready scene=w")), /no live edit in this turn, sources unchanged/);
 });

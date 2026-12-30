@@ -314,7 +314,7 @@ status_bridge() {
 # it for each shell command, because another conversation in this checkout may write its own message at any moment; one
 # that is named and not there allows nothing.
 USER_MESSAGE="$STATE_DIR/user-message"
-[[ -z "${I4H_USER_MESSAGE:-}" ]] || USER_MESSAGE="$STATE_DIR/messages/${I4H_USER_MESSAGE//[^0-9a-f]/}"
+[[ -z "${I4H_USER_MESSAGE:-}" ]] || USER_MESSAGE="$STATE_DIR/messages/${I4H_USER_MESSAGE//[^0-9a-z]/}"
 
 # What user_request.py reads in the user's message of this turn (or in the text on standard input, with "-"): its
 # "stop", "bake" or, for the words given, "words" answer. The OpenCode plugin asks the same reader.

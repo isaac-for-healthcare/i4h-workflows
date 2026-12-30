@@ -189,7 +189,7 @@ export function subagentLiveChange(command) {
   return shellCommands(command).some((words) => {
     if (words.some((word) => /^(?:-h|--help)$/.test(word))) return false;
     if (stopAt(words) >= 0) return true;
-    if (isRollout(words) >= 0) return words.some((word) => /^--live(?:=|$)/.test(word)) || modeOf(words) === "live";
+    if (isRollout(words) >= 0) return !words.includes("--dry-run") && (words.some((word) => /^--live(?:=|$)/.test(word)) || modeOf(words) === "live");
     const at = helperAt(words);
     if (at < 0) return false;
     const { tool, op } = helperEntry(words, at);
@@ -571,8 +571,12 @@ export function sceneRecord(log, skills = [], changed = null, asked = "", early 
   const applied = find(/^apply_authored_snapshot (?:applied|would apply):/);
   const refusedApply = find(/^apply_authored_snapshot: /);
   const tests = log.filter((entry) => entry.tool === "tests");
-  const rollouts = log.filter((entry) => entry.tool === "rollout").map((entry) => {
-    const result = entry.lines.filter((line) => /\d+\/\d+ episodes succeeded/.test(line)).slice(-1)[0];
+  const rollouts = log.filter((entry) => entry.tool === "rollout").map((entry, _, runs) => {
+    // Runs of one call share its output, and a summary does not name its run: they are given once, for all of them.
+    const same = runs.filter((other) => other.seen === entry.seen);
+    const counts = entry.seen.filter((line) => /\d+\/\d+ episodes succeeded/.test(line));
+    const result = same.length === 1 ? counts.at(-1) : !counts.length ? undefined : same[0] === entry ?
+      `its result is one of these, printed by the ${same.length} runs of this call: ${counts.join(" | ")}` : "result among those of the run before it";
     return `${entry.command} ${result ? outcome(entry).replace(/\)$/, `; ${result})`) : outcome(entry)}`;
   });
   const visual = find(/^(?:vlcheck verdict: |visual validation (?:deferred|unverified): )/);
@@ -630,10 +634,12 @@ export function sceneRecord(log, skills = [], changed = null, asked = "", early 
   // A stop ends the edits made before it, also when the scene was opened again since. Of a session edited in an earlier
   // turn only the stop is known here.
   const lastStop = log.findLastIndex((entry) => entry.seen.some((line) => /^bridge: stopped scene=/.test(line)) && entry.op === "stop");
-  const after = edits.filter((entry) => log.indexOf(entry) > lastStop).length;
-  const liveLeft = !stopped.length ? (edits.length ? "edits stay live, " : "no live edit in this turn, ") :
-    !after ? "the session was stopped, so its live edits are gone; " :
-      after < edits.length ? "the live edits before the stop are gone, the later ones stay live; " : "edits made after the stop stay live; ";
+  const live = edits.filter((entry) => completed(entry) && !timedOut(entry)), later = (entry) => log.indexOf(entry) > lastStop;
+  const unsure = edits.some((entry) => later(entry) && !live.includes(entry) && !(failure(entry) && !timedOut(entry)));
+  const liveLeft = !stopped.length ? (live.length ? "edits stay live, " : unsure ? "whether an edit took effect is not known, " :
+    edits.length ? "no live edit was completed, " : "no live edit in this turn, ") :
+    live.some(later) ? (live.every(later) ? "edits made after the stop stay live; " : "the live edits before the stop are gone, the later ones stay live; ") :
+      `the session was stopped, so its live edits are gone; ${unsure ? "whether a later edit took effect is not known; " : ""}`;
   const unbaked = !changed ? "" : changed.length ? "; sources changed without a bake (see Owning sources)" :
     `; ${liveLeft}sources unchanged`;
   return [RECORD_HEADER,
@@ -802,7 +808,7 @@ export async function executionPolicy({ client } = {}) {
       }
       if (input.tool !== "bash") return;
       const command = String(args.command ?? "");
-      if (/\bI4H_USER_MESSAGE\b/.test(command)) throw new Error("i4h execution guard: I4H_USER_MESSAGE names the user's message " +
+      if (/\bI4H_USER_MESSAGE=|\b(?:unset|env|read)\b[^;&|\n]*\sI4H_USER_MESSAGE\b/.test(command)) throw new Error("i4h execution guard: I4H_USER_MESSAGE names the user's message " +
         "and is set for each command; run it without changing that variable.");
       const normalized = command.replace(/\\\n/g, "");
       const requests = bakeRequests(normalized);

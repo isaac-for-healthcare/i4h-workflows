@@ -2549,7 +2549,6 @@ def test_a_rotated_robot_reports_whether_it_still_stands(usd_stage, monkeypatch,
         ("0,0,0.001", None),
         ("0,0,12.5664", None),
         ("0,0,1.57deg", None),
-        ("-1.57,0,0deg", None),
     ],
 )
 def test_a_rotation_in_radians_is_refused_with_its_degrees(capsys, given, degrees) -> None:
@@ -2563,6 +2562,14 @@ def test_a_rotation_in_radians_is_refused_with_its_degrees(capsys, given, degree
     with pytest.raises(SystemExit):
         module.build_parser().parse_args(argv)
     assert f"looks like radians, and this option takes degrees: use {degrees}" in capsys.readouterr().err
+
+
+def test_a_negative_rotation_may_say_degrees(tmp_path, monkeypatch) -> None:
+    """As its own argument: argparse takes "-1.57,0,0deg" for an option unless it is joined to --rotation."""
+    module = _load_script()
+    sent = _fake_checkout(tmp_path, module, monkeypatch)
+    module.main(["set-transform", "--prim-path", "/World/envs/env_0/Table", "--rotation", "-1.57,0,0deg"])
+    assert len(sent) == 1
 
 
 @pytest.mark.parametrize("command", ["capture-camera", "capture-viewport"])

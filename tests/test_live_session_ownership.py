@@ -404,7 +404,7 @@ def test_a_local_agent_stop_sh_keeps_unsaved_live_edits(checkout):
         (state / "user-message.txt").write_text("Stop the bridge.\n")
         (state / "messages").mkdir()
         (state / "messages/ab12.txt").write_text("Leave the bridge running.\n")
-        for named in ("ab12", "0000"):  # a message that is named and missing allows nothing
+        for named in ("ab12", "0000", "none"):  # a message that is named and missing allows nothing
             refused = stop_sh("edited", I4H_LOCAL_AGENT="1", I4H_USER_MESSAGE=named)
             assert refused.returncode == 1 and "not saved" in refused.stderr, refused
         # The user's own stop goes through, and a person at the terminal is not asked.

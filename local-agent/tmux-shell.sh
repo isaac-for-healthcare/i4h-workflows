@@ -227,8 +227,9 @@ claim_dir="${RUNDIR}/claim.${id}"
     # A slow pane may read both the first line and the one typed again: only the first that starts runs the command.
     printf 'if mkdir %q 2>/dev/null; then\n' "${claim_dir}"
     printf 'export I4H_BAKE_SNAPSHOT_RECEIPT=%q\n' "${snapshot_receipt}"
-    # The user's message this command answers, for bridge.sh; the pane outlives the call, so it is set each time.
-    printf 'export I4H_USER_MESSAGE=%q\n' "${I4H_USER_MESSAGE:-}"
+    # The user's message this command answers, for bridge.sh; the pane outlives the call, so it is set each time;
+    # "none" names no message, so it allows nothing, whatever another conversation has said.
+    printf 'export I4H_USER_MESSAGE=%q\n' "${I4H_USER_MESSAGE:-none}"
     printf 'touch %q\n' "${started_file}"
     printf '{ source %q ; } > %q 2>&1\n' "${cmd_file}" "${output_file}"
     # shellcheck disable=SC2016 # $? is for the pane's shell

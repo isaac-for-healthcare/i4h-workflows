@@ -609,7 +609,7 @@ def test_each_command_gets_the_message_it_answers(bake_session):
     _, _, env = bake_session
     show = 'echo "message=[${I4H_USER_MESSAGE:-}]"'
     for named in ("ab12", "cd34", ""):
-        assert f"message=[{named}]" in _bake_command(show, env | {"I4H_USER_MESSAGE": named}).stdout
+        assert f"message=[{named or 'none'}]" in _bake_command(show, env | {"I4H_USER_MESSAGE": named}).stdout
 
 
 def test_successful_snapshot_consumes_request_even_if_a_later_command_fails(bake_session):
@@ -623,7 +623,9 @@ def test_successful_snapshot_consumes_request_even_if_a_later_command_fails(bake
 def test_queued_snapshot_checks_authorization_after_acquiring_the_lock(tmp_path, bake_session):
     state, command, env = bake_session
     (state / "my_workflow.bake").unlink()
-    (state / "user-message.txt").write_text("Bake it.\n")  # the plugin records the user's message (NVBug 7083316)
+    (state / "messages").mkdir(exist_ok=True)
+    (state / "messages/ab12.txt").write_text("Bake it.\n")  # the plugin records the user's message (NVBug 7083316)
+    env = env | {"I4H_USER_MESSAGE": "ab12"}
     agent = tmp_path / "local-agent"
     agent.mkdir()
     for name in ("bridge.sh", "user_request.py"):

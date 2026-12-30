@@ -48,39 +48,39 @@ def _assignments(tree: ast.Module) -> list[str]:
     return found
 
 
-PASSES_ITEMS = {"enumerate", "filter", "iter", "list", "next", "reversed", "sorted", "tuple", "zip"}
+# A saved item (or a part of one) under any name must not be changed in place. A new container that holds saved items,
+# such as ``list(item["position_m"])``, may be; what it holds is saved again.
+NEW, SAVED = 1, 2
+COLLECTS = {"dict", "enumerate", "filter", "iter", "list", "reversed", "set", "sorted", "tuple", "zip"}
 SCOPES = ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | ast.ClassDef
 
 
-def _refers(node: ast.AST | None, names: set[str]) -> bool:
-    """Whether the value can be a saved item, or a part of one, under another name."""
+def _kind(node: ast.AST | None, names: dict[str, int]) -> int:
+    """SAVED when the value can be a saved item or a part of one, NEW for a new container of them, else 0."""
     if isinstance(node, ast.Attribute | ast.Subscript | ast.Starred):
-        return _refers(node.value, names)
+        return SAVED if _kind(node.value, names) else 0
     if isinstance(node, ast.Name):
-        return node.id in names
+        return names.get(node.id, 0)
     if isinstance(node, ast.IfExp):
-        return _refers(node.body, names) or _refers(node.orelse, names)
-    if isinstance(node, ast.Tuple | ast.List):
-        return any(_refers(item, names) for item in node.elts)
+        return max(_kind(node.body, names), _kind(node.orelse, names))
     if isinstance(node, ast.BoolOp):
-        return any(_refers(value, names) for value in node.values)
+        return max(_kind(value, names) for value in node.values)
     if isinstance(node, ast.NamedExpr):
-        return _refers(node.value, names)
+        return _kind(node.value, names)
+    if isinstance(node, ast.Tuple | ast.List):
+        return NEW if any(_kind(item, names) for item in node.elts) else 0
     if isinstance(node, ast.GeneratorExp | ast.ListComp):
-        inner = set(names)
+        inner = dict(names)
         for loop in node.generators:
-            if _refers(loop.iter, inner):
-                inner |= _names(loop.target)
-        return _refers(node.elt, inner)
+            if _kind(loop.iter, inner):
+                inner |= dict.fromkeys(_names(loop.target), SAVED)
+        return NEW if _kind(node.elt, inner) else 0
     if isinstance(node, ast.Call):
-        if isinstance(node.func, ast.Name):
-            return node.func.id in PASSES_ITEMS and any(_refers(value, names) for value in node.args)
-        return (
-            isinstance(node.func, ast.Attribute)
-            and node.func.attr in {"get", "items", "values"}
-            and _refers(node.func.value, names)
-        )
-    return False
+        if isinstance(node.func, ast.Name) and any(_kind(value, names) for value in node.args):
+            return SAVED if node.func.id == "next" else NEW if node.func.id in COLLECTS else 0
+        if isinstance(node.func, ast.Attribute) and _kind(node.func.value, names):
+            return {"get": SAVED, "copy": NEW, "items": NEW, "values": NEW}.get(node.func.attr, 0)
+    return 0
 
 
 def _names(target: ast.AST) -> set[str]:
@@ -98,26 +98,33 @@ def _own_nodes(scope: ast.AST) -> list[ast.AST]:
     return found
 
 
-def _alias_changes(scope: ast.AST, outer: set[str]) -> int:
+def _alias_changes(scope: ast.AST, outer: dict[str, int]) -> int:
     """How often an item is changed in place through a loop variable or another name for it."""
-    nodes, names = _own_nodes(scope), set(outer)
-    size = -1
-    while size != len(names):  # a name can be bound from a name bound further down
-        size = len(names)
+    nodes, names = _own_nodes(scope), dict(outer)
+    before = None
+    while before != names:  # a name can be bound from a name bound further down
+        before = dict(names)
         for node in nodes:
-            if isinstance(node, ast.Assign) and _refers(node.value, names):
-                for target in node.targets:
-                    names |= _names(target) if isinstance(target, ast.Name | ast.Tuple | ast.List) else set()
-            elif isinstance(node, ast.AnnAssign | ast.NamedExpr) and _refers(node.value, names):
-                names |= _names(node.target) if isinstance(node.target, ast.Name) else set()
-            elif isinstance(node, ast.For | ast.AsyncFor | ast.comprehension) and _refers(node.iter, names):
-                names |= _names(node.target)
+            if isinstance(node, ast.Assign | ast.AnnAssign | ast.NamedExpr):
+                targets, kind = (
+                    node.targets if isinstance(node, ast.Assign) else [node.target],
+                    _kind(node.value, names),
+                )
+            elif isinstance(node, ast.For | ast.AsyncFor | ast.comprehension):
+                targets, kind = [node.target], SAVED if _kind(node.iter, names) else 0
+            else:
+                continue
+            for target in targets if kind else []:
+                if isinstance(target, ast.Name):
+                    names[target.id] = max(names.get(target.id, 0), kind)
+                elif isinstance(target, ast.Tuple | ast.List):
+                    names |= dict.fromkeys(_names(target), SAVED)
     count = 0
     for node in nodes:
         if isinstance(node, ast.Attribute | ast.Subscript) and isinstance(node.ctx, ast.Store | ast.Del):
-            count += _root(node) != NAME and _refers(node.value, names)
+            count += _root(node) != NAME and _kind(node.value, names) == SAVED
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in MUTATORS:
-            count += _root(node.func) != NAME and _refers(node.func.value, names)
+            count += _root(node.func) != NAME and _kind(node.func.value, names) == SAVED
         elif isinstance(node, SCOPES):
             count += _alias_changes(node, names)
     return count
@@ -125,7 +132,7 @@ def _alias_changes(scope: ast.AST, outer: set[str]) -> int:
 
 def _changes(tree: ast.Module) -> int:
     """How often the name, or a part of its value, is assigned, deleted or changed in place anywhere."""
-    count = _alias_changes(tree, {NAME})
+    count = _alias_changes(tree, {NAME: SAVED})
     for node in ast.walk(tree):
         if isinstance(node, ast.Name | ast.Attribute | ast.Subscript) and isinstance(node.ctx, ast.Store | ast.Del):
             count += _root(node) == NAME
