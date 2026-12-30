@@ -4,7 +4,9 @@
 // guard, not an OS sandbox against arbitrary code with the user's permissions.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { basename, dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { isInspection, isPipeline, isPipelineCommand, shellCommands } from "./shell-commands.js";
 import { RunEvidence } from "./run-evidence.js";
@@ -24,128 +26,27 @@ const FIND_WRITE_ACTIONS = /^-(?:delete|exec|execdir|ok|okdir|fprint|fprint0|fpr
 // less writes its input to a log file with -o/-O (also attached, -ofile, or in a group, -SO file) or --log-file / --LOG-FILE.
 const LESS_LOG_OPTIONS = /^(?:-[^-]*[oO]|--(?:log-file|LOG-FILE)\b)/;
 
-// NVBug 7083316: the bake is authorized by the user's own words. `bridge.sh bake <scene> "<words>"` is accepted only
-// when the words are one or more whole sentences of the user's message of this turn, so the model can neither reuse an
-// earlier turn's request nor write one, and a "don't save" sentence stays a refusal (bridge.sh reads the negation).
-// OpenCode may keep a prompt with its quotes escaped (\"...\"), as in WF-AI-023: unescape before comparing.
-const unescape = (text) => String(text ?? "").replace(/\\(["'`\\])/g, "$1").replace(/[\u201c\u201d]/g, '"')
-  .replace(/[\u2018\u2019]/g, "'");
-const normalizeWords = (text) => unescape(text).toLowerCase().replace(/["`]/g, "").replace(/\s+/g, " ").trim();
-const sentences = (text) => normalizeWords(text).split(/(?<=[.!?])\s+|\n+/).map((part) => part.trim()).filter(Boolean);
-const NEGATED = /(?:\b(?:do|does|did)n['\u2019]?t|\b(?:do|does|did) not|\bnot|\bnever|\bno need to|\bwithout)\s*$/;
-// A segment the user put in double quotes is their instruction too ('then "Bake all changes and stop."'), unless a
-// negation comes right before it.
-const quotedSegments = (text) => {
-  const raw = unescape(text).trim();
-  // The message itself may arrive wrapped in one pair of quotes: look inside it as well.
-  const bodies = /^".*"$/s.test(raw) ? [raw, raw.slice(1, -1)] : [raw];
-  return bodies.flatMap((body) => [...body.matchAll(/"([^"]+)"/g)]
-    .filter((match) => !NEGATED.test(body.slice(0, match.index).toLowerCase().trimEnd()))
-    .map((match) => normalizeWords(match[1])));
-};
-
-export function userAskedThis(words, userText) {
-  const asked = normalizeWords(words).replace(/^[\s.,;:!?]+|[\s,;:]+$/g, "");
-  if (!asked) return false;
-  // The question mark is part of the user's words: "Save it?" is no "Save it.".
-  const same = (part) => part.replace(/[.!?]+$/, "") === asked.replace(/[.!?]+$/, "") && (asked.endsWith("?") || !part.endsWith("?"));
-  if (quotedSegments(userText).some(same)) return true;
-  const parts = sentences(userText);
-  for (let first = 0; first < parts.length; first++) {
-    let span = "";
-    for (let last = first; last < parts.length; last++) {
-      span = span ? `${span} ${parts[last]}` : parts[last];
-      if (same(span)) return true;
-    }
-  }
-  return false;
+// NVBugs 7083316 and 7184853: saving, stopping and source work need the user's own instruction. user_request.py reads it
+// from this turn's message for this guard and for bridge.sh alike. A reader that fails allows nothing.
+const NOTHING_ASKED = { bake: "", stop: "", source: false, words: false };
+let lastRead = {};
+export function userRequest(userText, words) {
+  const text = String(userText ?? "");
+  if (!text.trim()) return NOTHING_ASKED;
+  const key = JSON.stringify([text, words]);
+  if (lastRead.key === key) return lastRead.answer;
+  const result = spawnSync("python3", ["-I", fileURLToPath(new URL("../user_request.py", import.meta.url)),
+    ...(words === undefined ? [] : [`--words=${words}`])], { input: text, encoding: "utf8", timeout: 10_000 });
+  try {
+    if (result.status !== 0) return NOTHING_ASKED;
+    lastRead = { key, answer: { ...NOTHING_ASKED, ...JSON.parse(result.stdout) } };
+    return lastRead.answer;
+  } catch { return NOTHING_ASKED; }
 }
 
-// Whether the words ask to save the scene: a request, not a question, a refusal or a wish to save something else
-// ("Do not bake or save it.", "Should we save it?", "Save a screenshot."). The same rule as bridge.sh asks_to_persist;
-// bake-requests.json holds the cases both are tested with.
-const VERB = "(?:bake|baked|baking|save|saved|saving|persist|persisted|persisting)";
-const OTHER_TARGET = "(?:screen ?shots?|images?|pictures?|photos?|captures?|videos?|recordings?|logs?|reports?|frames?|renders?|" +
-  "episodes?|datasets?|demos?|checkpoints?|time|memory|space|energy|nothing)";
-const QUESTION = /^(?:should|shall|did|does|is|are|was|were|has|how|why|what|which|who|(?:do|have) (?:we|i|you|they))\b/;
-const POLITE = /^(?:please )?(?:can|could|would|will) you\b(?!.*\b(?:tell|explain|show|describe|say|know|advise|whether|or keep|if (?:i|we))\b)/;
-const REFUSED = new RegExp("\\b(?:not|never|no|without|neither|nor|avoid|skip|instead of|rather than|unless|until|whether|ask|wait|" +
-  "confirm|hold off|changed my mind|never ?mind|explain|describe|tell me|show me|i'll|i (?:will|can|may|might|could))\\b|n't\\b|\\b(?:dont|cannot)\\b|\\b(?:stop|pause|hold)\\b.*\\bbefore\\b");
-const ALREADY_DONE = /\b(?:the|a|an|my|our|this|that|last|previously|already|was|were|been|i|we|you|they) $/;
-// "before" after an article names a thing ("the before screenshot"), elsewhere it starts another part of the sentence
-// "this before screenshot", "before and after viewport screenshots", but not "this before taking screenshots"
-const SHOTS = `(?= (?!(?:\\w+ing|the|a|an|any|each|every|i|we|you|it)\\b)(?:[\\w'-]+ ){0,3}?${OTHER_TARGET}\\b)`;
-const WORD = `(?:(?:copy|copies|set|pair|series|couple) of\\b|(?:the|a|an|my|our) (?:before|after)\\b|(?:this|that) (?:before|after)${SHOTS}|` +
-  "(?!(?:in|into|to|onto|from|of|for|with|on|at|under|by|before|after|while|when|once)\\b)[\\w'-]+)";
-const UNRELATED = new RegExp(`^(?: ${WORD}){0,4}? ${OTHER_TARGET}\\b`);
-
-const KEEPS_FILES = new RegExp("\\blive[- ]only\\b|\\b(?:only|just) live\\b|" +
-  "\\b(?:not|never|don't|without) (?:chang|edit|modify|touch|writ)\\w* (?:any |the |any of the )?(?:files?|sources?|code|anything|to disk)\\b|" +
-  "\\b(?:leave|keep) (?:the |this |that |my |all )*(?:scene |source )?(?:files?|sources?|code) (?:unchanged|untouched|alone|as (?:it|they) (?:is|are))\\b|" +
-  "\\bnothing\\b[^.!?\\n]*\\b(?:written|saved|baked|changed on disk)\\b");
-// "the save", "that bake": the thing, not a request
-const NOUN = /\b(?:the|a|an|this|that|last|first|second|next|each|every|another) $/;
-const TO_NOTES = /^[^,;]*\b(?:in|into|to|for) (?:the |your |my |a |this )?(?:\w+ )?(?:notes?|report|log|summary|reply|answer|message|table of results)\b/;
-// What a later request has to name to take back an earlier refusal.
-const THE_SCENE = /^(?: (?:it|this|that|them|these|those|all|everything|now|then|again|please|here)\b| (?:the |my |these |those |all |both )*(?:\w+ ){0,2}?(?:scene|edits?|changes?|workflow)\b|\W*$)/;
-
-export function asksToPersist(words) {
-  return persistRequests(words).asks;
-}
-
-// Whether the message's last word on saving is a refusal ("Save it in your notes. Do not bake the scene.").
-export function refusesInTheEnd(userText) {
-  return persistRequests(userText).lastRefuses;
-}
-
-function persistRequests(words) {
-  let asks = false, lastRefuses = false;
-  const text = unescape(words).replace(/["`\\]/g, "").toLowerCase().replace(/[ \t\r\f\v]+/g, " ");
-  for (const raw of text.split(/(?<=[.!?])\s+|\n+/)) {
-    const sentence = raw.replace(/^[\s\-*+.,;:]+/, "").trim().replaceAll("go ahead and ", "go ahead ")
-      .replaceAll("before-and-after", "before and after")
-      .replace(new RegExp(`\\bbefore and after${SHOTS}`, "g"), "both");
-    if ((sentence.endsWith("?") && !POLITE.test(sentence)) || QUESTION.test(sentence)) continue;
-    if (KEEPS_FILES.test(sentence)) { lastRefuses = true; continue; }
-    let negated = false, carried = false;  // "do not move the cube or save it", "don't bake, save or persist it"
-    for (const part of sentence.split(/[,;:]|\b(?=(?:but|then|and|or|nor)\b)/)) {
-      const clause = part.trim();
-      const joined = /^(?:or|nor)\b/.test(clause);
-      const first = new RegExp(`^(?:(?:and|or|nor) )?${VERB}\\b`).test(clause);
-      const verbs = [...clause.matchAll(new RegExp(`\\b${VERB}\\b`, "g"))];
-      for (const verb of verbs) {
-        const before = clause.slice(0, verb.index);
-        if (NOUN.test(before)) continue;
-        const after = clause.slice(verb.index + verb[0].length);
-        const past = ["baked", "saved", "persisted"].includes(verb[0]);
-        const unrelated = UNRELATED.test(after) || TO_NOTES.test(after);
-        if (REFUSED.test(before) || (negated && joined) || (carried && first)) {
-          carried = true;
-          if (!unrelated && !past) lastRefuses = true;
-        } else if (!(past && ALREADY_DONE.test(before)) && !unrelated) {
-          asks = true;
-          if (THE_SCENE.test(after)) lastRefuses = false;
-        }
-      }
-      if (!joined) {
-        const refuses = REFUSED.test(clause);
-        carried &&= refuses || first;
-        negated = refuses || (negated && !/^(?:but|then|and)\b/.test(clause));
-      }
-    }
-  }
-  return { asks, lastRefuses };
-}
-
-// The user's own sentence or quoted instruction that asks for a bake, as bridge.sh bake takes it, or "" when the message
-// has none. A refusal names it: in WF-AI-023 at 8777325e the user had asked, the agent quoted the request without its
-// first words four times and gave up. Only a plain request counts: no negation, no question.
-export function bakeWords(userText) {
-  if (refusesInTheEnd(userText)) return "";
-  return [...quotedSegments(userText), ...sentences(userText)]
-    .filter((words) => asksToPersist(words) && !/[$\\]/.test(words) && userAskedThis(words, userText))
-    .sort((a, b) => a.length - b.length)[0] ?? "";
-}
+// The user's own sentence that asks for a bake, as bridge.sh bake takes it, or "". A refusal names it: in WF-AI-023 at
+// 8777325e the user had asked, the agent quoted the request without its first words four times and gave up.
+export const bakeWords = (userText) => userRequest(userText).bake;
 
 // The user's message of this turn, for bridge.sh bake to check the words of a bake it records however it was called
 // (also from inside a script). The agent cannot write .run/local-agent-bridge (CHECK_EVIDENCE above).
@@ -188,43 +89,10 @@ const SCENE_SOURCE = /(?<![A-Za-z0-9_.-])(?:arena\/)?i4h_arena\/(scenes\/(?:mani
 
 // Before a live session is open the same edit request must not reach the sources either (WF-AI-053 at v0.10.0-rc4: the
 // agent edited them first, then opened the scene). An edit request is live unless the user asks otherwise (SKILL.md,
-// "An edit-scene request always means ..."), so this turn's message has to ask: to bake, save or persist, to work
-// offline, or for a change that lives in source (code, a Task, a mode, a reward). A clause that negates it does not ask.
-const ASKS_OFFLINE = /\b(?:offline|(?:no|non|without(?: an?| the)?|disable(?: the)?|(?:do not|don't)(?: use| start| open)?(?: an?| the)?)[- ]live)\b/;
-// Words that name the source itself, or work that only exists there. Everyday words ("test it", "in live mode", "a
-// file") do not count: "Add a cube in live mode. Do not save it." wrote the sources when no session was open.
-const ASKS_SOURCE = new RegExp("\\b(?:sources?|code|class|python|manifest|yaml|envcfg|env cfg|tasks?|(?:run|rule-based|policy|" +
-  "teleop|replay|demo|control|these|following)(?: \\w+)? modes?|modes:|run modes?|polic(?:y|ies)|rewards?|observations?|objectives?|" +
-  "terminations?|success (?:conditions?|criteri(?:a|on)|rules?|terms?)|rule-based|(?:revert|undo)\\b.*\\b(?:bake|baked|save|saved|commit|git))\\b|\\.(?:py|ya?ml)\\b");
-const NEGATES = /\b(?:not|never|no|without|un(?:changed|touched|modified)|leave|keep)\b|n't\b/;
-const NAMES_FILE = /\.(?:py|ya?ml)\b/;
-// A file to change: the clause asks for a change and does not only take something from the file ("Use g1_cart.py as a
-// reference.", "Use the pose from g1_cart.py.").
-const POINTS_TO_FILE = new RegExp("\\bas (?:an? |the |your )?(?:reference|example|guide|template|model|basis)\\b|" +
-  "(?<!\\b(?:remove|delete|drop)\\b[^,;]*)\\bfrom (?:\\S+ ){0,4}?\\S*\\.(?:py|ya?ml)\\b|" +
-  "^\\s*(?:please )?(?:(?:can|could) you )?(?:show|explain|tell|describe|list|print|read|see|look|inspect|open|check|compare|find|how|what|where|why|which)\\b|" +
-  "\\b(?:like|see|read|than|per|follow(?:ing)?|copy|match(?:ing)?|based on|look at|compare|inspect|open|check|show) (?:\\S+ ){0,4}?\\S*\\.(?:py|ya?ml)\\b|" +
-  "^\\s*(?:please )?(?:use|run) (?:the )?[\\w./-]+\\.(?:py|ya?ml)\\b");
-const CHANGES = new RegExp("\\b(?:add|adjust|change|connect|create|define|delete|edit|fix|implement|insert|make|modify|move|patch|" +
-  "put|refactor|register|remove|rename|replace|revert|rewrite|set|undo|update|use|wire|write)\\b");
-
-// Whether the message asks for work in the sources other than a bake: a Task, a run mode, a named file, offline work.
-export function asksForSourceWork(userText) {
-  const text = unescape(userText).toLowerCase();
-  // A wish to leave the files alone outweighs the rest: "live only", "Do not change any files.", "Leave the file unchanged."
-  if (KEEPS_FILES.test(text)) return false;
-  if (ASKS_OFFLINE.test(text)) return true;
-  const clauses = text.split(/[!?;,](?=\s|$)|\.(?=\s|["']|$)|\n+|\b(?:but|then|and)\b/)
-    .filter((clause) => !NEGATES.test(clause) && !(NAMES_FILE.test(clause) && (POINTS_TO_FILE.test(clause) || !CHANGES.test(clause))));
-  if (clauses.some((clause) => NAMES_FILE.test(clause) && !/\blive\b/.test(clause))) return true;
-  // The Task or mode has to be what is worked on: "move the cart live for the reach task" changes the cart.
-  return clauses.some((clause) => !/\blive\b/.test(clause) && !/^\s*(?:move|turn|rotate|place|put|shift|raise|lower|pose|scale)\b/.test(clause) &&
-    ASKS_SOURCE.test(clause.replace(/\bfor (?:the|a|an|its|this|that)\b.*$/, "")));
-}
-
+// "An edit-scene request always means ..."): for a bake, or for work that lives in source (a Task, a mode, a named file).
 export function asksForSourceChange(userText) {
-  return asksForSourceWork(userText) || (!refusesInTheEnd(userText) &&
-    (sentences(userText).some(asksToPersist) || quotedSegments(userText).some(asksToPersist)));
+  const { bake, source } = userRequest(userText);
+  return source || bake !== "";
 }
 
 // The only skills whose own work changes scene sources without a live edit (an RL objective, a profile fix): not guarded
@@ -506,6 +374,8 @@ const quote = (text) => `"${String(text).slice(0, 300)}"`;
 const SOURCE_DIRS = ["arena/i4h_arena/scenes", "arena/i4h_arena/assets", "arena/i4h_arena/envcfg", "arena/i4h_arena/policies",
   "arena/i4h_arena/embodiments", "arena/i4h_arena/devices", "arena/i4h_arena/environments.py", "tasks", "workflows"];
 
+const MOST_LISTED = 20;
+
 export function sourceDigests(root) {
   const digests = new Map();
   const read = (path) => {
@@ -517,6 +387,9 @@ export function sourceDigests(root) {
     let entries;
     try { entries = readdirSync(resolve(root, directory), { withFileTypes: true }); } catch { return; }
     for (const entry of entries) {
+      // tasks/<model>/.venv is an installed environment: in WF-AI-023 the test suite made one, and the 260,000
+      // characters of its file names in the record overran the model's context
+      if (entry.name.startsWith(".") || ["node_modules", "site-packages"].includes(entry.name)) continue;
       const path = `${directory}/${entry.name}`;
       if (entry.isDirectory()) walk(path);
       else if (entry.isFile() && /\.(?:py|ya?ml)$/.test(entry.name)) read(path);
@@ -610,7 +483,7 @@ export function sceneRecord(log, skills = [], changed = null, asked = "") {
   }
   const running = [...sessions].filter(([, up]) => up).map(([scene]) => scene || "the scene");
   const onDisk = !changed ? "changes on disk not checked (the session was resumed within this turn)" :
-    changed.length ? `changed on disk in this turn: ${changed.join(", ")}` : "none changed on disk in this turn";
+    changed.length ? `changed on disk in this turn: ${changed.slice(0, MOST_LISTED).join(", ")}${changed.length > MOST_LISTED ? `, and ${changed.length - MOST_LISTED} more` : ""}` : "none changed on disk in this turn";
   const unbaked = !changed ? "" : changed.length ? "; sources changed without a bake (see Owning sources)" : "; edits stay live, sources unchanged";
   return [RECORD_HEADER,
     `- Skills used: ${skills.length ? skills.join(", ") : "none recorded"}.`,
@@ -738,7 +611,7 @@ export async function executionPolicy({ client } = {}) {
       const state = await stateFor(input.sessionID);
       const asker = await userOf(input.sessionID);
       const turn = { baked: new Set([...asker.baked, ...state.baked]), created: new Set([...asker.created, ...state.created]),
-        sourceWork: asksForSourceWork(asker.userText), editRequest: Boolean(asker.userText) &&
+        sourceWork: userRequest(asker.userText).source, editRequest: Boolean(asker.userText) &&
         ![...skills].some((skill) => SOURCE_SKILLS.has(skill)) && !asksForSourceChange(asker.userText) };
       const args = output?.args ?? {};
       if (["edit", "write", "patch", "apply_patch", "multiedit"].includes(input.tool) && toolPaths(args).some((path) =>
@@ -761,7 +634,7 @@ export async function executionPolicy({ client } = {}) {
       // Another conversation in this checkout may have written its own message there since.
       if (/\bbridge\.sh\b|\.sh\b.*\bbake\b/.test(normalized) && asker.userText) recordUserMessage(root, asker.userText, asker.messageID);
       for (const request of requests) {
-        if (!userAskedThis(request.words, asker.userText) || !asksToPersist(request.words) || refusesInTheEnd(asker.userText)) {
+        if (!userRequest(asker.userText, request.words).words) {
           const words = bakeWords(asker.userText);
           throw new Error("i4h scene guard: bridge.sh bake takes the " +
             "user's own words from this turn's message, quoted whole (one or more of its sentences); these words are not in it. " +

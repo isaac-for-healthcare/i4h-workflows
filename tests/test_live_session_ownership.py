@@ -37,6 +37,7 @@ def checkout(tmp_path):
     (tmp_path / "local-agent/bridge.sh").write_text(
         (ROOT / "local-agent/bridge.sh").read_text().replace("PORT=8226", f"PORT={port}")
     )
+    shutil.copy2(ROOT / "local-agent/user_request.py", tmp_path / "local-agent/user_request.py")
     shutil.copy2(ROOT / "common/i4h_common/port_lease.py", tmp_path / "common/i4h_common/port_lease.py")
     # run() loads the ARM OpenMP setup from here on aarch64, as for a real launch.
     shutil.copy2(ROOT / "rl/i4h_rl/runtime.py", tmp_path / "rl/i4h_rl/runtime.py")

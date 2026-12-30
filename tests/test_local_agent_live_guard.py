@@ -16,11 +16,11 @@ bake request is used up run commands through a stand-in ``tmux`` and ``arena/.ve
 from __future__ import annotations
 
 import contextlib
-import json
 import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -371,7 +371,14 @@ def test_stopping_by_pid_or_launcher_passes(checkout, command) -> None:
 @pytest.fixture
 def bridge_checkout(tmp_path):
     (tmp_path / "local-agent").mkdir()
-    shutil.copy2(ROOT / "local-agent" / "bridge.sh", tmp_path / "local-agent" / "bridge.sh")
+    # A port of its own: the scene-edit skill runs these tests while a live session holds 8226 (WF-AI-023).
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    bridge = (ROOT / "local-agent" / "bridge.sh").read_text()
+    assert "PORT=8226" in bridge
+    (tmp_path / "local-agent" / "bridge.sh").write_text(bridge.replace("PORT=8226", f"PORT={port}"))
+    shutil.copy2(ROOT / "local-agent" / "user_request.py", tmp_path / "local-agent" / "user_request.py")
     state = tmp_path / ".run" / "local-agent-bridge"
     state.mkdir(parents=True)
     run_dir = tmp_path / "runs" / "my_workflow" / "20261207_120000"
@@ -390,11 +397,8 @@ def _bridge(root: Path, *args: str) -> subprocess.CompletedProcess:
     )
 
 
-# The requests both bridge.sh and the plugin's asksToPersist are tested with.
-BAKE_REQUESTS = json.loads((ROOT / "local-agent" / "opencode-plugin" / "bake-requests.json").read_text())
-
-
-@pytest.mark.parametrize("request_text", BAKE_REQUESTS["does_not_ask"])
+# user_request.py reads the requests; tests/test_local_agent_user_request.py holds the wordings.
+@pytest.mark.parametrize("request_text", ["Do not bake or save it.", "Should we save it?", "Save a screenshot."])
 def test_bake_needs_the_users_words_asking_for_it(bridge_checkout, live_pid, request_text) -> None:
     root, state, run_dir = bridge_checkout
     (state / "my_workflow.pid").write_text(f"{live_pid}\n")
@@ -406,7 +410,7 @@ def test_bake_needs_the_users_words_asking_for_it(bridge_checkout, live_pid, req
     assert not (state / "my_workflow.bake").exists()
 
 
-@pytest.mark.parametrize("request_text", BAKE_REQUESTS["asks"])
+@pytest.mark.parametrize("request_text", ["Bake it.", "- bake all changes and stop.", "Save the scene"])
 def test_bake_records_the_request_for_the_open_session(bridge_checkout, live_pid, request_text) -> None:
     root, state, run_dir = bridge_checkout
     (state / "my_workflow.pid").write_text(f"{live_pid}\n")
@@ -581,14 +585,17 @@ def test_a_local_agent_stop_keeps_edits_made_after_the_snapshot_or_the_reopen(
     assert _bridge(root, "stop", "my_workflow").returncode == 0
 
 
-@pytest.mark.parametrize("message", BAKE_REQUESTS["withdrawn"] + BAKE_REQUESTS["stands"])
-def test_a_later_refusal_withdraws_the_request(bridge_checkout, live_pid, monkeypatch, message) -> None:
+@pytest.mark.parametrize(
+    ("message", "stands"),
+    [("Bake it. No, do not save it.", False), ("Don't save yet, check it first. Then save it.", True)],
+)
+def test_a_later_refusal_withdraws_the_request(bridge_checkout, live_pid, monkeypatch, message, stands) -> None:
     root, state, _ = bridge_checkout
     monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
     (state / "my_workflow.pid").write_text(f"{live_pid}\n")
     (state / "user-message.txt").write_text(message + "\n")
     codes = [_bridge(root, "bake", "my_workflow", part).returncode for part in re.split(r"(?<=\.) ", message)]
-    assert (0 in codes) is (message in BAKE_REQUESTS["stands"]), codes
+    assert (0 in codes) is stands, codes
 
 
 def test_a_failed_bake_leaves_the_session_open_when_no_stop_was_asked(bridge_checkout, live_pid, monkeypatch) -> None:

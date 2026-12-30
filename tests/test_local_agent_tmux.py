@@ -618,7 +618,8 @@ def test_queued_snapshot_checks_authorization_after_acquiring_the_lock(tmp_path,
     (state / "user-message.txt").write_text("Bake it.\n")  # the plugin records the user's message (NVBug 7083316)
     agent = tmp_path / "local-agent"
     agent.mkdir()
-    shutil.copy2(ROOT / "local-agent/bridge.sh", agent / "bridge.sh")
+    for name in ("bridge.sh", "user_request.py"):
+        shutil.copy2(ROOT / "local-agent" / name, agent / name)
     started, release = tmp_path / "started", tmp_path / "release"
     authorize = shlex.join(["bash", str(agent / "bridge.sh"), "bake", "my_workflow", "Bake it."])
     holder = (

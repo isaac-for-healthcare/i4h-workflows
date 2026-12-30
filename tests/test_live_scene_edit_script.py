@@ -12,19 +12,26 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
 
+NO_LIVE_SESSION = tempfile.TemporaryDirectory(prefix="i4h-no-live-session-")
+
 
 def _load_script() -> ModuleType:
+    """The helper, blind to a live session of this checkout: the scene-edit skill runs these tests while one is open
+    (WF-AI-023: 7 failures in a suite that passes without a session). A test that sets WORKFLOWS_ROOT has its own."""
     path = Path(__file__).parents[1] / "scripts" / "live_scene_edit.py"
     spec = importlib.util.spec_from_file_location("live_scene_edit", path)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    checkout, state = module.WORKFLOWS_ROOT, module._bridge_state
+    module._bridge_state = lambda: Path(NO_LIVE_SESSION.name) if checkout == module.WORKFLOWS_ROOT else state()
     return module
 
 

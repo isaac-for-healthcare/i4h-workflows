@@ -9,7 +9,7 @@ import { test } from "node:test";
 
 import { readFileSync } from "node:fs";
 
-import { asksForSourceChange, asksToPersist, bakeWords, checkoutRoot, sceneRecord } from "./execution-policy.js";
+import { asksForSourceChange, bakeWords, checkoutRoot, sceneRecord, sourceDigests, userRequest } from "./execution-policy.js";
 import { I4hSkillGate } from "./skill-gate.js";
 
 const client = (parents = {}, stored = {}) => ({
@@ -57,6 +57,27 @@ async function request(hooks, text, sessionID = "ses_a") {
   await say(hooks, text, sessionID);
   await load(hooks, sessionID);
 }
+
+test("each model request asks for the skill first until one is loaded, and the stored message is untouched", async () => {
+  const hooks = await gate();
+  const requestParts = async (parts, sessionID = "ses_a") => {
+    const messages = [{ info: { role: "user", sessionID, id: "msg_1" }, parts }, { info: { role: "assistant", sessionID }, parts: [] }];
+    await hooks["experimental.chat.messages.transform"]({}, { messages });
+    return messages[0].parts;
+  };
+  const stored = [{ type: "text", text: "Add a table." }];
+  await say(hooks, "Add a table.");
+  const sent = await requestParts(stored);
+  assert.equal(stored.length, 1);
+  assert.match(sent[1].text, /first call is the skill tool/);
+  assert.equal(sent[1].synthetic, true);  // never read as the user's words
+  assert.equal((await requestParts(sent)).length, 2);  // once per request
+  await load(hooks);
+  assert.deepEqual(await requestParts(stored), stored);
+  await say(hooks, "Stop all", "ses_b");
+  assert.equal((await requestParts([{ type: "text", text: "Stop all" }], "ses_b")).length, 1);
+  await hooks["experimental.chat.messages.transform"]({}, { messages: [] });
+});
 
 test("a shell, file or subagent call before any skill load is refused and names the skills", async () => {
   const hooks = await gate();
@@ -1278,24 +1299,35 @@ test("the scene-edit record keeps failed tests, a failed verify-bake and a robot
   assert.match(await reply(), /Unresolved mismatches: none recorded/);
 });
 
-test("only a request to save the scene counts as one, as in bridge.sh (NVBug 7083316)", () => {
-  const cases = JSON.parse(readFileSync(new URL("./bake-requests.json", import.meta.url), "utf8"));
-  for (const words of cases.asks) assert.equal(asksToPersist(words), true, words);
-  for (const words of cases.does_not_ask) assert.equal(asksToPersist(words), false, words);
-  for (const message of cases.withdrawn) assert.equal(bakeWords(message), "", message);
-  for (const message of cases.stands) assert.notEqual(bakeWords(message), "", message);
+test("the plugin reads a request with user_request.py, and nothing it cannot read allows anything (NVBug 7083316)", () => {
+  assert.equal(bakeWords('Add a table, then "Bake all changes and stop."'), "bake all changes and stop.");
+  assert.equal(bakeWords("Do not bake or save it."), "");
+  assert.equal(bakeWords(undefined), "");
+  assert.equal(userRequest("Add a table. Save the scene.", "Save the scene.").words, true);
+  assert.equal(userRequest("Add a table. Save the scene.", "Persist it").words, false);
+  assert.equal(userRequest("Add a table.", "-- Save the scene.").words, false);
+  assert.equal(userRequest("Add a rule-based task to my_workflow.").source, true);
+  assert.equal(asksForSourceChange("Move the cart live for the reach task. Do not save it."), false);
+  assert.equal(asksForSourceChange("Save the scene."), true);
+  const { PATH } = process.env;
+  process.env.PATH = "/nonexistent";  // no python3: refused, not allowed
+  try { assert.equal(asksForSourceChange("Change the light in my_workflow.py. Save the scene."), false); }
+  finally { process.env.PATH = PATH; }
 });
 
-test("a live-only request is not a request to change the sources (NVBug 7083316)", () => {
-  for (const text of ["Add a cube in live mode. Do not save it.", "Add a blue cube and test it live.", "Save a screenshot of the cube.",
-    "Add a cube live-only for the reach task.", "Move the cart live for the reach task. Do not save it.", "Move the cart for the reach task.",
-    "Use the pose from g1_cart.py. Move the cart live. Do not save it.", "Show me how to move the cart 10 cm in g1_cart.py.", "Show me how to change the light in g1_cart.py. Do not change any files.",
-    "Undo the last edit. Do not save it.", "Bake it. No, do not save it.",
-    "Remove the 10 cm height offset in g1_cart live only. Save the pose in your notes. Do not bake the scene.",
-    "Remove the 10 cm height offset from the pose in g1_cart.py, live only. Leave the file unchanged.", "Edit the cart in g1_cart.py live, nothing should be written to disk.", "Use g1_cart.py as a reference. Move the cart live. Do not save it.", "Add a cube for the reach task. Do not save it.", "Add a cube; do not touch my_workflow.py."]) assert.equal(asksForSourceChange(text), false, text);
-  for (const text of ["Continue authoring my_workflow with a rule-based G1 reach-table Task.",
-    "Define the goal and success condition for my_workflow.", "Add these run modes to my_workflow:\n  - rule-based",
-    "Add a rule-based task to my_workflow. Do not bake the live edits.", "Use ClinicWalkTask in clinic_walk.py.", "Undo the last bake.", "Set the table height in g1_cart.py and keep the other files unchanged.", "Remove the cart from g1_cart.py.", "Fix the table height in arena/i4h_arena/scenes/my_workflow.py.", "Change the light in my_workflow.py.", 'Add a table, then "Bake all changes and stop."']) assert.equal(asksForSourceChange(text), true, text);
+test("the changed sources leave out installed environments and stay short (WF-AI-023)", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const root = mkdtempSync(join(tmpdir(), "sources-"));
+  for (const directory of ["tasks/m/.venv/lib/site-packages/hydra", "tasks/m/i4h_tasks", "arena/i4h_arena/scenes"]) {
+    mkdirSync(join(root, directory), { recursive: true });
+    writeFileSync(join(root, directory, "a.py"), "");
+  }
+  assert.deepEqual([...sourceDigests(root).keys()].sort(), ["arena/i4h_arena/scenes/a.py", "tasks/m/i4h_tasks/a.py"]);
+  const many = Array.from({ length: 300 }, (_, at) => `tasks/m/f${at}.py`);
+  const text = sceneRecord([], [], many, "");
+  assert.ok(text.includes("tasks/m/f19.py, and 280 more.") && !text.includes("f20.py"), text);
 });
 
 // A checkout with one scaffold; `live` opens its session with this process as the simulator.

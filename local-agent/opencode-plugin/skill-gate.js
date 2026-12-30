@@ -30,6 +30,10 @@ const GATED_TOOLS = new Set([
 ]);
 
 const FALLBACK_SKILL = "i4h-workflow";
+const FIRST_CALL_ID = "prt_i4h_first_call";
+const FIRST_CALL = "[i4h] No repository skill is loaded in this session. If this request needs a tool, the first call is the " +
+  "skill tool, with the skill the routing table names for the request (a scene edit: i4h-workflow-scene-edit). Do not look " +
+  "for files first: every other tool is refused until a skill is loaded, and the skill says where things are.";
 // `opencode run` hands the prompt over in double quotes ("Stop all"), so allow quotes around it.
 const STOP_ALL = /^\s*["'`]?\s*stop all[\s.!]*["'`]?\s*$/i;
 
@@ -267,6 +271,17 @@ export const I4hSkillGate = async ({ client } = {}) => {
       } else {
         stopAll.delete(input.sessionID);
       }
+    },
+    // The gate below refuses a first call that is not a skill, but 5 of 12 recorded WF-AI-004 / 023 / 053 / 078 runs still
+    // began with glob, ls or a subagent, whatever the guidance says. So each model request says it next to the user's
+    // message until a skill is loaded. Only the request carries it: the stored conversation is unchanged.
+    "experimental.chat.messages.transform": async (input, output) => {
+      await safety["experimental.chat.messages.transform"]?.(input, output);
+      const message = (output?.messages ?? []).findLast((entry) => entry?.info?.role === "user");
+      const id = message?.info?.sessionID;
+      if (!id || stopAll.has(id) || (await sessionSkills(id)).size) return;
+      message.parts = [...(message.parts ?? []).filter((part) => part?.id !== FIRST_CALL_ID),
+        { id: FIRST_CALL_ID, sessionID: id, messageID: message.info.id, type: "text", synthetic: true, text: FIRST_CALL }];
     },
     "tool.execute.before": async (input, output) => {
       const id = input.sessionID;

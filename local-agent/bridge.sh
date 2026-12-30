@@ -259,7 +259,7 @@ check_bake_taken() {
     run_dir="$(cat "$(run_file "$workflow")" 2>/dev/null || true)"
     : > "$(stop_asked_file "$workflow")"
     otherwise="repeat this stop: it will run, and report that the edits were discarded."
-    [[ ! -s "$STATE_DIR/user-message.txt" || -n "$(stop_request)" ]] ||
+    [[ ! -s "$STATE_DIR/user-message.txt" || -n "$(user_request stop)" ]] ||
         otherwise="leave the session running and tell the user what failed."
     echo "bridge: $workflow was not stopped: the user asked to bake and nothing is saved yet. A stop now loses every" \
         "live edit. Run $(bake_steps "$workflow" "${run_dir:-<run dir>}"). If the bake cannot be done," \
@@ -278,56 +278,13 @@ status_bridge() {
     return 1
 }
 
-# What the user's message of this turn says about the live session: "stop" when a clause of its own asks to stop it,
-# "reopen" when it also asks to open the scene again, or nothing. "Stop near the table", "until I say stop", "stop the
-# robot", "Can I stop now?" and any wish to keep it running ask for no stop; a user can always say "Stop." next.
-stop_request() {
-    python3 - "$STATE_DIR/user-message.txt" <<'PY'
-import re
-import sys
-
-SESSION = (
-    r"(?:it|all|everything|(?:the |this |my )?(?:live |isaac |current |managed )*"
-    r"(?:bridge|session|simulator|simulation|sim|scene|app|workflow))"
-)
-LEAD = (
-    r"(?:(?:please|now|just|also|finally|ok(?:ay)?|then|and|afterwards|go ahead|let'?s|(?:can|could|would|will) you|"
-    r"(?:i want|i'd like|i would like)(?: you)? to|you (?:can|may|should)) )*"
-)
-STOP = re.compile(
-    rf"^{LEAD}(?:(?:stop|exit|quit)(?: {SESSION})?|(?:close|end|finish|kill|reset|restart|shut ?down) {SESSION}|"
-    r"start over|(?:discard|drop|throw away) (?:it|all|everything|(?:the |my |these |those |all )*(?:live |unsaved )*(?:edits|changes)))"
-    r"(?: (?:now|here|please|again|cleanly))*(?= (?:when|once|after|afterwards|as soon|at the end|without|for)\b|$)"
-)
-KEEP = re.compile(r"\b(?:leave|keep)\b[^.!?\n]*\b(?:running|open|alive|up)\b")
-REOPEN = re.compile(r"\b(?:re-?open|restart|start (?:it |the \w+ )?again|fresh (?:\w+ )?(?:process|session|simulator))\b")
-text = open(sys.argv[1], encoding="utf-8").read().lower().replace("\u2019", "'")
-text = re.sub(r"[ \t]+", " ", re.sub(r'["`\\\u201c\u201d]', "", text))
-NEGATION = re.compile(r"\b(?:not|never|dont|without|avoid|no (?:need|reason|point))\b|n't\b")
-TOUCHES = re.compile(r"\b(?:stop|stopping|quit|exit|close|closing|shut|kill|end)\b")
-asked, reopen = False, False
-for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
-    if sentence.endswith("?") and not re.match(
-        r"(?:please )?(?:can|could|would|will) you\b(?!.*\b(?:tell|explain|show|describe|say|know|advise|whether|or keep|if (?:i|we))\b)",
-        sentence,
-    ):
-        continue
-    refused = False  # "Don't stop and restart it", "Do not save, stop or restart": the negation reaches over the list
-    parts = re.split(r"([.!?;:,]|\b(?:and|but|then|or)\b)", sentence)
-    for at, part in enumerate(parts):
-        if re.fullmatch(r"[.!?;:]|but|then", part) or (part == "," and "or" not in parts[at:]):
-            refused = False
-        refused = refused or bool(NEGATION.search(part)) and not STOP.search(part.strip(" -*"))
-        if refused and TOUCHES.search(part):
-            sys.exit(0)  # a wish not to stop outweighs the rest of the message
-        if not refused:
-            asked = asked or bool(STOP.search(part.strip(" -*")))
-            reopen = reopen or bool(REOPEN.search(part))
-if asked and reopen:
-    print("reopen")
-elif asked and not KEEP.search(text):
-    print("stop")
-PY
+# What user_request.py reads in the user's message of this turn (or in the text on standard input, with "-"): its
+# "stop", "bake" or, for the words given, "words" answer. The OpenCode plugin asks the same reader.
+user_request() {
+    local answer="$1" message="${2:-$STATE_DIR/user-message.txt}"
+    [[ "$message" == "-" ]] && message=/dev/stdin
+    python3 -I "$ROOT/local-agent/user_request.py" "${@:3}" < "$message" |
+        python3 -Ic 'import json, sys; answer = json.load(sys.stdin)[sys.argv[1]]; print(answer or "")' "$answer"
 }
 
 # Whether the session holds live edits newer than its snapshot (or than its start, without one).
@@ -350,7 +307,7 @@ check_stop_asked() {
     local workflow="$1" pid asked bake_dir answered=""
     [[ "${I4H_LOCAL_AGENT:-}" == "1" && -s "$STATE_DIR/user-message.txt" ]] || return 0
     pid="$(managed_pid "$workflow")" && kill -0 "$pid" 2>/dev/null || return 0
-    asked="$(stop_request)" || return 0
+    asked="$(user_request stop)" || asked=""  # a reader that fails allows nothing
     if [[ -s "$(stopped_file "$workflow")" ]] && cmp -s "$STATE_DIR/user-message.id" "$(stopped_file "$workflow")"; then
         answered=1
     fi
@@ -410,145 +367,6 @@ stop_bridge() {
     fi
 }
 
-# Whether the words are one or more whole sentences of the user's message of this turn, which the Local Agent's
-# plugin keeps in $STATE_DIR/user-message.txt (NVBug 7083316). The same rule as the plugin's userAskedThis.
-user_words() {
-    python3 - "$1" "$STATE_DIR/user-message.txt" <<'PY'
-import re
-import sys
-
-def unescape(text):
-    text = re.sub(r"\\([\"'`\\])", r"\1", text)
-    return text.replace("\u201c", '"').replace("\u201d", '"').replace("\u2018", "'").replace("\u2019", "'")
-
-
-def normalize(text):
-    return re.sub(r"\s+", " ", re.sub(r'["`]', "", unescape(text).lower())).strip()
-
-
-NEGATED = re.compile(r"(?:\b(?:do|does|did)n'?t|\b(?:do|does|did) not|\bnot|\bnever|\bno need to|\bwithout)\s*$")
-
-try:
-    message = open(sys.argv[2], encoding="utf-8").read()
-except OSError:
-    sys.exit(1)
-asked = re.sub(r"^[\s.,;:!?]+|[\s,;:]+$", "", normalize(sys.argv[1])).rstrip(".!?")
-question = sys.argv[1].strip().rstrip("\"'").endswith("?")
-
-
-def same(words):
-    """The user's words, their question mark included: "Save it?" is no "Save it."."""
-    return words.rstrip(".!?") == asked and (question or not words.endswith("?"))
-
-
-raw = unescape(message).strip()
-for body in [raw, raw[1:-1]] if len(raw) > 1 and raw[0] == raw[-1] == '"' else [raw]:
-    for match in re.finditer(r'"([^"]+)"', body):
-        if not NEGATED.search(body[: match.start()].lower().rstrip()) and same(normalize(match.group(1))):
-            sys.exit(0)
-parts = [part.strip() for part in re.split(r"(?<=[.!?])\s+|\n+", normalize(message)) if part.strip()]
-for first in range(len(parts)):
-    span = ""
-    for last in range(first, len(parts)):
-        span = f"{span} {parts[last]}" if span else parts[last]
-        if asked and same(span):
-            sys.exit(0)
-sys.exit(1)
-PY
-}
-
-# Whether the words ask to save the scene: a request, not a question, a refusal or a wish to save something else
-# ("Do not bake or save it.", "Should we save it?", "Save a screenshot."; NVBug 7083316). The same rule as the
-# plugin's asksToPersist; local-agent/opencode-plugin/bake-requests.json holds the cases both are tested with.
-# With "message" as second argument: whether the whole message still asks for it, because its last word on saving is
-# no refusal ("Save it in your notes. Do not bake the scene.").
-asks_to_persist() {
-    python3 - "$1" "${2:-}" <<'PY'
-import re
-import sys
-
-VERB = r"(?:bake|baked|baking|save|saved|saving|persist|persisted|persisting)"
-OTHER = (
-    r"(?:screen ?shots?|images?|pictures?|photos?|captures?|videos?|recordings?|logs?|reports?|frames?|renders?|"
-    r"episodes?|datasets?|demos?|checkpoints?|time|memory|space|energy|nothing)"
-)
-PREPOSITION = r"(?:in|into|to|onto|from|of|for|with|on|at|under|by|before|after|while|when|once)"
-QUESTION = re.compile(r"^(?:should|shall|did|does|is|are|was|were|has|how|why|what|which|who|(?:do|have) (?:we|i|you|they))\b")
-POLITE = re.compile(
-    r"^(?:please )?(?:can|could|would|will) you\b(?!.*\b(?:tell|explain|show|describe|say|know|advise|whether|or keep|if (?:i|we))\b)"
-)
-REFUSED = re.compile(
-    r"\b(?:not|never|no|without|neither|nor|avoid|skip|instead of|rather than|unless|until|whether|ask|wait|confirm|"
-    r"hold off|changed my mind|never ?mind|explain|describe|tell me|show me|i'll|i (?:will|can|may|might|could))\b|n't\b|"
-    r"\b(?:dont|cannot)\b|\b(?:stop|pause|hold)\b.*\bbefore\b"
-)
-KEEPS_FILES = re.compile(
-    r"\blive[- ]only\b|\b(?:only|just) live\b|"
-    r"\b(?:not|never|don't|without) (?:chang|edit|modify|touch|writ)\w* (?:any |the |any of the )?"
-    r"(?:files?|sources?|code|anything|to disk)\b|"
-    r"\b(?:leave|keep) (?:the |this |that |my |all )*(?:scene |source )?(?:files?|sources?|code) "
-    r"(?:unchanged|untouched|alone|as (?:it|they) (?:is|are))\b|"
-    r"\bnothing\b[^.!?\n]*\b(?:written|saved|baked|changed on disk)\b"
-)
-NOUN = re.compile(r"\b(?:the|a|an|this|that|last|first|second|next|each|every|another) $")
-TO_NOTES = re.compile(
-    r"^[^,;]*\b(?:in|into|to|for) (?:the |your |my |a |this )?(?:\w+ )?"
-    r"(?:notes?|report|log|summary|reply|answer|message|table of results)\b"
-)
-# What a later request has to name to take back an earlier refusal.
-THE_SCENE = re.compile(
-    r"^(?: (?:it|this|that|them|these|those|all|everything|now|then|again|please|here)\b|"
-    r" (?:the |my |these |those |all |both )*(?:\w+ ){0,2}?(?:scene|edits?|changes?|workflow)\b|\W*$)"
-)
-DONE = re.compile(r"\b(?:the|a|an|my|our|this|that|last|previously|already|was|were|been|i|we|you|they) $")
-ASKS = re.compile(rf"\b{VERB}\b")
-# "before" after an article names a thing ("the before screenshot"), elsewhere it starts another part of the sentence
-# "this before screenshot", "before and after viewport screenshots", but not "this before taking screenshots"
-SHOTS = rf"(?= (?!(?:\w+ing|the|a|an|any|each|every|i|we|you|it)\b)(?:[\w'-]+ ){{0,3}}?{OTHER}\b)"
-WORD = rf"(?:(?:copy|copies|set|pair|series|couple) of\b|(?:the|a|an|my|our) (?:before|after)\b|(?:this|that) (?:before|after){SHOTS}|(?!{PREPOSITION}\b)[\w'-]+)"
-UNRELATED = re.compile(rf"^(?: {WORD}){{0,4}}? {OTHER}\b")
-
-last_refuses = False
-text = sys.argv[1].replace("\u2018", "'").replace("\u2019", "'")
-text = re.sub(r"[ \t\r\f\v]+", " ", re.sub(r'["`\u201c\u201d\\]', "", text).lower())
-for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
-    sentence = re.sub(r"^[\s\-*+.,;:]+", "", sentence).strip()
-    sentence = sentence.replace("go ahead and ", "go ahead ").replace("before-and-after", "before and after")
-    sentence = re.sub(rf"\bbefore and after{SHOTS}", "both", sentence)
-    polite = POLITE.search(sentence)
-    if (sentence.endswith("?") and not polite) or QUESTION.search(sentence):
-        continue
-    if KEEPS_FILES.search(sentence):
-        last_refuses = True
-        continue
-    negated = carried = False  # "do not move the cube or save it", "don't bake, save or persist it"
-    for clause in re.split(r"[,;:]|\b(?=(?:but|then|and|or|nor)\b)", sentence):
-        clause = clause.strip()
-        joined = re.match(r"(?:or|nor)\b", clause)
-        first = re.match(rf"(?:(?:and|or|nor) )?{VERB}\b", clause)
-        for verb in ASKS.finditer(clause):
-            refused = REFUSED.search(clause[: verb.start()]) or (negated and joined) or (carried and first)
-            if NOUN.search(clause[: verb.start()]):
-                continue
-            after = clause[verb.end() :]
-            unrelated = UNRELATED.search(after) or TO_NOTES.search(after)
-            if refused:
-                carried = True
-                last_refuses = last_refuses if unrelated or verb[0] in ("baked", "saved", "persisted") else True
-            elif not (verb[0] in ("baked", "saved", "persisted") and DONE.search(clause[: verb.start()])) and not (
-                unrelated
-            ):
-                if sys.argv[2] != "message":
-                    sys.exit(0)
-                last_refuses = last_refuses and not THE_SCENE.search(after)
-        if not joined:
-            refuses = bool(REFUSED.search(clause))
-            carried = carried and (refuses or bool(first))
-            negated = refuses or (negated and not re.match(r"(?:but|then|and)\b", clause))
-sys.exit(last_refuses if sys.argv[2] == "message" else 1)
-PY
-}
-
 # Whether verify-bake found the scene's last applied bake different from the live scene. A check that is pending or
 # failed to run is no such finding, and a report older than the last apply judged an earlier bake.
 bake_failed() {
@@ -569,7 +387,7 @@ PY
 
 # Record that the user's own message asked to bake, save or persist the open session's live edits, so the
 # Local Agent may export them once (NVBug 7083316). Under the Local Agent the words must be the user's own
-# (user_words); for anyone they must ask for it (asks_to_persist). Kept in the run directory as bake_request.txt.
+# and the message, read to its end, must ask for it; for anyone the words must ask for it. Kept in the run directory as bake_request.txt.
 bake_bridge() {
     local workflow="$1" request="$2" pid run_dir message_id=""
     validate_workflow "$workflow"
@@ -577,12 +395,12 @@ bake_bridge() {
         echo "bridge: no managed session for $workflow; there is no live edit to bake" >&2
         exit 1
     fi
-    if ! asks_to_persist "$request"; then
+    if [[ -z "$(printf '%s\n' "$request" | user_request bake -)" ]]; then
         echo "bridge: give the user's own words that ask to bake, save or persist; without them the edits stay live-only" >&2
         exit 2
     fi
     if [[ "${I4H_LOCAL_AGENT:-}" == "1" ]]; then
-        if ! user_words "$request" || ! asks_to_persist "$(cat "$STATE_DIR/user-message.txt")" message; then
+        if [[ ! -s "$STATE_DIR/user-message.txt" || -z "$(user_request words "" "--words=$request")" ]]; then
             echo "bridge: under the Local Agent the bake takes the user's own words from this turn's message, quoted whole" \
                 "(one or more of its sentences), and no later sentence may refuse it; this does not hold here, so the edits stay live-only" >&2
             exit 2
