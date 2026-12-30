@@ -1687,6 +1687,46 @@ def test_local_agent_export_needs_a_fresh_check_of_the_room_camera_too(tmp_path,
     assert module.main(_export_argv(run_dir)) == 0
 
 
+def test_a_camera_aimed_again_needs_a_new_check_and_others_keep_theirs(tmp_path, monkeypatch) -> None:
+    module = _load_script()
+    cameras = [_item(name, **CAMERA) for name in ("RoomCamera", "SideCamera")]
+    sent = _fake_checkout(tmp_path, module, monkeypatch, snapshot=_snapshot(*cameras))
+    run_dir = tmp_path / "runs" / "my_workflow" / "20261207_120000"
+    run_dir.mkdir(parents=True)
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    session = [111]
+    monkeypatch.setattr(module, "_running_session", lambda: (session[0], "my_workflow"))
+
+    def capture(name: str, image: str) -> None:
+        (run_dir / image).write_bytes(image.encode())
+        prim = f"{ROOT}/{name}"
+        argv = ["capture-camera", "--prim-path", prim, "--output-path", str(run_dir / image), "--check", "Ok?"]
+        assert module.main(argv) == 0
+
+    capture("RoomCamera", "room.png")
+    capture("SideCamera", "side.png")
+    assert module.main(["camera-from-view", "--prim-path", f"{ROOT}/RoomCamera"]) == 0
+    aimed = module._camera_edits()[f"{ROOT}/RoomCamera"]
+    for image in ("room.png", "side.png"):
+        for path in (run_dir / image, run_dir / f"{image}.vlcheck.json"):
+            os.utime(path, ns=(aimed - 1_000_000,) * 2)
+    (run_dir / "view.png").write_bytes(b"view")
+    assert module.main(["capture-viewport", "--output-path", str(run_dir / "view.png"), "--check", "Ok?"]) == 0
+    with pytest.raises(SystemExit) as refused:
+        module.main(_export_argv(run_dir))
+    assert "RoomCamera (" in str(refused.value) and "SideCamera (" not in str(refused.value)
+    capture("RoomCamera", "room2.png")
+    sent.clear()
+    assert module.main(_export_argv(run_dir)) == 0
+
+    # verify-bake takes no picture of an earlier session, so the export does not either
+    session[0] = 222
+    capture("SideCamera", "side2.png")
+    with pytest.raises(SystemExit) as refused:
+        module.main(_export_argv(run_dir))
+    assert "RoomCamera (" in str(refused.value) and "SideCamera (" not in str(refused.value)
+
+
 def test_the_missing_camera_refusal_names_the_manifest_for_an_embodiment(tmp_path, monkeypatch) -> None:
     module = _load_script()
     _fake_checkout(tmp_path, module, monkeypatch, snapshot=_snapshot(_g1(None)))

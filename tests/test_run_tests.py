@@ -259,6 +259,14 @@ def test_a_failed_test_is_named_as_pytest_takes_it(tmp_path, monkeypatch) -> Non
     subprocess.run([*pytest_run, "--junitxml=r.xml", "tests"], cwd=tmp_path, capture_output=True)
     named = [line.split(": ")[0] for line in run_tests._failed_tests(tmp_path / "r.xml")]
     assert named == ["tests/test_a.py::TestB::test_c", "tests/test_a.py::test_d"]
+    # a project with a pytest root of its own names its tests from there
+    (tmp_path / "tools/mimic/tests").mkdir(parents=True)
+    (tmp_path / "tools/mimic/tests/test_e.py").touch()
+    (tmp_path / "own.xml").write_text(
+        '<testsuite><testcase classname="tests.test_e" name="test_f"><failure message="no"/></testcase></testsuite>'
+    )
+    own = run_tests._failed_tests(tmp_path / "own.xml", ("tools/mimic/tests",))
+    assert own == ["tools/mimic/tests/test_e.py::test_f: no"]
     again = subprocess.run([*pytest_run, *named], cwd=tmp_path, capture_output=True, text=True)
     assert "2 failed" in again.stdout, again.stdout
 

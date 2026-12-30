@@ -998,6 +998,9 @@ payload = {
     "last_live_edit_ns": """
         + repr(_last_live_edit())
         + """,
+    "camera_edits_ns": """
+        + repr(_camera_edits())
+        + """,
     "last_content_edit_ns": """
         + repr(_last_content_edit())
         + """,
@@ -1356,9 +1359,20 @@ def _mark_prim_added(args: argparse.Namespace) -> None:
 
 def _mark_camera_added(args: argparse.Namespace) -> None:
     """A camera added from the viewport needs a visual check of its own, but does not void earlier checks of
-    other cameras: it changes no geometry they see (NVBug 7184853)."""
+    other cameras: it changes no geometry they see (NVBug 7184853). Aimed again under its name, it needs a new one."""
     _require_environment_prim(args)
     _touch(_live_edit_stamp())
+    edits = {**_camera_edits(), args.prim_path.rstrip("/"): _last_live_edit()}
+    (_bridge_state() / "camera-edits.json").write_text(json.dumps(edits) + "\n", encoding="utf-8")
+
+
+def _camera_edits() -> dict[str, int]:
+    """When the Local Agent last made each camera from the view (ns)."""
+    try:
+        edits = json.loads((_bridge_state() / "camera-edits.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return edits if isinstance(edits, dict) else {}
 
 
 def _visual_check_dir(args: argparse.Namespace) -> Path:
@@ -1582,17 +1596,22 @@ def _require_attached_cameras(args: argparse.Namespace) -> int:
         # A camera's check stays valid until an edit changes what it shows; a new room camera does not. WF-AI-078 at
         # 9adcaa45: the robot was moved after the room camera's check, only the head camera was checked again, and
         # verify-bake could then call the saved room view neither equal nor different.
-        last_edit = _last_content_edit()
-        checked = {camera for mtime, camera, _ in _capture_checks(_visual_check_dir(args)) if mtime >= last_edit}
+        run_dir, last_edit, edits = _visual_check_dir(args), _last_content_edit(), _camera_edits()
+        session = _running_session()[0]
+
+        def checked(camera: str) -> bool:  # by the rule verify-bake will apply to the same picture
+            image, stale = _live_capture(run_dir, camera, max(last_edit, edits.get(camera, 0)), session=session)
+            return image is not None and not stale
+
         unchecked = [
             f"{item['relative_prim_path']}:{camera['alias']} ({camera['prim_path']})"
             for item, camera in attached
-            if camera["prim_path"].rstrip("/") not in checked
+            if not checked(camera["prim_path"].rstrip("/"))
         ]
         exported = json.loads(output.read_text(encoding="utf-8"))
         for item in exported.get("items", []):
             path = f"{exported['environment_root'].rstrip('/')}/{item['relative_prim_path']}"
-            if item.get("kind") == "camera" and path not in checked:
+            if item.get("kind") == "camera" and not checked(path):
                 unchecked.append(f"{item['relative_prim_path']} ({path})")
         if unchecked:
             output.unlink()
@@ -1924,6 +1943,7 @@ def _compare_captures(args: argparse.Namespace, expected: dict, actual: dict) ->
     if not isinstance(last_edit, int):
         last_edit = _last_content_edit()
     checks = []
+    aimed = expected.get("camera_edits_ns") or {}
     cameras = declared_cameras(expected, actual)
     viewport = not cameras
     if viewport:
@@ -1933,7 +1953,7 @@ def _compare_captures(args: argparse.Namespace, expected: dict, actual: dict) ->
         live_image, stale = _live_capture(
             run_dir,
             None if viewport else camera["live"] or "",
-            last_edit,
+            max(last_edit, 0 if viewport else aimed.get((camera["live"] or "").rstrip("/"), 0)),
             _exported_ns(Path(args.snapshot)),
             expected.get("session_ns"),
         )

@@ -318,8 +318,10 @@ def _run_command(argv: list[str], *, timeout: int) -> subprocess.CompletedProces
     return subprocess.CompletedProcess(argv, process.returncode)
 
 
-def _failed_tests(report: Path) -> list[str]:
-    """Each failed test of a pytest report with the first line of its reason."""
+def _failed_tests(report: Path, paths: tuple[str, ...] = ()) -> list[str]:
+    """Each failed test of a pytest report on ``paths``, as pytest takes it from here, with its reason's first line."""
+    # A project with a pytest root of its own, such as tools/mimic, names its tests from there.
+    roots = dict.fromkeys([Path(), *(parent for path in paths for parent in Path(path).parents)])
     try:
         cases = ElementTree.parse(report).getroot().iter("testcase")
     except (OSError, ElementTree.ParseError):
@@ -331,9 +333,14 @@ def _failed_tests(report: Path) -> list[str]:
             reason = (problem.get("message") or problem.text or "").strip().splitlines()
             # "tests.test_a.TestB" is tests/test_a.py::TestB, as pytest takes it
             parts = case.get("classname", "").split(".")
-            files = [n for n in range(len(parts), 0, -1) if (ROOT / Path(*parts[:n])).with_suffix(".py").is_file()]
-            path = f"{'/'.join(parts[: files[0]])}.py" if files else "/".join(parts)
-            where = "::".join([path, *(parts[files[0] :] if files else []), str(case.get("name"))])
+            found = [
+                ((root / Path(*parts[:n])).with_suffix(".py"), parts[n:])
+                for root in roots
+                for n in range(len(parts), 0, -1)
+                if (ROOT / root / Path(*parts[:n])).with_suffix(".py").is_file()
+            ]
+            path, classes = found[0] if found else ("/".join(parts), [])
+            where = "::".join([str(path), *classes, str(case.get("name"))])
             failed.append(f"{where}: {reason[0][:300]}" if reason else where)
     return failed
 
@@ -532,7 +539,7 @@ def main() -> int:
                 result = _run_command(argv, timeout=args.timeout)
                 if result is None or result.returncode:
                     failures.append(command.name)
-                    failed_tests += _failed_tests(report)
+                    failed_tests += _failed_tests(report, command.paths)
     if args.coverage and not _finish_coverage(args.timeout):
         failures.append("coverage report")
     if args.suite == "gpu":

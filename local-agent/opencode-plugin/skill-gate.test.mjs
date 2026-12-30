@@ -1881,7 +1881,8 @@ test("an asked-for rollout that did not run is named after the tests and in the 
   assert.equal(await ran("./run.sh w --rule-based --episodes 1", "0/1 episodes succeeded"), "0/1 episodes succeeded");
   assert.match(await ran("./run.sh w --rule-based --episodes 1", "==> w [rule-based]: 1 episode(s) ran; the scene has no success term"), /This rollout measured nothing/);
   for (const [command, text] of [["rg -n 'success term' scripts/run_workflow.py", '1183: return f"{ran} episode(s) ran{short}; the scene has no success term"'],
-    ["cat runs/w/old.log", "==> w [rule-based]: 1 episode(s) ran; the scene has no success term"]])
+    ["cat runs/w/old.log", "==> w [rule-based]: 1 episode(s) ran; the scene has no success term"],
+    ["cat runs/w/old.log && ./run.sh w --rule-based --episodes 1", "==> w [rule-based]: 1 episode(s) ran; the scene has no success term\n==> w [rule-based]: 1/1 episodes succeeded"]])
     assert.doesNotMatch(await ran(command, text), /measured nothing/, command);
   assert.equal(await ran("python3 scripts/run_tests.py --suite light", "all selected test suites passed"), "all selected test suites passed");
   assert.match(await record(), /Dynamic rollout: .*0\/1 episodes succeeded/);
