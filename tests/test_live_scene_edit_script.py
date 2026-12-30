@@ -2503,6 +2503,7 @@ def test_a_no_verdict_is_explained_as_a_finding(tmp_path, monkeypatch, capsys, v
         ("MATCH: Both images show a table.\nThe cube is missing in image 2, so the images don't match.", None),
         ("Nothing is missing and there is no difference.\nVERDICT: MATCH", "MATCH"),
         ("Both images show the same objects. Only the second image is brighter.\nVERDICT: MATCH", "MATCH"),
+        ("The cube is visible only in image 1.\nVERDICT: MATCH", None),
         ("There are no missing objects.\nVERDICT: MATCH", "MATCH"),
         ("MATCH: Both images show a table.\nOnly image 1 shows the cube.", None),
         ("There is no visible mismatch.\nVERDICT: MATCH", "MATCH"),

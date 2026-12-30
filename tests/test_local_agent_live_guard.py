@@ -518,6 +518,8 @@ def test_a_local_agent_stop_does_not_discard_a_bake_the_user_asked_for(bridge_ch
         ("Move the cart. No need to stop or restart the bridge. Leave it running.", False),
         ("No need to save or stop the bridge. I want to keep editing.", False),
         ("Do not save, stop or restart.", False),
+        ("Can you tell me whether I should save or stop the bridge?", False),
+        ("Do not restart the simulator. Just stop the bridge.", True),
         ("Do not stop or restart the bridge.", False),
         ("Please don't close the session and reopen the scene.", False),
         ("Don't save, just stop the bridge.", True),

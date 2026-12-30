@@ -1290,7 +1290,8 @@ test("a live-only request is not a request to change the sources (NVBug 7083316)
   for (const text of ["Add a cube in live mode. Do not save it.", "Add a blue cube and test it live.", "Save a screenshot of the cube.",
     "Add a cube live-only for the reach task.", "Move the cart live for the reach task. Do not save it.", "Move the cart for the reach task.",
     "Use the pose from g1_cart.py. Move the cart live. Do not save it.", "Show me how to move the cart 10 cm in g1_cart.py.", "Show me how to change the light in g1_cart.py. Do not change any files.",
-    "Undo the last edit. Do not save it.",
+    "Undo the last edit. Do not save it.", "Bake it. No, do not save it.",
+    "Remove the 10 cm height offset in g1_cart live only. Save the pose in your notes. Do not bake the scene.",
     "Remove the 10 cm height offset from the pose in g1_cart.py, live only. Leave the file unchanged.", "Edit the cart in g1_cart.py live, nothing should be written to disk.", "Use g1_cart.py as a reference. Move the cart live. Do not save it.", "Add a cube for the reach task. Do not save it.", "Add a cube; do not touch my_workflow.py."]) assert.equal(asksForSourceChange(text), false, text);
   for (const text of ["Continue authoring my_workflow with a rule-based G1 reach-table Task.",
     "Define the goal and success condition for my_workflow.", "Add these run modes to my_workflow:\n  - rule-based",

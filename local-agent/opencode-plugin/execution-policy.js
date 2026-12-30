@@ -68,9 +68,9 @@ const VERB = "(?:bake|baked|baking|save|saved|saving|persist|persisted|persistin
 const OTHER_TARGET = "(?:screen ?shots?|images?|pictures?|photos?|captures?|videos?|recordings?|logs?|reports?|frames?|renders?|" +
   "episodes?|datasets?|demos?|checkpoints?|time|memory|space|energy|nothing)";
 const QUESTION = /^(?:should|shall|did|does|is|are|was|were|has|how|why|what|which|who|(?:do|have) (?:we|i|you|they))\b/;
-const POLITE = /^(?:please )?(?:can|could|would|will) you\b/;
+const POLITE = /^(?:please )?(?:can|could|would|will) you\b(?!.*\b(?:tell|explain|show|describe|say|know|advise|whether|or keep|if (?:i|we))\b)/;
 const REFUSED = new RegExp("\\b(?:not|never|no|without|neither|nor|avoid|skip|instead of|rather than|unless|until|whether|ask|wait|" +
-  "confirm|hold off|explain|describe|tell me|show me|i'll|i (?:will|can|may|might|could))\\b|n't\\b|\\b(?:dont|cannot)\\b|\\b(?:stop|pause|hold)\\b.*\\bbefore\\b");
+  "confirm|hold off|changed my mind|never ?mind|explain|describe|tell me|show me|i'll|i (?:will|can|may|might|could))\\b|n't\\b|\\b(?:dont|cannot)\\b|\\b(?:stop|pause|hold)\\b.*\\bbefore\\b");
 const ALREADY_DONE = /\b(?:the|a|an|my|our|this|that|last|previously|already|was|were|been|i|we|you|they) $/;
 // "before" after an article names a thing ("the before screenshot"), elsewhere it starts another part of the sentence
 // "this before screenshot", "before and after viewport screenshots", but not "this before taking screenshots"
@@ -78,6 +78,16 @@ const SHOTS = `(?= (?!(?:\\w+ing|the|a|an|any|each|every|i|we|you|it)\\b)(?:[\\w
 const WORD = `(?:(?:copy|copies|set|pair|series|couple) of\\b|(?:the|a|an|my|our) (?:before|after)\\b|(?:this|that) (?:before|after)${SHOTS}|` +
   "(?!(?:in|into|to|onto|from|of|for|with|on|at|under|by|before|after|while|when|once)\\b)[\\w'-]+)";
 const UNRELATED = new RegExp(`^(?: ${WORD}){0,4}? ${OTHER_TARGET}\\b`);
+
+const KEEPS_FILES = new RegExp("\\blive[- ]only\\b|\\b(?:only|just) live\\b|" +
+  "\\b(?:not|never|don't|without) (?:chang|edit|modify|touch|writ)\\w* (?:any |the |any of the )?(?:files?|sources?|code|anything|to disk)\\b|" +
+  "\\b(?:leave|keep) (?:the |this |that |my |all )*(?:scene |source )?(?:files?|sources?|code) (?:unchanged|untouched|alone|as (?:it|they) (?:is|are))\\b|" +
+  "\\bnothing\\b[^.!?\\n]*\\b(?:written|saved|baked|changed on disk)\\b");
+// "the save", "that bake": the thing, not a request
+const NOUN = /\b(?:the|a|an|this|that|last|first|second|next|each|every|another) $/;
+const TO_NOTES = /^[^,;]*\b(?:in|into|to|for) (?:the |your |my |a |this )?(?:\w+ )?(?:notes?|report|log|summary|reply|answer|message|table of results)\b/;
+// What a later request has to name to take back an earlier refusal.
+const THE_SCENE = /^(?: (?:it|this|that|them|these|those|all|everything|now|then|again|please|here)\b| (?:the |my |these |those |all |both )*(?:\w+ ){0,2}?(?:scene|edits?|changes?|workflow)\b|\W*$)/;
 
 export function asksToPersist(words) {
   return persistRequests(words).asks;
@@ -96,6 +106,7 @@ function persistRequests(words) {
       .replaceAll("before-and-after", "before and after")
       .replace(new RegExp(`\\bbefore and after${SHOTS}`, "g"), "both");
     if ((sentence.endsWith("?") && !POLITE.test(sentence)) || QUESTION.test(sentence)) continue;
+    if (KEEPS_FILES.test(sentence)) { lastRefuses = true; continue; }
     let negated = false, carried = false;  // "do not move the cube or save it", "don't bake, save or persist it"
     for (const part of sentence.split(/[,;:]|\b(?=(?:but|then|and|or|nor)\b)/)) {
       const clause = part.trim();
@@ -104,12 +115,17 @@ function persistRequests(words) {
       const verbs = [...clause.matchAll(new RegExp(`\\b${VERB}\\b`, "g"))];
       for (const verb of verbs) {
         const before = clause.slice(0, verb.index);
+        if (NOUN.test(before)) continue;
+        const after = clause.slice(verb.index + verb[0].length);
         const past = ["baked", "saved", "persisted"].includes(verb[0]);
-        const unrelated = UNRELATED.test(clause.slice(verb.index + verb[0].length));
+        const unrelated = UNRELATED.test(after) || TO_NOTES.test(after);
         if (REFUSED.test(before) || (negated && joined) || (carried && first)) {
           carried = true;
           if (!unrelated && !past) lastRefuses = true;
-        } else if (!(past && ALREADY_DONE.test(before)) && !unrelated) { asks = true; lastRefuses = false; }
+        } else if (!(past && ALREADY_DONE.test(before)) && !unrelated) {
+          asks = true;
+          if (THE_SCENE.test(after)) lastRefuses = false;
+        }
       }
       if (!joined) {
         const refuses = REFUSED.test(clause);
@@ -189,10 +205,6 @@ const POINTS_TO_FILE = new RegExp("\\bas (?:an? |the |your )?(?:reference|exampl
   "^\\s*(?:please )?(?:(?:can|could) you )?(?:show|explain|tell|describe|list|print|read|see|look|inspect|open|check|compare|find|how|what|where|why|which)\\b|" +
   "\\b(?:like|see|read|than|per|follow(?:ing)?|copy|match(?:ing)?|based on|look at|compare|inspect|open|check|show) (?:\\S+ ){0,4}?\\S*\\.(?:py|ya?ml)\\b|" +
   "^\\s*(?:please )?(?:use|run) (?:the )?[\\w./-]+\\.(?:py|ya?ml)\\b");
-const KEEPS_FILES = new RegExp("\\blive[- ]only\\b|\\b(?:only|just) live\\b|" +
-  "\\b(?:not|never|don't|without) (?:chang|edit|modify|touch|writ)\\w* (?:any |the |any of the )?(?:files?|sources?|code|anything|to disk)\\b|" +
-  "\\b(?:leave|keep) (?:the |this |that |my |all )*(?:scene |source )?(?:files?|sources?|code) (?:unchanged|untouched|alone|as (?:it|they) (?:is|are))\\b|" +
-  "\\bnothing\\b[^.!?\\n]*\\b(?:written|saved|baked|changed on disk)\\b");
 const CHANGES = new RegExp("\\b(?:add|adjust|change|connect|create|define|delete|edit|fix|implement|insert|make|modify|move|patch|" +
   "put|refactor|register|remove|rename|replace|revert|rewrite|set|undo|update|use|wire|write)\\b");
 
@@ -211,7 +223,8 @@ export function asksForSourceWork(userText) {
 }
 
 export function asksForSourceChange(userText) {
-  return asksForSourceWork(userText) || sentences(userText).some(asksToPersist) || quotedSegments(userText).some(asksToPersist);
+  return asksForSourceWork(userText) || (!refusesInTheEnd(userText) &&
+    (sentences(userText).some(asksToPersist) || quotedSegments(userText).some(asksToPersist)));
 }
 
 // The only skills whose own work changes scene sources without a live edit (an RL objective, a profile fix): not guarded

@@ -304,10 +304,13 @@ REOPEN = re.compile(r"\b(?:re-?open|restart|start (?:it |the \w+ )?again|fresh (
 text = open(sys.argv[1], encoding="utf-8").read().lower().replace("\u2019", "'")
 text = re.sub(r"[ \t]+", " ", re.sub(r'["`\\\u201c\u201d]', "", text))
 NEGATION = re.compile(r"\b(?:not|never|dont|without|avoid|no (?:need|reason|point))\b|n't\b")
-TOUCHES = re.compile(r"\b(?:stop|stopping|quit|exit|close|closing|shut|kill|restart|restarting|reopen|end)\b")
+TOUCHES = re.compile(r"\b(?:stop|stopping|quit|exit|close|closing|shut|kill|end)\b")
 asked, reopen = False, False
 for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
-    if sentence.endswith("?") and not re.match(r"(?:please )?(?:can|could|would|will) you\b", sentence):
+    if sentence.endswith("?") and not re.match(
+        r"(?:please )?(?:can|could|would|will) you\b(?!.*\b(?:tell|explain|show|describe|say|know|advise|whether|or keep|if (?:i|we))\b)",
+        sentence,
+    ):
         continue
     refused = False  # "Don't stop and restart it", "Do not save, stop or restart": the negation reaches over the list
     parts = re.split(r"([.!?;:,]|\b(?:and|but|then|or)\b)", sentence)
@@ -358,7 +361,7 @@ check_stop_asked() {
         return 1
     fi
     bake_dir="$(cat "$(unverified_file "$workflow")" 2>/dev/null || true)"
-    if [[ "$asked" == reopen && -n "$answered" ]] && has_bake "$bake_dir" && [[ -z "$(bake_unverified "$bake_dir")" ]]; then
+    if [[ "$asked" != stop && -n "$answered" ]] && has_bake "$bake_dir" && [[ -z "$(bake_unverified "$bake_dir")" ]]; then
         echo "bridge: $workflow was not stopped: this is the scene the user asked to reopen, and its bake is verified. Leave" \
             "it running and say so in your reply." >&2
         return 1
@@ -471,11 +474,31 @@ OTHER = (
 )
 PREPOSITION = r"(?:in|into|to|onto|from|of|for|with|on|at|under|by|before|after|while|when|once)"
 QUESTION = re.compile(r"^(?:should|shall|did|does|is|are|was|were|has|how|why|what|which|who|(?:do|have) (?:we|i|you|they))\b")
-POLITE = re.compile(r"^(?:please )?(?:can|could|would|will) you\b")
+POLITE = re.compile(
+    r"^(?:please )?(?:can|could|would|will) you\b(?!.*\b(?:tell|explain|show|describe|say|know|advise|whether|or keep|if (?:i|we))\b)"
+)
 REFUSED = re.compile(
     r"\b(?:not|never|no|without|neither|nor|avoid|skip|instead of|rather than|unless|until|whether|ask|wait|confirm|"
-    r"hold off|explain|describe|tell me|show me|i'll|i (?:will|can|may|might|could))\b|n't\b|"
+    r"hold off|changed my mind|never ?mind|explain|describe|tell me|show me|i'll|i (?:will|can|may|might|could))\b|n't\b|"
     r"\b(?:dont|cannot)\b|\b(?:stop|pause|hold)\b.*\bbefore\b"
+)
+KEEPS_FILES = re.compile(
+    r"\blive[- ]only\b|\b(?:only|just) live\b|"
+    r"\b(?:not|never|don't|without) (?:chang|edit|modify|touch|writ)\w* (?:any |the |any of the )?"
+    r"(?:files?|sources?|code|anything|to disk)\b|"
+    r"\b(?:leave|keep) (?:the |this |that |my |all )*(?:scene |source )?(?:files?|sources?|code) "
+    r"(?:unchanged|untouched|alone|as (?:it|they) (?:is|are))\b|"
+    r"\bnothing\b[^.!?\n]*\b(?:written|saved|baked|changed on disk)\b"
+)
+NOUN = re.compile(r"\b(?:the|a|an|this|that|last|first|second|next|each|every|another) $")
+TO_NOTES = re.compile(
+    r"^[^,;]*\b(?:in|into|to|for) (?:the |your |my |a |this )?(?:\w+ )?"
+    r"(?:notes?|report|log|summary|reply|answer|message|table of results)\b"
+)
+# What a later request has to name to take back an earlier refusal.
+THE_SCENE = re.compile(
+    r"^(?: (?:it|this|that|them|these|those|all|everything|now|then|again|please|here)\b|"
+    r" (?:the |my |these |those |all |both )*(?:\w+ ){0,2}?(?:scene|edits?|changes?|workflow)\b|\W*$)"
 )
 DONE = re.compile(r"\b(?:the|a|an|my|our|this|that|last|previously|already|was|were|been|i|we|you|they) $")
 ASKS = re.compile(rf"\b{VERB}\b")
@@ -495,6 +518,9 @@ for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
     polite = POLITE.search(sentence)
     if (sentence.endswith("?") and not polite) or QUESTION.search(sentence):
         continue
+    if KEEPS_FILES.search(sentence):
+        last_refuses = True
+        continue
     negated = carried = False  # "do not move the cube or save it", "don't bake, save or persist it"
     for clause in re.split(r"[,;:]|\b(?=(?:but|then|and|or|nor)\b)", sentence):
         clause = clause.strip()
@@ -502,7 +528,10 @@ for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
         first = re.match(rf"(?:(?:and|or|nor) )?{VERB}\b", clause)
         for verb in ASKS.finditer(clause):
             refused = REFUSED.search(clause[: verb.start()]) or (negated and joined) or (carried and first)
-            unrelated = UNRELATED.search(clause[verb.end() :])
+            if NOUN.search(clause[: verb.start()]):
+                continue
+            after = clause[verb.end() :]
+            unrelated = UNRELATED.search(after) or TO_NOTES.search(after)
             if refused:
                 carried = True
                 last_refuses = last_refuses if unrelated or verb[0] in ("baked", "saved", "persisted") else True
@@ -511,7 +540,7 @@ for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
             ):
                 if sys.argv[2] != "message":
                     sys.exit(0)
-                last_refuses = False
+                last_refuses = last_refuses and not THE_SCENE.search(after)
         if not joined:
             refuses = bool(REFUSED.search(clause))
             carried = carried and (refuses or bool(first))

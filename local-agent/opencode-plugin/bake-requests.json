@@ -70,16 +70,23 @@
     "I'll save it myself later.",
     "Hold off on saving, I want to look at it.",
     "Save nothing.",
-    "Explain how baking works."
+    "Explain how baking works.",
+    "Save the final pose in the report.",
+    "Tell me if the save worked."
   ],
   "withdrawn": [
     "Save the pose in your notes. Do not bake the scene.",
     "Bake it. No, do not save it.",
-    "Save it to the report, do not bake."
+    "Save it to the report, do not bake.",
+    "Save this before I take a screenshot. Actually, keep it live only. Leave the files unchanged.",
+    "Do not bake the scene. Save the final pose in the report.",
+    "Do not bake the scene. Save the robot pose."
   ],
   "stands": [
     "Don't save yet, check it first. Then save it.",
     "Bake the scene. Do not save the screenshots.",
-    "Do not stop. Bake it."
+    "Do not stop. Bake it.",
+    "Save the scene. Tell me if the save worked.",
+    "Try it live only first. Then bake the scene."
   ]
 }
