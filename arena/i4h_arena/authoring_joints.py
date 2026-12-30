@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import math
+import os
 import re
 
 #: How far a preview link may sit from where its joint allows, before export refuses to save the pose. A link moved
@@ -366,6 +367,21 @@ def authoring_execution_state(*, require_paused: bool = False) -> dict:
         "timeline_time_s": float(timeline.get_current_time()),
         "control_step": int(env.common_step_counter) if env is not None else None,
     }
+
+
+def pause_before_first_step() -> None:
+    """Hold physics from the start of a session that bridge.sh opens for authoring.
+
+    A saved layout need not be a stable one: a Franka saved with its base in the table was pushed apart in the steps before
+    bridge.sh paused the timeline, its Jacobian was no longer finite, and the scene could not be reopened at all
+    ("linalg.inv: ... the input matrix is singular"; NVBug 7184853, WF-AI-078). Isaac Lab keeps rendering and serving
+    the Python server while its first step waits for the timeline.
+    """
+    if os.environ.get("I4H_LIVE_START_PAUSED") != "1":
+        return
+    import omni.timeline
+
+    omni.timeline.get_timeline_interface().pause()
 
 
 def prepare_live_authoring() -> None:

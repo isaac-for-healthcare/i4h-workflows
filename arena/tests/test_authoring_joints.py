@@ -256,6 +256,18 @@ def test_startup_resets_and_renders_before_ready_without_advancing_physics(monke
     }
 
 
+def test_a_session_opened_for_authoring_is_paused_before_its_first_step(monkeypatch):
+    from i4h_arena.authoring_joints import pause_before_first_step
+
+    timeline = _timeline(monkeypatch, paused=False)
+    monkeypatch.delenv("I4H_LIVE_START_PAUSED", raising=False)
+    pause_before_first_step()
+    assert not timeline.paused
+    monkeypatch.setenv("I4H_LIVE_START_PAUSED", "1")
+    pause_before_first_step()
+    assert timeline.paused
+
+
 def test_attached_camera_world_pose_reflects_joint_link_rotation():
     from i4h_arena.authoring_joints import world_pose
 

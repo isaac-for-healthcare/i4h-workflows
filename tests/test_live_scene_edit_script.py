@@ -2535,6 +2535,62 @@ def test_a_rotation_in_radians_is_refused_with_its_degrees(capsys, given, degree
     assert f"looks like radians, and this option takes degrees: use {degrees}" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("command", ["capture-camera", "capture-viewport"])
+@pytest.mark.parametrize("written", [True, False])
+def test_a_capture_does_not_show_the_selection_outline(usd_stage, monkeypatch, tmp_path, command, written) -> None:
+    """WF-AI-078 at 9c256478: the outline of the edited robot was in the live image only, so equal scenes mismatched."""
+    module = _load_script()
+    usd_stage.DefinePrim(CAMERA_PATH, "Camera")
+    image, robot, seen = tmp_path / "view.png", "/World/envs/env_0/Robot", []
+    selected = [robot]
+
+    class Selection:
+        def get_selected_prim_paths(self):
+            return list(selected)
+
+        def set_selected_prim_paths(self, paths, _expand):
+            selected[:] = paths
+
+    class Viewport(_Viewport):
+        camera_path, resolution, fill_frame = CAMERA_PATH, (64, 48), False
+
+        def schedule_capture(self, _capture):
+            seen.append(list(selected))
+            if written:
+                image.write_bytes(b"png")
+
+    context = SimpleNamespace(get_stage=lambda: usd_stage, get_selection=Selection)
+    updates = []
+    app = SimpleNamespace(update_app=lambda steps: updates.append(list(selected)))
+    for name, stub in {
+        "omni": SimpleNamespace(usd=SimpleNamespace(get_context=lambda: context)),
+        "omni.usd": SimpleNamespace(get_context=lambda: context),
+        "omni.kit": SimpleNamespace(),
+        "omni.kit.viewport": SimpleNamespace(),
+        "omni.kit.viewport.utility": SimpleNamespace(get_active_viewport=Viewport),
+        "omni.kit.widget": SimpleNamespace(),
+        "omni.kit.widget.viewport": SimpleNamespace(),
+        "omni.kit.widget.viewport.capture": SimpleNamespace(FileCapture=lambda path: path),
+        "isaacsim": SimpleNamespace(),
+        "isaacsim.core": SimpleNamespace(),
+        "isaacsim.core.experimental": SimpleNamespace(),
+        "isaacsim.core.experimental.utils": SimpleNamespace(app=app),
+    }.items():
+        monkeypatch.setitem(sys.modules, name, stub)
+    argv = [command, "--output-path", str(image)] + (
+        ["--prim-path", CAMERA_PATH] if command == "capture-camera" else []
+    )
+    args = module.build_parser().parse_args(argv)
+    code = compile(args.code_builder(args), command, "exec")
+    if written:
+        exec(code, {})  # noqa: S102 - the generated Kit script
+    else:
+        with pytest.raises(RuntimeError, match="did not create a non-empty file"):
+            exec(code, {})  # noqa: S102 - the generated Kit script
+    assert seen == [[]] and updates and not any(updates)
+    assert selected == [robot]
+
+
 def test_a_camera_command_on_no_camera_says_how_to_make_one(usd_stage, monkeypatch) -> None:
     usd_stage.DefinePrim("/World/envs/env_0/Mesh", "Xform")
     for path, found in ((CAMERA_PATH, "missing camera prim"), ("/World/envs/env_0/Mesh", "it is a Xform")):

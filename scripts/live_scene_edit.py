@@ -2034,6 +2034,27 @@ print("live_edit_complete active_camera=" + path)
 """
 
 
+# Kit-side: a capture shows the scene, not the editor. Each edit leaves its prim selected, and the viewport outlines the
+# selection: the live image had the robot's outline, the reopened one had not, and verify-bake called the same scene a
+# MISMATCH (NVBug 7184853, WF-AI-078). The selection comes back after the capture.
+CLEAR_SELECTION = """
+selection = omni.usd.get_context().get_selection()
+selected_paths = list(selection.get_selected_prim_paths())
+selection.set_selected_prim_paths([], True)
+"""
+
+
+def _capture_file_code(steps: int) -> str:
+    """Kit-side: write the viewport to ``output_path``, then select again what was selected."""
+    return f"""
+try:
+    viewport.schedule_capture(FileCapture(output_path))
+    app_utils.update_app(steps={steps})
+finally:
+    selection.set_selected_prim_paths(selected_paths, True)
+"""
+
+
 def _capture_camera_code(args: argparse.Namespace) -> str:
     return f"""
 import os
@@ -2053,9 +2074,9 @@ if parent:
 previous_mtime = os.stat(output_path).st_mtime_ns if os.path.exists(output_path) else None
 viewport = get_active_viewport()
 viewport.camera_path = path
+{CLEAR_SELECTION}
 app_utils.update_app(steps={args.steps})
-viewport.schedule_capture(FileCapture(output_path))
-app_utils.update_app(steps={args.steps})
+{_capture_file_code(args.steps)}
 if not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
     raise RuntimeError("camera capture did not create a non-empty file: " + output_path)
 current_mtime = os.stat(output_path).st_mtime_ns
@@ -2104,6 +2125,7 @@ if framing is not None:
     viewport.camera_path = "/OmniverseKit_Persp"
     viewport.fill_frame = False
     viewport.resolution = tuple(framing["resolution"])
+{CLEAR_SELECTION}
 app_utils.update_app(steps={args.steps})
 source = UsdGeom.Camera(stage.GetPrimAtPath(viewport.camera_path))
 if not source:
@@ -2114,8 +2136,7 @@ UsdGeom.Camera.Define(saved, "/Camera").SetFromCamera(
     source.GetCamera(Usd.TimeCode.Default()), Usd.TimeCode.Default()
 )
 framing = {{"camera": saved.GetRootLayer().ExportToString(), "resolution": [int(v) for v in viewport.resolution]}}
-viewport.schedule_capture(FileCapture(output_path))
-app_utils.update_app(steps={args.steps})
+{_capture_file_code(args.steps)}
 if not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
     raise RuntimeError("viewport capture did not create a non-empty file: " + output_path)
 current_mtime = os.stat(output_path).st_mtime_ns

@@ -43,7 +43,8 @@ def checkout(tmp_path):
     shutil.copy2(ROOT / "rl/i4h_rl/runtime.py", tmp_path / "rl/i4h_rl/runtime.py")
     (tmp_path / "kit.py").write_text(
         "import socket,sys,time; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); "
-        f's.bind(("127.0.0.1",{port})); s.listen(); print("kit ready",flush=True); time.sleep(60)'
+        f's.bind(("127.0.0.1",{port})); s.listen(); print("kit ready",flush=True); '
+        'import os; print("start paused:",os.environ.get("I4H_LIVE_START_PAUSED"),flush=True); time.sleep(60)'
     )
     (tmp_path / "scripts/launch.py").write_text(
         "import sys; from pathlib import Path; import run_workflow as r; "
@@ -410,3 +411,14 @@ def test_a_local_agent_stop_sh_keeps_unsaved_live_edits(checkout):
         assert bridge(checkout, "status", "edited").returncode == 1
     finally:
         bridge(checkout, "stop", "edited")
+
+
+def test_bridge_holds_physics_from_the_first_step(checkout):
+    """WF-AI-078 at 9c256478 (NVBug 7184853): a saved Franka in the table broke in the steps before the pause."""
+    root, _, _ = checkout
+    try:
+        assert bridge(checkout, "start", "still").returncode == 0
+        log = next((root / "runs/still").glob("*/local-agent-live.log")).read_text()
+        assert "start paused: 1" in log
+    finally:
+        assert bridge(checkout, "stop", "still").returncode == 0

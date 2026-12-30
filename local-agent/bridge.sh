@@ -175,7 +175,8 @@ start_bridge() {
     # run.sh --live holds the robot still, keeps the episode as long as the session so a
     # reset never undoes an edit, and opens Isaac Sim's Python server.
     : > "$(preparing_file "$workflow")"
-    setsid "$ROOT/run.sh" "$workflow" --live --run-dir "$run_dir" "$@" >"$log" 2>&1 {bridge_lock}>&- &
+    # Its physics waits from the first step on: a saved layout may collide, and those steps came before the pause below.
+    I4H_LIVE_START_PAUSED=1 setsid "$ROOT/run.sh" "$workflow" --live --run-dir "$run_dir" "$@" >"$log" 2>&1 {bridge_lock}>&- &
     pid=$!
     echo "$pid" > "$(pid_file "$workflow")"
     echo "[bridge] launching scene=$workflow pid=$pid"
