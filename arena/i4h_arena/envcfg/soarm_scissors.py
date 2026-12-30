@@ -79,7 +79,9 @@ class reset_xform_root_pose_uniform(ManagerTermBase):
         )
 
 
-_TRAY_SUCCESS_HALF_EXTENTS_XY = (0.08, 0.08)
+# The scissors' origin must be between the tray walls. SurgicalTray.usd at the scene's 0.7 scale and
+# quarter turn has its inner wall faces 0.092 m from the origin in x and 0.063 m in y (rim: 0.069 m).
+_TRAY_SUCCESS_HALF_EXTENTS_XY = (0.08, 0.063)
 _TRAY_SUCCESS_Z_RANGE = (-0.02, 0.09)
 _SCISSORS_SETTLE_MOVE_M = 0.004
 _SCISSORS_HOME_TOLERANCE_M = 0.03
