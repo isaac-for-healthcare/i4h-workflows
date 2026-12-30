@@ -57,7 +57,8 @@ def test_the_offset_does_not_add_up_over_resets(reset_tray) -> None:
         offsets.append(view.positions - AUTHORED)
     offsets = torch.stack(offsets)
     assert offsets.abs().max() <= OFFSET_M + 1e-6
-    assert offsets[..., :2].abs().max() > 0.9 * OFFSET_M, "the whole range is still used"
+    assert (offsets[..., :2].amax(0) > 0.9 * OFFSET_M).all(), "every env still uses the whole range in x and y"
+    assert (offsets[..., :2].amin(0) < -0.9 * OFFSET_M).all(), "in both directions"
     assert offsets[..., 2].abs().max() == 0
 
 
@@ -65,8 +66,11 @@ def test_a_partial_reset_moves_only_its_envs(reset_tray) -> None:
     reset, view = reset_tray
     reset([1])
     moved = view.positions.clone()
+    assert (moved[1, :2] != AUTHORED[1, :2]).all(), "the selected env gets an offset"
     torch.testing.assert_close(moved[[0, 2]], AUTHORED[[0, 2]])
     for _ in range(100):
+        before = view.positions.clone()
         reset([0, 2])
-    torch.testing.assert_close(view.positions[1], moved[1])
+        assert (view.positions[[0, 2], :2] != before[[0, 2], :2]).any(dim=1).all(), "each reset draws a new offset"
+        torch.testing.assert_close(view.positions[1], moved[1])
     assert (view.positions - AUTHORED).abs().max() <= OFFSET_M + 1e-6

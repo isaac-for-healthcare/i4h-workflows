@@ -119,7 +119,8 @@ def test_contact_blocked_joint_reverses_without_unwinding(so_arm, monkeypatch, j
     _Se3Keyboard.command[joint] = direction
     for _ in range(1000):
         held = keyboard.advance()
-    assert abs(held[joint].item()) <= keyboard.cfg.max_tracking_error_rad + 1e-6
+    band = keyboard.cfg.max_tracking_error_rad
+    assert held[joint].item() == pytest.approx(direction * band), "the held key uses the whole band, and no more"
 
     _Se3Keyboard.command[joint] = -direction
     assert keyboard.advance()[joint].item() * direction < 0, "the first reverse command crosses the measured pose"
