@@ -476,7 +476,7 @@ function verdict(entry, result, cut) {
 
 // `early`: the sources that had changed when the bake command started; `late`: those that changed after the last
 // verify-bake; each null when that was not seen.
-export function sceneRecord(log, skills = [], changed = null, asked = "", early = null, late = null) {
+export function sceneRecord(log, skills = [], changed = null, asked = "", early = null, late = null, rolloutAsked = false) {
   // A turn that only changed sources (a Task, a run mode) ends with the record too.
   if (!log.some((entry) => !["tests", "rollout"].includes(entry.tool)) && !changed?.length) return "";
   const find = (pattern) => log.flatMap((entry) => entry.lines.filter((line) => pattern.test(line)));
@@ -576,10 +576,24 @@ export function sceneRecord(log, skills = [], changed = null, asked = "", early 
     `- Persisted visual checks (verify-bake --check): ${persistedVisual.length ? persistedVisual.join(" | ") : nothingSaved ? "not applicable, nothing was saved in this turn" : "none in this turn"}.`,
     `- Joints: ${joints.length ? joints.slice(-2).join(" | ") : "none measured in this turn"}.`,
     `- verify-bake: ${verify.length || cutShort.length ? [...verify, ...cutShort].join(" | ") : nothingSaved ? "not applicable, nothing was saved in this turn" : "not run in this turn"}.`,
-    `- Dynamic rollout: ${rollouts.length ? rollouts.join("; ") : "none run in this turn"}.`,
+    `- Dynamic rollout: ${rollouts.length ? rollouts.join("; ") : rolloutAsked ? "NOT run, although the user asked for one: what the robot does is not known" : "none run in this turn"}.`,
     `- Stop: ${[...stopped, ...(running.length ? [`session left running: ${running.join(", ")}`] : [])].join(" | ") || (bridge.length || edits.length ? "no session was stopped in this turn" :
       log.some((entry) => entry.tool === "live_scene_edit.py") ? "no stop recorded, the session's final state is not known" : "no live session used in this turn")}.`,
     `- Unresolved mismatches: ${mismatches.length ? mismatches.join(" | ") : "none recorded"}.`].join("\n");
+}
+
+// "Validate the rule-based rollout": static tests alone do not answer it. A clause that refuses or only asks about a
+// rollout is no such request.
+export function asksForRollout(userText) {
+  return String(userText ?? "").split(/[.!?\n;]+/).some((clause) =>
+    /\b(?:validate|verify|run|execute|do|perform|check|test)\b.*\brollouts?\b/i.test(clause) &&
+    !/\b(?:no|not|never|without|skip|don't|how|should|later)\b/i.test(clause));
+}
+
+// WF-AI-004 (NVBug 7074730): the user asked for a rollout, the agent ran the static tests five times, then reported the
+// rollout "as designed". Told right after a test run, it can still do it.
+function rolloutOpen(state) {
+  return asksForRollout(state.userText) && !state.sceneLog.some((entry) => entry.tool === "rollout");
 }
 
 function resetTurn(state, userText = "") {
@@ -776,6 +790,10 @@ export async function executionPolicy({ client } = {}) {
         }
         if (/^verify_bake (?:passed|FAILED) /m.test(String(output?.output ?? "")))
           state.verified = shellCommands(input.args?.command ?? "").at(-1)?.includes("verify-bake") ? sourceDigests(home) : null;
+        if (output && rolloutOpen(state) && sceneEntries(input.args?.command, output.output, output.metadata?.exit)
+          .some((entry) => entry.tool === "tests")) output.output = `${output.output ?? ""}\n[i4h] The user also asked for a ` +
+            "rollout, and none has run in this turn. Static tests do not show what the robot does: load " +
+            "i4h-workflow-validate, run ./run.sh <workflow> --<mode> --episodes 1, and report its \"k/N episodes succeeded\" line, whatever it says.";
         if (output?.metadata?.exit === 0) for (const scene of createdScenes(input.args?.command ?? "")) state.created.add(scene);
       }
       if (input.tool === "bash" && isPipeline(input.args?.command ?? "")) collect(output?.output, state);
@@ -783,7 +801,7 @@ export async function executionPolicy({ client } = {}) {
     sceneRecordFor: async (sessionID, skills) => {
       const state = await stateFor(sessionID);
       return sceneRecord(state.sceneLog, skills, changedSources(state.sources, home), bakeWords(state.userText), state.early,
-        changedSources(state.verified, home));
+        changedSources(state.verified, home), asksForRollout(state.userText));
     },
     "experimental.text.complete": async (input, output) => {
       const state = await stateFor(input.sessionID);

@@ -2506,6 +2506,35 @@ def test_a_rotated_robot_reports_whether_it_still_stands(usd_stage, monkeypatch,
     assert "robot_tilt" not in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    ("given", "degrees"),
+    [
+        ("0,0,1.5708", "0,0,90"),
+        ("0,0,-1.57", "0,0,-90"),
+        ("0,0,3.14159", "0,0,180"),
+        ("0,0.7854,1.0472", "0,45,60"),
+        ("0,0,90", None),
+        ("0,0,1.5", None),
+        ("0,0,0", None),
+        ("0,0,2", None),
+        ("0,1.5708,90", None),
+        ("0,0,0.001", None),
+        ("0,0,12.5664", None),
+    ],
+)
+def test_a_rotation_in_radians_is_refused_with_its_degrees(capsys, given, degrees) -> None:
+    """WF-AI-004 at 01dd853e: --rotation=0,0,1.5708 was taken as 1.6 degrees and the G1 looked away from the table."""
+    module = _load_script()
+    argv = ["set-transform", "--prim-path", "/World/envs/env_0/Robot", f"--rotation={given}"]
+    if degrees is None:
+        parsed = module.build_parser().parse_args(argv).rotation
+        assert parsed == tuple(float(value) for value in given.split(","))
+        return
+    with pytest.raises(SystemExit):
+        module.build_parser().parse_args(argv)
+    assert f"looks like radians, and this option takes degrees: use {degrees}" in capsys.readouterr().err
+
+
 def test_a_camera_command_on_no_camera_says_how_to_make_one(usd_stage, monkeypatch) -> None:
     usd_stage.DefinePrim("/World/envs/env_0/Mesh", "Xform")
     for path, found in ((CAMERA_PATH, "missing camera prim"), ("/World/envs/env_0/Mesh", "it is a Xform")):

@@ -2182,6 +2182,25 @@ def _vec3(raw: str) -> tuple[float, float, float]:
     return values
 
 
+def _degrees3(raw: str) -> tuple[float, float, float]:
+    """A rotation in degrees. `--rotation=0,0,1.5708` turned a G1 by 1.6 degrees instead of 90: it looked away from the
+    table, and the agent reported it as facing it (NVBug 7184853, WF-AI-004). Values that are all round angles in
+    radians (multiples of 30 or 45 degrees), and no round number of degrees, are refused."""
+    values = _vec3(raw)
+    turned = [value for value in values if value]
+    in_degrees = [math.degrees(value) for value in values]
+    if turned and all(
+        abs(value) <= 2 * math.pi + 0.002
+        and abs(value - round(value, 1)) > 1e-9
+        and any(abs(value - math.radians(step * round(math.degrees(value) / step))) < 0.002 for step in (30, 45))
+        and round(math.degrees(value) / 15) != 0
+        for value in turned
+    ):
+        same = ",".join(f"{15 * round(value / 15):g}" for value in in_degrees)
+        raise argparse.ArgumentTypeError(f"{raw} looks like radians, and this option takes degrees: use {same}")
+    return values
+
+
 def _vec2(raw: str) -> tuple[float, float]:
     values = tuple(float(value) for value in raw.split(","))
     if len(values) != 2:
@@ -2221,7 +2240,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_usd.add_argument("--prim-path", required=True)
     add_usd.add_argument("--usd-path", required=True)
     add_usd.add_argument("--position", type=_vec3, default=(0.0, 0.0, 0.0))
-    add_usd.add_argument("--rotation", type=_vec3, default=(0.0, 0.0, 0.0))
+    add_usd.add_argument("--rotation", type=_degrees3, default=(0.0, 0.0, 0.0))
     add_usd.add_argument("--scale", type=_vec3, default=(1.0, 1.0, 1.0))
     add_usd.add_argument("--name", type=_source_identifier)
     add_usd.add_argument("--physics", choices=("static", "rigid"), default="static")
@@ -2232,14 +2251,14 @@ def build_parser() -> argparse.ArgumentParser:
     known.add_argument("--asset", choices=sorted(AUTHORING_ASSETS), required=True)
     known.add_argument("--prim-path", required=True)
     known.add_argument("--position", type=_vec3, default=(0.0, 0.0, 0.0))
-    known.add_argument("--rotation", type=_vec3)
+    known.add_argument("--rotation", type=_degrees3)
     known.add_argument("--name", type=_source_identifier)
     known.set_defaults(code_builder=_add_known_asset_code, before=_mark_prim_added)
 
     transform = subparsers.add_parser("set-transform", help="change one live prim transform")
     transform.add_argument("--prim-path", required=True)
     transform.add_argument("--position", type=_vec3)
-    transform.add_argument("--rotation", type=_vec3)
+    transform.add_argument("--rotation", type=_degrees3)
     transform.add_argument("--scale", type=_vec3)
     transform.set_defaults(code_builder=_transform_code, before=_mark_live_edit)
 

@@ -9,7 +9,7 @@ import { test } from "node:test";
 
 import { readFileSync } from "node:fs";
 
-import { asksForSourceChange, bakeWords, checkoutRoot, sceneRecord, sourceDigests, userRequest } from "./execution-policy.js";
+import { asksForRollout, asksForSourceChange, bakeWords, checkoutRoot, sceneRecord, sourceDigests, userRequest } from "./execution-policy.js";
 import { I4hSkillGate } from "./skill-gate.js";
 
 const client = (parents = {}, stored = {}) => ({
@@ -1655,6 +1655,33 @@ test("the record says why a live-only turn has no persisted check (NVBug 7074730
     assert.doesNotMatch(persisted(...args), /not applicable/);
     assert.match(persisted(...args), /Persisted visual checks \(verify-bake --check\): none in this turn\./);
   }
+});
+
+test("an asked-for rollout that did not run is named after the tests and in the record (NVBug 7074730, WF-AI-004)", async () => {
+  for (const [text, asked] of [["Validate the rule-based rollout and statically validate all modes.", true], ["Run a rollout.", true],
+    ["Statically validate all modes.", false], ["Do not run a rollout.", false], ["How do I run a rollout?", false], ["Add a rule-based mode.", false]])
+    assert.equal(asksForRollout(text), asked, text);
+  const hooks = await gate();
+  await request(hooks, "Add a rule-based mode. Validate the rule-based rollout and statically validate all modes.");
+  await load(hooks, "ses_a", "i4h-workflow-scene-edit");
+  const ran = async (command, output) => {
+    const result = { output, metadata: { exit: 0 } };
+    await hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses_a" }, { args: { command } });
+    await hooks["tool.execute.after"]({ tool: "bash", sessionID: "ses_a", args: { command } }, result);
+    return result.output;
+  };
+  const record = async () => {
+    const output = { text: "Done." };
+    await hooks["experimental.text.complete"]({ sessionID: "ses_a" }, output);
+    return output.text;
+  };
+  await ran("./local-agent/bridge.sh status w", "bridge: no managed session for w");
+  assert.match(await ran("python3 scripts/run_tests.py --suite light", "all selected test suites passed"), /also asked for a rollout, and none has run.* load i4h-workflow-validate, run /);
+  assert.match(await record(), /Dynamic rollout: NOT run, although the user asked for one/);
+  await load(hooks, "ses_a", "i4h-workflow-validate");
+  assert.equal(await ran("./run.sh w --rule-based --episodes 1", "0/1 episodes succeeded"), "0/1 episodes succeeded");
+  assert.equal(await ran("python3 scripts/run_tests.py --suite light", "all selected test suites passed"), "all selected test suites passed");
+  assert.match(await record(), /Dynamic rollout: .*0\/1 episodes succeeded/);
 });
 
 test("the record says whether sources changed only during the bake (NVBug 7074730)", () => {
