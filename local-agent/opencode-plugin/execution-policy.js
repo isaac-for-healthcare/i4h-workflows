@@ -659,6 +659,7 @@ export function sceneRecord(log, skills = [], changed = null, asked = "", early 
     `- Live visual and camera checks (vlcheck): ${visual.length ? visual.join(" | ") : "none in this turn"}.`,
     `- Persisted visual checks (verify-bake --check): ${persistedVisual.length ? persistedVisual.join(" | ") : nothingSaved ? "not applicable, nothing was saved in this turn" : "none in this turn"}.`,
     `- Joints: ${[...joints.slice(-2), ...[...savedJoints.values()].flat()].join(" | ") || "none measured in this turn"}.`,
+    ...(tilts.size ? [`- Robot stance, measured: ${[...tilts.values()].join(" | ")}.`] : []),
     `- verify-bake: ${verify.length || cutShort.length ? [...verify, ...cutShort].join(" | ") : nothingSaved ? "not applicable, nothing was saved in this turn" : "not run in this turn"}.`,
     `- Dynamic rollout: ${rollouts.length ? rollouts.join("; ") : rolloutAsked ? "NOT run, although the user asked for one: what the robot does is not known" : "none run in this turn"}.`,
     `- Stop: ${[...stopped, ...(running.length ? [`session left running: ${running.join(", ")}`] : [])].join(" | ") || (bridge.length || edits.length ? "no session was stopped in this turn" :

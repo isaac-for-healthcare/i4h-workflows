@@ -86,6 +86,7 @@ def test_no_edit_that_changes_a_saved_item_is_allowed(reach: str) -> None:
         "names = [i['name'] for i in ITEMS]\nnames.sort()\n",
         "xyz = list(ITEMS[0]['p'])\nxyz[2] += 0.05\n",
         "x, y, z = ITEMS[0]['p']\nz += 0.05\n",
+        "x, y, z = ITEMS[0]['p']\nz *= 1000.0\n",
         "goal = dict(ITEMS[0])\ngoal['p'] = [0, 0, 1]\n",
         "goal = {}\ngoal.update(ITEMS[0])\nitems = []\nitems.extend(ITEMS)\n",
         "CLEARANCE = 0.05\nxyz = list(ITEMS[0]['p'])\nxyz[2] += CLEARANCE\n",

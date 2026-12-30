@@ -1382,7 +1382,9 @@ test("the scene-edit record keeps failed tests, a failed verify-bake and a robot
   await ran(`${live} set-transform --prim-path /World/envs/env_0/Robot --rotation 0,0,-90`,
     "robot_tilt prim=/World/envs/env_0/Robot tilt_deg=0.0 upright");
   await ran(`${live} verify-bake --workflow w --snapshot runs/w/live_scene.json --check 'Same?'`, "verify_bake passed items=3 mismatches=0 report=r.json");
-  assert.match(await reply(), /Unresolved mismatches: none recorded/);
+  const upright = await reply();
+  assert.match(upright, /Unresolved mismatches: none recorded/);
+  assert.match(upright, /Robot stance, measured: robot_tilt prim=\/World\/envs\/env_0\/Robot tilt_deg=0\.0 upright\./);
 });
 
 test("the plugin reads a request with user_request.py, and nothing it cannot read allows anything (NVBug 7083316)", () => {

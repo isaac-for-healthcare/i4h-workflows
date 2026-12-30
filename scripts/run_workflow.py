@@ -178,6 +178,36 @@ def _scene_manifest(scene: str) -> dict[str, Any] | None:
     return _yaml(path) if path.is_file() else None
 
 
+def _declared_modes(path: Path, declared: Any) -> dict[str, dict[str, Any]]:
+    """The modes of a workflow file. WF-AI-004 (NVBug 7184853): a list of mode names ended in Python tracebacks."""
+    if declared is None:
+        return {}
+    example = "modes:\n  rule-based:\n    policy: i4h_arena.policies.<module>.<Class>"
+    if not isinstance(declared, dict):
+        raise UsageError(
+            f"{_display(path)}: modes: maps each mode to its settings, it is no {type(declared).__name__}. idle, live "
+            f"and replay need no entry. For example:\n{example}"
+        )
+    for name, spec in declared.items():
+        if spec is not None and not isinstance(spec, dict):
+            raise UsageError(f"{_display(path)}: the settings of mode {name!r} are a mapping. For example:\n{example}")
+    return {str(name): dict(spec or {}) for name, spec in declared.items()}
+
+
+def _mode_policy(workflow: Workflow, mode: str, spec: dict[str, Any]) -> str:
+    """The policy class a mode runs, once its declaration is complete enough to run it."""
+    where = f"workflows/{workflow.specialty}/{workflow.name}.yaml: mode {mode!r}"
+    if not spec.get("policy"):
+        raise UsageError(
+            f"{where} names no policy. Add the class that drives the robot under it, "
+            "policy: i4h_arena.policies.<module>.<Class>"
+        )
+    server = spec.get("server")
+    if "server" in spec and not (isinstance(server, dict) and server.get("task") and server.get("stack") in STACKS):
+        raise UsageError(f"{where} needs server: {{stack: <{', '.join(STACKS)}>, task: <name>}}")
+    return str(spec["policy"])
+
+
 def load_workflows(root: Path = WORKFLOWS) -> dict[str, Workflow]:
     workflows: dict[str, Workflow] = {}
     declared: dict[str, Path] = {}
@@ -200,7 +230,7 @@ def load_workflows(root: Path = WORKFLOWS) -> dict[str, Workflow]:
             environment_args=[str(arg) for arg in raw.get("environment_args", [])],
             env={str(key): str(value) for key, value in (raw.get("env") or {}).items()},
             presets=[str(preset) for preset in raw.get("presets", [])],
-            modes={str(name): dict(spec or {}) for name, spec in (raw.get("modes") or {}).items()},
+            modes=_declared_modes(path, raw.get("modes")),
         )
     return workflows
 
@@ -750,7 +780,7 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
         policy = HOLD_POLICY
         environment += ["--episode_steps", UNBOUNDED_STEPS]
     else:
-        policy = str(spec["policy"])
+        policy = _mode_policy(workflow, mode, spec)
     checkpoint = _caller_path(args.checkpoint) if args.checkpoint else None
     if spec.get("checkpoint") == "required" and checkpoint is None and not args.policy_endpoint:
         raise UsageError(f"{workflow.name} {mode} needs --checkpoint: its task names no published checkpoint")

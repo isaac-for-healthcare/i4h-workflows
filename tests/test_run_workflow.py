@@ -144,6 +144,12 @@ def _declare(root: Path, specialty: str, name: str, text: str) -> Path:
         ("scene: [\n", r"broken\.yaml: invalid YAML at line \d+$"),
         ("description: x\n", r"broken\.yaml: declares no scene$"),
         ("- a\n", r"broken\.yaml: declares no scene$"),
+        # WF-AI-004 at 32efe7cd (NVBug 7184853): the agent listed the mode names, then left the policy out
+        (
+            "scene: x\nmodes:\n  - rule-based\n",
+            r"broken\.yaml: modes: maps each mode .* no list.*\nmodes:\n  rule-based:\n    policy: ",
+        ),
+        ("scene: x\nmodes:\n  policy: a.B\n", r"broken\.yaml: the settings of mode 'policy' are a mapping"),
     ],
 )
 def test_a_malformed_declaration_is_named_not_a_traceback(tmp_path, text: str, message: str) -> None:
@@ -151,6 +157,22 @@ def test_a_malformed_declaration_is_named_not_a_traceback(tmp_path, text: str, m
     with pytest.raises(run_workflow.UsageError, match=message) as raised:
         run_workflow.load_workflows(tmp_path)
     assert str(raised.value).startswith(str(declared))
+
+
+@pytest.mark.parametrize(
+    "spec,message",
+    [
+        ({}, "names no policy.*policy: i4h_arena.policies.<module>.<Class>"),
+        ({"policy": "a.B", "server": {"stack": "gr00t_n16"}}, "needs server: {stack: <gr00t_n15,.*task: <name>}"),
+        ({"policy": "a.B", "server": {"stack": "gr00t", "task": "t"}}, "needs server: {stack: <gr00t_n15,"),
+    ],
+)
+def test_an_incomplete_mode_says_what_to_add(spec, message: str) -> None:
+    workflow = run_workflow.Workflow("my_workflow", "x", specialty="hospital-automation-robotics", modes={"m": spec})
+    with pytest.raises(run_workflow.UsageError, match=message) as raised:
+        run_workflow._mode_policy(workflow, "m", spec)
+    assert "workflows/hospital-automation-robotics/my_workflow.yaml: mode 'm'" in str(raised.value)
+    assert run_workflow._mode_policy(workflow, "m", {"policy": "a.B"}) == "a.B"
 
 
 @pytest.mark.parametrize("second", ["scene: soarm_scissors\n", "scene: [\n"])

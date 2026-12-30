@@ -180,8 +180,12 @@ def _alias_changes(scope: ast.AST, outer: set[str], fields: dict[str, bool], num
             changed = node.value
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in MUTATORS:
             changed = node.func.value
-        elif isinstance(node, ast.AugAssign) and (isinstance(node.op, ast.Mult) or not _is_number(node.value, numbers)):
-            # "position += [1]" and "position *= 2" change the list itself; a number can only be added to a number
+        elif isinstance(node, ast.AugAssign) and not (
+            isinstance(getattr(node.value, "value", None), float)
+            if isinstance(node.op, ast.Mult)
+            else _is_number(node.value, numbers)
+        ):
+            # "position += [1]" and "position *= 2" change the list itself; "z += 0.05" and "z *= 1000.0" fail on a list
             changed = node.target
         else:
             count += _alias_changes(node, held, fields, numbers) if isinstance(node, SCOPES) else 0
