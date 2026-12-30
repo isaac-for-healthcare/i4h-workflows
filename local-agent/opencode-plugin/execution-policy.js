@@ -17,7 +17,7 @@ const PRIVILEGED = /(?:^|[\s;&|(`"'])\\?(?:[^\s;&|()"']*\/)?(?:sudo|doas|pkexec|
 // rest of this guard this covers ordinary commands, not arbitrary code; the helper checks the evidence itself too.
 const CHECK_EVIDENCE = /\.vlcheck\.json\b|\bverify_bake\.json\b|\bvlcheck-ledger\.jsonl\b|\.run\/local-agent-bridge(?:\/|\b|$)/;
 const READERS = new Set(["cat", "head", "tail", "less", "more", "grep", "rg", "jq", "ls", "stat", "wc", "file",
-  "sha256sum", "md5sum", "diff", "test", "["]);
+  "sha256sum", "md5sum", "diff", "nl", "test", "["]);
 // Options of live_scene_edit.py that come before its operation and take a value.
 const HELPER_OPTIONS = new Set(["--timeout", "--steps"]);
 const FIND_WRITE_ACTIONS = /^-(?:delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)$/;
@@ -72,7 +72,10 @@ const POLITE = /^(?:please )?(?:can|could|would|will) you\b/;
 const REFUSED = new RegExp("\\b(?:not|never|no|without|neither|nor|avoid|skip|instead of|rather than|unless|until|whether|ask|wait|" +
   "confirm)\\b|n't\\b|\\b(?:dont|cannot)\\b|\\b(?:stop|pause|hold)\\b.*\\bbefore\\b");
 const ALREADY_DONE = /\b(?:the|a|an|my|our|this|that|last|previously|already|was|were|been|i|we|you|they) $/;
-const UNRELATED = new RegExp(`^(?: (?!(?:in|into|to|onto|from|of|for|with|on|at|under|by|before|after|while|when|once)\\b)[\\w'-]+){0,4}? ${OTHER_TARGET}\\b`);
+// "before" after an article names a thing ("the before screenshot"), elsewhere it starts another part of the sentence
+const WORD = "(?:(?:the|a|an|my|our|this|that) (?:before|after)\\b|" +
+  "(?!(?:in|into|to|onto|from|of|for|with|on|at|under|by|before|after|while|when|once)\\b)[\\w'-]+)";
+const UNRELATED = new RegExp(`^(?: ${WORD}){0,4}? ${OTHER_TARGET}\\b`);
 
 export function asksToPersist(words) {
   const text = unescape(words).replace(/["`\\]/g, "").toLowerCase().replace(/[ \t\r\f\v]+/g, " ");
@@ -161,17 +164,17 @@ const ASKS_SOURCE = new RegExp("\\b(?:sources?|code|class|python|manifest|yaml|e
   "terminations?|success (?:conditions?|criteri(?:a|on)|rules?|terms?)|rule-based|revert|undo)\\b|\\.(?:py|ya?ml)\\b");
 const NEGATES = /\b(?:not|never|no|without|un(?:changed|touched|modified)|leave|keep)\b|n't\b/;
 const NAMES_FILE = /\.(?:py|ya?ml)\b/;
+// A file the user points to, not one to change: "Use g1_cart.py as a reference."
+const POINTS_TO_FILE = /\bas (?:an? |the |your )?(?:reference|example|guide|template|model|basis)\b|^\s*(?:please )?(?:read|see|look|inspect|open|check|show|compare|refer|follow|run|use)\b/;
 
 // Whether the message asks for work in the sources other than a bake: a Task, a run mode, a named file, offline work.
 export function asksForSourceWork(userText) {
   const text = unescape(userText).toLowerCase();
   if (ASKS_OFFLINE.test(text)) return true;
-  const clauses = text.split(/[!?;,](?=\s|$)|\.(?=\s|["']|$)|\n+|\b(?:but|then|and)\b/).filter((clause) => !NEGATES.test(clause));
+  const clauses = text.split(/[!?;,](?=\s|$)|\.(?=\s|["']|$)|\n+|\b(?:but|then|and)\b/)
+    .filter((clause) => !NEGATES.test(clause) && !(NAMES_FILE.test(clause) && POINTS_TO_FILE.test(clause)));
   if (clauses.some((clause) => NAMES_FILE.test(clause))) return true;
-  // The user said that nothing is saved: only a file named above outweighs it.
-  const persists = new RegExp(`\\b${VERB}\\b`);
-  if (/\blive[- ]only\b|\b(?:only|just) live\b/.test(text) ||
-    sentences(userText).some((sentence) => persists.test(sentence) && REFUSED.test(sentence) && !asksToPersist(sentence))) return false;
+  if (/\blive[- ]only\b|\b(?:only|just) live\b/.test(text)) return false;
   // The Task or mode has to be what is worked on: "move the cart live for the reach task" changes the cart.
   return clauses.some((clause) => !/\blive\b/.test(clause) && !/^\s*(?:move|turn|rotate|place|put|shift|raise|lower|pose|scale)\b/.test(clause) &&
     ASKS_SOURCE.test(clause.replace(/\bfor (?:the|a|an|its|this|that)\b.*$/, "")));
@@ -307,7 +310,8 @@ function located(command, cwd) {
   let at = cwd;
   return shellCommands(command).map((words) => {
     const here = at;
-    if (words[0] === "cd" && words[1] && !words[1].startsWith("-")) at = resolve(at, words[1]);
+    const plain = words.filter((word) => !/^(?:builtin|command|-[LPe@-]*)$/.test(word));  // "cd -- scenes", "cd -P scenes"
+    if (["cd", "pushd"].includes(plain[0]) && plain[1]) at = resolve(at, plain[1]);
     return words.map((word) => {
       const [, redirect, path] = word.match(/^((?:\d*|&)>{1,2}\|?)?([A-Za-z0-9_./-]+\.(?:py|ya?ml))$/) ?? [];
       return path ? `${redirect ?? ""}${resolve(here, path)}` : word;
@@ -431,7 +435,7 @@ function sceneEntries(command, output, exit) {
   const found = [];
   for (const words of shellCommands(text)) {
     // a help page changes nothing, so it is not an edit the record should list
-    if (words.includes("--help") || words.includes("-h")) continue;
+    if (words.includes("--help") || words.includes("-h") || words.at(-1) === "--version") continue;
     const at = helperAt(words);
     const short = { command: words.join(" ").replace(/ 2>&1$/, "").slice(0, 200) };
     if (at >= 0) found.push({ ...helperEntry(words, at), ...short });
@@ -439,10 +443,14 @@ function sceneEntries(command, output, exit) {
     else if (words.some((word) => TESTS.test(word) || word === "pytest")) found.push({ tool: "tests", op: "", prim: "", ...short });
     else if (isRollout(words) >= 0) found.push({ tool: "rollout", op: words[isRollout(words) + 1] ?? "", prim: "", ...short });
   }
-  const piped = /(?<!\|)\|(?![|&])/.test(text.replace(/(["'])(?:\\.|(?!\1)[^\\])*\1/g, ""));
+  const bare = text.trim().replace(/(["'])(?:\\.|(?!\1)[^\\])*\1/g, "");
+  const piped = /(?<!\|)\|(?![|&])/.test(bare);
+  // Only in an "a && b" chain does the call's exit status 0 say that every command ran and passed.
+  const chained = !/\|\||[;\n]|(?<![&>])&(?![&>])/.test(bare);
+  const suites = found.filter((entry) => entry.tool === "tests" && !/\bruff\b/.test(entry.command)).length;
   const lines = String(output ?? "").split("\n").map((line) => line.trim());
   // Shared output lines are listed once: the first entry holds them, the others point to them.
-  return found.map((entry, index) => ({ ...entry, piped, exit: exit ?? null, shared: found.length > 1, seen: lines, lines: index ? [] : lines }));
+  return found.map((entry, index) => ({ ...entry, piped, chained, suites, exit: exit ?? null, shared: found.length > 1, seen: lines, lines: index ? [] : lines }));
 }
 
 export const RECORD_HEADER = "Scene-edit record (from this turn's helper output):";
@@ -484,10 +492,13 @@ function changedSources(before, root) {
 // A command's own exit status and test counts. The shell returns the last command of a pipeline: in WF-AI-004 the record
 // said "run_tests.py --suite light (exit 0)" for a run with 2 failed tests, because its output went through tail.
 function outcome(entry) {
-  const result = entry.seen.filter((line) => /^(?:=+ )?(?:\d+ (?:failed|passed|error)|failed: |all selected test suites passed)/.test(line))
+  // Test counts in the output of several commands belong to the one test suite among them, never to a rollout.
+  const own = !entry.shared || (entry.tool === "tests" && entry.suites === 1 && !/\bruff\b/.test(entry.command));
+  const result = !own ? [] : entry.seen.filter((line) => /^(?:=+ )?(?:\d+ (?:failed|passed|error)|failed: |all selected test suites passed)/.test(line))
     .slice(-2).map((line) => line.replace(/^=+ | =+$/g, ""));
-  const exit = entry.piped ? "exit status not known, the output was piped" : entry.shared && entry.exit !== 0 ?
-    `one of several commands in a call that ended with exit ${entry.exit ?? "not recorded"}; it may not have run` : `exit ${entry.exit ?? "not recorded"}`;
+  const exit = entry.piped ? "exit status not known, the output was piped" : entry.shared && !(entry.chained && entry.exit === 0) ?
+    `one of several commands in a call that ended with exit ${entry.exit ?? "not recorded"}; it may have failed or not run` :
+    `exit ${entry.exit ?? "not recorded"}`;
   return `(${[exit, ...result].join("; ")})`;
 }
 
@@ -498,19 +509,21 @@ export function sceneRecord(log, skills = [], changed = null, asked = "") {
   const edits = log.filter((entry) => entry.tool === "live_scene_edit.py" && entry.op &&
     !["capture-camera", "capture-viewport", "export-scene", "verify-bake", "inspect", "joint-state"].includes(entry.op));
   // An edit is applied when the helper printed so for that prim. An exit status alone does not show it: a pipe hides it.
-  // Commands of one call share its output, so each completion counts for one edit.
-  const used = new Map();
-  const complete = new Set(edits.filter((entry) => {
-    const taken = used.get(entry.seen) ?? used.set(entry.seen, new Set()).get(entry.seen);
-    const at = entry.seen.findIndex((line, index) => !taken.has(index) && /^live_edit_complete\b/.test(line) &&
-      (!entry.shared || !entry.prim || line.split(/[\s=]/).includes(entry.prim)));
-    if (at >= 0) taken.add(at);
-    return at >= 0;
-  }));
+  // Commands of one call share its output: each completion counts for one edit of that prim. With fewer completions than
+  // edits, an "a && b" chain ran the first ones; after "||" or ";" it is not known which one it was.
+  const complete = new Set(), unclear = new Set();
+  for (const entry of edits) {
+    if (complete.has(entry) || unclear.has(entry)) continue;
+    const same = edits.filter((other) => other.seen === entry.seen && other.prim === entry.prim && (other.op === "remove") === (entry.op === "remove"));
+    const count = entry.seen.filter((line) => /^live_edit_complete\b/.test(line) && (!entry.shared ||
+      (!entry.prim || line.split(/[\s=]/).includes(entry.prim)) && / removed=/.test(line) === (entry.op === "remove"))).length;
+    if (count >= same.length || entry.chained) same.slice(0, count).forEach((other) => complete.add(other));
+    else if (count) same.forEach((other) => unclear.add(other));
+  }
   const completed = (entry) => complete.has(entry);
   // a client timeout does not cancel the edit in Kit: its outcome is unknown, not "not applied"
   const timedOut = (entry) => entry.seen.some((line) => /outcome is unknown/.test(line));
-  const failure = (entry) => !entry.piped && entry.exit !== null && entry.exit !== 0;
+  const failure = (entry) => !unclear.has(entry) && !entry.piped && entry.exit !== null && entry.exit !== 0;
   const name = (entry) => `${entry.op} ${entry.prim}`.trim();
   const done = edits.filter((entry) => completed(entry) && !timedOut(entry)).map(name);
   const open = edits.filter((entry) => !completed(entry) || timedOut(entry));
@@ -545,7 +558,7 @@ export function sceneRecord(log, skills = [], changed = null, asked = "") {
   const sessions = new Map();
   let scene = "";
   for (const line of bridge) {
-    scene = line.match(/scene=([A-Za-z0-9_.-]+)/)?.[1] ?? scene;  // [bridge] READY follows its launching line
+    scene = line.match(/(?:scene=|no managed session for )([A-Za-z0-9_.-]+)/)?.[1] ?? scene;  // [bridge] READY follows its launching line
     if (/^bridge: (?:stopped|not ready|no managed)|^\[bridge\] FAILED/.test(line)) sessions.set(scene, false);
     else if (/^bridge: ready|^\[bridge\] READY/.test(line)) sessions.set(scene, true);
   }

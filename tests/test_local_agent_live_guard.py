@@ -581,9 +581,16 @@ def test_one_message_authorizes_one_applied_bake(bridge_checkout, live_pid, monk
     (state / "my_workflow.pid").write_text(f"{live_pid}\n")
     assert _bridge(root, "bake", "my_workflow", "Bake it.").returncode == 2
     # unless verify-bake found that bake wrong: it may be repaired and saved again
-    (run_dir / "verify_bake.json").write_text('{"passed": false}\n')
+    report = run_dir / "verify_bake.json"
+    report.write_text('{"passed": false, "visual_checks": "pending", "mismatch": false}\n')
+    assert _bridge(root, "bake", "my_workflow", "Bake it.").returncode == 2
+    report.write_text('{"passed": false, "mismatch": true}\n')
     assert _bridge(root, "bake", "my_workflow", "Bake it.").returncode == 0
-    (run_dir / "verify_bake.json").write_text('{"passed": true}\n')
+    # once: the repaired bake is newer than that report
+    applied = state / "my_workflow.applied"
+    applied.write_text(f"{run_dir}\n")
+    later = report.stat().st_mtime_ns + 1_000_000
+    os.utime(applied, ns=(later, later))
     assert _bridge(root, "bake", "my_workflow", "Bake it.").returncode == 2
     (state / "user-message.id").write_text("ses_a:2\n")  # the user asks again
     assert _bridge(root, "bake", "my_workflow", "Bake it.").returncode == 0

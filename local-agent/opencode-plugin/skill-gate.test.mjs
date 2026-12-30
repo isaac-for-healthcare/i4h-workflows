@@ -26,13 +26,14 @@ async function gate(parents, stored) {
 
 // Stored messages as the OpenCode server returns them: {info, parts}.
 // OpenCode 1.19.3 gives a user message a summary object ({diffs: []}); only a compaction summary has true.
+const EXAMPLE_TEXT = readFileSync(new URL("../references/arena-task-example.md", import.meta.url), "utf8");
 const user = (text, extra = []) => ({
   info: { role: "user", summary: { diffs: [] } },
   parts: [{ type: "text", text }, ...extra],
 });
 const toolCall = (tool, status = "completed", input = tool === "skill" ? { name: "i4h-workflow-scene-edit" } : {}) => ({
   info: { role: "assistant" },
-  parts: [{ type: "tool", tool, state: { status, input, output: "x".repeat(2000) } }],
+  parts: [{ type: "tool", tool, state: { status, input, output: EXAMPLE_TEXT } }],
 });
 const summary = { info: { role: "assistant", summary: true }, parts: [{ type: "text", text: "Summary." }] };
 
@@ -1286,10 +1287,10 @@ test("only a request to save the scene counts as one, as in bridge.sh (NVBug 708
 test("a live-only request is not a request to change the sources (NVBug 7083316)", () => {
   for (const text of ["Add a cube in live mode. Do not save it.", "Add a blue cube and test it live.", "Save a screenshot of the cube.",
     "Add a cube live-only for the reach task.", "Move the cart live for the reach task. Do not save it.", "Move the cart for the reach task.",
-    "Add a cube for the reach task. Do not save it.", "Add a cube; do not touch my_workflow.py."]) assert.equal(asksForSourceChange(text), false, text);
+    "Use g1_cart.py as a reference. Move the cart live. Do not save it.", "Add a cube for the reach task. Do not save it.", "Add a cube; do not touch my_workflow.py."]) assert.equal(asksForSourceChange(text), false, text);
   for (const text of ["Continue authoring my_workflow with a rule-based G1 reach-table Task.",
     "Define the goal and success condition for my_workflow.", "Add these run modes to my_workflow:\n  - rule-based",
-    "Change the light in my_workflow.py.", 'Add a table, then "Bake all changes and stop."']) assert.equal(asksForSourceChange(text), true, text);
+    "Add a rule-based task to my_workflow. Do not bake the live edits.", "Change the light in my_workflow.py.", 'Add a table, then "Bake all changes and stop."']) assert.equal(asksForSourceChange(text), true, text);
 });
 
 // A checkout with one scaffold; `live` opens its session with this process as the simulator.
@@ -1338,6 +1339,8 @@ test("changing the shell's directory does not lift the scene guard (NVBug 708331
     const run = (tool, args) => hooks["tool.execute.before"]({ tool, sessionID: "ses_a" }, { args });
     const refused = /not asked to change my_workflow's sources/;
     await assert.rejects(run("bash", { command: "cd arena/i4h_arena/scenes && sed -i s/a/b/ my_workflow.py" }), refused);
+    await assert.rejects(run("bash", { command: "cd -- arena/i4h_arena/scenes && sed -i s/a/b/ my_workflow.py" }), refused);
+    await run("bash", { command: "cd arena/i4h_arena/scenes && nl -ba my_workflow.py" });
     await assert.rejects(run("bash", { command: "cd arena/i4h_arena/scenes; echo x >my_workflow.py" }), refused);
     await run("bash", { command: "cd arena" });
     await assert.rejects(run("bash", { command: "sed -i s/a/b/ i4h_arena/scenes/my_workflow.py" }), refused);
@@ -1402,10 +1405,10 @@ test("the skill and the worked example are asked for on every way to write (NVBu
   await assert.rejects(run(hooks, "bash", { command: `sed -i s/a/b/ ${source}` }), /new user request/);
   await load(hooks);
   const write = { command: "cat > arena/i4h_arena/policies/some_new_scene.py <<'EOF'\nclass P: ...\nEOF" };
-  for (const [command, exit] of [[`ls ${example}`, 0], [`cat ${example}`, 1], [`head -n 0 ${example}`, 0]])
-    await hooks["tool.execute.after"]({ tool: "bash", sessionID: "ses_a", args: { command } }, { output: exit ? "x".repeat(2000) : "", metadata: { exit } });
+  for (const [command, exit] of [[`ls ${example}`, 0], [`cat ${example}`, 1], [`head -n 0 ${example} && cat README.md`, 0]])
+    await hooks["tool.execute.after"]({ tool: "bash", sessionID: "ses_a", args: { command } }, { output: exit ? EXAMPLE_TEXT : "Another file's text.\n".repeat(2000), metadata: { exit } });
   await assert.rejects(run(hooks, "bash", write), /before you write a new Task/);
-  await hooks["tool.execute.after"]({ tool: "bash", sessionID: "ses_a", args: { command: `nl -ba ${example}` } }, { output: "x".repeat(2000), metadata: { exit: 0 } });
+  await hooks["tool.execute.after"]({ tool: "bash", sessionID: "ses_a", args: { command: `nl -ba ${example}` } }, { output: EXAMPLE_TEXT.replace(/^/gm, "    12\t"), metadata: { exit: 0 } });
   await run(hooks, "bash", write);
 });
 
@@ -1421,17 +1424,22 @@ test("the record lists an edit as applied only when the helper said so (NVBug 70
   await ran(`${live} remove --prim-path /World/C && ${live} remove --prim-path /World/D`, "live_edit_complete removed=/World/C\nmissing prim: /World/D", 1);
   await ran(`${live} add-cube --prim-path /World/E && ${live} set-transform --prim-path /World/E`, "live_edit_complete prim=/World/E", 1);
   await ran("python3 scripts/run_tests.py --suite light && ./run.sh w --rule-based --episodes 1", "2 failed, 3 passed", 1);
+  await ran(`${live} set-transform --prim-path /World/F --position 0,0,0 || ${live} add-cube --prim-path /World/F`, "missing prim: /World/F\nlive_edit_complete prim=/World/F");
+  await ran("pytest -q || ./run.sh w --policy --episodes 1", "3 passed");
+  await ran("uvx ruff==0.5.2 --version", "ruff 0.5.2");
   await ran("./local-agent/bridge.sh stop other", "bridge: stopped scene=other");
   await ran(`${live} verify-bake --workflow w --snapshot s.json --check 'Same?'`, "verify-bake: w has not been reopened", 1);
   await ran("./local-agent/bridge.sh stop w", "bridge: stopped scene=w");
   await ran("./local-agent/bridge.sh start w", "[bridge] launching scene=w pid=7\n[bridge] READY — 127.0.0.1:8226 (timeline paused)");
+  await ran("./local-agent/bridge.sh stop other", "bridge: no managed session for other");
   const output = { text: "Done." };
   await hooks["experimental.text.complete"]({ sessionID: "ses_a" }, output);
   for (const line of ["Edits applied live: add-cube /World/B; remove /World/C; add-cube /World/E; failed (inspect before the next edit, part of one may show): " +
     "remove /World/D; set-transform /World/E; " +
-    "no completion printed, outcome unknown (inspect it): set-transform /World/A.",
+    "no completion printed, outcome unknown (inspect it): set-transform /World/A; set-transform /World/F; add-cube /World/F.",
     "verify-bake: run without a verdict (exit 1): verify-bake: w has not been reopened.",
-    "Dynamic rollout: ./run.sh w --rule-based --episodes 1 (one of several commands in a call that ended with exit 1; it may not have run",
+    "Dynamic rollout: ./run.sh w --rule-based --episodes 1 (one of several commands in a call that ended with exit 1; it may have failed or not run); " +
+    "./run.sh w --policy --episodes 1 (one of several commands in a call that ended with exit 0; it may have failed or not run).",
     "Stop: bridge: stopped scene=other | bridge: stopped scene=w | session left running: w.",
     "Unresolved mismatches: the last verify-bake ended without a verdict."]) assert.ok(output.text.includes(line), `${line}\n${output.text}`);
 });

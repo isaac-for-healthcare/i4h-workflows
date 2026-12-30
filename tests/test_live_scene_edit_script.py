@@ -2497,6 +2497,8 @@ def test_a_no_verdict_is_explained_as_a_finding(tmp_path, monkeypatch, capsys, v
         ("It is either MATCH or MISMATCH.", None),
         ("VERDICT: MATCH\nVERDICT: MISMATCH", None),
         ("MATCH.\nVERDICT: MISMATCH \u2014 the cube is gone.", None),
+        ("MATCH.\nVERDICT: Mismatch \u2014 the cube is gone.", None),
+        ("There is no visible mismatch.\nVERDICT: MATCH", "MATCH"),
         ("The images look alike.", None),
     ],
 )
@@ -2522,6 +2524,13 @@ def test_a_reopened_session_is_recognized_whatever_its_name_or_the_snapshot_copy
     snapshot.write_text(json.dumps({**_snapshot(_item("BlueCube")), "exported_ns": started - 1}))
     os.utime(snapshot, ns=(started + 10**9, started + 10**9))
     module._require_reopened_session("g1_cart", snapshot)
+    recorded = json.loads(snapshot.read_text())
+    snapshot.write_text(json.dumps({**recorded, "session_scene": "locomanip_push_cart"}))
+    module._require_reopened_session("g1_cart", snapshot)
+    # another scene's session could hold the same objects
+    snapshot.write_text(json.dumps({**recorded, "session_scene": "clinic_walk"}))
+    with pytest.raises(SystemExit, match="the running session is locomanip_push_cart, not g1_cart"):
+        module._require_reopened_session("g1_cart", snapshot)
     pid_file.unlink()
     module._require_reopened_session("g1_cart", snapshot)  # a person's own session
     monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
@@ -2538,8 +2547,10 @@ def test_a_capture_of_the_reopened_scene_is_not_the_live_side(tmp_path, monkeypa
     assert module._live_capture(tmp_path, None, 50, exported=90) == (None, False)
     # a check made after the export counts only in the session that exported, not in a first reopened one
     sessions = {"live.png": 7, "reopened.png": 250}
+    # and one made before the export in an earlier session shows a scene that was not exported
     monkeypatch.setattr(module, "_capture_session", lambda image: sessions[image.name])
     assert module._live_capture(tmp_path, None, 50, exported=90, session=7) == (Path("live.png"), False)
+    assert module._live_capture(tmp_path, None, 50, exported=400, session=390) == (None, False)
 
 
 def test_a_local_agent_export_leaves_a_receipt_of_what_it_wrote(tmp_path, monkeypatch) -> None:

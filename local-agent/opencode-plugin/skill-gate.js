@@ -97,10 +97,19 @@ function changedTargets(tool, args) {
 // neither the skill in that turn nor the worked example, so the Task was never connected to the scene and the
 // "rule-based" mode only held the pose. A new Task or policy module starts from the example.
 const TASK_EXAMPLE = "local-agent/references/arena-task-example.md";
-// Reading its content counts; listing it, or a command that failed, does not.
+// Reading its content counts: listing it, a command that failed, or another file's text beside it does not.
+let exampleLines;
+function holdsExample(output) {
+  try {
+    exampleLines ??= readFileSync(new URL("../references/arena-task-example.md", import.meta.url), "utf8").split("\n")
+      .map((line) => line.trim()).filter((line) => line.length > 24);
+  } catch { return false; }
+  const text = String(output ?? "");
+  return exampleLines.filter((line) => text.includes(line)).length >= 10;
+}
 function readsExample(tool, args, exit = 0, output = "") {
   if (tool === "read") return [args?.filePath, args?.path].some((value) => String(value ?? "").includes(TASK_EXAMPLE));
-  return tool === "bash" && exit === 0 && String(output ?? "").length > 1000 && shellCommands(String(args?.command ?? "")).some((words) =>
+  return tool === "bash" && exit === 0 && holdsExample(output) && shellCommands(String(args?.command ?? "")).some((words) =>
     ["cat", "nl", "less", "more", "head", "tail", "sed", "awk"].includes(words[0]) && words.some((word) => word.includes(TASK_EXAMPLE)));
 }
 const TASK_MODULE = /(?<![A-Za-z0-9_.-])(?:arena\/)?i4h_arena\/(?:envcfg|policies)\/[^/\s"'`]+\.py/;

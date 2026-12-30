@@ -383,7 +383,9 @@ REFUSED = re.compile(
 )
 DONE = re.compile(r"\b(?:the|a|an|my|our|this|that|last|previously|already|was|were|been|i|we|you|they) $")
 ASKS = re.compile(rf"\b{VERB}\b")
-UNRELATED = re.compile(rf"^(?: (?!{PREPOSITION}\b)[\w'-]+){{0,4}}? {OTHER}\b")
+# "before" after an article names a thing ("the before screenshot"), elsewhere it starts another part of the sentence
+WORD = rf"(?:(?:the|a|an|my|our|this|that) (?:before|after)\b|(?!{PREPOSITION}\b)[\w'-]+)"
+UNRELATED = re.compile(rf"^(?: {WORD}){{0,4}}? {OTHER}\b")
 
 text = sys.argv[1].replace("\u2018", "'").replace("\u2019", "'")
 text = re.sub(r"[ \t\r\f\v]+", " ", re.sub(r'["`\u201c\u201d\\]', "", text).lower())
@@ -414,13 +416,22 @@ sys.exit(1)
 PY
 }
 
-# Whether the last verify-bake of the scene's newest bake ended with a mismatch.
+# Whether verify-bake found the scene's last applied bake different from the live scene. A check that is pending or
+# failed to run is no such finding, and a report older than the last apply judged an earlier bake.
 bake_failed() {
     local bake_dir
     bake_dir="$(cat "$(unverified_file "$1")" 2>/dev/null || true)"
     [[ -n "$bake_dir" ]] || bake_dir="$(cat "$(run_file "$1")" 2>/dev/null || true)"
-    python3 -c 'import json, sys; sys.exit(json.load(open(sys.argv[1])).get("passed") is not False)' \
-        "$bake_dir/verify_bake.json" 2>/dev/null
+    python3 - "$bake_dir/verify_bake.json" "$(applied_file "$1")" "$(spent_file "$1")" 2>/dev/null <<'PY'
+import json
+import sys
+from pathlib import Path
+
+report, *applied = map(Path, sys.argv[1:])
+judged = report.stat().st_mtime_ns
+newer = all(judged > path.stat().st_mtime_ns for path in applied if path.exists())
+sys.exit(not (newer and json.loads(report.read_text(encoding="utf-8")).get("mismatch") is True))
+PY
 }
 
 # Record that the user's own message asked to bake, save or persist the open session's live edits, so the

@@ -931,7 +931,10 @@ payload = {
     "execution_state": execution_state,
     "exported_ns": time.time_ns(),
     "session_ns": """
-        + repr(_running_session())
+        + repr(_running_session()[0])
+        + """,
+    "session_scene": """
+        + repr(_running_session()[1])
         + """,
     "last_live_edit_ns": """
         + repr(_last_live_edit())
@@ -1092,7 +1095,8 @@ def compared_verdict(reply: str) -> str | None:
         found.add(leading[1].upper())
     verdict = found.pop() if len(found) == 1 else None
     # A reply that says MATCH and names a MISMATCH anywhere contradicts itself.
-    return None if verdict == "MATCH" and re.search(r"\bMISMATCH\b", reply) else verdict
+    named = re.sub(r"(?i)\b(?:no|not an?|without(?: an?| any)?)(?: \w+)? mismatch\b", "", reply)
+    return None if verdict == "MATCH" and re.search(r"(?i)\bmismatch\b", named) else verdict
 
 
 def _answer_status(answer: dict[str, str], *, paired: bool) -> dict[str, str]:
@@ -1160,7 +1164,7 @@ def _visual_check(args: argparse.Namespace) -> int:
         # The captured camera prim, which verify-bake --check pairs with the reopened scene's; None for a viewport.
         "camera": getattr(args, "prim_path", None),
         "rubric": args.check,
-        "session_ns": _running_session(),
+        "session_ns": _running_session()[0],
         **_vlcheck([image], args.check),
     }
     if _sha256(image.read_bytes()) != judged:
@@ -1620,19 +1624,34 @@ def _session_started(pid_file: Path) -> int | None:
         return None
 
 
-def _reopened_since(workflow: str) -> int | None:
+def _reopened_since(workflow: str, snapshot: Path) -> int | None:
     """When the session verify-bake talks to was launched, or None without a session of bridge.sh.
 
-    A scene can be started under its workflow's name and exported under its scene id (locomanip_push_cart, g1_cart).
-    One bridge session serves the port, so without a session of this very name any running one is it.
+    A scene can be started under its workflow's name and exported under its scene id (locomanip_push_cart, g1_cart):
+    the snapshot names the session it came from. The session of any other scene is refused, because one with the same
+    objects at the same places would pass.
     """
     own = _session_started(_bridge_state() / f"{workflow}.pid")
-    return own if own is not None else _running_session()
+    if own is not None:
+        return own
+    started, scene = _running_session()
+    try:
+        exported_from = json.loads(snapshot.read_text(encoding="utf-8")).get("session_scene")
+    except (OSError, ValueError, AttributeError):
+        exported_from = None
+    if started is not None and exported_from and scene != exported_from:
+        raise SystemExit(
+            f"verify-bake: the running session is {scene}, not {workflow}, so nothing was verified. Run "
+            f"./local-agent/bridge.sh stop {scene}, then ./local-agent/bridge.sh start {exported_from}, then repeat "
+            "this command"
+        )
+    return started
 
 
-def _running_session() -> int | None:
-    """When the bridge session that serves the port was launched: it tells one session's captures from another's."""
-    return max(filter(None, map(_session_started, _bridge_state().glob("*.pid"))), default=None)
+def _running_session() -> tuple[int | None, str | None]:
+    """Launch time and scene of the bridge session that serves the port; it tells sessions' captures apart."""
+    sessions = [(started, pid.stem) for pid in _bridge_state().glob("*.pid") if (started := _session_started(pid))]
+    return max(sessions, default=(None, None))
 
 
 def _exported_ns(snapshot: Path) -> int:
@@ -1652,7 +1671,7 @@ def _require_reopened_session(workflow: str, snapshot: Path) -> None:
     launches, so a running session older than the export is the one that was exported. A person may verify a session
     started without bridge.sh; the Local Agent starts every session with it.
     """
-    started = _reopened_since(workflow)
+    started = _reopened_since(workflow, snapshot)
     if started is None:
         if os.environ.get("I4H_LOCAL_AGENT") == "1":
             raise SystemExit(
@@ -1720,12 +1739,15 @@ def _live_capture(
     """The newest checked capture of a camera (None for the viewport), and whether it is stale.
 
     A capture older than the bake's last live edit shows the scene before that edit, not the one that was baked;
-    prefer a newer one, and flag an older one so its MISMATCH is not read as the bake's. A capture made after the
-    snapshot was ``exported`` may show a reopened scene: it is the live side only if the exporting ``session`` made it.
+    prefer a newer one, and flag an older one so its MISMATCH is not read as the bake's. The live side is a
+    capture of the exporting ``session``; without that record, one made before the snapshot was ``exported``.
     """
 
     def live(mtime: int, image: Path) -> bool:
-        return exported is None or mtime <= exported or (session is not None and _capture_session(image) == session)
+        made_in = _capture_session(image)
+        if session is not None and made_in is not None:
+            return made_in == session
+        return exported is None or mtime <= exported
 
     captures = sorted(
         (
@@ -1870,6 +1892,8 @@ def _verify_bake(args: argparse.Namespace) -> int:
         "mismatches": mismatches,
         "bounds_passed": not mismatches,
         "passed": not mismatches and not args.check,
+        # a finding that the bake differs, not a check that is pending or failed to run (bridge.sh bake reads it)
+        "mismatch": bool(mismatches),
     }
     if args.check:
         result["rubric"] = args.check
@@ -1889,6 +1913,12 @@ def _verify_bake(args: argparse.Namespace) -> int:
             )
         )
         result["passed"] = result["verified"]
+        result["mismatch"] = bool(mismatches) or any(
+            check.get("status") == "verdict"
+            and not check.get("live_capture_stale")
+            and compared_verdict(check.get("verdict", "")) == "MISMATCH"
+            for check in result["visual_checks"]
+        )
         report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     for line in mismatches:
         print("bake_mismatch " + line)
