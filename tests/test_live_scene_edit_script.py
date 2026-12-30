@@ -2549,6 +2549,7 @@ def test_a_rotated_robot_reports_whether_it_still_stands(usd_stage, monkeypatch,
         ("0,0,0.001", None),
         ("0,0,12.5664", None),
         ("0,0,1.57deg", None),
+        ("-1.57,0,0deg", None),
     ],
 )
 def test_a_rotation_in_radians_is_refused_with_its_degrees(capsys, given, degrees) -> None:
@@ -2648,6 +2649,8 @@ def test_a_start_marker_of_a_launcher_whose_pid_was_reused_blocks_nothing(tmp_pa
     own = Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()[19]
     for start, ready in ((own, False), ("1", True)):
         (state / "w.pid-start").write_text(f"{start}\n")
+        # verify-bake and the captures ask which session runs: not a process that got the launcher's PID later
+        assert (module._session_started(state / "w.pid") is None) is ready
         if ready:
             module.main(inspect)
         else:
@@ -2872,6 +2875,9 @@ def test_a_robot_the_scene_simulates_is_not_added_again(managed_robot, monkeypat
     cube = ("add-cube", "--prim-path", robot, "--size", "0.1")
     with pytest.raises(RuntimeError, match="simulates a robot at"):
         _run_on_usd(monkeypatch, stage, _Viewport(), *cube)
+    with pytest.raises(RuntimeError, match="simulates a robot at"):
+        _run_on_usd(monkeypatch, stage, _Viewport(), "camera-from-view", "--prim-path", robot)
+    assert stage.GetPrimAtPath(robot + "/head")
     # The session simulates it also once its prim is gone.
     stage.RemovePrim(robot)
     with pytest.raises(RuntimeError, match=r"simulates a robot at.*stop and reopen"):

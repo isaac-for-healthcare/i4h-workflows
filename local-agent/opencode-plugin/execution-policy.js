@@ -3,7 +3,7 @@
 // User grants come only from nonsynthetic user messages. This is an omission
 // guard, not an OS sandbox against arbitrary code with the user's permissions.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -51,12 +51,23 @@ export const bakeWords = (userText) => userRequest(userText).bake;
 // The user's message of this turn, for bridge.sh bake to check the words of a bake it records however it was called
 // (also from inside a script). The agent cannot write .run/local-agent-bridge (CHECK_EVIDENCE above).
 // Its id tells bridge.sh whether a later bake is a new request or the same message again.
+const messageKey = (text, id) => createHash("sha256").update(`${id}\n${text}`).digest("hex").slice(0, 24);
 export function recordUserMessage(root, text, id = "") {
   try {
     const directory = resolve(root, ".run/local-agent-bridge");
     mkdirSync(directory, { recursive: true });
     writeFileSync(resolve(directory, "user-message.txt"), `${text}\n`, { mode: 0o600 });
     writeFileSync(resolve(directory, "user-message.id"), `${id}\n`, { mode: 0o600 });
+    // Also under a name of its own, which shell.env hands to the command: another conversation cannot replace that one
+    // between this command's check and its stop.
+    const own = resolve(directory, "messages");
+    mkdirSync(own, { recursive: true });
+    for (const name of readdirSync(own)) {
+      const path = resolve(own, name);
+      if (Date.now() - statSync(path).mtimeMs > 86_400_000) unlinkSync(path);  // written again before each command
+    }
+    writeFileSync(resolve(own, `${messageKey(text, id)}.txt`), `${text}\n`, { mode: 0o600 });
+    writeFileSync(resolve(own, `${messageKey(text, id)}.id`), `${id}\n`, { mode: 0o600 });
   } catch { /* bridge.sh then refuses a Local Agent bake: no recorded message */ }
 }
 
@@ -323,7 +334,9 @@ const NO_TEST_RUN = /^(?:--collect-?only|--co|--fixtures|--markers|--list|--vers
 // local-agent/run.sh is the agent launcher, and list / show only print.
 const ROLLOUT = /(?:^|\/)run\.sh$/;
 const isRollout = (words) => {
-  const at = words.findIndex((word) => ROLLOUT.test(word) && !/(?:^|\/)local-agent\/run\.sh$/.test(word));
+  const program = programAt(words);  // run.sh hands over to scripts/run_workflow.py, which can be run directly
+  const at = basename(words[program] ?? "") === "run_workflow.py" ? program : isInspection(words) ? -1 :
+    words.findIndex((word) => ROLLOUT.test(word) && !/(?:^|\/)local-agent\/run\.sh$/.test(word));
   return at >= 0 && !["list", "show", "help", undefined].includes(words[at + 1]) ? at : -1;
 };
 
@@ -334,9 +347,10 @@ function stopAt(words) {
   return name === "stop.sh" || (["run.sh", "run_workflow.py"].includes(name) && !/(?:^|\/)local-agent\/run\.sh$/.test(words[at]) &&
     words[at + 1] === "stop") ? at : -1;
 }
-// A run that scores episodes; --live, --idle and --teleop open a scene, and so does a run without a mode.
-const isEpisodeRun = (words) => stopAt(words) < 0 && isRollout(words) >= 0 && (finite(words) || (!openEnded(words) &&
-  words.some((word) => /^--episodes(?:=|$)/.test(word))));
+// A run that scores episodes; --live, --idle and --teleop open a scene, a run without a mode opens the idle one unless
+// its output counts episodes, and --dry-run only prints.
+const isEpisodeRun = (words, output = "") => stopAt(words) < 0 && isRollout(words) >= 0 && !words.includes("--dry-run") &&
+  (finite(words) || (!openEnded(words) && words.some((word) => /^--episodes(?:=|$)/.test(word)) && /\d+\/\d+ episodes succeeded/.test(output)));
 
 // WF-AI-004 on DGX Station: the agent passed timeout 120000 with a rollout and with the light suite (409 s there), so
 // OpenCode stopped both and the turn ended without a result. A shorter limit on a run that ends by itself is raised to
@@ -376,10 +390,19 @@ function testAt(words) {
 }
 
 // Where a segment runs a helper: the program itself or Python's script. "cat scripts/live_scene_edit.py" runs none.
+const WRAPPER_VALUES = {
+  uv: /^(?:-p|-C|--(?:project|directory|python|with|with-editable|with-requirements|extra|group|only-group|package|env-file|index|cache-dir|config-file))$/,
+  env: /^(?:-[uC]|--(?:unset|chdir))$/, nice: /^(?:-n|--adjustment)$/, exec: /^-a$/, bash: /^[-+][oO]$/,
+};
 function programAt(words) {
   let at = words.findIndex((word) => !/^[A-Za-z_]\w*=/.test(word));
-  while (/^(?:uv|run|nice|env|bash|sh|time|command|exec|-[A-Za-z-]*|[A-Za-z_]\w*=.*|(?:.*\/)?python[\d.]*)$/.test(words[at] ?? "")) at++;
-  if (words[at] === "timeout") {
+  for (let wrapper = ""; ; at++) {
+    const word = words[at] ?? "", name = basename(word);
+    if (/^(?:uv|nice|env|bash|sh|time|command|exec|nohup|python[\d.]*)$/.test(name)) wrapper = name;
+    else if (WRAPPER_VALUES[wrapper]?.test(word)) at++;  // the option's value is no program
+    else if (!(wrapper === "uv" && word === "run") && !/^(?:-[\w-]*(?:=.*)?|[A-Za-z_]\w*=.*)$/.test(word)) break;
+  }
+  if (basename(words[at] ?? "") === "timeout") {
     at++;
     while (/^-/.test(words[at] ?? "")) at += /^-[ks]$/.test(words[at]) ? 2 : 1;
     return programAt(words.slice(at + 1)) < 0 ? -1 : at + 1 + programAt(words.slice(at + 1));
@@ -425,7 +448,7 @@ function sceneEntries(command, output, exit) {
     else if (testAt(words) >= 0) found.push({ tool: "tests", op: "", prim: "", ...short });
     else if (isInspection(words)) continue;
     else if (stopAt(words) >= 0) found.push({ tool: "stop.sh", op: "stop", prim: "", ...short });
-    else if (isEpisodeRun(words)) found.push({ tool: "rollout", op: words[isRollout(words) + 1] ?? "", prim: "", ...short });
+    else if (isEpisodeRun(words, String(output ?? ""))) found.push({ tool: "rollout", op: words[isRollout(words) + 1] ?? "", prim: "", ...short });
   }
   const bare = text.trim().replace(/(["'])(?:\\.|(?!\1)[^\\])*\1/g, "");
   const piped = /(?<!\|)\|(?!\|)/.test(bare);
@@ -604,8 +627,15 @@ export function sceneRecord(log, skills = [], changed = null, asked = "", early 
   const lost = !drops.length ? "" : drops.every(Boolean) ?
     "; a first try was not saved (its session was stopped before the bake was taken); a later bake of the scene was applied" :
     "; NOT saved: the session was stopped before the bake was taken, so its live edits are lost";
+  // A stop ends the edits made before it, also when the scene was opened again since. Of a session edited in an earlier
+  // turn only the stop is known here.
+  const lastStop = log.findLastIndex((entry) => entry.seen.some((line) => /^bridge: stopped scene=/.test(line)) && entry.op === "stop");
+  const after = edits.filter((entry) => log.indexOf(entry) > lastStop).length;
+  const liveLeft = !stopped.length ? (edits.length ? "edits stay live, " : "no live edit in this turn, ") :
+    !after ? "the session was stopped, so its live edits are gone; " :
+      after < edits.length ? "the live edits before the stop are gone, the later ones stay live; " : "edits made after the stop stay live; ";
   const unbaked = !changed ? "" : changed.length ? "; sources changed without a bake (see Owning sources)" :
-    done.length && stopped.length && !running.length ? "; the session was stopped, so its live edits are gone; sources unchanged" : "; edits stay live, sources unchanged";
+    `; ${liveLeft}sources unchanged`;
   return [RECORD_HEADER,
     `- Skills used: ${skills.length ? skills.join(", ") : "none recorded"}.`,
     `- Live session / bridge: ${bridge.length ? bridge.slice(-3).join(" | ") : "no bridge status printed in this turn"}.`,
@@ -745,6 +775,11 @@ export async function executionPolicy({ client } = {}) {
       for (const text of texts) grant(text, state);
       recordUserMessage(home, state.userText, state.messageID);
     },
+    "shell.env": async (input, output) => {
+      if (!input?.sessionID || !output?.env) return;
+      const asker = await userOf(input.sessionID);
+      if (asker.userText) output.env.I4H_USER_MESSAGE = messageKey(asker.userText, asker.messageID ?? "");
+    },
     "tool.execute.before": async (input, output, skills = new Set()) => {
       const state = await stateFor(input.sessionID);
       const asker = await userOf(input.sessionID);
@@ -767,6 +802,8 @@ export async function executionPolicy({ client } = {}) {
       }
       if (input.tool !== "bash") return;
       const command = String(args.command ?? "");
+      if (/\bI4H_USER_MESSAGE\b/.test(command)) throw new Error("i4h execution guard: I4H_USER_MESSAGE names the user's message " +
+        "and is set for each command; run it without changing that variable.");
       const normalized = command.replace(/\\\n/g, "");
       const requests = bakeRequests(normalized);
       const usual = Number(process.env.OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS);

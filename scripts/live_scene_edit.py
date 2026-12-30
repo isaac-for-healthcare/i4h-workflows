@@ -1724,9 +1724,8 @@ def _verify_bake_paths(args: argparse.Namespace) -> tuple[Path, Path]:
 def _session_started(pid_file: Path) -> int | None:
     """When bridge.sh launched the session of this pid file (ns), or None when it is not running."""
     try:
-        os.kill(int(pid_file.read_text()), 0)
-        return pid_file.stat().st_mtime_ns
-    except (OSError, ValueError):
+        return pid_file.stat().st_mtime_ns if _is_launcher(pid_file) else None
+    except OSError:
         return None
 
 
@@ -2126,6 +2125,11 @@ finally:
 
 
 def _capture_camera_code(args: argparse.Namespace) -> str:
+    capture = _without_selection(f"""
+app_utils.update_app(steps={args.steps})
+viewport.schedule_capture(FileCapture(output_path))
+app_utils.update_app(steps={args.steps})
+""")
     return f"""
 import os
 import omni.usd
@@ -2144,11 +2148,7 @@ if parent:
 previous_mtime = os.stat(output_path).st_mtime_ns if os.path.exists(output_path) else None
 viewport = get_active_viewport()
 viewport.camera_path = path
-{_without_selection(f"""
-app_utils.update_app(steps={args.steps})
-viewport.schedule_capture(FileCapture(output_path))
-app_utils.update_app(steps={args.steps})
-""")}
+{capture}
 if not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
     raise RuntimeError("camera capture did not create a non-empty file: " + output_path)
 current_mtime = os.stat(output_path).st_mtime_ns
@@ -2182,6 +2182,7 @@ app_utils.update_app(steps=STEPS)
 
 
 def _capture_viewport_code(args: argparse.Namespace) -> str:
+    capture = _without_selection(VIEWPORT_CAPTURE.replace("STEPS", str(int(args.steps))))
     return f"""
 import hashlib
 import json
@@ -2213,7 +2214,7 @@ if framing is not None:
     viewport.camera_path = "/OmniverseKit_Persp"
     viewport.fill_frame = False
     viewport.resolution = tuple(framing["resolution"])
-{_without_selection(VIEWPORT_CAPTURE.replace("STEPS", str(int(args.steps))))}
+{capture}
 if not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
     raise RuntimeError("viewport capture did not create a non-empty file: " + output_path)
 current_mtime = os.stat(output_path).st_mtime_ns
@@ -2418,7 +2419,7 @@ def build_parser() -> argparse.ArgumentParser:
     camera.add_argument("--alias", type=_source_identifier)
     camera.add_argument("--width", type=int, default=640)
     camera.add_argument("--height", type=int, default=480)
-    camera.set_defaults(code_builder=_camera_from_view_code, before=_mark_camera_added)
+    camera.set_defaults(code_builder=_guarded(_camera_from_view_code), before=_mark_camera_added)
 
     export_scene = subparsers.add_parser(
         "export-scene",
@@ -2520,7 +2521,7 @@ def _refuse_evidence_output(args: argparse.Namespace) -> None:
 VECTOR_OPTIONS = {"--position", "--rotation", "--scale", "--size-xyz", "--color", "--eye", "--clipping-range"}
 VECTOR_COMMANDS_WITH_TARGET = {"set-view"}
 # A value list that starts with a minus sign: argparse reads "-0.5,0.0,0.2" after an option as another option.
-NEGATIVE_VALUES = re.compile(r"^-(?:\d|\.\d)[\d.eE+-]*(?:,\s*[-+]?[\d.eE+-]+)*$")
+NEGATIVE_VALUES = re.compile(r"^-(?:\d|\.\d)[\d.eE+-]*(?:,\s*[-+]?[\d.eE+-]+)*(?:deg)?$")
 
 
 def _join_negative_values(argv: list[str]) -> list[str]:

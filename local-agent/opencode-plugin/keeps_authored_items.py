@@ -48,9 +48,84 @@ def _assignments(tree: ast.Module) -> list[str]:
     return found
 
 
+PASSES_ITEMS = {"enumerate", "filter", "iter", "list", "next", "reversed", "sorted", "tuple", "zip"}
+SCOPES = ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | ast.ClassDef
+
+
+def _refers(node: ast.AST | None, names: set[str]) -> bool:
+    """Whether the value can be a saved item, or a part of one, under another name."""
+    if isinstance(node, ast.Attribute | ast.Subscript | ast.Starred):
+        return _refers(node.value, names)
+    if isinstance(node, ast.Name):
+        return node.id in names
+    if isinstance(node, ast.IfExp):
+        return _refers(node.body, names) or _refers(node.orelse, names)
+    if isinstance(node, ast.Tuple | ast.List):
+        return any(_refers(item, names) for item in node.elts)
+    if isinstance(node, ast.BoolOp):
+        return any(_refers(value, names) for value in node.values)
+    if isinstance(node, ast.NamedExpr):
+        return _refers(node.value, names)
+    if isinstance(node, ast.GeneratorExp | ast.ListComp):
+        inner = set(names)
+        for loop in node.generators:
+            if _refers(loop.iter, inner):
+                inner |= _names(loop.target)
+        return _refers(node.elt, inner)
+    if isinstance(node, ast.Call):
+        if isinstance(node.func, ast.Name):
+            return node.func.id in PASSES_ITEMS and any(_refers(value, names) for value in node.args)
+        return (
+            isinstance(node.func, ast.Attribute)
+            and node.func.attr in {"get", "items", "values"}
+            and _refers(node.func.value, names)
+        )
+    return False
+
+
+def _names(target: ast.AST) -> set[str]:
+    return {node.id for node in ast.walk(target) if isinstance(node, ast.Name)}
+
+
+def _own_nodes(scope: ast.AST) -> list[ast.AST]:
+    """The nodes of a function or module, without those of the functions and classes inside it."""
+    found, waiting = [], list(ast.iter_child_nodes(scope))
+    while waiting:
+        node = waiting.pop(0)
+        found.append(node)
+        if not isinstance(node, SCOPES):
+            waiting.extend(ast.iter_child_nodes(node))
+    return found
+
+
+def _alias_changes(scope: ast.AST, outer: set[str]) -> int:
+    """How often an item is changed in place through a loop variable or another name for it."""
+    nodes, names = _own_nodes(scope), set(outer)
+    size = -1
+    while size != len(names):  # a name can be bound from a name bound further down
+        size = len(names)
+        for node in nodes:
+            if isinstance(node, ast.Assign) and _refers(node.value, names):
+                for target in node.targets:
+                    names |= _names(target) if isinstance(target, ast.Name | ast.Tuple | ast.List) else set()
+            elif isinstance(node, ast.AnnAssign | ast.NamedExpr) and _refers(node.value, names):
+                names |= _names(node.target) if isinstance(node.target, ast.Name) else set()
+            elif isinstance(node, ast.For | ast.AsyncFor | ast.comprehension) and _refers(node.iter, names):
+                names |= _names(node.target)
+    count = 0
+    for node in nodes:
+        if isinstance(node, ast.Attribute | ast.Subscript) and isinstance(node.ctx, ast.Store | ast.Del):
+            count += _root(node) != NAME and _refers(node.value, names)
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in MUTATORS:
+            count += _root(node.func) != NAME and _refers(node.func.value, names)
+        elif isinstance(node, SCOPES):
+            count += _alias_changes(node, names)
+    return count
+
+
 def _changes(tree: ast.Module) -> int:
     """How often the name, or a part of its value, is assigned, deleted or changed in place anywhere."""
-    count = 0
+    count = _alias_changes(tree, {NAME})
     for node in ast.walk(tree):
         if isinstance(node, ast.Name | ast.Attribute | ast.Subscript) and isinstance(node.ctx, ast.Store | ast.Del):
             count += _root(node) == NAME

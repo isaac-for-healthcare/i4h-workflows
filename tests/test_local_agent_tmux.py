@@ -604,6 +604,14 @@ def test_a_dropped_first_character_does_not_lose_the_bake_receipt(tmp_path, bake
     assert (state / "my_workflow.baked").read_text() == "Bake it.\n"
 
 
+def test_each_command_gets_the_message_it_answers(bake_session):
+    # The pane outlives a call: the next command must not keep the previous conversation's message (NVBug 7184853).
+    _, _, env = bake_session
+    show = 'echo "message=[${I4H_USER_MESSAGE:-}]"'
+    for named in ("ab12", "cd34", ""):
+        assert f"message=[{named}]" in _bake_command(show, env | {"I4H_USER_MESSAGE": named}).stdout
+
+
 def test_successful_snapshot_consumes_request_even_if_a_later_command_fails(bake_session):
     state, command, env = bake_session
     result = _bake_command(command + "; false", env)

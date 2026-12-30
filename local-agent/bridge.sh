@@ -201,7 +201,7 @@ await_ready() {
         if ! kill -0 "$pid" 2>/dev/null; then
             echo "[bridge] FAILED before ready; see $log" >&2
             tail -80 "$log" >&2 || true
-            rm -f "$(pid_file "$workflow")"
+            rm -f "$(pid_file "$workflow")" "$(start_file "$workflow")" "$(preparing_file "$workflow")"
             exit 1
         fi
         # Without a GPU device Kit opens a dialog and waits for a click that never comes, so the start only ended at
@@ -310,10 +310,16 @@ status_bridge() {
     return 1
 }
 
+# The user's message that the calling conversation answers: <name>.txt holds its text, <name>.id its id. The plugin names
+# it for each shell command, because another conversation in this checkout may write its own message at any moment; one
+# that is named and not there allows nothing.
+USER_MESSAGE="$STATE_DIR/user-message"
+[[ -z "${I4H_USER_MESSAGE:-}" ]] || USER_MESSAGE="$STATE_DIR/messages/${I4H_USER_MESSAGE//[^0-9a-f]/}"
+
 # What user_request.py reads in the user's message of this turn (or in the text on standard input, with "-"): its
 # "stop", "bake" or, for the words given, "words" answer. The OpenCode plugin asks the same reader.
 user_request() {
-    local answer="$1" message="${2:-$STATE_DIR/user-message.txt}"
+    local answer="$1" message="${2:-$USER_MESSAGE.txt}"
     [[ "$message" == "-" ]] && message=/dev/stdin
     [[ -r "$message" ]] || return 1
     python3 -I "$ROOT/local-agent/user_request.py" "${@:3}" < "$message" |
@@ -341,7 +347,7 @@ check_stop_asked() {
     [[ "${I4H_LOCAL_AGENT:-}" == "1" ]] || return 0
     pid="$(managed_pid "$workflow")" && kill -0 "$pid" 2>/dev/null || return 0
     asked="$(user_request stop)" || asked=""  # no recorded message, or a reader that fails, allows nothing
-    if [[ -s "$(stopped_file "$workflow")" ]] && cmp -s "$STATE_DIR/user-message.id" "$(stopped_file "$workflow")"; then
+    if [[ -s "$(stopped_file "$workflow")" ]] && cmp -s "$USER_MESSAGE.id" "$(stopped_file "$workflow")"; then
         answered=1
     fi
     if [[ -z "$asked" || -n "$answered" ]] && unsaved_edits "$workflow"; then
@@ -387,7 +393,7 @@ stop_bridge() {
     fi
     rm -f "$(pid_file "$workflow")" "$(start_file "$workflow")" "$(preparing_file "$workflow")" "$(bake_file "$workflow")" "$(baked_file "$workflow")" \
         "$(stop_asked_file "$workflow")"
-    cp -f "$STATE_DIR/user-message.id" "$(stopped_file "$workflow")" 2>/dev/null || true
+    cp -f "$USER_MESSAGE.id" "$(stopped_file "$workflow")" 2>/dev/null || true
     echo "bridge: stopped scene=$workflow"
     run_dir="$(cat "$(run_file "$workflow")" 2>/dev/null || true)"
     if [[ -s "$(apply_file "$workflow")" ]]; then
@@ -443,13 +449,13 @@ bake_bridge() {
         exit 2
     fi
     if [[ "${I4H_LOCAL_AGENT:-}" == "1" ]]; then
-        if [[ ! -s "$STATE_DIR/user-message.txt" || -z "$(user_request words "" "--words=$request")" ]]; then
+        if [[ ! -s "$USER_MESSAGE.txt" || -z "$(user_request words "" "--words=$request")" ]]; then
             echo "bridge: under the Local Agent the bake takes the user's own words from this turn's message, quoted whole" \
                 "(one or more of its sentences), and no later sentence may refuse it; this does not hold here, so the edits stay live-only" >&2
             exit 2
         fi
         # One message asks for one bake: once its snapshot was applied, the same message cannot authorize another.
-        message_id="$(cat "$STATE_DIR/user-message.id" 2>/dev/null || true)"
+        message_id="$(cat "$USER_MESSAGE.id" 2>/dev/null || true)"
         # A bake that verify-bake found wrong may be repaired and saved again under the message that asked for it.
         if [[ -n "$message_id" ]] && ! bake_failed "$workflow" && {
             [[ "$(cat "$(spent_file "$workflow")" 2>/dev/null || true)" == "$message_id" ]] ||
