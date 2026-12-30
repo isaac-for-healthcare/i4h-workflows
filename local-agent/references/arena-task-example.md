@@ -6,6 +6,7 @@ Rules the parts follow:
 
 - `TaskBase` has four abstract methods: `get_scene_cfg`, `get_termination_cfg`, `get_events_cfg` and `get_mimic_env_cfg`. Return `None` from the ones the Task does not need. Do not borrow the event or viewer configuration of another scene: its objects are not in yours.
 - A condition is a function `(env, ...) -> torch.Tensor` of one boolean per environment, wrapped in `TerminationTermCfg`. `success` is a list of `CompletionCriteria`; `failures` is a dictionary of `TerminationTermCfg`. `timeout_s` ends the episode.
+- The scene passes what the Task needs from `AUTHORED_ITEMS` to it, as `table_box(AUTHORED_ITEMS)` in part 3. The Task module never imports the scene: both importing each other ends in a circular import. If that happens, remove the import from the Task module, not the Task from the scene; without a Task the run measures no success.
 - Positions in `env.scene[...].data` are world positions. Subtract `env.scene.env_origins` before comparing them with the scene's own values.
 - G1's action is 43 joint targets, then forward, sideways and turning speed (3), base height (1) and torso roll, pitch and yaw (3). `HoldPolicy` fills all of them for standing still, so a walking policy changes only the three speeds. Speeds whose norm is below 0.05 make the robot stand.
 

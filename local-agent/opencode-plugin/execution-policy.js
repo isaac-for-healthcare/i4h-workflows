@@ -892,6 +892,10 @@ export async function executionPolicy({ client } = {}) {
           .some((entry) => entry.tool === "tests")) output.output = `${output.output ?? ""}\n[i4h] The user also asked for a ` +
             "rollout, and none has run in this turn. Static tests do not show what the robot does: load " +
             "i4h-workflow-validate, run ./run.sh <workflow> --<mode> --episodes 1, and report its \"k/N episodes succeeded\" line, whatever it says.";
+        // WF-AI-004 at 6247ab44: the agent took the Task out of the scene to end a circular import, and reported the rollout.
+        if (output && asksForRollout(state.userText) && /episode\(s\) ran.*the scene has no success term/.test(output.output ?? ""))
+          output.output += "\n[i4h] This rollout measured nothing: the scene has no Task with a success condition. If the user asked for " +
+            "one, set it as task=... in the scene's build() (local-agent/references/arena-task-example.md, part 3) and run again.";
         if (output?.metadata?.exit === 0) for (const scene of createdScenes(input.args?.command ?? "")) state.created.add(scene);
       }
       if (input.tool === "bash" && isPipeline(input.args?.command ?? "")) collect(output?.output, state);

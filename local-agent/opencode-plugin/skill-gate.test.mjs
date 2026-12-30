@@ -1879,6 +1879,7 @@ test("an asked-for rollout that did not run is named after the tests and in the 
   assert.match(await record(), /Dynamic rollout: NOT run, although the user asked for one/);
   await load(hooks, "ses_a", "i4h-workflow-validate");
   assert.equal(await ran("./run.sh w --rule-based --episodes 1", "0/1 episodes succeeded"), "0/1 episodes succeeded");
+  assert.match(await ran("./run.sh w --rule-based --episodes 1", "==> w [rule-based]: 1 episode(s) ran; the scene has no success term"), /This rollout measured nothing/);
   assert.equal(await ran("python3 scripts/run_tests.py --suite light", "all selected test suites passed"), "all selected test suites passed");
   assert.match(await record(), /Dynamic rollout: .*0\/1 episodes succeeded/);
 });

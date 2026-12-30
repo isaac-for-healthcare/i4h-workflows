@@ -225,6 +225,28 @@ def _record_suite_runs(monkeypatch, root: Path) -> list[str]:
     return projects
 
 
+def test_the_end_of_a_failed_run_names_the_failed_tests(tmp_path, monkeypatch, capsys) -> None:
+    """WF-AI-004 (NVBug 7184853): "failed: contracts and manifests" was all that a tail of the output showed."""
+
+    def fake(argv: list[str], *, timeout: int) -> subprocess.CompletedProcess[str]:
+        report = Path(argv[-1].removeprefix("--junitxml="))
+        report.write_text(
+            '<testsuites><testsuite><testcase classname="tests.test_a" name="test_ok"/>'
+            '<testcase classname="tests.test_a" name="test_b[x]"><failure message="AssertionError: add x&#10;0"/>'
+            "</testcase></testsuite></testsuites>"
+        )
+        return subprocess.CompletedProcess(argv, 1)
+
+    (tmp_path / run_tests.SUITES["arena"][0].requires_checkout).mkdir(parents=True)
+    _record_suite_runs(monkeypatch, tmp_path)
+    monkeypatch.setattr(run_tests, "_run_command", fake)
+    assert run_tests.main() == 1
+    said = capsys.readouterr().err.splitlines()
+    assert "failed test: tests/test_a::test_b[x]: AssertionError: add x" in said
+    assert said[-1] == "failed: IsaacLab Arena"
+    assert run_tests._failed_tests(tmp_path / "none.xml") == []
+
+
 def test_a_suite_is_skipped_without_its_component_checkout(tmp_path, monkeypatch, capsys) -> None:
     projects = _record_suite_runs(monkeypatch, tmp_path)
 

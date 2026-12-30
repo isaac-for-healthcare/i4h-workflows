@@ -124,7 +124,11 @@ def test_a_declaration_names_what_exists(name: str) -> None:
             source = ROOT / "arena" / Path(*module.split(".")).with_suffix(".py")
             assert f"class {cls}(" in source.read_text(), f"{name} {mode}: no {policy}"
         if "server" in spec:
-            assert spec["server"]["task"] in _served_tasks(spec["server"]["stack"]), f"{name} {mode}"
+            stack, task = spec["server"]["stack"], spec["server"]["task"]
+            assert task in _served_tasks(stack), (
+                f"{name} {mode}: add {task!r} to TASKS in tasks/{stack}/i4h_tasks/{stack}/serve.py and its manifest "
+                "beside the others there, or remove the mode"
+            )
             serve = ROOT / "tasks" / spec["server"]["stack"] / "i4h_tasks" / spec["server"]["stack"] / "serve.py"
             assert '"--host"' in serve.read_text(), f"{name} {mode}: run.sh binds the server with --host"
         for device in spec.get("devices", []):
