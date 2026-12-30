@@ -603,3 +603,13 @@ def test_timeout_without_proc_kills_the_command_as_before(monkeypatch) -> None:
     assert run_tests._run_command([sys.executable, "-c", "import time; time.sleep(600)"], timeout=2) is None
     assert time.monotonic() - begun < 5
     assert started[0].poll() is not None
+
+
+def test_no_gr00t_test_run_rewrites_the_tracked_lock() -> None:
+    """WF-AI-053 on DGX Spark: the light suite left tasks/gr00t_n17/uv.lock modified after a live-only request."""
+    commands = [c for suite in run_tests.SUITES.values() for c in suite if c.project.startswith("tasks/gr00t_")]
+    assert commands
+    for command in commands:
+        for coverage in (False, True):
+            argv = command.argv(coverage=coverage)
+            assert "--frozen" in argv[: argv.index("pytest")]

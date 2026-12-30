@@ -51,6 +51,9 @@ class TestCommand:
             "--project",
             self.project,
         ]
+        if self.project.startswith("tasks/gr00t_"):
+            # As setup.sh installs them: a plain run lets newer uv versions rewrite the tracked uv.lock (NVBug 7083316).
+            argv.append("--frozen")
         argv.extend(("--extra", "dev") if self.project_has_dev_extra else ("--with", "pytest>=8.0"))
         if coverage:
             return [
