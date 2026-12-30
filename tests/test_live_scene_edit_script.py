@@ -1160,6 +1160,28 @@ def test_verify_bake_needs_the_bake_snapshot(tmp_path) -> None:
         module.main(["verify-bake", "--workflow", "my_workflow", "--snapshot", str(tmp_path / "live_scene.json")])
 
 
+def test_verify_bake_names_the_bake_when_given_the_reopened_run_directory(tmp_path, monkeypatch) -> None:
+    """WF-AI-023 at 06a31803: --snapshot named the new run directory, and the bake was never compared."""
+    module = _load_script()
+    monkeypatch.setattr(module, "WORKFLOWS_ROOT", tmp_path)
+    state, baked = tmp_path / ".run" / "local-agent-bridge", tmp_path / "runs" / "baked"
+    state.mkdir(parents=True)
+    baked.mkdir(parents=True)
+    (state / "my_workflow.unverified-bake").write_text(f"{baked}\n")
+    argv = [
+        "verify-bake",
+        "--workflow",
+        "my_workflow",
+        "--snapshot",
+        str(tmp_path / "runs" / "new" / "live_scene.json"),
+    ]
+    with pytest.raises(SystemExit, match="export-scene writes it"):  # the recorded bake is gone too
+        module.main(argv)
+    (baked / "live_scene.json").write_text("{}")
+    with pytest.raises(SystemExit, match=rf"Do not export again.*--snapshot {baked}/live_scene\.json --check"):
+        module.main(argv)
+
+
 # NVBug 7184853: live_scene.json could never list the G1's head camera, which add-known-asset creates
 # unmarked below the robot, and verify-bake compared only transforms and optics, not what the cameras show.
 ROOT = "/World/envs/env_0"

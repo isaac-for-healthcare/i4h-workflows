@@ -351,7 +351,7 @@ check_stop_asked() {
 }
 
 stop_bridge() {
-    local workflow="$1" pid baked="" run_dir
+    local workflow="$1" pid baked="" run_dir bake_dir unverified
     validate_workflow "$workflow"
     if ! pid="$(managed_pid "$workflow")" || ! kill -0 "$pid" 2>/dev/null; then
         # A repeated stop keeps the grant the first one left for the snapshot already taken (below).
@@ -390,6 +390,14 @@ stop_bridge() {
         echo "bridge: baked session; once its sources are edited and tested, reopen once with" \
             "./local-agent/bridge.sh start $workflow and run arena/.venv/bin/python scripts/live_scene_edit.py" \
             "verify-bake --workflow $workflow --snapshot $run_dir/live_scene.json --check 'Does the reopened scene show the same objects in the same places as the live one?'"
+        return
+    fi
+    # WF-AI-023 (NVBug 7184853): the reopened session was stopped with its bake never compared, and nothing said so.
+    bake_dir="$(cat "$(unverified_file "$workflow")" 2>/dev/null || true)"
+    if has_bake "$bake_dir" && unverified="$(bake_unverified "$bake_dir")" && [[ -n "$unverified" ]]; then
+        echo "bridge: the bake in $bake_dir $unverified. To compare it, reopen with ./local-agent/bridge.sh start" \
+            "$workflow and run arena/.venv/bin/python scripts/live_scene_edit.py verify-bake --workflow $workflow" \
+            "--snapshot $bake_dir/live_scene.json --check 'Does the reopened scene show the same objects in the same places as the live one?'"
     fi
 }
 

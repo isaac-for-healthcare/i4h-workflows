@@ -1726,6 +1726,23 @@ def _exported_ns(snapshot: Path) -> int:
     return exported if isinstance(exported, int) else snapshot.stat().st_mtime_ns
 
 
+def _bake_to_verify(workflow: str) -> str:
+    """Where the snapshot to verify is. After the reopen the agent named the new session's run directory; told only
+    that export-scene writes the snapshot, it tried to export again and verified nothing (WF-AI-023, NVBug 7184853)."""
+    try:
+        recorded = (_bridge_state() / f"{workflow}.unverified-bake").read_text(encoding="utf-8").strip()
+    except OSError:
+        recorded = ""
+    snapshot = Path(recorded) / "live_scene.json"
+    if not recorded or not snapshot.is_file():
+        return "export-scene writes it when baking"
+    return (
+        f"the bake to verify is in the run directory it was exported to, not in the reopened session's. Do not export "
+        f"again. Run arena/.venv/bin/python scripts/live_scene_edit.py verify-bake --workflow {workflow} --snapshot "
+        f"{snapshot} --check 'Does the reopened scene show the same objects in the same places as the live one?'"
+    )
+
+
 def _require_reopened_session(workflow: str, snapshot: Path) -> None:
     """Refuse to verify a bake in the session it was exported from: that compares the live scene with itself.
 
@@ -1754,7 +1771,7 @@ def _require_reopened_session(workflow: str, snapshot: Path) -> None:
 def _verify_bake_code(args: argparse.Namespace) -> str:
     snapshot = Path(args.snapshot).resolve()
     if not snapshot.is_file():
-        raise SystemExit(f"verify-bake: no snapshot at {snapshot}; export-scene writes it when baking")
+        raise SystemExit(f"verify-bake: no snapshot at {snapshot}; {_bake_to_verify(args.workflow)}")
     _require_reopened_session(args.workflow, snapshot)
     reopened, _ = _verify_bake_paths(args)
     export = argparse.Namespace(

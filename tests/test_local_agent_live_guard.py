@@ -608,6 +608,23 @@ def test_a_failed_bake_leaves_the_session_open_when_no_stop_was_asked(bridge_che
     assert "leave the session running and tell the user" in refused and "repeat this stop" not in refused
 
 
+@pytest.mark.parametrize("verified", [False, True])
+def test_a_stop_says_when_the_reopened_bake_was_never_compared(bridge_checkout, live_pid, verified) -> None:
+    """WF-AI-023 at 06a31803: the reopened session was stopped with its bake unverified."""
+    root, state, run_dir = bridge_checkout
+    (state / "my_workflow.pid").write_text(f"{live_pid}\n")
+    for name in ("live_scene.json", "bake_request.txt"):
+        (run_dir / name).write_text("{}\n")
+    if verified:
+        (run_dir / "verify_bake.json").write_text('{"verified": true, "visual_checks": []}\n')
+    (state / "my_workflow.unverified-bake").write_text(f"{run_dir}\n")
+    stopped = _bridge(root, "stop", "my_workflow")
+    assert stopped.returncode == 0
+    assert (
+        f"verify-bake --workflow my_workflow --snapshot {run_dir}/live_scene.json" in stopped.stdout
+    ) is not verified
+
+
 def test_the_scene_the_user_asked_to_reopen_stays_open_once_verified(bridge_checkout, live_pid, monkeypatch) -> None:
     root, state, run_dir = bridge_checkout
     monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
