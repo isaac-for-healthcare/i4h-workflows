@@ -73,14 +73,15 @@ const REFUSED = new RegExp("\\b(?:not|never|no|without|neither|nor|avoid|skip|in
   "confirm)\\b|n't\\b|\\b(?:dont|cannot)\\b|\\b(?:stop|pause|hold)\\b.*\\bbefore\\b");
 const ALREADY_DONE = /\b(?:the|a|an|my|our|this|that|last|previously|already|was|were|been|i|we|you|they) $/;
 // "before" after an article names a thing ("the before screenshot"), elsewhere it starts another part of the sentence
-const WORD = "(?:(?:the|a|an|my|our) (?:before|after)\\b|" +
+const WORD = `(?:(?:the|a|an|my|our) (?:before|after)\\b|(?:this|that) (?:before|after)(?= ${OTHER_TARGET}\\b)|` +
   "(?!(?:in|into|to|onto|from|of|for|with|on|at|under|by|before|after|while|when|once)\\b)[\\w'-]+)";
 const UNRELATED = new RegExp(`^(?: ${WORD}){0,4}? ${OTHER_TARGET}\\b`);
 
 export function asksToPersist(words) {
   const text = unescape(words).replace(/["`\\]/g, "").toLowerCase().replace(/[ \t\r\f\v]+/g, " ");
   for (const raw of text.split(/(?<=[.!?])\s+|\n+/)) {
-    const sentence = raw.replace(/^[\s\-*+.,;:]+/, "").trim().replaceAll("go ahead and ", "go ahead ").replaceAll("before and after", "both");
+    const sentence = raw.replace(/^[\s\-*+.,;:]+/, "").trim().replaceAll("go ahead and ", "go ahead ")
+      .replace(new RegExp(`\\bbefore and after(?= ${OTHER_TARGET}\\b)`, "g"), "both");
     if ((sentence.endsWith("?") && !POLITE.test(sentence)) || QUESTION.test(sentence)) continue;
     let negated = false, carried = false;  // "do not move the cube or save it", "don't bake, save or persist it"
     for (const part of sentence.split(/[,;:]|\b(?=(?:but|then|and|or|nor)\b)/)) {
@@ -164,15 +165,20 @@ const ASKS_SOURCE = new RegExp("\\b(?:sources?|code|class|python|manifest|yaml|e
   "terminations?|success (?:conditions?|criteri(?:a|on)|rules?|terms?)|rule-based|(?:revert|undo)\\b.*\\b(?:bake|baked|save|saved|commit|git))\\b|\\.(?:py|ya?ml)\\b");
 const NEGATES = /\b(?:not|never|no|without|un(?:changed|touched|modified)|leave|keep)\b|n't\b/;
 const NAMES_FILE = /\.(?:py|ya?ml)\b/;
-// A file the user points to, not one to change: "Use g1_cart.py as a reference."
-const POINTS_TO_FILE = /\bas (?:an? |the |your )?(?:reference|example|guide|template|model|basis)\b|^\s*(?:please )?(?:read|see|look|inspect|open|check|show|compare|refer|follow|run|use (?:the )?[\w./-]+\.(?:py|ya?ml))\b/;
+// A file to change: the clause asks for a change and does not only take something from the file ("Use g1_cart.py as a
+// reference.", "Use the pose from g1_cart.py.").
+const POINTS_TO_FILE = new RegExp("\\bas (?:an? |the |your )?(?:reference|example|guide|template|model|basis)\\b|" +
+  "\\b(?:from|like|see|read|than|per|follow(?:ing)?|copy|match(?:ing)?|based on|look at|compare|inspect|open|check|show) (?:\\S+ ){0,4}?\\S*\\.(?:py|ya?ml)\\b|" +
+  "^\\s*(?:please )?(?:use|run) (?:the )?[\\w./-]+\\.(?:py|ya?ml)\\b");
+const CHANGES = new RegExp("\\b(?:add|adjust|change|connect|create|define|delete|edit|fix|implement|insert|make|modify|move|patch|" +
+  "put|refactor|register|remove|rename|replace|revert|rewrite|set|undo|update|use|wire|write)\\b");
 
 // Whether the message asks for work in the sources other than a bake: a Task, a run mode, a named file, offline work.
 export function asksForSourceWork(userText) {
   const text = unescape(userText).toLowerCase();
   if (ASKS_OFFLINE.test(text)) return true;
   const clauses = text.split(/[!?;,](?=\s|$)|\.(?=\s|["']|$)|\n+|\b(?:but|then|and)\b/)
-    .filter((clause) => !NEGATES.test(clause) && !(NAMES_FILE.test(clause) && POINTS_TO_FILE.test(clause)));
+    .filter((clause) => !NEGATES.test(clause) && !(NAMES_FILE.test(clause) && (POINTS_TO_FILE.test(clause) || !CHANGES.test(clause))));
   if (clauses.some((clause) => NAMES_FILE.test(clause))) return true;
   if (/\blive[- ]only\b|\b(?:only|just) live\b/.test(text)) return false;
   // The Task or mode has to be what is worked on: "move the cart live for the reach task" changes the cart.
@@ -555,15 +561,15 @@ export function sceneRecord(log, skills = [], changed = null, asked = "") {
   const mismatches = [...find(/^bake_mismatch /), ...verify.slice(-1).filter((line) => /^verify_bake FAILED /.test(line)),
     ...verifyOpen, ...[...tilts.values()].filter((line) => / not upright/.test(line))];
   const joints = find(/^(?:joint_positions|configured_joint_positions) \{/);
-  const bridge = find(/^(?:bridge: (?:ready|stopped|no managed|not ready|baked session|the bake of)|\[bridge\] (?:launching scene=|READY|FAILED))/);
+  const bridge = find(/^(?:bridge: (?:ready|stopped|no managed|not ready|baked session|the bake of|\S+ was not stopped)|\[bridge\] (?:launching scene=|READY|FAILED))/);
   const stopped = find(/^bridge: stopped scene=/);
   // The state each scene was left in: a start after a stop (the reopen) leaves a session running again.
   const sessions = new Map();
   let scene = "";
   for (const line of bridge) {
-    scene = line.match(/(?:scene=|no managed session for )([A-Za-z0-9_.-]+)/)?.[1] ?? scene;  // [bridge] READY follows its launching line
+    scene = line.match(/(?:scene=|no managed session for |^bridge: (?=\S+ was not stopped))([A-Za-z0-9_.-]+)/)?.[1] ?? scene;  // [bridge] READY follows its launching line
     if (/^bridge: (?:stopped|not ready|no managed)|^\[bridge\] FAILED/.test(line)) sessions.set(scene, false);
-    else if (/^bridge: ready|^\[bridge\] READY/.test(line)) sessions.set(scene, true);
+    else if (/^bridge: (?:ready|\S+ was not stopped)|^\[bridge\] READY/.test(line)) sessions.set(scene, true);
   }
   const running = [...sessions].filter(([, up]) => up).map(([scene]) => scene || "the scene");
   const onDisk = !changed ? "changes on disk not checked (the session was resumed within this turn)" :

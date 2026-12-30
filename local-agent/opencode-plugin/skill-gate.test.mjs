@@ -1287,10 +1287,10 @@ test("only a request to save the scene counts as one, as in bridge.sh (NVBug 708
 test("a live-only request is not a request to change the sources (NVBug 7083316)", () => {
   for (const text of ["Add a cube in live mode. Do not save it.", "Add a blue cube and test it live.", "Save a screenshot of the cube.",
     "Add a cube live-only for the reach task.", "Move the cart live for the reach task. Do not save it.", "Move the cart for the reach task.",
-    "Undo the last edit. Do not save it.", "Use g1_cart.py as a reference. Move the cart live. Do not save it.", "Add a cube for the reach task. Do not save it.", "Add a cube; do not touch my_workflow.py."]) assert.equal(asksForSourceChange(text), false, text);
+    "Use the pose from g1_cart.py. Move the cart live. Do not save it.", "Undo the last edit. Do not save it.", "Use g1_cart.py as a reference. Move the cart live. Do not save it.", "Add a cube for the reach task. Do not save it.", "Add a cube; do not touch my_workflow.py."]) assert.equal(asksForSourceChange(text), false, text);
   for (const text of ["Continue authoring my_workflow with a rule-based G1 reach-table Task.",
     "Define the goal and success condition for my_workflow.", "Add these run modes to my_workflow:\n  - rule-based",
-    "Add a rule-based task to my_workflow. Do not bake the live edits.", "Use ClinicWalkTask in clinic_walk.py.", "Undo the last bake.", "Change the light in my_workflow.py.", 'Add a table, then "Bake all changes and stop."']) assert.equal(asksForSourceChange(text), true, text);
+    "Add a rule-based task to my_workflow. Do not bake the live edits.", "Use ClinicWalkTask in clinic_walk.py.", "Undo the last bake.", "Fix the table height in arena/i4h_arena/scenes/my_workflow.py.", "Change the light in my_workflow.py.", 'Add a table, then "Bake all changes and stop."']) assert.equal(asksForSourceChange(text), true, text);
 });
 
 // A checkout with one scaffold; `live` opens its session with this process as the simulator.
@@ -1435,6 +1435,7 @@ test("the record lists an edit as applied only when the helper said so (NVBug 70
   await ran("./local-agent/bridge.sh stop w", "bridge: stopped scene=w");
   await ran("./local-agent/bridge.sh start w", "[bridge] launching scene=w pid=7\n[bridge] READY — 127.0.0.1:8226 (timeline paused)");
   await ran("./local-agent/bridge.sh stop other", "bridge: no managed session for other");
+  await ran("./local-agent/bridge.sh stop w", "bridge: w was not stopped: it holds live edits that are not saved", 1);
   const output = { text: "Done." };
   await hooks["experimental.text.complete"]({ sessionID: "ses_a" }, output);
   for (const line of ["Edits applied live: add-cube /World/B; remove /World/C; add-cube /World/E; add-cube /World/G; failed (inspect before the next edit, part of one may show): " +

@@ -253,14 +253,17 @@ bake_steps() {
 # live edit the user asked to keep was lost (NVBug 7184853, WF-AI-004). The adapter renames the request once a
 # snapshot succeeds, so one still here was not taken: refuse the first stop and say what is missing.
 check_bake_taken() {
-    local workflow="$1" pid run_dir
+    local workflow="$1" pid run_dir otherwise
     [[ "${I4H_LOCAL_AGENT:-}" == "1" && -s "$(bake_file "$workflow")" && ! -e "$(stop_asked_file "$workflow")" ]] || return 0
     pid="$(managed_pid "$workflow")" && kill -0 "$pid" 2>/dev/null || return 0
     run_dir="$(cat "$(run_file "$workflow")" 2>/dev/null || true)"
     : > "$(stop_asked_file "$workflow")"
+    otherwise="repeat this stop: it will run, and report that the edits were discarded."
+    [[ ! -s "$STATE_DIR/user-message.txt" || -n "$(stop_request)" ]] ||
+        otherwise="leave the session running and tell the user what failed."
     echo "bridge: $workflow was not stopped: the user asked to bake and nothing is saved yet. A stop now loses every" \
-        "live edit. Run $(bake_steps "$workflow" "${run_dir:-<run dir>}"). If the bake cannot be done, repeat this" \
-        "stop: it will run, and report that the edits were discarded." >&2
+        "live edit. Run $(bake_steps "$workflow" "${run_dir:-<run dir>}"). If the bake cannot be done," \
+        "$otherwise" >&2
     return 1
 }
 
@@ -275,46 +278,77 @@ status_bridge() {
     return 1
 }
 
-# What the user's message of this turn says about the live session: "stop", "reopen" when it asks to open the scene
-# again after the stop, or nothing. "Stop near the table" and "do not stop" ask for no stop.
+# What the user's message of this turn says about the live session: "stop" when a clause of its own asks to stop it,
+# "reopen" when it also asks to open the scene again, or nothing. "Stop near the table", "until I say stop", "stop the
+# robot", "Can I stop now?" and any wish to keep it running ask for no stop; a user can always say "Stop." next.
 stop_request() {
     python3 - "$STATE_DIR/user-message.txt" <<'PY'
 import re
 import sys
 
-STOP = re.compile(
-    r"\b(?:stop|exit|quit|discard|restart|shut ?down|start over|(?:close(?! to)|end|finish|kill|reset)(?: \w+){0,3}? "
-    r"(?:session|bridge|simulator|simulation|scene|app|isaac|kit|it|everything))\b"
-    r"(?! (?:\w+ ){0,2}?(?:near|at|in front|before|beside|next to|within|upright|close to|when|once)\b)"
+SESSION = (
+    r"(?:it|all|everything|(?:the |this |my )?(?:live |isaac |current |managed )*"
+    r"(?:bridge|session|simulator|simulation|sim|scene|app|workflow))"
 )
-NEGATED = re.compile(r"(?:\b(?:not|never|without|no need to)|n['\u2019]t|\bdont)\b[^.!?;\n]*$")
+LEAD = (
+    r"(?:(?:please|now|just|also|finally|ok(?:ay)?|then|and|afterwards|go ahead|let'?s|(?:can|could|would|will) you|"
+    r"(?:i want|i'd like|i would like)(?: you)? to|you (?:can|may|should)) )*"
+)
+STOP = re.compile(
+    rf"^{LEAD}(?:(?:stop|exit|quit)(?: {SESSION})?|(?:close|end|finish|kill|reset|restart|shut ?down) {SESSION}|"
+    r"start over|(?:discard|drop|throw away) (?:it|all|everything|(?:the |my |these |those |all )*(?:live |unsaved )*(?:edits|changes)))"
+    r"(?: (?:now|here|please|again|cleanly))*(?= (?:when|once|after|afterwards|as soon|at the end|without|for)\b|$)"
+)
+KEEP = re.compile(r"\b(?:leave|keep)\b[^.!?\n]*\b(?:running|open|alive|up)\b")
 REOPEN = re.compile(r"\b(?:re-?open|restart|start (?:it |the \w+ )?again|fresh (?:\w+ )?(?:process|session|simulator))\b")
-text = open(sys.argv[1], encoding="utf-8").read().lower()
-stops = [found for found in STOP.finditer(text) if not NEGATED.search(text[: found.start()])]
-if stops:
-    print("reopen" if REOPEN.search(text, stops[-1].start()) else "stop")
+text = open(sys.argv[1], encoding="utf-8").read().lower().replace("\u2019", "'")
+text = re.sub(r"[ \t]+", " ", re.sub(r'["`\\\u201c\u201d]', "", text))
+clauses = [
+    clause.strip(" -*")
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text)
+    if not (sentence.endswith("?") and not re.match(r"(?:please )?(?:can|could|would|will) you\b", sentence))
+    for clause in re.split(r"[.!?;:,]|\b(?:and|but|then)\b", sentence)
+]
+if any(STOP.search(clause) for clause in clauses):
+    if REOPEN.search(text):
+        print("reopen")
+    elif not KEEP.search(text):
+        print("stop")
 PY
+}
+
+# Whether the session holds live edits newer than its snapshot (or than its start, without one).
+unsaved_edits() {
+    local workflow="$1" since
+    since="$(cat "$(run_file "$workflow")" 2>/dev/null || true)/live_scene.json"
+    if [[ ! -s "$(baked_file "$workflow")" ]]; then
+        since="$(pid_file "$workflow")"
+    elif [[ ! -f "$since" ]]; then
+        return 1
+    fi
+    [[ "$STATE_DIR/live_edit.stamp" -nt "$since" ]]
 }
 
 # WF-AI-078 (NVBug 7184853): the user said to leave the bridge running, the agent stopped it at the end of the turn, and
 # every unsaved edit was gone. The next turn baked the empty scene that was left. agent-guidance.md asks to leave the
-# session running until the user says stop, so a Local Agent stop needs that when it would lose edits. A request to
-# stop and reopen is answered by one stop: the reopened scene stays open once its bake is verified.
+# session running until the user says stop, so a Local Agent stop needs that when it would lose edits. One request is
+# answered by one stop: the edits made after the reopen, and the reopened scene once verified, are kept.
 check_stop_asked() {
-    local workflow="$1" pid asked bake_dir
+    local workflow="$1" pid asked bake_dir answered=""
     [[ "${I4H_LOCAL_AGENT:-}" == "1" && -s "$STATE_DIR/user-message.txt" ]] || return 0
     pid="$(managed_pid "$workflow")" && kill -0 "$pid" 2>/dev/null || return 0
     asked="$(stop_request)" || return 0
-    if [[ -z "$asked" && ! -s "$(baked_file "$workflow")" && "$STATE_DIR/live_edit.stamp" -nt "$(pid_file "$workflow")" ]]; then
-        echo "bridge: $workflow was not stopped: its live edits are not saved and the user did not ask to stop, so a stop" \
-            "would lose them. Leave the session running and say so in your reply; the user can go on editing, save or stop" \
-            "in the next message." >&2
+    if [[ -s "$(stopped_file "$workflow")" ]] && cmp -s "$STATE_DIR/user-message.id" "$(stopped_file "$workflow")"; then
+        answered=1
+    fi
+    if [[ -z "$asked" || -n "$answered" ]] && unsaved_edits "$workflow"; then
+        echo "bridge: $workflow was not stopped: it holds live edits that are not saved, and the user did not ask to stop" \
+            "now, so a stop would lose them. Leave the session running and say so in your reply; the user can go on" \
+            "editing, save, or say stop in the next message." >&2
         return 1
     fi
     bake_dir="$(cat "$(unverified_file "$workflow")" 2>/dev/null || true)"
-    if [[ "$asked" == reopen && -s "$(stopped_file "$workflow")" ]] \
-        && cmp -s "$STATE_DIR/user-message.id" "$(stopped_file "$workflow")" \
-        && has_bake "$bake_dir" && [[ -z "$(bake_unverified "$bake_dir")" ]]; then
+    if [[ "$asked" == reopen && -n "$answered" ]] && has_bake "$bake_dir" && [[ -z "$(bake_unverified "$bake_dir")" ]]; then
         echo "bridge: $workflow was not stopped: this is the scene the user asked to reopen, and its bake is verified. Leave" \
             "it running and say so in your reply." >&2
         return 1
@@ -433,14 +467,15 @@ REFUSED = re.compile(
 DONE = re.compile(r"\b(?:the|a|an|my|our|this|that|last|previously|already|was|were|been|i|we|you|they) $")
 ASKS = re.compile(rf"\b{VERB}\b")
 # "before" after an article names a thing ("the before screenshot"), elsewhere it starts another part of the sentence
-WORD = rf"(?:(?:the|a|an|my|our) (?:before|after)\b|(?!{PREPOSITION}\b)[\w'-]+)"
+WORD = rf"(?:(?:the|a|an|my|our) (?:before|after)\b|(?:this|that) (?:before|after)(?= {OTHER}\b)|(?!{PREPOSITION}\b)[\w'-]+)"
 UNRELATED = re.compile(rf"^(?: {WORD}){{0,4}}? {OTHER}\b")
 
 text = sys.argv[1].replace("\u2018", "'").replace("\u2019", "'")
 text = re.sub(r"[ \t\r\f\v]+", " ", re.sub(r'["`\u201c\u201d\\]', "", text).lower())
 for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
     sentence = re.sub(r"^[\s\-*+.,;:]+", "", sentence).strip()
-    sentence = sentence.replace("go ahead and ", "go ahead ").replace("before and after", "both")
+    sentence = sentence.replace("go ahead and ", "go ahead ")
+    sentence = re.sub(rf"\bbefore and after(?= {OTHER}\b)", "both", sentence)
     polite = POLITE.search(sentence)
     if (sentence.endswith("?") and not polite) or QUESTION.search(sentence):
         continue

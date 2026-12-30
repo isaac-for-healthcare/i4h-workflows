@@ -1087,6 +1087,19 @@ VERDICT = re.compile(
 LEADING_VERDICT = re.compile(r"^\W*(?:verdict\W{0,6})?(MATCH|MISMATCH)[*_`]*\s*[:,;\u2013\u2014-]", re.IGNORECASE)
 
 
+NOTHING_WRONG = re.compile(
+    r"\b(?:no|not an?|without(?: an?| any)?)(?: \w+)? mismatch\b|"
+    r"\b(?:nothing|none|no (?:\w+ ){0,2}?(?:objects?|items?|parts?|elements?))"
+    r"(?: (?:is|are|seems?|appears?(?: to be)?))? missing\b",
+    re.IGNORECASE,
+)
+CONTRADICTS_MATCH = re.compile(
+    r"\bmismatch\b|\b(?:no|not(?: an?)?|cannot|(?:do|does|did|ca)n['\u2019]t)(?: \w+)? match\b|\bmissing\b|"
+    r"\b(?:is|are) (?:gone|absent|not (?:visible|present|there))\b|\bno longer\b",
+    re.IGNORECASE,
+)
+
+
 def compared_verdict(reply: str) -> str | None:
     """MATCH or MISMATCH when the reply gives exactly one of them as its verdict, else None."""
     found = set(VERDICT.findall(re.sub(r"(?i)\bverdict\b", "verdict", reply)))
@@ -1094,15 +1107,13 @@ def compared_verdict(reply: str) -> str | None:
     if leading:
         found.add(leading[1].upper())
     verdict = found.pop() if len(found) == 1 else None
-    # A reply that says MATCH and names a MISMATCH anywhere contradicts itself.
-    # So does one whose verdict line says anything else ("VERDICT: NO MATCH").
-    if verdict == "MATCH" and (
-        re.search(r"(?i)\b(?:no|not(?: an?)?) match\b", reply)
-        or not all(re.match(r"\W*MATCH\b", line) for line in re.findall(r"(?im)\bverdict\b([^\n]*)", reply))
-    ):
+    # A reply that says MATCH and names a mismatch anywhere contradicts itself.
+    # So does one whose verdict line says anything else ("VERDICT: NO MATCH"), or that misses an object.
+    if verdict != "MATCH":
+        return verdict
+    if not all(re.match(r"\W*MATCH\b", line) for line in re.findall(r"(?im)\bverdict\b([^\n]*)", reply)):
         return None
-    named = re.sub(r"(?i)\b(?:no|not an?|without(?: an?| any)?)(?: \w+)? mismatch\b", "", reply)
-    return None if verdict == "MATCH" and re.search(r"(?i)\bmismatch\b", named) else verdict
+    return None if CONTRADICTS_MATCH.search(NOTHING_WRONG.sub("", reply)) else verdict
 
 
 def _answer_status(answer: dict[str, str], *, paired: bool) -> dict[str, str]:
