@@ -1579,7 +1579,9 @@ def _require_attached_cameras(args: argparse.Namespace) -> int:
             "After the fix, check the camera with `capture-camera --check` and export again."
         )
     if os.environ.get("I4H_LOCAL_AGENT") == "1":
-        # An attached camera's check stays valid until an edit changes what it shows; a new room camera does not.
+        # A camera's check stays valid until an edit changes what it shows; a new room camera does not. WF-AI-078 at
+        # 9adcaa45: the robot was moved after the room camera's check, only the head camera was checked again, and
+        # verify-bake could then call the saved room view neither equal nor different.
         last_edit = _last_content_edit()
         checked = {camera for mtime, camera, _ in _capture_checks(_visual_check_dir(args)) if mtime >= last_edit}
         unchecked = [
@@ -1587,10 +1589,15 @@ def _require_attached_cameras(args: argparse.Namespace) -> int:
             for item, camera in attached
             if camera["prim_path"].rstrip("/") not in checked
         ]
+        exported = json.loads(output.read_text(encoding="utf-8"))
+        for item in exported.get("items", []):
+            path = f"{exported['environment_root'].rstrip('/')}/{item['relative_prim_path']}"
+            if item.get("kind") == "camera" and path not in checked:
+                unchecked.append(f"{item['relative_prim_path']} ({path})")
         if unchecked:
             output.unlink()
             raise SystemExit(
-                "export-scene: no visual check of an attached camera since the last live edit, so nothing was "
+                "export-scene: no visual check of a camera since the last live edit, so nothing was "
                 "written:\n  "
                 + "\n  ".join(unchecked)
                 + "\nCapture each with `live_scene_edit.py capture-camera --prim-path <that prim> --output-path "

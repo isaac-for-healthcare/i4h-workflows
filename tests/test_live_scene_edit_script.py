@@ -1604,7 +1604,7 @@ def test_local_agent_export_needs_a_check_of_each_attached_camera(tmp_path, monk
     # A room-camera check satisfies the visual gate, but nobody looked through the G1's eyes.
     _check_capture(module, run_dir / "room.png")
 
-    with pytest.raises(SystemExit, match=f"(?s)no visual check of an attached camera .*Robot:head \\({LIVE_HEAD}\\)"):
+    with pytest.raises(SystemExit, match=f"(?s)no visual check of a camera .*Robot:head \\({LIVE_HEAD}\\)"):
         module.main(_export_argv(run_dir))
     assert not (run_dir / "live_scene.json").exists()
 
@@ -1653,8 +1653,38 @@ def test_a_room_camera_added_after_the_head_check_does_not_void_it(tmp_path, mon
     assert module.main(["set-transform", "--prim-path", f"{ROOT}/Robot", "--position=0,2.3,0"]) == 0
     after(head_record, "live_content_edit.stamp")
     _check_capture(module, run_dir / "room-after-move.png")
-    with pytest.raises(SystemExit, match=f"(?s)no visual check of an attached camera .*Robot:head \\({LIVE_HEAD}\\)"):
+    with pytest.raises(SystemExit, match=f"(?s)no visual check of a camera .*Robot:head \\({LIVE_HEAD}\\)"):
         module.main(_export_argv(run_dir))
+
+
+def test_local_agent_export_needs_a_fresh_check_of_the_room_camera_too(tmp_path, monkeypatch) -> None:
+    """WF-AI-078 at 9adcaa45: the robot moved after the room camera's check; only the head was checked again."""
+    module = _load_script()
+    room = _item("RoomCamera", **CAMERA)
+    sent = _fake_checkout(tmp_path, module, monkeypatch, snapshot=_snapshot(_g1(LIVE_HEAD), room))
+    run_dir = tmp_path / "runs" / "my_workflow" / "20261207_120000"
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+
+    def capture(prim: str, name: str) -> Path:
+        image = run_dir / name
+        image.parent.mkdir(parents=True, exist_ok=True)
+        image.write_bytes(name.encode())
+        assert module.main(["capture-camera", "--prim-path", prim, "--output-path", str(image), "--check", "Ok?"]) == 0
+        return run_dir / f"{name}.vlcheck.json"
+
+    before = [capture(f"{ROOT}/RoomCamera", "room.png"), capture(LIVE_HEAD, "head.png")]
+    sent.clear()
+    assert module.main(_export_argv(run_dir)) == 0
+    assert module.main(["set-transform", "--prim-path", f"{ROOT}/Robot", "--position=0,2.3,0"]) == 0
+    stamp = (tmp_path / ".run/local-agent-bridge/live_content_edit.stamp").stat().st_mtime_ns
+    for record in before:
+        os.utime(record, ns=(stamp - 1_000_000,) * 2)
+    capture(LIVE_HEAD, "head2.png")
+    with pytest.raises(SystemExit, match=f"(?s)no visual check of a camera .*RoomCamera \\({ROOT}/RoomCamera\\)"):
+        module.main(_export_argv(run_dir))
+    capture(f"{ROOT}/RoomCamera", "room2.png")
+    sent.clear()
+    assert module.main(_export_argv(run_dir)) == 0
 
 
 def test_the_missing_camera_refusal_names_the_manifest_for_an_embodiment(tmp_path, monkeypatch) -> None:
