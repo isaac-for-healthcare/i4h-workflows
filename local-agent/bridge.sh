@@ -293,7 +293,8 @@ check_bake_taken() {
 # stopped, asked for the status and reported, with the saved scene never compared. Both answers now name what is left.
 compare_applied_bake() {
     local workflow="$1" bake_dir="$2" unverified
-    [[ -s "$(applied_file "$workflow")" ]] && has_bake "$bake_dir" || return 1
+    # a newer snapshot that is still to be applied comes first, and a start would end its grant
+    [[ -s "$(applied_file "$workflow")" && ! -s "$(apply_file "$workflow")" ]] && has_bake "$bake_dir" || return 1
     unverified="$(bake_unverified "$bake_dir")"
     # a comparison that finished and found a difference is another matter
     [[ "$unverified" == "is not verified" || "$unverified" == *"stopped before the camera comparison finished"* ]] || return 1

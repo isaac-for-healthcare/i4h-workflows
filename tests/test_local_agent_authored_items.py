@@ -38,6 +38,11 @@ REACHES = [
     "[[i] for i in ITEMS][0][0]",
     "list(enumerate(ITEMS))[1][1]",
     "{n: i for n, i in enumerate(ITEMS)}.get(0)",
+    "{**{i['name']: i for i in ITEMS}, 'goal': {'p': [0]}}['t']",
+    "({i['name']: i for i in ITEMS} | {'z': ITEMS[1]})['t']",
+    "dict({i['name']: i.copy() for i in ITEMS})['t']",
+    "{**ITEMS[0], 'p': list(ITEMS[0]['p'])}",
+    "dict(ITEMS[0], p=list(ITEMS[0]['p']))",
     "ITEMS[0].copy()",
     "dict(ITEMS[0])",
     "{**ITEMS[0]}",
@@ -62,6 +67,11 @@ USES = [
     "for key, value in x.items():\n    if key == 'p': value[0] = 9",
 ]
 
+# Harmless, and refused all the same: which field a loop changes is not known from the code.
+CAUTIOUS = {
+    (reach, USES[-1]) for reach in ("{**ITEMS[0], 'p': list(ITEMS[0]['p'])}", "dict(ITEMS[0], p=list(ITEMS[0]['p']))")
+}
+
 
 @pytest.mark.parametrize("reach", REACHES)
 def test_the_guard_refuses_exactly_the_edits_that_change_a_saved_item(reach: str) -> None:
@@ -71,4 +81,5 @@ def test_the_guard_refuses_exactly_the_edits_that_change_a_saved_item(reach: str
         exec(SCENE, names)
         before = copy.deepcopy(names["AUTHORED_ITEMS"])
         exec(code, names)
-        assert guard.keeps_items(SCENE, SCENE + code) is (names["AUTHORED_ITEMS"] == before), code
+        harmless = names["AUTHORED_ITEMS"] == before and (reach, use) not in CAUTIOUS
+        assert guard.keeps_items(SCENE, SCENE + code) is harmless, code

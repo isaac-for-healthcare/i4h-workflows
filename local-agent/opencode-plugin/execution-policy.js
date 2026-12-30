@@ -603,7 +603,11 @@ export function sceneRecord(log, skills = [], changed = null, asked = "", early 
   // What the last finished verify-bake of each scene found about each robot's saved joints.
   const savedJoints = new Map(log.filter((entry) => entry.op === "verify-bake" && entry.seen.some((line) => /^verify_bake (?:passed|FAILED) /.test(line)))
     .map((entry) => [entry.prim, entry.seen.filter((line) => /^bake_joints /.test(line))]));
-  const bridge = find(/^(?:bridge: (?:ready|stopped|no managed|not ready|baked session|NOT FINISHED|the bake of|\S+ was not stopped)|\[bridge\] (?:launching scene=|continuing the interrupted start of scene=|READY|FAILED))/);
+  // "NOT FINISHED" was said at a stop: a comparison that finished since answers it.
+  const at = (pattern) => log.findLastIndex((entry) => entry.seen.some((line) => pattern.test(line)));
+  const compared = at(/^verify_bake (?:passed|FAILED) /) > at(/^bridge: NOT FINISHED/);
+  const bridge = find(/^(?:bridge: (?:ready|stopped|no managed|not ready|baked session|NOT FINISHED|the bake of|\S+ was not stopped)|\[bridge\] (?:launching scene=|continuing the interrupted start of scene=|READY|FAILED))/)
+    .filter((line) => !(compared && line.startsWith("bridge: NOT FINISHED")));
   const stopped = find(/^bridge: stopped scene=/);
   // The state each scene was left in: a start after a stop (the reopen) leaves a session running again.
   const sessions = new Map();

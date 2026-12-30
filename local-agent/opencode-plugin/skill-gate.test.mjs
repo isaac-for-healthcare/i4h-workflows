@@ -1820,6 +1820,11 @@ test("the record follows edits, stops and starts in their order (NVBug 7074730)"
   const run = (scene) => ({ ...entry("rollout", scene, ""), seen, lines: [], command: `run ${scene}` });
   const both = sceneRecord([edit("/A"), run("a"), run("b")], [], []);
   assert.match(both, /run a \(exit 0; its own result, and whether it ran, is not known: the call lists 2 runs and printed 2 results: 1\/1 episodes succeeded \| 0\/1 episodes succeeded\); run b \(exit 0; its own result, and whether it ran, is not known: see the first run of the call\)/);
+  // what a stop said is left is no longer left once the comparison has finished
+  const left = { ...stop, lines: ["bridge: stopped scene=w", "bridge: NOT FINISHED: the bake of w"], seen: ["bridge: stopped scene=w", "bridge: NOT FINISHED: the bake of w"] };
+  const verified = entry("live_scene_edit.py", "verify-bake", "verify_bake passed items=1 mismatches=0 report=r");
+  assert.match(sceneRecord([edit("/A"), left], [], []), /NOT FINISHED/);
+  assert.doesNotMatch(sceneRecord([edit("/A"), left, start, verified], [], []), /NOT FINISHED/);
   const chained = (scene) => ({ ...run(scene), chained: true });
   assert.match(sceneRecord([edit("/A"), chained("a"), chained("b")], [], []), /run b \(exit 0; its own result is not known: see the first/);
   // "run a || run b": the second never ran
