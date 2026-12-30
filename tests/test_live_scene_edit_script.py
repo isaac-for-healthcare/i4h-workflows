@@ -2484,7 +2484,12 @@ def test_a_rotated_robot_reports_whether_it_still_stands(usd_stage, monkeypatch,
     usd_stage.DefinePrim(robot, "Xform")
     usd_physics.ArticulationRootAPI.Apply(usd_stage.DefinePrim(f"{robot}/Asset/pelvis", "Xform"))
     turn = ("set-transform", "--prim-path", robot, "--position=0,2.4,0.8")
-    _run_on_usd(monkeypatch, usd_stage, _Viewport(), *turn, "--rotation=0,-90,0")
+    before = usd_stage.GetRootLayer().ExportToString()
+    for lying in ("0,-90,0", "0,180,0", "45,0,0"):
+        with pytest.raises(RuntimeError, match=r"would not stand.*Nothing was changed.*--tilted"):
+            _run_on_usd(monkeypatch, usd_stage, _Viewport(), *turn, f"--rotation={lying}")
+    assert usd_stage.GetRootLayer().ExportToString() == before
+    _run_on_usd(monkeypatch, usd_stage, _Viewport(), *turn, "--rotation=0,-90,0", "--tilted")
     lying = capsys.readouterr().out
     assert f"robot_tilt prim={robot} tilt_deg=90.0 not upright" in lying
     assert "--rotation is roll,pitch,yaw" in lying
@@ -2589,6 +2594,20 @@ def test_a_capture_does_not_show_the_selection_outline(usd_stage, monkeypatch, t
             exec(code, {})  # noqa: S102 - the generated Kit script
     assert seen == [[]] and updates and not any(updates)
     assert selected == [robot]
+
+
+def test_a_robot_is_not_added_upside_down_unless_asked() -> None:
+    """WF-AI-004 at 33df4e24: a G1 stood on its head was reported and baked."""
+    module = _load_script()
+    add = ["add-known-asset", "--asset", "g1", "--prim-path", "/World/envs/env_0/Robot"]
+    for rotation, stands in (("0,180,0", False), ("0,0,180", True), ("10,0,90", True)):
+        for extra in ([], ["--tilted"]):
+            args = module.build_parser().parse_args([*add, f"--rotation={rotation}", *extra])
+            if stands or extra:
+                assert args.code_builder(args)
+            else:
+                with pytest.raises(ValueError, match="would not stand.*Nothing was added"):
+                    args.code_builder(args)
 
 
 def test_a_camera_command_on_no_camera_says_how_to_make_one(usd_stage, monkeypatch) -> None:

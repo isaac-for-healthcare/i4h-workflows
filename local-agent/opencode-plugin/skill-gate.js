@@ -10,7 +10,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { RECORD_HEADER, executionPolicy, plainWrites, toolPaths } from "./execution-policy.js";
+import { RECORD_HEADER, executionPolicy, plainWrites, subagentLiveChange, toolPaths } from "./execution-policy.js";
 import { profileApproval } from "./profile-approval.js";
 import { shellCommands, isInspection } from "./shell-commands.js";
 
@@ -304,6 +304,11 @@ export const I4hSkillGate = async ({ client } = {}) => {
       // Which skills this request runs under: one loaded for an earlier request does not exempt this one's source changes.
       // A subagent works for its parent's request.
       const parent = children.get(id);
+      if (parent && input.tool === "bash" && subagentLiveChange(output?.args?.command ?? "")) {
+        throw new Error("i4h skill gate: a sub-agent may read the live scene (bridge.sh status, inspect, joint-state, " +
+          "captures) and may not start, change, bake or stop it, so this command did not run. Report what you found; the " +
+          "agent that has the user's request makes the change.");
+      }
       const current = new Set([...(turnSkills.get(id) ?? (parent ? [] : skills)), ...(parent ? turnSkills.get(parent) ?? skills : [])]);
       await safety["tool.execute.before"](input, output, current);
       // After the scene guard: a change the user did not ask for is refused as that, not answered with a reload.

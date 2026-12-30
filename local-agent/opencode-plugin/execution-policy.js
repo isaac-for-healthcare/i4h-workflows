@@ -138,21 +138,25 @@ function authoredItems(source) {
   return null;
 }
 
-// Whether an edit-tool call changes a scaffold only outside its AUTHORED_ITEMS, such as wiring the Task the user asked for.
-function outsideAuthoredItems(root, path, args) {
-  const edits = args?.edits ?? (args?.oldString === undefined ? [] : [args]);
-  if (!edits.length) return false;
+// Whether an edit-tool or write call leaves a scaffold's AUTHORED_ITEMS as they are, such as one that wires the Task the
+// user asked for. Judged on the result: an agent replaced the head of the file, items included and unchanged, was refused
+// three times, and could not finish the Task (NVBug 7184853, WF-AI-004 at 33df4e24).
+function keepsAuthoredItems(root, path, args) {
   let source;
   try { source = readFileSync(resolve(root, path), "utf8"); } catch { return false; }
-  const block = authoredItems(source);
-  if (!block) return false;
-  return edits.every(({ oldString, newString }) => {
+  const items = (text) => { const block = authoredItems(text); return block && text.slice(block.start, block.end); };
+  const before = items(source);
+  if (!before) return false;
+  const edits = args?.edits ?? (args?.oldString === undefined ? [] : [args]);
+  let after = source;
+  if (!edits.length) after = typeof args?.content === "string" ? args.content : null;
+  for (const { oldString, newString, replaceAll } of edits) {
     const old = String(oldString ?? "");
-    if (!old || /AUTHORED_ITEMS\s*(?::|=)/.test(`${old}\n${newString ?? ""}`)) return false;
-    const places = [];
-    for (let at = source.indexOf(old); at >= 0; at = source.indexOf(old, at + 1)) places.push(at);
-    return places.length > 0 && places.every((at) => at + old.length <= block.start || at >= block.end);
-  });
+    if (!old || !after.includes(old)) return false;
+    after = replaceAll ? after.split(old).join(String(newString ?? "")) : after.replace(old, () => String(newString ?? ""));
+  }
+  // One assignment, unchanged: a second one further down would replace the items when the module loads.
+  return after !== null && items(after) === before && after.match(/(?:^|;)[^\S\n]*AUTHORED_ITEMS\s*(?::[^=\n]*)?[+]?=(?!=)/gm)?.length === 1;
 }
 
 export function sceneSourceRefusal(paths, root, turn, args = {}) {
@@ -168,17 +172,30 @@ export function sceneSourceRefusal(paths, root, turn, args = {}) {
         "user whether to change the source. (Work on a reward or a profile: load its skill for this request first.)";
     }
     if (folder !== "assets/" && scaffold(root, scene)) {
-      if (folder === "scenes/" && turn.sourceWork && outsideAuthoredItems(root, path, args)) continue;
+      if (folder === "scenes/" && turn.sourceWork && keepsAuthoredItems(root, path, args)) continue;
       return `i4h scene guard: ${scene} is a scaffold open live; its AUTHORED_ITEMS and manifest are ` +
         "written only by scripts/apply_authored_snapshot.py after the user's bake (bridge.sh bake, export-scene, " +
         "authoring_info.py snapshot). Never write them by hand; if the helper refuses, do what its message says or report it. " +
-        "To wire a Task the user asked for, change only its lines in the scene class with the edit tool, or stop the live " +
-        `session first (./local-agent/bridge.sh stop ${scene}).`;
+        "To wire a Task the user asked for, edit the scene class and leave AUTHORED_ITEMS exactly as it is: this works while " +
+        "the scene is open.";
     }
     if (!turn.baked.has(scene) && !turn.sourceWork) return `i4h scene guard: ${scene} is open live and the user has not asked to bake, save ` +
       "or persist in this message; its sources stay unchanged. Report the live result and wait.";
   }
   return "";
+}
+
+// The live scene is one shared session. A sub-agent asked for a four-sentence summary reopened it, moved the robot, tried to
+// bake and left it open; the next request could then neither stop it nor finish (NVBug 7184853, WF-AI-004 at 33df4e24).
+const LIVE_READING = new Set(["inspect", "joint-state", "capture-camera", "capture-viewport"]);
+export function subagentLiveChange(command) {
+  return shellCommands(command).some((words) => words.some((word, index) => {
+    const next = words.slice(index + 1), op = next.find((each, at) => !each.startsWith("-") && !HELPER_OPTIONS.has(next[at - 1]));
+    if (next.some((each) => /^(?:-h|--help)$/.test(each))) return false;
+    if (/(?:^|\/)bridge\.sh$/.test(word)) return ["start", "stop", "bake"].includes(op);
+    if (/(?:^|\/)live_scene_edit\.py$/.test(word)) return op !== undefined && !LIVE_READING.has(op);
+    return /(?:^|\/)(?:apply_authored_snapshot\.py|stop\.sh)$/.test(word);
+  }));
 }
 
 // The destinations of a command's output redirections, attached (cat a>b, 2>/dev/null) or separate (> b).

@@ -338,6 +338,9 @@ def _add_known_asset_code(args: argparse.Namespace) -> str:
             raise ValueError(
                 f"robot preset {args.asset!r} must use runtime path {expected_path!r}; " f"got {args.prim_path!r}"
             )
+        roll, pitch, _ = (math.radians(angle) for angle in args.rotation or preset.rotation_deg)
+        if math.cos(roll) * math.cos(pitch) < math.cos(math.radians(30.0)) and not args.tilted:
+            raise ValueError(f"the robot would not stand with this rotation. Nothing was added. {TILT_HINT}")
     args.authoring_marker = _authoring_marker(
         args,
         kind="known_asset",
@@ -460,6 +463,26 @@ if any(each.HasAPI(UsdPhysics.ArticulationRootAPI) for each in Usd.PrimRange(pri
 """
 
 
+TILT_HINT = (
+    "--rotation is roll,pitch,yaw in degrees; to turn a standing robot change only the third number (0,0,<yaw>), or "
+    "use place-facing. Only when the user asked for a leaning or lying robot, repeat with --tilted"
+)
+
+# Refused, not only reported: told `0,180,0` stood a G1 on its head, the agent still baked it (WF-AI-004 at 33df4e24).
+REFUSE_TILT = f"""
+from pxr import UsdPhysics
+if any(each.HasAPI(UsdPhysics.ArticulationRootAPI) for each in Usd.PrimRange(prim, Usd.TraverseInstanceProxies())):
+    turn = (Gf.Rotation(Gf.Vec3d(1, 0, 0), rotation[0]) * Gf.Rotation(Gf.Vec3d(0, 1, 0), rotation[1])
+            * Gf.Rotation(Gf.Vec3d(0, 0, 1), rotation[2]))
+    parent = UsdGeom.Xformable(prim.GetParent()).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
+    up = parent.TransformDir(turn.TransformDir(Gf.Vec3d(0, 0, 1))).GetNormalized()
+    tilt = math.degrees(math.acos(max(-1.0, min(1.0, up[2]))))
+    if tilt > 30.0:
+        raise RuntimeError("the robot would not stand: tilted " + str(round(tilt, 1)) + " deg. Nothing was changed. "
+                           + {TILT_HINT!r})
+"""
+
+
 def _transform_code(args: argparse.Namespace) -> str:
     if args.position is None and args.rotation is None and args.scale is None:
         raise ValueError("set-transform requires --position, --rotation, or --scale")
@@ -468,6 +491,9 @@ def _transform_code(args: argparse.Namespace) -> str:
         f"translate={_python_literal(args.position)}, rotate_xyz={_python_literal(args.rotation)}, "
         f"scale={_python_literal(args.scale)}"
     )
+    refuse_tilt = ""
+    if args.rotation is not None and not args.tilted:
+        refuse_tilt = f"rotation = {_python_literal(args.rotation)}\n{REFUSE_TILT}"
     return (
         f"""
 import math
@@ -481,6 +507,7 @@ prim = stage.GetPrimAtPath(path)
 if not prim or not prim.IsValid():
     raise RuntimeError("missing prim: " + path)
 from i4h_arena.authoring_joints import mark_unsaved_part, sync_managed_root
+{refuse_tilt}
 set_local_pose(prim, {pose})
 sync_managed_root(prim)
 app_utils.update_app(steps={args.steps})
@@ -2275,6 +2302,7 @@ def build_parser() -> argparse.ArgumentParser:
     known.add_argument("--prim-path", required=True)
     known.add_argument("--position", type=_vec3, default=(0.0, 0.0, 0.0))
     known.add_argument("--rotation", type=_degrees3)
+    known.add_argument("--tilted", action="store_true", help="the user wants this robot leaning or lying")
     known.add_argument("--name", type=_source_identifier)
     known.set_defaults(code_builder=_add_known_asset_code, before=_mark_prim_added)
 
@@ -2282,6 +2310,7 @@ def build_parser() -> argparse.ArgumentParser:
     transform.add_argument("--prim-path", required=True)
     transform.add_argument("--position", type=_vec3)
     transform.add_argument("--rotation", type=_degrees3)
+    transform.add_argument("--tilted", action="store_true", help="the user wants this robot leaning or lying")
     transform.add_argument("--scale", type=_vec3)
     transform.set_defaults(code_builder=_transform_code, before=_mark_live_edit)
 

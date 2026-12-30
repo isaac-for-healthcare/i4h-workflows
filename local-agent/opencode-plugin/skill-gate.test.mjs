@@ -214,6 +214,21 @@ test("a subagent session, which the parent's gated task call created, is let thr
   await call(hooks, "read", "ses_child");
 });
 
+test("a sub-agent reads the live scene and never changes it (NVBug 7184853, WF-AI-004)", async () => {
+  const hooks = await gate({ ses_child: "ses_a", ses_grandchild: "ses_child" });
+  await load(hooks, "ses_a", "i4h-workflow-scene-edit");
+  const run = (command, sessionID) => hooks["tool.execute.before"]({ tool: "bash", sessionID }, { args: { command } });
+  const live = "arena/.venv/bin/python scripts/live_scene_edit.py";
+  const changes = ["./local-agent/bridge.sh start w", 'export X=1 && ./local-agent/bridge.sh stop w', `${live} set-transform --prim-path /W --position 0,0,0`,
+    `${live} --timeout 60 add-cube --prim-path /W/C`, "arena/.venv/bin/python scripts/apply_authored_snapshot.py w s.json", "./stop.sh w"];
+  for (const id of ["ses_child", "ses_grandchild"]) {
+    await load(hooks, id, "i4h-workflow-scene-edit");
+    for (const command of changes) await assert.rejects(run(command, id), /a sub-agent may read the live scene/, command);
+    for (const command of ["./local-agent/bridge.sh status w", `${live} --timeout 60 inspect --prim-path /W`, `${live} set-joints --help`, "ls"]) await run(command, id);
+  }
+  await run("./local-agent/bridge.sh start w", "ses_a");
+});
+
 test("a session lookup that fails counts as a top-level session", async () => {
   delete process.env.I4H_AGENT_SKILL_GATE;
   const failing = { session: { get: async () => Promise.reject(new Error("server down")) } };
@@ -1397,6 +1412,14 @@ test("a scaffold open live can be read, checked and given the Task the user aske
   await assert.rejects(run("edit", { filePath: scene, oldString: '{"name": "table",', newString: "" }), /scaffold/);
   await assert.rejects(run("edit", { filePath: scene, oldString: "    task = None", newString: "AUTHORED_ITEMS = ()" }), /scaffold/);
   await assert.rejects(run("write", { filePath: scene, content: "" }), /scaffold/);
+  // WF-AI-004 at 33df4e24: the head of the file replaced, its items unchanged, to add the Task's import
+  const items = 'AUTHORED_ITEMS: tuple = ({"name": "table",\n  "note": ")"},)\n';
+  const wired = `from i4h_arena.envcfg.reach import ReachTask\n\n${items}`;
+  await run("edit", { filePath: scene, oldString: items, newString: wired });
+  await run("edit", { filePath: scene, edits: [{ oldString: items, newString: wired }, { oldString: "task = None", newString: "task = ReachTask" }] });
+  await run("write", { filePath: scene, content: `${wired}\n\nclass MyWorkflow:\n    task = ReachTask\n` });
+  for (const content of [wired.replace("table", "desk"), `${wired}\nAUTHORED_ITEMS = ()\n`, `${wired}\nx = 1; AUTHORED_ITEMS += ()\n`])
+    await assert.rejects(run("write", { filePath: scene, content }), /leave AUTHORED_ITEMS exactly as it is/, content);
   await assert.rejects(run("edit", { ...wire, filePath: `${root}/arena/i4h_arena/scenes/manifest/my_workflow.yaml` }), /scaffold/);
   await request(hooks, "Bake all changes and stop.");
   await assert.rejects(run("edit", wire), /scaffold/);
@@ -1429,9 +1452,12 @@ test("a subagent's prompt and a restored refusal authorize no bake (NVBug 708331
   const hooks = await gate({ child: "ses_a" });
   await request(hooks, "Add a cube.");
   await say(hooks, "Bake it.", "child");
-  await assert.rejects(hooks["tool.execute.before"]({ tool: "bash", sessionID: "child" }, { args: { command: bake } }), /stay live-only/);
+  await assert.rejects(hooks["tool.execute.before"]({ tool: "bash", sessionID: "child" }, { args: { command: bake } }), /a sub-agent may read the live scene/);
+  await assert.rejects(hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses_a" }, { args: { command: bake } }), /stay live-only/);
+  // The user's request reaches the agent it was made to, not its sub-agent (WF-AI-004).
   await request(hooks, "Bake it.");
-  await hooks["tool.execute.before"]({ tool: "bash", sessionID: "child" }, { args: { command: bake } });
+  await assert.rejects(hooks["tool.execute.before"]({ tool: "bash", sessionID: "child" }, { args: { command: bake } }), /a sub-agent may read the live scene/);
+  await hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses_a" }, { args: { command: bake } });
   // the stored call of an earlier process, refused by bridge.sh
   const { root, scene } = await checkout(true);
   const stored = (output) => ({ info: { role: "assistant" }, parts: [{ type: "tool", tool: "bash",
