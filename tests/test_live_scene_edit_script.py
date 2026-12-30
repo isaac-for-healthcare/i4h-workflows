@@ -2605,7 +2605,8 @@ def test_a_capture_does_not_show_the_selection_outline(usd_stage, monkeypatch, t
                 Path(capture).write_bytes(picture[:-20])
             elif written != "never":  # WF-AI-023 at 783e15de: after the 20 updates; and in pieces, with a pause
                 part = lambda size: lambda: Path(capture).write_bytes(picture[:size])  # noqa: E731
-                pending.extend([lambda: None, part(30), lambda: None, lambda: None, part(None)])
+                zeros = lambda: Path(capture).write_bytes(bytes(len(picture)))  # noqa: E731 - room made for it
+                pending.extend([lambda: None, zeros, lambda: None, part(30), lambda: None, lambda: None, part(None)])
 
     context = SimpleNamespace(get_stage=lambda: usd_stage, get_selection=Selection)
     updates = []
@@ -2649,6 +2650,31 @@ def test_a_capture_does_not_show_the_selection_outline(usd_stage, monkeypatch, t
     with pytest.raises(RuntimeError, match="camera"):
         exec(code, {})  # noqa: S102 - the generated Kit script
     assert selected == [robot]
+
+
+@pytest.mark.parametrize(
+    ("command", "prim", "verdict", "aims", "names_viewport"),
+    [
+        ("capture-camera", "/World/envs/env_0/RoomCamera", "NO, only the floor.", True, False),
+        ("capture-camera", "/World/envs/env_0/RoomCamera", "YES, a table.", False, False),
+        ("capture-camera", "/World/envs/env_0/Robot/head_link/RobotHeadCam", "NO, only the floor.", False, False),
+        ("capture-viewport", None, "YES, a table.", False, True),
+    ],
+)
+def test_a_check_says_how_to_aim_a_camera(
+    tmp_path, monkeypatch, capsys, command, prim, verdict, aims, names_viewport
+) -> None:
+    """WF-AI-078 at 783e15de: four captures missed the scene, then the agent removed the camera it was asked for."""
+    module = _load_script()
+    image = tmp_path / "view.png"
+    image.write_bytes(b"png")
+    (tmp_path / "view.png.viewport.json").write_text(json.dumps({"image_sha256": module._sha256(b"png")}))
+    monkeypatch.setattr(module, "_vlcheck", lambda *a: {"status": "verdict", "verdict": verdict, "error": ""})
+    argv = [command, "--output-path", str(image), "--check", "A table?"] + (["--prim-path", prim] if prim else [])
+    assert module._visual_check(module.build_parser().parse_args(argv)) == 0
+    said = capsys.readouterr().out
+    assert (f"To aim {prim}: set-view --eye <x,y,z> --target <x,y,z>" in said) is aims
+    assert ("It is not in the scene and is not saved" in said) is names_viewport
 
 
 def test_a_refused_edit_leaves_the_scene_without_unsaved_edits(tmp_path, monkeypatch) -> None:

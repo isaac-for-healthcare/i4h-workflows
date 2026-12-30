@@ -1266,6 +1266,21 @@ def _visual_check(args: argparse.Namespace) -> int:
                 "for something the scene does not hold), correct it and check once more; then report the verdict as it "
                 "is. export-scene needs a recorded check, not a YES."
             )
+            # WF-AI-078 at 783e15de: the agent moved the room camera without turning it, guessed angles, removed it, and
+            # the scene was saved without the camera the user asked for.
+            if args.command == "capture-camera" and "/Robot/" not in args.prim_path:
+                print(
+                    f"To aim {args.prim_path}: set-view --eye <x,y,z> --target <x,y,z>, with a target such as the "
+                    f"middle of the table top, then camera-from-view --prim-path {args.prim_path}. It replaces "
+                    "the camera; do not guess its angles with set-transform, and do not remove a camera the user "
+                    "asked for."
+                )
+    if args.command == "capture-viewport":
+        print(
+            "This is the editor's view. It is not in the scene and is not saved. When the user asked for a camera, "
+            "make one from this view: camera-from-view --prim-path /World/envs/env_0/<Name>, then capture-camera "
+            "--check."
+        )
     print(f"vlcheck_record={_vlcheck_record(image)}")
     return 0
 
@@ -2145,6 +2160,8 @@ def picture_complete(path, last_size):
         return end == bytes.fromhex("0000000049454e44ae426082"), size
     if start[:2] == bytes.fromhex("ffd8"):  # a JPEG ends with its end-of-image marker
         return end[-2:] == bytes.fromhex("ffd9"), size
+    if path.lower().endswith((".png", ".jpg", ".jpeg")):
+        return False, size  # its beginning is not there yet
     return size == last_size, size
 
 

@@ -9,7 +9,7 @@ Run this repository's root-level i4h workflow skills with a local SGLang model s
   - Needs one Blackwell GPU with 96 GB or more.
   - SGLang runs on GPU 1 when the host has one, otherwise on GPU 0, and reserves 85% of that GPU for the weights and a 256K-token cache, but at most 82 GiB (`I4H_AGENT_GPU_MEM_CAP_GIB`), what 85% of a 96 GB GPU is. A larger GPU keeps the rest for the skills. An `I4H_AGENT_GPU_UTIL` you set is used as is.
   - On a single-GPU workstation, Isaac Sim cannot share that GPU at the defaults. Use the `nvidia-hosted` profile, or lower `I4H_AGENT_GPU_UTIL` and the context (`I4H_AGENT_MAX_MODEL_LEN`).
-- DGX Spark (GB10) is detected and uses `nemotron-3.5-lightning-dgx-spark-bf16`. `nemotron-3.5-lightning-nvfp4` is the lower-memory option there.
+- DGX Spark (GB10) is detected and uses `nemotron-3.5-lightning-dgx-spark-bf16`. `nemotron-3.5-lightning-nvfp4` has the smaller weights there. Both reserve 68% of the memory the model shares with Isaac Sim, about 82 GiB, which leaves about 35 GB for the simulator. If Isaac Sim still cannot create its GPU device, lower `I4H_AGENT_GPU_UTIL` and the context (`I4H_AGENT_MAX_MODEL_LEN`).
 - DGX Station (GB300) is not detected separately and gets the default profile, which picks GPU index 1 if a second GPU is present. Set `I4H_AGENT_GPU` to the GB300's index. On a Station whose only GPU is the GB300, the server and the skills share it, and the cap leaves the skills about 170 GB.
 - The profiles on this page are the tested local models.
 
@@ -38,7 +38,7 @@ To run a single prompt:
 ./local-agent/run.sh agent "run i4h-workflow-setup"
 ```
 
-[Nemotron 3.5 Lightning NVFP4](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4) is an optional lower-memory mode for DGX Spark:
+[Nemotron 3.5 Lightning NVFP4](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4) has smaller, quantized weights and is an option for DGX Spark:
 
 ```bash
 I4H_AGENT_PROFILE=nemotron-3.5-lightning-nvfp4 ./local-agent/run.sh start

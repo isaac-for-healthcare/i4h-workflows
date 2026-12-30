@@ -521,6 +521,14 @@ def test_the_cap_yields_to_explicit_settings(tmp_path, totals, extra_env, expect
     assert fraction == expected
 
 
+@pytest.mark.parametrize("profile", ["nemotron-3.5-lightning-dgx-spark-bf16", "nemotron-3.5-lightning-nvfp4"])
+def test_a_dgx_spark_keeps_memory_for_isaac_sim(tmp_path, profile) -> None:
+    """NVBug 7184853: at 0.78 the model left about 21 GB, and Isaac Sim could often not create its GPU device."""
+    fraction, _ = _mem_fraction(tmp_path, extra_env={"I4H_AGENT_PROFILE": profile})
+
+    assert 80 <= float(fraction) * 121.7 <= 83  # GiB: what the same model and context get on a 96 GB GPU
+
+
 @pytest.mark.parametrize("cap", ["0", "0.0", "0.1", "1", "2.5"])
 def test_a_cap_that_rounds_to_zero_stops_before_starting_the_server(tmp_path, cap) -> None:
     result, _ = _start(

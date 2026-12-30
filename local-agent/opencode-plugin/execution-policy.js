@@ -379,7 +379,7 @@ const takesPictures = (words) => {
 };
 function endsByItself(command) {
   const commands = shellCommands(command);
-  if (commands.some((words) => (isRollout(words) >= 0 && !finite(words)) || words[0] === "watch" ||
+  if (commands.some((words) => (isRollout(words) >= 0 && stopAt(words) < 0 && !finite(words)) || words[0] === "watch" ||
     (words[0] === "tail" && words.some((word) => /^(?:-\w*[fF]|--follow)/.test(word))))) return false;
   return commands.some((words) => isRollout(words) >= 0 || startsBridge(words) || takesPictures(words) || (testAt(words) >= 0 && /run_tests\.py$/.test(words[testAt(words)])));
 }
