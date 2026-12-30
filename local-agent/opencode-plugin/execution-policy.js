@@ -268,7 +268,7 @@ function sceneEntry(command, output, exit) {
   return { tool, op, prim: words.includes("--prim-path") || words.includes("--workflow") ? prim : operand,
     // the bake's words as the shell passed them (a trailing 2>&1 is not the user's)
     ...(tool === "bridge.sh" && op === "bake" ? { words: words[at + 3] ?? "" } : {}),
-    command: words.join(" ").slice(0, 200), lines: String(output ?? "").split("\n").map((line) => line.trim()),
+    command: words.join(" ").replace(/ 2>&1$/, "").slice(0, 200), piped: /(?<!\|)\|(?![|&])/.test(String(command ?? "").replace(/(["'])(?:\\.|(?!\1)[^\\])*\1/g, "")), lines: String(output ?? "").split("\n").map((line) => line.trim()),
     exit: exit ?? null };
 }
 
@@ -305,6 +305,15 @@ function changedSources(before, root) {
   return [...new Set([...before.keys(), ...now.keys()])].filter((path) => before.get(path) !== now.get(path)).sort();
 }
 
+// A command's own exit status and test counts. The shell returns the last command of a pipeline: in WF-AI-004 the record
+// said "run_tests.py --suite light (exit 0)" for a run with 2 failed tests, because its output went through tail.
+function outcome(entry) {
+  const result = entry.lines.filter((line) => /^(?:=+ )?(?:\d+ (?:failed|passed|error)|failed: |all selected test suites passed)/.test(line))
+    .slice(-2).map((line) => line.replace(/^=+ | =+$/g, ""));
+  const exit = entry.piped ? "exit status not known, the output was piped" : `exit ${entry.exit ?? "not recorded"}`;
+  return `(${[exit, ...result].join("; ")})`;
+}
+
 export function sceneRecord(log, skills = [], changed = null, asked = "") {
   if (!log.some((entry) => !["tests", "rollout"].includes(entry.tool))) return "";
   const find = (pattern) => log.flatMap((entry) => entry.lines.filter((line) => pattern.test(line)));
@@ -322,11 +331,14 @@ export function sceneRecord(log, skills = [], changed = null, asked = "") {
   const tests = log.filter((entry) => entry.tool === "tests");
   const rollouts = log.filter((entry) => entry.tool === "rollout").map((entry) => {
     const result = entry.lines.filter((line) => /\d+\/\d+ episodes succeeded/.test(line)).slice(-1)[0];
-    return `${entry.command} (exit ${entry.exit ?? "not recorded"}${result ? `; ${result}` : ""})`;
+    return `${entry.command} ${result ? outcome(entry).replace(/\)$/, `; ${result})`) : outcome(entry)}`;
   });
   const visual = find(/^(?:vlcheck verdict: |visual validation (?:deferred|unverified): |bake_visual )/);
   const verify = find(/^verify_bake (?:passed|FAILED) /);
-  const mismatches = find(/^bake_mismatch /);
+  // The last measured tilt of each robot: one left lying down is a finding, whatever the reply says about it.
+  const tilts = new Map(find(/^robot_tilt /).map((line) => [line.match(/prim=(\S+)/)?.[1], line]));
+  const mismatches = [...find(/^bake_mismatch /), ...verify.slice(-1).filter((line) => /^verify_bake FAILED /.test(line)),
+    ...[...tilts.values()].filter((line) => / not upright/.test(line))];
   const joints = find(/^(?:joint_positions|configured_joint_positions) \{/);
   const bridge = find(/^bridge: (?:ready|stopped|no managed|not ready|baked session|the bake of)/);
   const stopped = find(/^bridge: stopped scene=/);
@@ -339,7 +351,7 @@ export function sceneRecord(log, skills = [], changed = null, asked = "") {
     `- Edits applied live: ${done.length ? done.join("; ") : "none"}${failed.length ? `; failed (not applied): ${failed.join("; ")}` : ""}${unknown.length ? `; timed out, outcome unknown (inspect it): ${unknown.join("; ")}` : ""}.`,
     `- Persistence: ${bakes.length ? `authorized by the user's words ${bakes.map((entry) => quote(entry.words ?? "")).join(", ")}` : `${asked ? `the user asked (${quote(asked)}), but no bake was recorded` : "not requested in this turn"}${unbaked}`}.`,
     `- Owning sources: ${[...(applied.length ? applied : refusedApply.slice(-1)), onDisk].join(" | ")}.`,
-    `- Static tests: ${tests.length ? tests.map((entry) => `${entry.command} (exit ${entry.exit ?? "not recorded"})`).join("; ") : "none run in this turn"}.`,
+    `- Static tests: ${tests.length ? tests.map((entry) => `${entry.command} ${outcome(entry)}`).join("; ") : "none run in this turn"}.`,
     `- Visual and camera checks (vlcheck): ${visual.length ? visual.join(" | ") : "none in this turn"}.`,
     `- Joints: ${joints.length ? joints.slice(-2).join(" | ") : "none measured in this turn"}.`,
     `- verify-bake: ${verify.length ? verify.join(" | ") : "not run in this turn"}.`,

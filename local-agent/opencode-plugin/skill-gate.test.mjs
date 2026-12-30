@@ -48,6 +48,12 @@ async function load(hooks, sessionID = "ses_a", name = "i4h-workflow-scene-edit"
 const say = (hooks, text, sessionID = "ses_a") =>
   hooks["chat.message"]({ sessionID }, { message: {}, parts: [{ type: "text", text }] });
 
+// A new user request, answered with the skill that its source changes need.
+async function request(hooks, text, sessionID = "ses_a") {
+  await say(hooks, text, sessionID);
+  await load(hooks, sessionID);
+}
+
 test("a shell, file or subagent call before any skill load is refused and names the skills", async () => {
   const hooks = await gate();
   for (const tool of ["bash", "read", "edit", "write", "grep", "glob", "list", "task"]) {
@@ -935,14 +941,14 @@ test("a live scene's sources change only through the user's bake (NVBug 7083316)
   const hooks = await gate();
   await load(hooks, "ses_a", "i4h-workflow-scene-edit");
   const run = (tool, args) => hooks["tool.execute.before"]({ tool, sessionID: "ses_a" }, { args: { workdir: root, ...args } });
-  await say(hooks, "Pose the arm differently and leave the bridge running.");
+  await request(hooks, "Pose the arm differently and leave the bridge running.");
   await assert.rejects(run("edit", { filePath: join(root, "arena/i4h_arena/scenes/hospital.py") }), /not asked to bake/);
   await assert.rejects(run("bash", { command: "sed -i s/a/b/ arena/i4h_arena/scenes/manifest/hospital.yaml" }), /not asked to bake/);
   await assert.rejects(run("bash", { command: "python3 <<'EOF'\nopen('arena/i4h_arena/scenes/franka_pose.py','w')\nEOF" }), /scaffold/);
   await run("bash", { command: "cat arena/i4h_arena/scenes/hospital.py" });
   await assert.rejects(run("edit", { filePath: join(root, "arena/i4h_arena/assets/hospital.py") }), /not asked to bake/);
   await run("edit", { filePath: join(root, "arena/i4h_arena/scenes/stopped.py") });  // not open live, and no scene of its own
-  await say(hooks, "Bake all changes and stop.");
+  await request(hooks, "Bake all changes and stop.");
   await run("bash", { command: './local-agent/bridge.sh bake hospital "Bake all changes and stop."' });
   await run("edit", { filePath: join(root, "arena/i4h_arena/scenes/hospital.py") });  // the documented bake turn
   await run("bash", { command: './local-agent/bridge.sh bake franka_pose "Bake all changes and stop."' });
@@ -982,17 +988,17 @@ test("an edit request does not reach the sources before a live session is open (
         `cp ${path} /tmp/backup`, `sed -n 1,20p ${path}`]) await run("bash", { command });
     }
   }
-  await say(hooks, "Add a blue cube to my_workflow.");
+  await request(hooks, "Add a blue cube to my_workflow.");
   await run("edit", { filePath: join(root, "arena/i4h_arena/assets/authored_scene.py") });  // shared: no scene's own source
   // the user asks for the source, or for work that lives there
   for (const text of ["Bake all changes and stop.", "Edit my_workflow offline: add a blue cube.",
     "Add a blue cube to my_workflow without live mode.", "Add the cube in arena/i4h_arena/assets/my_workflow.py.",
     "Add a rule-based Task to my_workflow.", "Do not start a video; add a blue cube and save it."]) {
-    await say(hooks, text);
+    await request(hooks, text);
     for (const path of sources) await run("edit", { filePath: join(root, path) });
   }
   // a scene created in this turn is being authored; the next turn's edit request is live again
-  await say(hooks, "Create my_workflow with a table and a robot.");
+  await request(hooks, "Create my_workflow with a table and a robot.");
   const command = "./scripts/create_blank_environment.py my_workflow --specialty hospital-automation-robotics";
   await assert.rejects(run("edit", { filePath: join(root, sources[0]) }), refused);
   await run("bash", { command });
@@ -1007,7 +1013,7 @@ test("an edit request does not reach the sources before a live session is open (
   assert.ok(names.includes("i4h-workflow-validate") && [...own].every((name) => names.includes(name)));
   for (const name of names) {
     const other = await session(name);
-    await say(other.hooks, "Add a blue cube to my_workflow.");
+    await request(other.hooks, "Add a blue cube to my_workflow.");
     const edit = other.run("edit", { filePath: join(root, sources[0]) });
     await (own.has(name) ? edit : assert.rejects(edit, refused, name));
   }
@@ -1053,7 +1059,7 @@ test("a scene-edit turn's reply ends with the record of what the helpers printed
   for (const line of ["Skills used: i4h-workflow-scene-edit", "bridge: ready scene=my_workflow",
     "Edits applied live: add-known-asset /World/envs/env_0/T; failed (not applied): add-cube /World/G; activate-camera; timed out, outcome unknown (inspect it): add-known-asset /World/envs/env_0/U",
     "authorized by the user's words", "apply_authored_snapshot applied: 1 authored items",
-    "pytest tests/test_scene.py -q (exit 0)", "vlcheck verdict: Yes, a surgical table is visible.",
+    "pytest tests/test_scene.py -q (exit 0; 9 passed)", "vlcheck verdict: Yes, a surgical table is visible.",
     "verify_bake passed items=1", "python3 scripts/run_tests.py --suite light (exit 0)",
     "Dynamic rollout: ./run.sh my_workflow --rule-based --episodes 1 --run-dir $I4H_RUN_DIR (exit 0; 1/1 episodes succeeded).",
     "bridge: stopped scene=my_workflow",
@@ -1183,4 +1189,74 @@ test("the scene-edit record says when a bake the user asked for was not recorded
   assert.match(await reply(), /Persistence: the user asked \("bake all changes and stop\."\), but no bake was recorded/);
   await say(hooks, "Add a table. Do not save it.");
   assert.match(await reply(), /Persistence: not requested in this turn/);
+});
+
+test("a new request that changes sources loads the scene-edit skill again (NVBug 7184853)", async () => {
+  // WF-AI-004 at caf51fee: turn 7 wrote envcfg/my_workflow.py with the skill last read in turn 6
+  const stored = [user("Edit my_workflow live."), toolCall("skill")];
+  const hooks = await gate({ child: "ses_a" }, { ses_a: stored });
+  const edit = (path, sessionID = "ses_a") =>
+    hooks["tool.execute.before"]({ tool: "edit", sessionID }, { args: { filePath: path } });
+  await say(hooks, "Add these run modes to my_workflow: rule-based.");
+  await call(hooks, "read");  // reading goes on with the earlier load
+  await hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses_a" },
+    { args: { command: "arena/.venv/bin/python scripts/live_scene_edit.py inspect --prim-path /World" } });
+  await assert.rejects(edit("workflows/hospital-automation-robotics/my_workflow.yaml"), /new user request .* Load i4h-workflow-scene-edit again/);
+  await edit("docs/notes.md");
+  await load(hooks);
+  await edit("workflows/hospital-automation-robotics/my_workflow.yaml");
+  await edit("workflows/hospital-automation-robotics/my_workflow.yaml");  // once per request
+  await say(hooks, "Do the assigned part.", "child");
+  await edit("workflows/hospital-automation-robotics/my_workflow.yaml", "child");  // the parent's request
+  await say(hooks, "Change the rule-based mode in my_workflow.");
+  await assert.rejects(edit("workflows/hospital-automation-robotics/my_workflow.yaml"), /new user request/);
+});
+
+test("a new Task or policy module is written after the worked example was read (NVBug 7184853)", async () => {
+  const example = "local-agent/references/arena-task-example.md";
+  const task = "arena/i4h_arena/envcfg/some_new_scene.py";
+  const write = (hooks, path) => hooks["tool.execute.before"]({ tool: "write", sessionID: "ses_a" }, { args: { filePath: path } });
+  const hooks = await gate();
+  await request(hooks, "Add a rule-based Task to some_new_scene.");
+  for (const path of [task, "/checkout/arena/i4h_arena/policies/some_new_scene.py"])
+    await assert.rejects(write(hooks, path), new RegExp(`read ${example} before`));
+  await write(hooks, "arena/i4h_arena/envcfg/notes.md");
+  await hooks["tool.execute.after"]({ tool: "read", sessionID: "ses_a", args: { filePath: `/checkout/${example}` } }, { output: "" });
+  await write(hooks, task);
+  await hooks["experimental.session.compacting"]({ sessionID: "ses_a" });  // its content left the context
+  await load(hooks);
+  await assert.rejects(write(hooks, task), /before you write a new Task/);
+  // an earlier process of the session read it
+  const resumed = await gate({}, { ses_a: [user("Hi"), toolCall("bash", "completed", { command: `cat ${example}` })] });
+  await request(resumed, "Add a rule-based Task to some_new_scene.");
+  await write(resumed, task);
+});
+
+test("the scene-edit record keeps failed tests, a failed verify-bake and a robot lying down (NVBug 7074730)", async () => {
+  // WF-AI-004 at caf51fee: 2 failed tests were "(exit 0)" behind tail, and nothing was unresolved
+  const hooks = await gate();
+  await request(hooks, "Bake all changes and stop.");
+  const ran = (command, output, exit = 0) =>
+    hooks["tool.execute.after"]({ tool: "bash", sessionID: "ses_a", args: { command } }, { output, metadata: { exit } });
+  const live = "arena/.venv/bin/python scripts/live_scene_edit.py";
+  const lying = "robot_tilt prim=/World/envs/env_0/Robot tilt_deg=90.0 not upright: it leans or lies down.";
+  const reply = async () => {
+    const output = { text: "All good." };
+    await hooks["experimental.text.complete"]({ sessionID: "ses_a" }, output);
+    return output.text;
+  };
+  await ran(`${live} set-transform --prim-path /World/envs/env_0/Robot --rotation 0,-90,0`, `${lying}\nlive_edit_complete prim=/World/envs/env_0/Robot`);
+  await ran("python3 scripts/run_tests.py --suite light 2>&1 | tail -5",
+    "============ 2 failed, 2066 passed, 16 skipped in 383.52s (0:06:23) ============\n\nfailed: contracts and manifests");
+  await ran("python3 -m pytest 'tests/a.py::t[x|y]' -q", "3 passed in 0.10s");
+  await ran(`${live} verify-bake --workflow w --snapshot runs/w/live_scene.json --check 'Same?'`,
+    "bake_visual Robot:head: MISMATCH\nverify_bake FAILED items=3 mismatches=0 report=r.json", 1);
+  const text = await reply();
+  assert.ok(text.includes("--suite light (exit status not known, the output was piped; 2 failed, 2066 passed, 16 skipped in 383.52s (0:06:23); failed: contracts and manifests)"), text);
+  assert.ok(text.includes("-q (exit 0; 3 passed in 0.10s)"), text);
+  assert.ok(text.includes(`Unresolved mismatches: verify_bake FAILED items=3 mismatches=0 report=r.json | ${lying}`), text);
+  await ran(`${live} set-transform --prim-path /World/envs/env_0/Robot --rotation 0,0,-90`,
+    "robot_tilt prim=/World/envs/env_0/Robot tilt_deg=0.0 upright");
+  await ran(`${live} verify-bake --workflow w --snapshot runs/w/live_scene.json --check 'Same?'`, "verify_bake passed items=3 mismatches=0 report=r.json");
+  assert.match(await reply(), /Unresolved mismatches: none recorded/);
 });

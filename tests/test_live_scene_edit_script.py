@@ -2409,6 +2409,35 @@ def test_a_camera_from_the_view_can_be_moved_and_turned(usd_stage, monkeypatch) 
     assert tuple(pose.GetRotation().TransformDir(gf.Vec3d(0, 0, -1))) == pytest.approx((-0.5, 0.8660254, 0))
 
 
+def test_a_rotated_robot_reports_whether_it_still_stands(usd_stage, monkeypatch, capsys) -> None:
+    """WF-AI-004 at caf51fee: --rotation 0,-90,0 laid the G1 on the floor and the agent reported it upright."""
+    usd_physics = pytest.importorskip("pxr.UsdPhysics")
+    robot = "/World/envs/env_0/Robot"
+    usd_stage.DefinePrim(robot, "Xform")
+    usd_physics.ArticulationRootAPI.Apply(usd_stage.DefinePrim(f"{robot}/Asset/pelvis", "Xform"))
+    turn = ("set-transform", "--prim-path", robot, "--position=0,2.4,0.8")
+    _run_on_usd(monkeypatch, usd_stage, _Viewport(), *turn, "--rotation=0,-90,0")
+    lying = capsys.readouterr().out
+    assert f"robot_tilt prim={robot} tilt_deg=90.0 not upright" in lying
+    assert "--rotation is roll,pitch,yaw" in lying
+    _run_on_usd(monkeypatch, usd_stage, _Viewport(), *turn, "--rotation=0,0,-90")
+    assert f"robot_tilt prim={robot} tilt_deg=0.0 upright\n" in capsys.readouterr().out
+
+    # Only a rotated robot is measured.
+    _run_on_usd(monkeypatch, usd_stage, _Viewport(), *turn)
+    usd_stage.DefinePrim("/World/envs/env_0/Tray", "Xform")
+    _run_on_usd(
+        monkeypatch,
+        usd_stage,
+        _Viewport(),
+        "set-transform",
+        "--prim-path",
+        "/World/envs/env_0/Tray",
+        "--rotation=0,90,0",
+    )
+    assert "robot_tilt" not in capsys.readouterr().out
+
+
 def test_a_camera_command_on_no_camera_says_how_to_make_one(usd_stage, monkeypatch) -> None:
     usd_stage.DefinePrim("/World/envs/env_0/Mesh", "Xform")
     for path, found in ((CAMERA_PATH, "missing camera prim"), ("/World/envs/env_0/Mesh", "it is a Xform")):

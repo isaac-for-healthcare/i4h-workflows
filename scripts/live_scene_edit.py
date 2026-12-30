@@ -417,6 +417,21 @@ def check_local_pose(prim, translate=None, rotate_xyz=None, scale=None):
 """
 
 
+# WF-AI-004: `--rotation 0,-90,0`, meant as a turn to face the table, laid a G1 on the floor, and the agent reported it
+# upright. Print a robot's tilt after each rotation, so that the output and the scene-edit record say so.
+ROBOT_TILT = """
+from pxr import UsdPhysics
+if any(each.HasAPI(UsdPhysics.ArticulationRootAPI) for each in Usd.PrimRange(prim, Usd.TraverseInstanceProxies())):
+    up = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default()).TransformDir(Gf.Vec3d(0, 0, 1))
+    tilt = math.degrees(math.acos(max(-1.0, min(1.0, up.GetNormalized()[2]))))
+    state = " upright" if tilt <= 30.0 else (
+        " not upright: it leans or lies down. --rotation is roll,pitch,yaw in degrees; to turn a standing robot change "
+        "only the third number (0,0,<yaw>), or use place-facing"
+    )
+    print("robot_tilt prim=" + path + " tilt_deg=" + str(round(tilt, 1)) + state)
+"""
+
+
 def _transform_code(args: argparse.Namespace) -> str:
     if args.position is None and args.rotation is None and args.scale is None:
         raise ValueError("set-transform requires --position, --rotation, or --scale")
@@ -425,7 +440,8 @@ def _transform_code(args: argparse.Namespace) -> str:
         f"translate={_python_literal(args.position)}, rotate_xyz={_python_literal(args.rotation)}, "
         f"scale={_python_literal(args.scale)}"
     )
-    return f"""
+    return (
+        f"""
 import math
 import omni.usd
 from isaacsim.core.experimental.utils import app as app_utils
@@ -439,7 +455,10 @@ if not prim or not prim.IsValid():
 set_local_pose(prim, {pose})
 app_utils.update_app(steps={args.steps})
 check_local_pose(prim, {pose})
-""" + _visible_tail(args.prim_path, steps=args.steps)
+"""
+        + (ROBOT_TILT if args.rotation is not None else "")
+        + _visible_tail(args.prim_path, steps=args.steps)
+    )
 
 
 def _place_facing_code(args: argparse.Namespace) -> str:

@@ -7,7 +7,8 @@
 // Completed loads are restored across processes; compaction requires reloading.
 // Children inherit completed parent loads, never a blanket tool exemption.
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 
 import { RECORD_HEADER, executionPolicy, toolPaths } from "./execution-policy.js";
 import { profileApproval } from "./profile-approval.js";
@@ -83,6 +84,24 @@ function withoutModelRecord(text) {
   return kept.join("\n");
 }
 
+const OWNING_SOURCE = /(?:arena\/i4h_arena\/(?:scenes|policies|environments|envcfg|embodiments|devices|assets)|workflows\/[^\s]+\.yaml|tasks\/[^\s]+\.(?:yaml|py))/;
+const EDIT_TOOLS = ["edit", "write", "patch", "apply_patch", "multiedit"];
+
+function changedTargets(tool, args) {
+  if (EDIT_TOOLS.includes(tool)) return toolPaths(args);
+  if (tool !== "bash") return [];
+  return shellCommands(String(args.command ?? "").replace(/\\\n/g, "")).filter((words) => !isInspection(words)).map((words) => words.join(" "));
+}
+
+// WF-AI-004 (NVBug 7184853): in the turns after the bake the agent wrote a Task and run modes from memory. It had read
+// neither the skill in that turn nor the worked example, so the Task was never connected to the scene and the
+// "rule-based" mode only held the pose. A new Task or policy module starts from the example.
+const TASK_EXAMPLE = "local-agent/references/arena-task-example.md";
+const readsExample = (tool, args) => ["read", "bash"].includes(tool) &&
+  [args?.filePath, args?.path, args?.command].some((value) => String(value ?? "").includes(TASK_EXAMPLE));
+const newTaskModule = (tool, args) => EDIT_TOOLS.includes(tool) && toolPaths(args).some((path) =>
+  /(?:^|\/)arena\/i4h_arena\/(?:envcfg|policies)\/[^/]+\.py$/.test(path) && !existsSync(resolve(path)));
+
 // Match maintained entrypoints and source ownership, not the user's vocabulary.
 function operationSkills(tool, args) {
   const required = [];
@@ -115,11 +134,7 @@ function operationSkills(tool, args) {
       }
     }
   }
-  if (["edit", "write", "patch", "apply_patch", "multiedit", "bash"].includes(tool)) {
-    const targets = tool === "bash" ? segments.filter((words) => !isInspection(words)).map((words) => words.join(" ")) : toolPaths(args);
-    if (targets.some((target) => /(?:arena\/i4h_arena\/(?:scenes|policies|environments|envcfg|embodiments|devices|assets)|workflows\/[^\s]+\.yaml|tasks\/[^\s]+\.(?:yaml|py))/.test(target)))
-      required.push("i4h-workflow-scene-edit");
-  }
+  if (changedTargets(tool, args).some((target) => OWNING_SOURCE.test(target))) required.push("i4h-workflow-scene-edit");
   return [...new Set(required)];
 }
 
@@ -154,6 +169,9 @@ export const I4hSkillGate = async ({ client } = {}) => {
   // Sessions whose first load of the general skill was answered with the routing rows.
   const routed = new Set();
   const children = new Map();
+  // The skills each session loaded since the user's last message; a session without a user message here has no entry.
+  const turnSkills = new Map();
+  const exampleRead = new Set();
   // One stored-message lookup per session, shared by the parallel tool calls of a --continue turn.
   const restoring = new Map();
 
@@ -171,6 +189,7 @@ export const I4hSkillGate = async ({ client } = {}) => {
       // A compaction's summary message has summary: true; user messages carry a summary object (diffs).
       if (info?.summary === true || parts.some((part) => part?.type === "compaction")) {
         found.clear();
+        exampleRead.delete(sessionID);
         compacted.add(sessionID);
       }
       const ran = (part) =>
@@ -179,6 +198,8 @@ export const I4hSkillGate = async ({ client } = {}) => {
         part.state?.status === "completed" &&
         isRepoSkill(part.state?.input?.name);
       for (const part of parts.filter(ran)) found.add(part.state.input.name);
+      if (parts.some((part) => part?.type === "tool" && part.state?.status === "completed" && readsExample(part.tool, part.state.input)))
+        exampleRead.add(sessionID);
     }
     return found;
   }
@@ -211,6 +232,7 @@ export const I4hSkillGate = async ({ client } = {}) => {
         .filter((part) => part?.type === "text" && !part.synthetic)
         .map((part) => part.text ?? "")
         .join("\n");
+      if (text.trim()) turnSkills.set(input.sessionID, new Set());
       if (STOP_ALL.test(text)) {
         stopAll.add(input.sessionID);
       } else {
@@ -236,11 +258,26 @@ export const I4hSkillGate = async ({ client } = {}) => {
         throw new Error(refusal(input.tool, table, otherSkill.get(id)));
       }
       await safety["tool.execute.before"](input, output, skills);
+      // After the scene guard: a change the user did not ask for is refused as that, not answered with a reload.
+      const args = output?.args ?? {};
+      const inTurn = turnSkills.get(id);
+      if (EDIT_TOOLS.includes(input.tool) && inTurn && !children.get(id) && !inTurn.has("i4h-workflow-scene-edit") &&
+          toolPaths(args).some((path) => OWNING_SOURCE.test(path))) {
+        throw new Error("i4h skill gate: this is a new user request that changes workflow sources, so this " +
+          `${input.tool} call did not run. Load i4h-workflow-scene-edit again: it says what a Task, a success condition, ` +
+          "a run mode or a bake needs and how to validate it. Then repeat this call.");
+      }
+      if (newTaskModule(input.tool, args) && !exampleRead.has(id)) {
+        throw new Error(`i4h skill gate: read ${TASK_EXAMPLE} before you write a new Task or policy module, so this ` +
+          `${input.tool} call did not run. It holds a complete Task, walking policy, scene change and run modes; start from ` +
+          "its files and change names, conditions and motion to what the user asked for.");
+      }
     },
     // Only a repository skill call that ran counts: an unknown skill name or a denied permission throws
     // first, and a skill of the user's own OpenCode setup says nothing about this repository.
     "tool.execute.after": async (input, output) => {
       await safety["tool.execute.after"](input, output);
+      if (readsExample(input.tool, input.args)) exampleRead.add(input.sessionID);
       if (input.tool !== "skill") {
         return;
       }
@@ -248,6 +285,7 @@ export const I4hSkillGate = async ({ client } = {}) => {
       if (isRepoSkill(name)) {
         const skills = skillsFor(input.sessionID);
         skills.add(name);
+        turnSkills.get(input.sessionID)?.add(name);
         loaded.set(input.sessionID, skills);
         otherSkill.delete(input.sessionID);
       } else {
@@ -270,6 +308,7 @@ export const I4hSkillGate = async ({ client } = {}) => {
     },
     "experimental.session.compacting": async (input) => {
       loaded.delete(input.sessionID);
+      exampleRead.delete(input.sessionID);
       compacted.add(input.sessionID);
       // The stored skill call is now before the compaction, so it no longer counts.
       restoring.set(input.sessionID, Promise.resolve(new Set()));
