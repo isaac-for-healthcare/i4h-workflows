@@ -841,8 +841,8 @@ if not verification:
     if parts:
         raise RuntimeError(
             "export-scene: these parts of an asset were moved, and a bake keeps only the asset's own pose, so they "
-            "would be lost: " + ", ".join(parts) + ". Remove and add the asset again (or reopen the scene) to put them back, "
-            "then export; use a room camera for another view"
+            "would be lost: " + ", ".join(parts) + ". Remove and add the asset again (or reopen the scene) to put them "
+            "back, then export; use a room camera for another view"
         )
 seed_by_path = {}
 baseline = {}
@@ -1647,8 +1647,8 @@ def _require_reopened_session(workflow: str, snapshot: Path) -> None:
     if started is None:
         if os.environ.get("I4H_LOCAL_AGENT") == "1":
             raise SystemExit(
-                f"verify-bake: no session of {workflow} started with bridge.sh is running, so there is no reopened scene "
-                f"to verify. Run ./local-agent/bridge.sh start {workflow}, then repeat this command"
+                f"verify-bake: no session of {workflow} started with bridge.sh is running, so there is no reopened "
+                f"scene to verify. Run ./local-agent/bridge.sh start {workflow}, then repeat this command"
             )
         return
     if started <= _exported_ns(snapshot):
@@ -1724,8 +1724,8 @@ def _live_capture(
 PAIR_PROMPT = (
     "{rubric}\n\nImage 1 is the {name} view in the live session the bake was made from. Image 2 is that view "
     "in the scene reopened from the baked source. Answer the question for each image and name each difference. Then "
-    "end with one line that holds only your verdict: 'VERDICT: MATCH' if both show the same objects in the same places, "
-    "or 'VERDICT: MISMATCH' if they do not."
+    "end with one line that holds only your verdict: 'VERDICT: MATCH' if both show the same objects in the same "
+    "places, or 'VERDICT: MISMATCH' if they do not."
 )
 
 
