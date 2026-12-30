@@ -294,6 +294,8 @@ No catheter-navigation SFT checkpoint is published, so train your own checkpoint
   --patient-twin ./data/patient_twins/s0011_aorta/patient_twin.yaml
 ```
 
+Even with a local checkpoint, the server also loads the N1.7 backbone, so it needs the [Hugging Face access](#2-fine-tune-and-evaluate-gr00t-n17) described for fine-tuning.
+
 Both navigation RL profiles use numerical; checkpoint artifacts from an older solver require their compatible release and separate qualification.
 
 `run.sh` serves the checkpoint with GR00T's inference server (`python -m i4h_tasks.gr00t_n17.serve catheter_navigation`), starts the rollout once the server listens, and stops the server afterwards. The server log is `server.log` in the run directory. To use a server that is already running, pass `--policy-endpoint HOST:PORT` instead of `--checkpoint`.
@@ -390,6 +392,14 @@ uv run --project tasks/gr00t_n17 i4h-tasks-gr00t-n17-train \
   --max-steps 10000 --save-steps 1000 --batch-size 32 --num-gpus 1 \
   --dry-run
 ```
+
+Both base models use the N1.7 backbone, [`nvidia/Cosmos-Reason2-2B`](https://huggingface.co/nvidia/Cosmos-Reason2-2B), which is gated on Hugging Face. Before you remove `--dry-run`, request access on the model page. Once access is granted, log in with that account, or export its token as `HF_TOKEN`:
+
+```bash
+uv run --project tasks/gr00t_n17 hf auth login
+```
+
+The dry run does not load the backbone or check this access. Without it, training, the [policy rollout](#policy-rollout) and [RLinf post-training](#3-post-train-with-rlinf-ppo) fail when they fetch the backbone files, for example with `You are trying to access a gated repo`.
 
 Remove `--dry-run` to train. These example values match the Task defaults: base model `nvidia/GR00T-N1.7-3B`, 10,000 optimizer steps, and checkpoints every 1,000 steps. The training wrapper defaults to learning rate `1e-4`, training the projector and diffusion model while leaving the language backbone and vision tower frozen. The resolved dry-run output is the authority for an individual run.
 
