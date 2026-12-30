@@ -9,7 +9,7 @@ import { test } from "node:test";
 
 import { readFileSync } from "node:fs";
 
-import { asksForSourceChange, asksToPersist, checkoutRoot, sceneRecord } from "./execution-policy.js";
+import { asksForSourceChange, asksToPersist, bakeWords, checkoutRoot, sceneRecord } from "./execution-policy.js";
 import { I4hSkillGate } from "./skill-gate.js";
 
 const client = (parents = {}, stored = {}) => ({
@@ -1282,16 +1282,19 @@ test("only a request to save the scene counts as one, as in bridge.sh (NVBug 708
   const cases = JSON.parse(readFileSync(new URL("./bake-requests.json", import.meta.url), "utf8"));
   for (const words of cases.asks) assert.equal(asksToPersist(words), true, words);
   for (const words of cases.does_not_ask) assert.equal(asksToPersist(words), false, words);
+  for (const message of cases.withdrawn) assert.equal(bakeWords(message), "", message);
+  for (const message of cases.stands) assert.notEqual(bakeWords(message), "", message);
 });
 
 test("a live-only request is not a request to change the sources (NVBug 7083316)", () => {
   for (const text of ["Add a cube in live mode. Do not save it.", "Add a blue cube and test it live.", "Save a screenshot of the cube.",
     "Add a cube live-only for the reach task.", "Move the cart live for the reach task. Do not save it.", "Move the cart for the reach task.",
     "Use the pose from g1_cart.py. Move the cart live. Do not save it.", "Show me how to move the cart 10 cm in g1_cart.py.", "Show me how to change the light in g1_cart.py. Do not change any files.",
-    "Undo the last edit. Do not save it.", "Use g1_cart.py as a reference. Move the cart live. Do not save it.", "Add a cube for the reach task. Do not save it.", "Add a cube; do not touch my_workflow.py."]) assert.equal(asksForSourceChange(text), false, text);
+    "Undo the last edit. Do not save it.",
+    "Remove the 10 cm height offset from the pose in g1_cart.py, live only. Leave the file unchanged.", "Edit the cart in g1_cart.py live, nothing should be written to disk.", "Use g1_cart.py as a reference. Move the cart live. Do not save it.", "Add a cube for the reach task. Do not save it.", "Add a cube; do not touch my_workflow.py."]) assert.equal(asksForSourceChange(text), false, text);
   for (const text of ["Continue authoring my_workflow with a rule-based G1 reach-table Task.",
     "Define the goal and success condition for my_workflow.", "Add these run modes to my_workflow:\n  - rule-based",
-    "Add a rule-based task to my_workflow. Do not bake the live edits.", "Use ClinicWalkTask in clinic_walk.py.", "Undo the last bake.", "Remove the cart from g1_cart.py.", "Fix the table height in arena/i4h_arena/scenes/my_workflow.py.", "Change the light in my_workflow.py.", 'Add a table, then "Bake all changes and stop."']) assert.equal(asksForSourceChange(text), true, text);
+    "Add a rule-based task to my_workflow. Do not bake the live edits.", "Use ClinicWalkTask in clinic_walk.py.", "Undo the last bake.", "Set the table height in g1_cart.py and keep the other files unchanged.", "Remove the cart from g1_cart.py.", "Fix the table height in arena/i4h_arena/scenes/my_workflow.py.", "Change the light in my_workflow.py.", 'Add a table, then "Bake all changes and stop."']) assert.equal(asksForSourceChange(text), true, text);
 });
 
 // A checkout with one scaffold; `live` opens its session with this process as the simulator.

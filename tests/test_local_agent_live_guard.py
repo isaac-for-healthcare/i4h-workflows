@@ -18,6 +18,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -514,6 +515,9 @@ def test_a_local_agent_stop_does_not_discard_a_bake_the_user_asked_for(bridge_ch
         ("Stop the robot and leave the bridge running.", False),
         ("Can I stop now without losing my edits?", False),
         ("Don't stop and restart the bridge. Leave it running.", False),
+        ("Move the cart. No need to stop or restart the bridge. Leave it running.", False),
+        ("No need to save or stop the bridge. I want to keep editing.", False),
+        ("Do not save, stop or restart.", False),
         ("Do not stop or restart the bridge.", False),
         ("Please don't close the session and reopen the scene.", False),
         ("Don't save, just stop the bridge.", True),
@@ -573,6 +577,16 @@ def test_a_local_agent_stop_keeps_edits_made_after_the_snapshot_or_the_reopen(
     # a snapshot of the repair lets the session be reopened again
     os.utime(snapshot, ns=(at + 2 * 10**9, at + 2 * 10**9))
     assert _bridge(root, "stop", "my_workflow").returncode == 0
+
+
+@pytest.mark.parametrize("message", BAKE_REQUESTS["withdrawn"] + BAKE_REQUESTS["stands"])
+def test_a_later_refusal_withdraws_the_request(bridge_checkout, live_pid, monkeypatch, message) -> None:
+    root, state, _ = bridge_checkout
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    (state / "my_workflow.pid").write_text(f"{live_pid}\n")
+    (state / "user-message.txt").write_text(message + "\n")
+    codes = [_bridge(root, "bake", "my_workflow", part).returncode for part in re.split(r"(?<=\.) ", message)]
+    assert (0 in codes) is (message in BAKE_REQUESTS["stands"]), codes
 
 
 def test_a_failed_bake_leaves_the_session_open_when_no_stop_was_asked(bridge_checkout, live_pid, monkeypatch) -> None:

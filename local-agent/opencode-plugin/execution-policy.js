@@ -66,23 +66,34 @@ export function userAskedThis(words, userText) {
 // bake-requests.json holds the cases both are tested with.
 const VERB = "(?:bake|baked|baking|save|saved|saving|persist|persisted|persisting)";
 const OTHER_TARGET = "(?:screen ?shots?|images?|pictures?|photos?|captures?|videos?|recordings?|logs?|reports?|frames?|renders?|" +
-  "episodes?|datasets?|demos?|checkpoints?|time|memory|space|energy)";
+  "episodes?|datasets?|demos?|checkpoints?|time|memory|space|energy|nothing)";
 const QUESTION = /^(?:should|shall|did|does|is|are|was|were|has|how|why|what|which|who|(?:do|have) (?:we|i|you|they))\b/;
 const POLITE = /^(?:please )?(?:can|could|would|will) you\b/;
 const REFUSED = new RegExp("\\b(?:not|never|no|without|neither|nor|avoid|skip|instead of|rather than|unless|until|whether|ask|wait|" +
-  "confirm)\\b|n't\\b|\\b(?:dont|cannot)\\b|\\b(?:stop|pause|hold)\\b.*\\bbefore\\b");
+  "confirm|hold off|explain|describe|tell me|show me|i'll|i (?:will|can|may|might|could))\\b|n't\\b|\\b(?:dont|cannot)\\b|\\b(?:stop|pause|hold)\\b.*\\bbefore\\b");
 const ALREADY_DONE = /\b(?:the|a|an|my|our|this|that|last|previously|already|was|were|been|i|we|you|they) $/;
 // "before" after an article names a thing ("the before screenshot"), elsewhere it starts another part of the sentence
 // "this before screenshot", "before and after viewport screenshots", but not "this before taking screenshots"
-const SHOTS = `(?= (?!(?:\\w+ing|the|a|an|any|each|every)\\b)(?:[\\w'-]+ ){0,3}?${OTHER_TARGET}\\b)`;
-const WORD = `(?:(?:the|a|an|my|our) (?:before|after)\\b|(?:this|that) (?:before|after)${SHOTS}|` +
+const SHOTS = `(?= (?!(?:\\w+ing|the|a|an|any|each|every|i|we|you|it)\\b)(?:[\\w'-]+ ){0,3}?${OTHER_TARGET}\\b)`;
+const WORD = `(?:(?:copy|copies|set|pair|series|couple) of\\b|(?:the|a|an|my|our) (?:before|after)\\b|(?:this|that) (?:before|after)${SHOTS}|` +
   "(?!(?:in|into|to|onto|from|of|for|with|on|at|under|by|before|after|while|when|once)\\b)[\\w'-]+)";
 const UNRELATED = new RegExp(`^(?: ${WORD}){0,4}? ${OTHER_TARGET}\\b`);
 
 export function asksToPersist(words) {
+  return persistRequests(words).asks;
+}
+
+// Whether the message's last word on saving is a refusal ("Save it in your notes. Do not bake the scene.").
+export function refusesInTheEnd(userText) {
+  return persistRequests(userText).lastRefuses;
+}
+
+function persistRequests(words) {
+  let asks = false, lastRefuses = false;
   const text = unescape(words).replace(/["`\\]/g, "").toLowerCase().replace(/[ \t\r\f\v]+/g, " ");
   for (const raw of text.split(/(?<=[.!?])\s+|\n+/)) {
     const sentence = raw.replace(/^[\s\-*+.,;:]+/, "").trim().replaceAll("go ahead and ", "go ahead ")
+      .replaceAll("before-and-after", "before and after")
       .replace(new RegExp(`\\bbefore and after${SHOTS}`, "g"), "both");
     if ((sentence.endsWith("?") && !POLITE.test(sentence)) || QUESTION.test(sentence)) continue;
     let negated = false, carried = false;  // "do not move the cube or save it", "don't bake, save or persist it"
@@ -93,9 +104,12 @@ export function asksToPersist(words) {
       const verbs = [...clause.matchAll(new RegExp(`\\b${VERB}\\b`, "g"))];
       for (const verb of verbs) {
         const before = clause.slice(0, verb.index);
-        if (REFUSED.test(before) || (negated && joined) || (carried && first)) carried = true;
-        else if (!(["baked", "saved", "persisted"].includes(verb[0]) && ALREADY_DONE.test(before)) &&
-          !UNRELATED.test(clause.slice(verb.index + verb[0].length))) return true;
+        const past = ["baked", "saved", "persisted"].includes(verb[0]);
+        const unrelated = UNRELATED.test(clause.slice(verb.index + verb[0].length));
+        if (REFUSED.test(before) || (negated && joined) || (carried && first)) {
+          carried = true;
+          if (!unrelated && !past) lastRefuses = true;
+        } else if (!(past && ALREADY_DONE.test(before)) && !unrelated) { asks = true; lastRefuses = false; }
       }
       if (!joined) {
         const refuses = REFUSED.test(clause);
@@ -104,13 +118,14 @@ export function asksToPersist(words) {
       }
     }
   }
-  return false;
+  return { asks, lastRefuses };
 }
 
 // The user's own sentence or quoted instruction that asks for a bake, as bridge.sh bake takes it, or "" when the message
 // has none. A refusal names it: in WF-AI-023 at 8777325e the user had asked, the agent quoted the request without its
 // first words four times and gave up. Only a plain request counts: no negation, no question.
 export function bakeWords(userText) {
+  if (refusesInTheEnd(userText)) return "";
   return [...quotedSegments(userText), ...sentences(userText)]
     .filter((words) => asksToPersist(words) && !/[$\\]/.test(words) && userAskedThis(words, userText))
     .sort((a, b) => a.length - b.length)[0] ?? "";
@@ -174,19 +189,22 @@ const POINTS_TO_FILE = new RegExp("\\bas (?:an? |the |your )?(?:reference|exampl
   "^\\s*(?:please )?(?:(?:can|could) you )?(?:show|explain|tell|describe|list|print|read|see|look|inspect|open|check|compare|find|how|what|where|why|which)\\b|" +
   "\\b(?:like|see|read|than|per|follow(?:ing)?|copy|match(?:ing)?|based on|look at|compare|inspect|open|check|show) (?:\\S+ ){0,4}?\\S*\\.(?:py|ya?ml)\\b|" +
   "^\\s*(?:please )?(?:use|run) (?:the )?[\\w./-]+\\.(?:py|ya?ml)\\b");
+const KEEPS_FILES = new RegExp("\\blive[- ]only\\b|\\b(?:only|just) live\\b|" +
+  "\\b(?:not|never|don't|without) (?:chang|edit|modify|touch|writ)\\w* (?:any |the |any of the )?(?:files?|sources?|code|anything|to disk)\\b|" +
+  "\\b(?:leave|keep) (?:the |this |that |my |all )*(?:scene |source )?(?:files?|sources?|code) (?:unchanged|untouched|alone|as (?:it|they) (?:is|are))\\b|" +
+  "\\bnothing\\b[^.!?\\n]*\\b(?:written|saved|baked|changed on disk)\\b");
 const CHANGES = new RegExp("\\b(?:add|adjust|change|connect|create|define|delete|edit|fix|implement|insert|make|modify|move|patch|" +
   "put|refactor|register|remove|rename|replace|revert|rewrite|set|undo|update|use|wire|write)\\b");
 
 // Whether the message asks for work in the sources other than a bake: a Task, a run mode, a named file, offline work.
 export function asksForSourceWork(userText) {
   const text = unescape(userText).toLowerCase();
-  // "Show me how ... Do not change any files."
-  if (/\b(?:not|never|don't|without) (?:chang|edit|modify|touch|writ)\w* (?:any |the |any of the )?(?:files?|sources?|code|anything)\b/.test(text)) return false;
+  // A wish to leave the files alone outweighs the rest: "live only", "Do not change any files.", "Leave the file unchanged."
+  if (KEEPS_FILES.test(text)) return false;
   if (ASKS_OFFLINE.test(text)) return true;
   const clauses = text.split(/[!?;,](?=\s|$)|\.(?=\s|["']|$)|\n+|\b(?:but|then|and)\b/)
     .filter((clause) => !NEGATES.test(clause) && !(NAMES_FILE.test(clause) && (POINTS_TO_FILE.test(clause) || !CHANGES.test(clause))));
-  if (clauses.some((clause) => NAMES_FILE.test(clause))) return true;
-  if (/\blive[- ]only\b|\b(?:only|just) live\b/.test(text)) return false;
+  if (clauses.some((clause) => NAMES_FILE.test(clause) && !/\blive\b/.test(clause))) return true;
   // The Task or mode has to be what is worked on: "move the cart live for the reach task" changes the cart.
   return clauses.some((clause) => !/\blive\b/.test(clause) && !/^\s*(?:move|turn|rotate|place|put|shift|raise|lower|pose|scale)\b/.test(clause) &&
     ASKS_SOURCE.test(clause.replace(/\bfor (?:the|a|an|its|this|that)\b.*$/, "")));
@@ -730,7 +748,7 @@ export async function executionPolicy({ client } = {}) {
       // Another conversation in this checkout may have written its own message there since.
       if (/\bbridge\.sh\b|\.sh\b.*\bbake\b/.test(normalized) && asker.userText) recordUserMessage(root, asker.userText, asker.messageID);
       for (const request of requests) {
-        if (!userAskedThis(request.words, asker.userText) || !asksToPersist(request.words)) {
+        if (!userAskedThis(request.words, asker.userText) || !asksToPersist(request.words) || refusesInTheEnd(asker.userText)) {
           const words = bakeWords(asker.userText);
           throw new Error("i4h scene guard: bridge.sh bake takes the " +
             "user's own words from this turn's message, quoted whole (one or more of its sentences); these words are not in it. " +

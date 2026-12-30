@@ -22,7 +22,10 @@
     "Save the scene before the screenshot.",
     "Save this before taking a screenshot.",
     "Save the scene before and after taking screenshots.",
-    "Save this before the screenshot."
+    "Save this before the screenshot.",
+    "Save this before I take a screenshot.",
+    "Looks good, save it.",
+    "Show me the view and save the scene."
   ],
   "does_not_ask": [
     "Add a blue cube to my_workflow.",
@@ -61,6 +64,22 @@
     "Save the before screenshot.",
     "Save before and after screenshots.",
     "Save this “before” screenshot.",
-    "Save before and after viewport screenshots."
+    "Save before and after viewport screenshots.",
+    "Save before-and-after screenshots.",
+    "Save a copy of the head image.",
+    "I'll save it myself later.",
+    "Hold off on saving, I want to look at it.",
+    "Save nothing.",
+    "Explain how baking works."
+  ],
+  "withdrawn": [
+    "Save the pose in your notes. Do not bake the scene.",
+    "Bake it. No, do not save it.",
+    "Save it to the report, do not bake."
+  ],
+  "stands": [
+    "Don't save yet, check it first. Then save it.",
+    "Bake the scene. Do not save the screenshots.",
+    "Do not stop. Bake it."
   ]
 }

@@ -1096,7 +1096,8 @@ NOTHING_WRONG = re.compile(
 CONTRADICTS_MATCH = re.compile(
     r"\bmismatch\b|\b(?:no|not(?: an?)?|cannot|(?:do|does|did|ca)n['\u2019]t)(?: \w+)? match\b|\bmissing\b|"
     r"\b(?:is|are) (?:gone|absent|not (?:visible|present|there))\b|\bno longer\b|"
-    r"\bonly (?:in |visible in )?(?:the )?(?:first|second|image [12]|live|reopened)\b",
+    r"\bonly (?:in |visible in )?(?:the )?(?:first|second|image [12]|live|reopened)(?: \w+)? "
+    r"(?:shows?|has|contains?|includes?)\b",
     re.IGNORECASE,
 )
 

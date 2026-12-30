@@ -303,15 +303,20 @@ KEEP = re.compile(r"\b(?:leave|keep)\b[^.!?\n]*\b(?:running|open|alive|up)\b")
 REOPEN = re.compile(r"\b(?:re-?open|restart|start (?:it |the \w+ )?again|fresh (?:\w+ )?(?:process|session|simulator))\b")
 text = open(sys.argv[1], encoding="utf-8").read().lower().replace("\u2019", "'")
 text = re.sub(r"[ \t]+", " ", re.sub(r'["`\\\u201c\u201d]', "", text))
+NEGATION = re.compile(r"\b(?:not|never|dont|without|avoid|no (?:need|reason|point))\b|n't\b")
+TOUCHES = re.compile(r"\b(?:stop|stopping|quit|exit|close|closing|shut|kill|restart|restarting|reopen|end)\b")
 asked, reopen = False, False
 for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
     if sentence.endswith("?") and not re.match(r"(?:please )?(?:can|could|would|will) you\b", sentence):
         continue
-    refused = False  # "Don't stop and restart it": the negation reaches over "and"
-    for part in re.split(r"([.!?;:,]|\b(?:and|but|then|or)\b)", sentence):
-        if re.fullmatch(r"[.!?;:,]|but|then", part):
+    refused = False  # "Don't stop and restart it", "Do not save, stop or restart": the negation reaches over the list
+    parts = re.split(r"([.!?;:,]|\b(?:and|but|then|or)\b)", sentence)
+    for at, part in enumerate(parts):
+        if re.fullmatch(r"[.!?;:]|but|then", part) or (part == "," and "or" not in parts[at:]):
             refused = False
-        refused = refused or bool(re.search(r"\b(?:not|never|dont|without)\b|n't\b", part)) and not STOP.search(part.strip(" -*"))
+        refused = refused or bool(NEGATION.search(part)) and not STOP.search(part.strip(" -*"))
+        if refused and TOUCHES.search(part):
+            sys.exit(0)  # a wish not to stop outweighs the rest of the message
         if not refused:
             asked = asked or bool(STOP.search(part.strip(" -*")))
             reopen = reopen or bool(REOPEN.search(part))
@@ -452,36 +457,40 @@ PY
 # Whether the words ask to save the scene: a request, not a question, a refusal or a wish to save something else
 # ("Do not bake or save it.", "Should we save it?", "Save a screenshot."; NVBug 7083316). The same rule as the
 # plugin's asksToPersist; local-agent/opencode-plugin/bake-requests.json holds the cases both are tested with.
+# With "message" as second argument: whether the whole message still asks for it, because its last word on saving is
+# no refusal ("Save it in your notes. Do not bake the scene.").
 asks_to_persist() {
-    python3 - "$1" <<'PY'
+    python3 - "$1" "${2:-}" <<'PY'
 import re
 import sys
 
 VERB = r"(?:bake|baked|baking|save|saved|saving|persist|persisted|persisting)"
 OTHER = (
     r"(?:screen ?shots?|images?|pictures?|photos?|captures?|videos?|recordings?|logs?|reports?|frames?|renders?|"
-    r"episodes?|datasets?|demos?|checkpoints?|time|memory|space|energy)"
+    r"episodes?|datasets?|demos?|checkpoints?|time|memory|space|energy|nothing)"
 )
 PREPOSITION = r"(?:in|into|to|onto|from|of|for|with|on|at|under|by|before|after|while|when|once)"
 QUESTION = re.compile(r"^(?:should|shall|did|does|is|are|was|were|has|how|why|what|which|who|(?:do|have) (?:we|i|you|they))\b")
 POLITE = re.compile(r"^(?:please )?(?:can|could|would|will) you\b")
 REFUSED = re.compile(
-    r"\b(?:not|never|no|without|neither|nor|avoid|skip|instead of|rather than|unless|until|whether|ask|wait|confirm)\b|n't\b|"
+    r"\b(?:not|never|no|without|neither|nor|avoid|skip|instead of|rather than|unless|until|whether|ask|wait|confirm|"
+    r"hold off|explain|describe|tell me|show me|i'll|i (?:will|can|may|might|could))\b|n't\b|"
     r"\b(?:dont|cannot)\b|\b(?:stop|pause|hold)\b.*\bbefore\b"
 )
 DONE = re.compile(r"\b(?:the|a|an|my|our|this|that|last|previously|already|was|were|been|i|we|you|they) $")
 ASKS = re.compile(rf"\b{VERB}\b")
 # "before" after an article names a thing ("the before screenshot"), elsewhere it starts another part of the sentence
 # "this before screenshot", "before and after viewport screenshots", but not "this before taking screenshots"
-SHOTS = rf"(?= (?!(?:\w+ing|the|a|an|any|each|every)\b)(?:[\w'-]+ ){{0,3}}?{OTHER}\b)"
-WORD = rf"(?:(?:the|a|an|my|our) (?:before|after)\b|(?:this|that) (?:before|after){SHOTS}|(?!{PREPOSITION}\b)[\w'-]+)"
+SHOTS = rf"(?= (?!(?:\w+ing|the|a|an|any|each|every|i|we|you|it)\b)(?:[\w'-]+ ){{0,3}}?{OTHER}\b)"
+WORD = rf"(?:(?:copy|copies|set|pair|series|couple) of\b|(?:the|a|an|my|our) (?:before|after)\b|(?:this|that) (?:before|after){SHOTS}|(?!{PREPOSITION}\b)[\w'-]+)"
 UNRELATED = re.compile(rf"^(?: {WORD}){{0,4}}? {OTHER}\b")
 
+last_refuses = False
 text = sys.argv[1].replace("\u2018", "'").replace("\u2019", "'")
 text = re.sub(r"[ \t\r\f\v]+", " ", re.sub(r'["`\u201c\u201d\\]', "", text).lower())
 for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
     sentence = re.sub(r"^[\s\-*+.,;:]+", "", sentence).strip()
-    sentence = sentence.replace("go ahead and ", "go ahead ")
+    sentence = sentence.replace("go ahead and ", "go ahead ").replace("before-and-after", "before and after")
     sentence = re.sub(rf"\bbefore and after{SHOTS}", "both", sentence)
     polite = POLITE.search(sentence)
     if (sentence.endswith("?") and not polite) or QUESTION.search(sentence):
@@ -493,17 +502,21 @@ for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
         first = re.match(rf"(?:(?:and|or|nor) )?{VERB}\b", clause)
         for verb in ASKS.finditer(clause):
             refused = REFUSED.search(clause[: verb.start()]) or (negated and joined) or (carried and first)
+            unrelated = UNRELATED.search(clause[verb.end() :])
             if refused:
                 carried = True
+                last_refuses = last_refuses if unrelated or verb[0] in ("baked", "saved", "persisted") else True
             elif not (verb[0] in ("baked", "saved", "persisted") and DONE.search(clause[: verb.start()])) and not (
-                UNRELATED.search(clause[verb.end() :])
+                unrelated
             ):
-                sys.exit(0)
+                if sys.argv[2] != "message":
+                    sys.exit(0)
+                last_refuses = False
         if not joined:
             refuses = bool(REFUSED.search(clause))
             carried = carried and (refuses or bool(first))
             negated = refuses or (negated and not re.match(r"(?:but|then|and)\b", clause))
-sys.exit(1)
+sys.exit(last_refuses if sys.argv[2] == "message" else 1)
 PY
 }
 
@@ -540,9 +553,9 @@ bake_bridge() {
         exit 2
     fi
     if [[ "${I4H_LOCAL_AGENT:-}" == "1" ]]; then
-        if ! user_words "$request"; then
+        if ! user_words "$request" || ! asks_to_persist "$(cat "$STATE_DIR/user-message.txt")" message; then
             echo "bridge: under the Local Agent the bake takes the user's own words from this turn's message, quoted whole" \
-                "(one or more of its sentences); these words are not in it, so the edits stay live-only" >&2
+                "(one or more of its sentences), and no later sentence may refuse it; this does not hold here, so the edits stay live-only" >&2
             exit 2
         fi
         # One message asks for one bake: once its snapshot was applied, the same message cannot authorize another.
