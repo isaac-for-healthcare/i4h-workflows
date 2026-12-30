@@ -1101,7 +1101,8 @@ test("a scene-edit turn's reply ends with the record of what the helpers printed
     "verify_bake passed items=1", "python3 scripts/run_tests.py --suite light (result not known; exit 0)",
     "Dynamic rollout: ./run.sh my_workflow --rule-based --episodes 1 --run-dir $I4H_RUN_DIR (exit 0; 1/1 episodes succeeded).",
     "bridge: stopped scene=my_workflow",
-    "Visual and camera checks (vlcheck): vlcheck verdict: Yes", "Unresolved mismatches: none recorded"]) assert.ok(output.text.includes(line), line);
+    "Live visual and camera checks (vlcheck): vlcheck verdict: Yes",
+    "Persisted visual checks (verify-bake --check): bake_visual /World/envs/env_0/Cam: MATCH.", "Unresolved mismatches: none recorded"]) assert.ok(output.text.includes(line), line);
   assert.ok(output.text.includes('authorized by the user\'s words "Add a surgical table, check it visually, then bake all changes and stop.".'));
   assert.ok(!output.text.includes("2>&1"));
   assert.ok(output.text.startsWith("Done: the table is baked.\n\nScene-edit record"));
@@ -1630,6 +1631,20 @@ test("the record says whether each test run passed, and never guesses (NVBug 707
     await hooks["experimental.text.complete"]({ sessionID: "ses_a" }, reply);
     const line = reply.text.split("\n").find((text) => text.startsWith("- Static tests:"));
     assert.ok(line.includes(expected) && !line.includes("install"), `${command}: ${line}`);
+  }
+});
+
+test("the record says why a live-only turn has no persisted check (NVBug 7074730, WF-AI-053)", () => {
+  const seen = (tool, op, line) => ({ tool, op, prim: "w", exit: 0, lines: [], seen: [line] });
+  const live = seen("live_scene_edit.py", "capture-camera", "vlcheck verdict: YES, a blue cube.");
+  const persisted = (...args) => sceneRecord(...args).split("\n").filter((line) => /^- (?:Persisted visual|verify-bake)/.test(line)).join("\n");
+  assert.equal(persisted([live], [], []).match(/not applicable, nothing was saved in this turn/g).length, 2);
+  const bake = { ...seen("bridge.sh", "bake", "bridge: bake authorized for scene=w"), words: "Bake it." };
+  const verify = seen("live_scene_edit.py", "verify-bake", "verify_bake passed items=1 mismatches=0 report=r");
+  // a save, a changed source, files nobody could check, or a verify-bake without its visual part: never "not applicable"
+  for (const args of [[[live, bake], [], []], [[live], [], ["arena/i4h_arena/scenes/w.py"]], [[live], [], null], [[live, verify], [], []]]) {
+    assert.doesNotMatch(persisted(...args), /not applicable/);
+    assert.match(persisted(...args), /Persisted visual checks \(verify-bake --check\): none in this turn\./);
   }
 });
 

@@ -515,7 +515,10 @@ export function sceneRecord(log, skills = [], changed = null, asked = "", early 
     const result = entry.lines.filter((line) => /\d+\/\d+ episodes succeeded/.test(line)).slice(-1)[0];
     return `${entry.command} ${result ? outcome(entry).replace(/\)$/, `; ${result})`) : outcome(entry)}`;
   });
-  const visual = find(/^(?:vlcheck verdict: |visual validation (?:deferred|unverified): |bake_visual )/);
+  const visual = find(/^(?:vlcheck verdict: |visual validation (?:deferred|unverified): )/);
+  // The gate asks for the live and the persisted verdicts, or why one is missing: a live-only turn was graded incomplete
+  // because its record said nothing of a saved scene (NVBug 7074730, WF-AI-053).
+  const persistedVisual = find(/^bake_visual /);
   const verify = find(/^verify_bake (?:passed|FAILED) /);
   // A verify-bake that ended before its verdict (no reopened session, a refused capture) was run, and proved nothing.
   const cutShort = log.filter((entry) => entry.tool === "live_scene_edit.py" && entry.op === "verify-bake" &&
@@ -530,6 +533,7 @@ export function sceneRecord(log, skills = [], changed = null, asked = "", early 
     .map((entry) => [entry.prim, entry.seen.filter((line) => /^(?:bake_mismatch|verify_bake FAILED) /.test(line))]));
   const mismatches = [...[...checked.values()].flat(),
     ...verifyOpen, ...[...tilts.values()].filter((line) => / not upright/.test(line))];
+  const nothingSaved = !bakes.length && !applied.length && !lastVerify && changed?.length === 0;
   const joints = find(/^(?:joint_positions|configured_joint_positions) \{/);
   const bridge = find(/^(?:bridge: (?:ready|stopped|no managed|not ready|baked session|the bake of|\S+ was not stopped)|\[bridge\] (?:launching scene=|continuing the interrupted start of scene=|READY|FAILED))/);
   const stopped = find(/^bridge: stopped scene=/);
@@ -559,9 +563,10 @@ export function sceneRecord(log, skills = [], changed = null, asked = "", early 
     `- Persistence: ${bakes.length ? `authorized by the user's words ${bakes.map((entry) => quote(entry.words ?? "")).join(", ")}${lost}` : `${asked ? `the user asked (${quote(asked)}), but no bake was recorded` : "not requested in this turn"}${unbaked}`}.`,
     `- Owning sources: ${[...(applied.length ? applied : refusedApply.slice(-1)), onDisk].join(" | ")}${duringBake}.`,
     `- Static tests: ${tests.length ? tests.map((entry) => `${entry.command} ${outcome(entry)}`).join("; ") : "none run in this turn"}.`,
-    `- Visual and camera checks (vlcheck): ${visual.length ? visual.join(" | ") : "none in this turn"}.`,
+    `- Live visual and camera checks (vlcheck): ${visual.length ? visual.join(" | ") : "none in this turn"}.`,
+    `- Persisted visual checks (verify-bake --check): ${persistedVisual.length ? persistedVisual.join(" | ") : nothingSaved ? "not applicable, nothing was saved in this turn" : "none in this turn"}.`,
     `- Joints: ${joints.length ? joints.slice(-2).join(" | ") : "none measured in this turn"}.`,
-    `- verify-bake: ${verify.length || cutShort.length ? [...verify, ...cutShort].join(" | ") : "not run in this turn"}.`,
+    `- verify-bake: ${verify.length || cutShort.length ? [...verify, ...cutShort].join(" | ") : nothingSaved ? "not applicable, nothing was saved in this turn" : "not run in this turn"}.`,
     `- Dynamic rollout: ${rollouts.length ? rollouts.join("; ") : "none run in this turn"}.`,
     `- Stop: ${[...stopped, ...(running.length ? [`session left running: ${running.join(", ")}`] : [])].join(" | ") || (bridge.length || edits.length ? "no session was stopped in this turn" :
       log.some((entry) => entry.tool === "live_scene_edit.py") ? "no stop recorded, the session's final state is not known" : "no live session used in this turn")}.`,
