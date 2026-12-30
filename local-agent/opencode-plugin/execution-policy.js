@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // User grants come only from nonsynthetic user messages. This is an omission
 // guard, not an OS sandbox against arbitrary code with the user's permissions.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 
 import { isPipeline, isPipelineCommand, shellCommands } from "./shell-commands.js";
@@ -211,7 +212,36 @@ export const RECORD_HEADER = "Scene-edit record (from this turn's helper output)
 
 const quote = (text) => `"${String(text).slice(0, 300)}"`;
 
-export function sceneRecord(log, skills = []) {
+// NVBug 7074730: whether the turn changed sources is read from the files, not from the commands the plugin saw: in a
+// WF-AI-004 run the agent changed the scene class with the edit tool and the record still said "sources unchanged".
+const SOURCE_DIRS = ["arena/i4h_arena/scenes", "arena/i4h_arena/assets", "arena/i4h_arena/envcfg", "arena/i4h_arena/policies", "workflows"];
+
+export function sourceDigests(root) {
+  const digests = new Map();
+  const walk = (directory) => {
+    let entries;
+    try { entries = readdirSync(resolve(root, directory), { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      const path = `${directory}/${entry.name}`;
+      if (entry.isDirectory()) walk(path);
+      else if (entry.isFile() && /\.(?:py|ya?ml)$/.test(entry.name)) {
+        try { digests.set(path, createHash("sha256").update(readFileSync(resolve(root, path))).digest("hex")); }
+        catch { digests.set(path, "unreadable"); }
+      }
+    }
+  };
+  for (const directory of SOURCE_DIRS) walk(directory);
+  return digests;
+}
+
+// The sources that differ since the turn began; null when its start was not seen (OpenCode restarted within the turn).
+function changedSources(before, root) {
+  if (!before) return null;
+  const now = sourceDigests(root);
+  return [...new Set([...before.keys(), ...now.keys()])].filter((path) => before.get(path) !== now.get(path)).sort();
+}
+
+export function sceneRecord(log, skills = [], changed = null) {
   if (!log.some((entry) => !["tests", "rollout"].includes(entry.tool))) return "";
   const find = (pattern) => log.flatMap((entry) => entry.lines.filter((line) => pattern.test(line)));
   const ok = (entry) => entry.exit === 0 || (entry.exit === null && entry.lines.some((line) => /_complete\b/.test(line)));
@@ -236,12 +266,15 @@ export function sceneRecord(log, skills = []) {
   const joints = find(/^(?:joint_positions|configured_joint_positions) \{/);
   const bridge = find(/^bridge: (?:ready|stopped|no managed|not ready|baked session|the bake of)/);
   const stopped = find(/^bridge: stopped scene=/);
+  const onDisk = !changed ? "changes on disk not checked (the session was resumed within this turn)" :
+    changed.length ? `changed on disk in this turn: ${changed.join(", ")}` : "none changed on disk in this turn";
+  const unbaked = !changed ? "" : changed.length ? "; sources changed without a bake (see Owning sources)" : "; edits stay live, sources unchanged";
   return [RECORD_HEADER,
     `- Skills used: ${skills.length ? skills.join(", ") : "none recorded"}.`,
     `- Live session / bridge: ${bridge.length ? bridge.slice(-3).join(" | ") : "no bridge status printed in this turn"}.`,
     `- Edits applied live: ${done.length ? done.join("; ") : "none"}${failed.length ? `; failed (not applied): ${failed.join("; ")}` : ""}${unknown.length ? `; timed out, outcome unknown (inspect it): ${unknown.join("; ")}` : ""}.`,
-    `- Persistence: ${bakes.length ? `authorized by the user's words ${bakes.map((entry) => quote(entry.words ?? "")).join(", ")}` : "not requested in this turn; edits stay live, sources unchanged"}.`,
-    `- Owning sources: ${applied.length ? applied.join(" | ") : refusedApply.length ? `not changed: ${refusedApply.slice(-1)[0]}` : "no source change recorded in this turn"}.`,
+    `- Persistence: ${bakes.length ? `authorized by the user's words ${bakes.map((entry) => quote(entry.words ?? "")).join(", ")}` : `not requested in this turn${unbaked}`}.`,
+    `- Owning sources: ${[...(applied.length ? applied : refusedApply.slice(-1)), onDisk].join(" | ")}.`,
     `- Static tests: ${tests.length ? tests.map((entry) => `${entry.command} (exit ${entry.exit ?? "not recorded"})`).join("; ") : "none run in this turn"}.`,
     `- Visual checks (vlcheck): ${visual.length ? visual.join(" | ") : "none in this turn"}.`,
     `- Joints: ${joints.length ? joints.slice(-2).join(" | ") : "none measured in this turn"}.`,
@@ -254,6 +287,7 @@ export function sceneRecord(log, skills = []) {
 function resetTurn(state, userText = "") {
   state.userText = userText;
   state.sceneLog = [];
+  state.sources = null;
   state.baked = new Set();
   state.results.clear();
   state.pipelineTurn = false;
@@ -282,7 +316,7 @@ export async function executionPolicy({ client } = {}) {
     if (!restoring.has(id)) {
       restoring.set(id, (async () => {
         const state = { privileged: new Set(), skips: new Set(), results: new Set(), pipelineTurn: false,
-          evidence: new RunEvidence(), userText: "", baked: new Set(), sceneLog: [] };
+          evidence: new RunEvidence(), userText: "", baked: new Set(), sceneLog: [], sources: null };
         try {
           const response = await client?.session?.messages?.({ path: { id } });
           let lastUser = null;
@@ -323,6 +357,7 @@ export async function executionPolicy({ client } = {}) {
         .map((part) => part.text ?? "");
       if (!texts.length) return;
       resetTurn(state, texts.join("\n"));
+      state.sources = sourceDigests(state.evidence.cwd);
       for (const text of texts) grant(text, state);
       recordUserMessage(state.evidence.cwd, state.userText);
     },
@@ -392,7 +427,10 @@ export async function executionPolicy({ client } = {}) {
       }
       if (input.tool === "bash" && isPipeline(input.args?.command ?? "")) collect(output?.output, state);
     },
-    sceneRecordFor: async (sessionID, skills) => sceneRecord((await stateFor(sessionID)).sceneLog, skills),
+    sceneRecordFor: async (sessionID, skills) => {
+      const state = await stateFor(sessionID);
+      return state.sceneLog.length ? sceneRecord(state.sceneLog, skills, changedSources(state.sources, state.evidence.cwd)) : "";
+    },
     "experimental.text.complete": async (input, output) => {
       const state = await stateFor(input.sessionID);
       if (!state.pipelineTurn) return;
