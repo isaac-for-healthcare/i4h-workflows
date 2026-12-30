@@ -1063,3 +1063,51 @@ test("a scene-edit turn's reply ends with the record of what the helpers printed
   await hooks["experimental.text.complete"]({ sessionID: "ses_a" }, plain);
   assert.equal(plain.text, "It trains a policy.");
 });
+
+test("the scene-edit record names the sources that changed on disk, whatever changed them (NVBug 7074730)", async () => {
+  const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const root = mkdtempSync(join(tmpdir(), "i4h-record-"));
+  const scenes = join(root, "arena/i4h_arena/scenes");
+  mkdirSync(join(scenes, "manifest"), { recursive: true });
+  writeFileSync(join(scenes, "my_workflow.py"), "task = None\n");
+  writeFileSync(join(scenes, "manifest/my_workflow.yaml"), "dof: 50\n");
+  const cwd = process.cwd();
+  process.chdir(root);
+  try {
+    const hooks = await gate();
+    await load(hooks, "ses_a", "i4h-workflow-scene-edit");
+    const record = async (stored = hooks) => {
+      const command = "./local-agent/bridge.sh status my_workflow";
+      await stored["tool.execute.before"]({ tool: "bash", sessionID: "ses_a" }, { args: { command } });
+      await stored["tool.execute.after"]({ tool: "bash", sessionID: "ses_a", args: { command } },
+        { output: "bridge: no managed session for my_workflow", metadata: { exit: 0 } });
+      const output = { text: "Done." };
+      await stored["experimental.text.complete"]({ sessionID: "ses_a" }, output);
+      return output.text;
+    };
+    // WF-AI-004 at 974917f0, second turn: the scene class was changed with the edit tool
+    await say(hooks, "Give the scene a reach task.");
+    writeFileSync(join(scenes, "my_workflow.py"), "task = Reach()\n");
+    mkdirSync(join(root, "arena/i4h_arena/envcfg"));
+    writeFileSync(join(root, "arena/i4h_arena/envcfg/reach.py"), "class Reach: ...\n");
+    let text = await record();
+    assert.ok(text.includes("Owning sources: changed on disk in this turn: arena/i4h_arena/envcfg/reach.py, arena/i4h_arena/scenes/my_workflow.py."), text);
+    assert.ok(text.includes("not requested in this turn; sources changed without a bake") && !text.includes("sources unchanged"), text);
+    // the next turn starts from the files as they are now
+    await say(hooks, "Add a blue cube.");
+    text = await record();
+    assert.ok(text.includes("edits stay live, sources unchanged") && text.includes("Owning sources: none changed on disk in this turn."), text);
+    rmSync(join(scenes, "manifest/my_workflow.yaml"));
+    text = await record();
+    assert.ok(text.includes("changed on disk in this turn: arena/i4h_arena/scenes/manifest/my_workflow.yaml."), text);
+    // OpenCode restarted within the turn: the start was not seen, so nothing is claimed
+    const resumed = await gate({}, { ses_a: [user("Add a blue cube."), toolCall("skill")] });
+    text = await record(resumed);
+    assert.ok(text.includes("changes on disk not checked") && !text.includes("sources unchanged"), text);
+  } finally {
+    process.chdir(cwd);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
