@@ -23,7 +23,11 @@ MESSAGES = json.loads((Path(__file__).parent / "local_agent_requests.json").read
 @pytest.mark.parametrize("allowed", MESSAGES)
 def test_a_message_allows_what_it_instructs_and_nothing_else(allowed: str) -> None:
     wrong = {}
-    as_opencode_run = [json.dumps(message, ensure_ascii=False).replace("\\n", "\n") for message in MESSAGES[allowed] if message[0] != '"']
+    as_opencode_run = [
+        json.dumps(message, ensure_ascii=False).replace("\\n", "\n")
+        for message in MESSAGES[allowed]
+        if message[0] != '"'
+    ]
     for message in MESSAGES[allowed] + as_opencode_run:
         found = ["save"] if user_request.bake_words(message) else []
         found += [user_request.stop_request(message)] if user_request.stop_request(message) else []
@@ -34,7 +38,9 @@ def test_a_message_allows_what_it_instructs_and_nothing_else(allowed: str) -> No
 
 
 def _read(message: str, *args: str) -> dict:
-    run = subprocess.run([sys.executable, "-I", SCRIPT, *args], input=message, capture_output=True, text=True, check=True)
+    run = subprocess.run(
+        [sys.executable, "-I", SCRIPT, *args], input=message, capture_output=True, text=True, check=True
+    )
     return json.loads(run.stdout)
 
 

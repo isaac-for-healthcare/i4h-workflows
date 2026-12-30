@@ -320,6 +320,18 @@ const isRollout = (words) => {
   return at >= 0 && !["list", "show", "help", undefined].includes(words[at + 1]) ? at : -1;
 };
 
+// WF-AI-004 on DGX Station: the agent passed timeout 120000 with a rollout and with the light suite (409 s there), so
+// OpenCode stopped both and the turn ended without a result. A shorter limit on a run that ends by itself is raised to
+// run.sh's default; one on a mode that runs until it is stopped (idle, live, teleop) stays.
+const OPEN_ENDED = /^(?:--(?:idle|live|teleop)|--mode=(?:idle|live|teleop))$/;
+function endsByItself(command) {
+  return shellCommands(command).some((words) => {
+    if (words.some((word, at) => OPEN_ENDED.test(word) || (word === "--mode" && /^(?:idle|live|teleop)$/.test(words[at + 1] ?? "")))) return false;
+    return words.some((word) => /(?:^|\/)run_tests\.py$/.test(word)) ||
+      (isRollout(words) >= 0 && words.some((word) => /^--(?:rule-based|policy|episodes?|replay|mode)(?:=|$)/.test(word)));
+  });
+}
+
 // Where a segment runs a helper: the program itself or Python's script. "cat scripts/live_scene_edit.py" runs none.
 function helperAt(words) {
   let at = words.findIndex((word) => !/^[A-Za-z_]\w*=/.test(word));
@@ -351,7 +363,7 @@ function sceneEntries(command, output, exit) {
     const at = helperAt(words);
     const short = { command: words.join(" ").replace(/ 2>&1$/, "").slice(0, 200) };
     if (at >= 0) found.push({ ...helperEntry(words, at), ...short });
-    else if (isInspection(words)) continue;
+    else if (isInspection(words) || /^(?:uv )?pip3? install\b|^(?:\S*python[\d.]*) -m pip install\b/.test(short.command)) continue;
     else if (words.some((word) => TESTS.test(word) || word === "pytest")) found.push({ tool: "tests", op: "", prim: "", ...short });
     else if (isRollout(words) >= 0) found.push({ tool: "rollout", op: words[isRollout(words) + 1] ?? "", prim: "", ...short });
   }
@@ -416,10 +428,23 @@ function outcome(entry) {
   const exit = entry.piped ? "exit status not known, the output was piped" : entry.shared && !(entry.chained && entry.exit === 0) ?
     `one of several commands in a call that ended with exit ${entry.exit ?? "not recorded"}; it may have failed or not run` :
     `exit ${entry.exit ?? "not recorded"}`;
-  return `(${[exit, ...result].join("; ")})`;
+  const cut = entry.seen.some((line) => /^shell tool terminated command after exceeding timeout/.test(line));
+  return `(${[...(entry.tool === "tests" ? [verdict(entry, result, cut)] : []), ...(cut ? ["stopped at its time limit"] : []), exit, ...result].join("; ")})`;
 }
 
-export function sceneRecord(log, skills = [], changed = null, asked = "") {
+// Whether a test run passed, from its own last line or its own exit status; not known when neither shows it.
+function verdict(entry, result, cut) {
+  if (cut) return "no result";
+  if (result.some((line) => /\b(?:failed|errors?)\b/.test(line))) return "FAILED";
+  const suites = /\brun_tests\.py\b/.test(entry.command);  // its suites print their own counts before its last line
+  if (result.some((line) => suites ? /^all selected test suites passed/.test(line) : /\bpassed\b/.test(line))) return "passed";
+  if (entry.piped || entry.exit === null) return "result not known";
+  if (entry.exit === 0) return !entry.shared || entry.chained ? "passed" : "result not known";
+  return entry.shared ? "result not known" : "FAILED";
+}
+
+// `early`: the sources that had changed when the bake was authorized; null when that was not seen.
+export function sceneRecord(log, skills = [], changed = null, asked = "", early = null) {
   // A turn that only changed sources (a Task, a run mode) ends with the record too.
   if (!log.some((entry) => !["tests", "rollout"].includes(entry.tool)) && !changed?.length) return "";
   const find = (pattern) => log.flatMap((entry) => entry.lines.filter((line) => pattern.test(line)));
@@ -484,13 +509,16 @@ export function sceneRecord(log, skills = [], changed = null, asked = "") {
   const running = [...sessions].filter(([, up]) => up).map(([scene]) => scene || "the scene");
   const onDisk = !changed ? "changes on disk not checked (the session was resumed within this turn)" :
     changed.length ? `changed on disk in this turn: ${changed.slice(0, MOST_LISTED).join(", ")}${changed.length > MOST_LISTED ? `, and ${changed.length - MOST_LISTED} more` : ""}` : "none changed on disk in this turn";
+  const duringBake = !bakes.length || !changed?.length || !early ? "" : early.length ?
+    `; NOT only during the bake: changed before it was authorized: ${early.slice(0, MOST_LISTED).join(", ")}` :
+    "; changed only during the bake, none before it was authorized";
   const unbaked = !changed ? "" : changed.length ? "; sources changed without a bake (see Owning sources)" : "; edits stay live, sources unchanged";
   return [RECORD_HEADER,
     `- Skills used: ${skills.length ? skills.join(", ") : "none recorded"}.`,
     `- Live session / bridge: ${bridge.length ? bridge.slice(-3).join(" | ") : "no bridge status printed in this turn"}.`,
     `- Edits applied live: ${done.length ? done.join("; ") : "none"}${failed.length ? `; failed (inspect before the next edit, part of one may show): ${failed.join("; ")}` : ""}${unreported.length ? `; no completion printed, outcome unknown (inspect it): ${unreported.join("; ")}` : ""}${unknown.length ? `; timed out, outcome unknown (inspect it): ${unknown.join("; ")}` : ""}.`,
     `- Persistence: ${bakes.length ? `authorized by the user's words ${bakes.map((entry) => quote(entry.words ?? "")).join(", ")}` : `${asked ? `the user asked (${quote(asked)}), but no bake was recorded` : "not requested in this turn"}${unbaked}`}.`,
-    `- Owning sources: ${[...(applied.length ? applied : refusedApply.slice(-1)), onDisk].join(" | ")}.`,
+    `- Owning sources: ${[...(applied.length ? applied : refusedApply.slice(-1)), onDisk].join(" | ")}${duringBake}.`,
     `- Static tests: ${tests.length ? tests.map((entry) => `${entry.command} ${outcome(entry)}`).join("; ") : "none run in this turn"}.`,
     `- Visual and camera checks (vlcheck): ${visual.length ? visual.join(" | ") : "none in this turn"}.`,
     `- Joints: ${joints.length ? joints.slice(-2).join(" | ") : "none measured in this turn"}.`,
@@ -558,7 +586,7 @@ export async function executionPolicy({ client } = {}) {
     if (!restoring.has(id)) {
       restoring.set(id, (async () => {
         const state = { privileged: new Set(), skips: new Set(), results: new Set(), pipelineTurn: false,
-          evidence: new RunEvidence(), userText: "", baked: new Set(), created: new Set(), sceneLog: [], sources: null };
+          evidence: new RunEvidence(), userText: "", baked: new Set(), created: new Set(), sceneLog: [], sources: null, early: null };
         try {
           const response = await client?.session?.messages?.({ path: { id } });
           const child = Boolean(await parentOf(id));
@@ -603,6 +631,7 @@ export async function executionPolicy({ client } = {}) {
       resetTurn(state, texts.join("\n"));
       state.messageID = `${input.sessionID}:${output?.message?.id ?? input.messageID ?? Date.now()}`;
       state.sources = sourceDigests(home);
+      state.early = state.atRequest = null;
       if (child) return;
       for (const text of texts) grant(text, state);
       recordUserMessage(home, state.userText, state.messageID);
@@ -631,6 +660,8 @@ export async function executionPolicy({ client } = {}) {
       const command = String(args.command ?? "");
       const normalized = command.replace(/\\\n/g, "");
       const requests = bakeRequests(normalized);
+      const usual = Number(process.env.OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS);
+      if (args.timeout && usual > args.timeout && endsByItself(normalized)) args.timeout = usual;
       // Another conversation in this checkout may have written its own message there since.
       if (/\bbridge\.sh\b|\.sh\b.*\bbake\b/.test(normalized) && asker.userText) recordUserMessage(root, asker.userText, asker.messageID);
       for (const request of requests) {
@@ -677,20 +708,24 @@ export async function executionPolicy({ client } = {}) {
         args.command = withGrants(command, state.skips);
       }
       if (PRIVILEGED.test(normalized)) state.privileged.delete(command);
+      if (requests.length) state.atRequest = changedSources(state.sources, home);
     },
     "tool.execute.after": async (input, output) => {
       const state = await stateFor(input.sessionID);
       if (input.tool === "bash") {
         state.sceneLog.push(...sceneEntries(input.args?.command, output?.output, output?.metadata?.exit));
         // Only a bake that bridge.sh accepted opens the sources; a refused one changes nothing.
-        for (const scene of authorizedBakes(input.args?.command, output?.output)) (await userOf(input.sessionID)).baked.add(scene);
+        for (const scene of authorizedBakes(input.args?.command, output?.output)) {
+          (await userOf(input.sessionID)).baked.add(scene);
+          state.early ??= state.atRequest ?? null;
+        }
         if (output?.metadata?.exit === 0) for (const scene of createdScenes(input.args?.command ?? "")) state.created.add(scene);
       }
       if (input.tool === "bash" && isPipeline(input.args?.command ?? "")) collect(output?.output, state);
     },
     sceneRecordFor: async (sessionID, skills) => {
       const state = await stateFor(sessionID);
-      return sceneRecord(state.sceneLog, skills, changedSources(state.sources, home), bakeWords(state.userText));
+      return sceneRecord(state.sceneLog, skills, changedSources(state.sources, home), bakeWords(state.userText), state.early);
     },
     "experimental.text.complete": async (input, output) => {
       const state = await stateFor(input.sessionID);

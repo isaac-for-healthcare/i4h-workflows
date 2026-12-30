@@ -12,7 +12,7 @@ session or its source work. Whatever it does not recognize allows nothing: a que
 screenshot to save. The agent then reports the live result, and the user can say "Save the scene." or "Stop the
 bridge.". Live editing and reading never ask.
 
-    user_request.py < message                   {"bake": "<the sentence that asks>", "stop": "stop|reopen|", "source": bool}
+    user_request.py < message  {"bake": "<the sentence that asks>", "stop": "stop|reopen|", "source": bool}
     user_request.py --words "<words>" < message  adds "words": whether they are the user's own and ask for a bake
 """
 
@@ -32,7 +32,7 @@ LEAD = (
 ARTIFACT = (
     r"(?:screen ?shots?|shots?|images?|pictures?|pics?|photos?|captures?|videos?|clips?|gifs?|recordings?|logs?|"
     r"outputs?|reports?|frames?|renders?|views?|episodes?|datasets?|demos?|demonstrations?|checkpoints?|trajector(?:y|ies)|"
-    r"notes?|summar(?:y|ies)|repl(?:y|ies)|answers?|messages?|tables? of results|results?|metrics|measurements?|"
+    r"notes?|summary|summaries|repl(?:y|ies)|answers?|messages?|tables? of results|results?|metrics|measurements?|"
     r"pngs?|jpe?gs?|csvs?|json|usd|usda|files?|folders?|director(?:y|ies)|clipboard|memory|time|space|energy|nothing|"
     r"textures?|light ?maps?)"
 )
@@ -45,11 +45,29 @@ PREPOSITION = (
     r"\b(?:in|into|to|onto|as|for|from|of|with|on|at|before|after|when|once|while|so|except|if|only|without|that|which|"
     r"using|under|by|because)\b"
 )
-FILLER = r"(?: (?:now|please|again|here|too|first|permanently|for good|as well))*"
+FILLER = r"(?: (?:now|please|again|here|too|first|instead|permanently|for good|as well))*"
 NEGATION = re.compile(r"\b(?:not|never|no|dont|cannot|without|avoid|neither|nor|skip|cancel)\b|n't\b")
 # An instruction that waits for something the user has yet to say or do.
 NOT_NOW = re.compile(
-    r"\b(?:unless|until|whether)\b|\b(?:if|when|once|whenever|after) (?:i|we)\b|(?<!for )\b(?:later|tomorrow|eventually)\b"
+    r"\b(?:unless|until|whether)\b|\b(?:if|when|once|whenever|after) (?:i|we)\b|"
+    r"(?<!for )\b(?:later|tomorrow|eventually)\b|"
+    r"\bmy (?:go[- ]?ahead|ok|okay|approval|permission|confirmation|signal|word)\b"
+)
+# "Tell me how to move the robot and save the scene." asks for words, up to a "then".
+EXPLAINS = re.compile(
+    r"\bhow (?:to|do|does|can|could|would|should|you|i|we)\b|"
+    r"\b(?:explain|describe|teach|(?:show|tell|remind) (?:me|us) (?:how|what|why|where|when|which|whether|about))\b"
+)
+# "Never mind.", "Actually, don't.", "Cancel that.": the user takes back what was asked before, whatever it was.
+WITHDRAWS = re.compile(
+    r"\b(?:scratch that|never ?mind|on second thoughts?|changed my mind|undo that|unsaved|hold (?:on|off)|"
+    r"(?:forget|cancel|ignore|disregard|skip) (?:it|that|this|about|(?:that |the |my )?(?:last|previous|earlier)\b)|"
+    r"take (?:it|that) back|leave (?:it|them|everything|the \w+) (?:live|as is|as it is)|"
+    r"(?:don't|do not|not) (?:please )?(?:do|\w+) (?:it|that|this|them)(?: yet| now| please)*$)|"
+    r"^(?:(?:actually|sorry|hmm|please|but) )*(?:no|wait|don't|do not|not yet)$"
+)
+SECOND_THOUGHTS = re.compile(
+    r"(?:actually|wait|hmm|sorry|correction|on reflection)\b|no(?:[,.!;]|$| (?:wait|don't|leave|keep)\b)"
 )
 POLITE = re.compile(r"^(?:please )?(?:can|could|would|will) you\b(?!.*\bor\b)")
 KEEPS_FILES = re.compile(
@@ -64,12 +82,13 @@ KEEPS_FILES = re.compile(
 
 def _plain(text: str) -> str:
     """The text in lower case with plain quotes, without those OpenCode puts around a prompt (WF-AI-023)."""
-    text = text.strip()
-    if re.fullmatch(r'"(?:[^"\\]|\\.)*"', text, re.DOTALL):  # `opencode run` puts the prompt in quotes, escaping its own
-        text = text[1:-1]
-    text = re.sub(r"\\([\"'`\\])", r"\1", text)
     for quote, plain in (("\u201c", '"'), ("\u201d", '"'), ("\u2018", "'"), ("\u2019", "'")):
         text = text.replace(quote, plain)
+    text = text.strip()
+    # `opencode run` puts the prompt in quotes, escaping its own
+    if re.fullmatch(r'"(?:[^"\\]|\\.)*"', text, re.DOTALL):
+        text = text[1:-1]
+    text = re.sub(r"\\([\"'`\\])", r"\1", text)
     return re.sub(r"[ \t\r\f\v]+", " ", text.lower().replace("`", "")).strip()
 
 
@@ -77,18 +96,21 @@ def _split(text: str) -> list[str]:
     return [part.strip() for part in re.split(r"(?<=[.!?;])\s+|\n+", text) if part.strip()]
 
 
+QUOTE = r'"([^"\n]+)"'
+
+
 def sentences(message: str) -> list[str]:
-    """The message's sentences. A quoted instruction ('..., then "Bake all changes and stop."') is one of its own; a
-    quote that is only mentioned ('If I say "save it" later') instructs nothing."""
+    """The message's sentences. A quoted instruction ('..., then "Bake all changes and stop."') is one of its own; any
+    other quote ('The guide says: "Save it."') is a mention, kept as "quoted0": it instructs nothing."""
     found, start, text = [], 0, _plain(message)
     rest = ""
-    for quote in re.finditer(r'"([^"\n]+)"', text):
+    for at, quote in enumerate(re.finditer(QUOTE, text)):
         before = text[start : quote.start()]
-        if re.search(r"(?:^|[.!?:;,\n]|\b(?:then|and|finally|now))\s*(?:[-*]\s*)?$", (rest + before)):
+        if re.search(r"(?:^|[.!?;,\n]\s*(?:[-*]\s*)?|\band )(?:then|finally)[:,]?\s*$", rest + before):
             found += _split(rest + before) + _split(quote[1])
             rest = ""
         else:
-            rest += before + "quoted"
+            rest += f"{before}quoted{at}"
         start = quote.end()
     return found + _split(rest + text[start:].replace('"', ""))
 
@@ -102,14 +124,18 @@ def _normal(sentence: str) -> str:
 
 
 def _clauses(sentence: str) -> list[tuple[str, bool]]:
-    """The clauses of a sentence, each with whether a refusal covers it ("Do not move the cube or save it.")."""
-    clauses, refused = [], False
+    """The clauses of a sentence that instruct, each with whether a refusal covers it ("Do not move or save it.")."""
+    clauses, refused, explained, joined = [], False, False, False
     for part in re.split(r"[,;:](?=\s|$)|\s(?=(?:but|then|and|or|nor)\b)|\s-+\s", _normal(sentence)):
         clause = part.strip().rstrip(".!?").strip()
         if not clause:
             continue
         if re.match(r"(?:but|then|just|instead|only)\b", clause):
-            refused = False
+            refused, explained = False, explained and joined  # "how to save it and then stop" explains both
+        joined = clause == "and"
+        explained = explained or bool(EXPLAINS.search(clause))
+        if explained:
+            continue
         here = bool(NEGATION.search(clause))
         clauses.append((clause, refused or here))
         # "Skip the bake and stop." refuses only what it names
@@ -129,12 +155,11 @@ def _names_scene(verb: str, words: str) -> bool:
     split = re.search(PREPOSITION, words)
     target, place = (words[: split.start()], words[split.start() :]) if split else (words, "")
     target = re.sub(rf"{FILLER}$", "", target.rstrip())
-    goes_to = re.findall(
-        rf"\b(?:in|into|to|onto|as)\b ((?:(?!{PREPOSITION}|\bcalled\b|\bnamed\b)[\w./'-]+ ?)+)", place
-    )
+    goes_to = re.findall(rf"\b(?:in|into|to|onto|as)\b ((?:(?!{PREPOSITION}|\bcalled\b|\bnamed\b)[\w./'-]+ ?)+)", place)
     into_source = any(re.search(rf"(?:^|\s){SOURCE_PLACE}$", where.strip()) for where in goes_to)
     if re.search(rf"\b{ARTIFACT}$", target) or any(
-        re.search(rf"\b{ARTIFACT}$", where.strip()) and not re.search(r"\.(?:py|ya?ml)$", where.strip()) for where in goes_to
+        re.search(rf"\b(?:{ARTIFACT}|quoted\d+)\b", where) and not re.search(r"\.(?:py|ya?ml)$", where.strip())
+        for where in goes_to
     ):
         return False
     if not target.strip():
@@ -149,18 +174,14 @@ def _asks_to_save(clause: str) -> bool:
         return False
     if match := re.match(rf"{LEAD}(bake|save|persist)\b(?![-_'])(.*)$", clause):
         return _names_scene(match[1], match[2])
-    match = re.match(r"^(?:\w+ )?(?:i want|i need|i'd like|i would like) (.+?) (?:baked|saved|persisted)\b(.*)$", clause)
+    match = re.match(
+        r"^(?:\w+ )?(?:i want|i need|i'd like|i would like) (.+?) (?:baked|saved|persisted)\b(.*)$", clause
+    )
     return bool(match) and _names_scene("save", f"{match[1]} {match[2]}")
 
 
 def _takes_back(clause: str, refused: bool) -> bool:
     """Whether a clause withdraws an earlier request to save."""
-    if re.search(
-        r"\b(?:scratch that|never ?mind|on second thoughts?|changed my mind|forget (?:it|that|about)|cancel (?:it|that)|"
-        r"undo that|unsaved|hold (?:on|off)|take (?:it|that) back)\b|^(?:(?:actually|sorry|hmm|please) )*(?:no|wait|don't|do not)$",
-        clause,
-    ):
-        return True
     if not refused:
         return False
     if re.search(r"(?:n't|\bnot|\bnever) (?:want|need|like)\b.*\b(?:saved|baked|persisted)\b", clause):
@@ -169,24 +190,31 @@ def _takes_back(clause: str, refused: bool) -> bool:
     return bool(verb) and not re.search(rf"\b{ARTIFACT}\b", verb[1])
 
 
-def asks_to_save(text: str) -> bool:
-    """Whether the text, read to its end, asks to save the scene: a later refusal takes an earlier request back."""
-    asked = False
+def _asking(text: str) -> list[str]:
+    """The sentences that ask to save the scene and still stand at the end of the text."""
+    asking: list[str] = []
     for sentence in sentences(text):
         if not _instructs(sentence):
             continue
         # "Save the scene. No, leave it live.": second thoughts take it back, unless they ask again
-        if KEEPS_FILES.search(sentence) or re.match(r"(?:actually|no|wait|hmm|sorry|correction|on reflection)\b", sentence):
-            asked = False
+        if KEEPS_FILES.search(sentence) or SECOND_THOUGHTS.match(sentence):
+            asking = []
         if KEEPS_FILES.search(sentence):
             continue
-        held = bool(NOT_NOW.search(_normal(sentence)))
+        held, asked = bool(NOT_NOW.search(_normal(sentence))), False
         for clause, refused in _clauses(sentence):
-            if _takes_back(clause, refused):
-                asked = False
+            if WITHDRAWS.search(clause) or _takes_back(clause, refused):
+                asking, asked = [], False
             elif not refused and not held and _asks_to_save(clause):
                 asked = True
-    return asked
+        if asked:
+            asking.append(sentence)
+    return asking
+
+
+def asks_to_save(text: str) -> bool:
+    """Whether the text, read to its end, asks to save the scene."""
+    return bool(_asking(text))
 
 
 def _bare(words: str) -> str:
@@ -207,32 +235,43 @@ def own_words(words: str, message: str) -> bool:
 
 def bake_words(message: str) -> str:
     """The shortest sentence of the message that asks for the bake, or "" when the message does not ask for one."""
-    if not asks_to_save(message):
-        return ""
-    asking = [part for part in sentences(message) if asks_to_save(part) and not re.search(r"[$\\]", part)]
-    return min(asking, key=len, default="")
+    quotes = re.findall(QUOTE, _plain(message))
+    asking = [re.sub(r"\bquoted(\d+)\b", lambda at: quotes[int(at[1])], part) for part in _asking(message)]
+    return min((part for part in asking if not re.search(r"[$\\]", part)), key=len, default="")
+
+
+def allows_words(words: str, message: str) -> bool:
+    """Whether the words quoted to bridge.sh are the user's own and hold a request to save that still stands."""
+    quotes = re.findall(QUOTE, _plain(message))
+    standing = [re.sub(r"\bquoted(\d+)\b", lambda at: quotes[int(at[1])], part) for part in _asking(message)]
+    return own_words(words, message) and any(_bare(part) in _bare(words) for part in standing)
 
 
 SESSION = (
     r"(?:the |this |my |that )?(?:live |isaac |current |managed |running )*"
     r"(?:bridge|session|simulator|simulation|sim|app)(?: session)?"
 )
-STOP_TAIL = r"(?: (?:now|here|please|again|cleanly))*(?: (?:when|once|after|afterwards|as soon|at the end|without|for)\b.*)?$"
+STOP_TAIL = (
+    r"(?: (?:now|here|please|again|cleanly))*(?: (?:when|once|after|afterwards|as soon|at the end|without|for)\b.*)?$"
+)
 STOPS_SESSION = re.compile(
     rf"{LEAD}(?:(?:stop|exit|quit|close|end|finish|kill|reset|restart|shut ?down) {SESSION}|(?:stop|close|quit|exit) "
     rf"(?:the |this |my )?(?:live )?(?:scene|workflow)|shut {SESSION} down|"
-    rf"(?:discard|drop|throw away) (?:everything|(?:all |the |my |these |those |this )*(?:live |unsaved )*(?:edits?|changes?)))"
-    + STOP_TAIL
+    rf"(?:discard|drop|throw away) "
+    rf"(?:everything|(?:all |the |my |these |those |this )*(?:live |unsaved )*(?:edits?|changes?)))" + STOP_TAIL
 )
 # "Stop." names no target: the robot was told to stop just as often ("Walk up to the cart and stop.").
 STOPS = re.compile(
-    rf"{LEAD}(?:(?:stop|exit|quit)(?: (?:it|all|everything))?|(?:close|end|finish|kill|shut ?down) (?:it|all|everything)|"
+    rf"{LEAD}(?:(?:stop|exit|quit)(?: (?:it|all|everything))?|"
+    rf"(?:close|end|finish|kill|shut ?down) (?:it|all|everything)|"
     rf"shut it down|start over)" + STOP_TAIL
 )
 ABOUT_SESSION = re.compile(
-    r"\b(?:bak(?:e|ing)|sav(?:e|ing)|persist|unsaved|discard|done|finished|thanks|thank you|that's (?:all|it)|looks|good|"
+    r"\b(?:bake|baking|save|saving|persist|unsaved|discard|"
+    r"done|finished|thanks|thank you|that's (?:all|it)|looks|good|"
     r"great|ok|okay|perfect|fine|enough|report|verify)\b"
 )
+SAVES = re.compile(rf"{LEAD}(?:bake|save|persist|discard|verify|report)\b")
 ACTS = re.compile(
     r"\b(?:walk|move|turn|take|go|run|open|close|grip|grasp|pick|place|put|add|lift|raise|lower|reach|bring|rotate|step|"
     r"drive|push|pull|play|start|let|have|make|hold|insert|tilt|shift|scale|remove)\b"
@@ -247,27 +286,37 @@ REOPENS = re.compile(
 def _follows_session_work(earlier: list[str]) -> bool:
     """Whether a "stop" without a target comes first, or after words about saving or being done."""
     for clause in reversed(earlier):
-        if ABOUT_SESSION.search(clause) and not re.search(rf"\b{ARTIFACT}\b", clause):
+        about = bool(ABOUT_SESSION.search(clause)) and not re.search(rf"\b{ARTIFACT}\b", clause)
+        if about and SAVES.match(clause):
             return True
         if ACTS.search(clause):
-            return False
+            return False  # "Okay move the robot forward and stop."
+        if about:
+            return True
     return not earlier
 
 
 def stop_request(message: str) -> str:
-    """ "stop" when the user asks to stop the live session, "reopen" when also to open the scene again, or "". """
+    """ "stop" when the user asks to stop the live session, "reopen" when also to open the scene again, or ""."""
     asked, reopen, previous = False, False, []
     for sentence in sentences(message):
         if not _instructs(sentence):
             previous = [sentence]
             continue
         held, clauses = bool(NOT_NOW.search(_normal(sentence))), _clauses(sentence)
-        if len(clauses) > 1:
+        if SECOND_THOUGHTS.match(sentence):
+            asked = reopen = False
+        if len(clauses) > 1 and not any(ACTS.search(clause) and not REOPENS.search(clause) for clause, _ in clauses):
             previous = []
         for clause, refused in clauses:
+            if WITHDRAWS.search(clause):
+                asked = reopen = False
+                continue
             names = bool(STOPS_SESSION.match(clause))
             stops = names or (bool(STOPS.match(clause)) and _follows_session_work(previous))
-            covered = refused and not (stops and re.search(r"\bwithout\b", clause) and not re.match(r"(?:or|nor)\b", clause))
+            covered = refused and not (
+                stops and re.search(r"\bwithout\b", clause) and not re.match(r"(?:or|nor)\b", clause)
+            )
             if covered and TOUCHES_SESSION.search(clause) and not re.search(r"\b(?:skip|cancel)\b", clause):
                 return ""  # a wish not to stop outweighs the rest of the message
             if not covered and not held:
@@ -280,8 +329,9 @@ def stop_request(message: str) -> str:
 
 
 CHANGE = (
-    r"(?:add|adjust|change|connect|create|define|delete|edit|fix|give|implement|insert|make|modify|move|patch|put|"
-    r"refactor|register|remove|rename|replace|rewrite|set|support|update|use|wire(?: up)?|write|"
+    r"(?:add|adjust|change|connect|create|define|delete|edit|fix|give(?! (?:me|us)\b)|implement|insert|make|modify|"
+    r"move|patch|put|"
+    r"refactor|register|remove|rename|replace|rewrite|set|support|update|wire(?: up)?|write|"
     r"(?:continue|keep|start) (?:authoring|writing|implementing|editing))"
 )
 SOURCE_WORK = (
@@ -298,51 +348,70 @@ READS_FILE = re.compile(
     rf"\b(?:like|as|than|per|following|match(?:ing|es)?|based on) (?:\S+ ){{0,4}}?{SOURCE_FILE}|"
     rf"(?<!\bremove )(?<!\bdelete )\bfrom (?:\S+ ){{0,4}}?{SOURCE_FILE}"
 )
-TAKES_OUT = re.compile(rf"{LEAD}(?:remove|delete|drop)\b.*\bfrom (?:\S+ ){{0,4}}?{SOURCE_FILE}")
+TAKES_OUT = re.compile(
+    rf"{LEAD}(?:remove|delete|drop)\b(?:(?!\b(?:that|which)\b).)*\bfrom (?:\S+ ){{0,4}}?{SOURCE_FILE}"
+)
 OFFLINE = re.compile(
-    r"\boffline\b|\b(?:without|no) (?:a |an |the |any )?live (?:session|simulator|bridge|scene|mode)\b|"
+    r"(?<!is )(?<!are )(?<!was )\boffline\b|"
+    r"\b(?:without|no) (?:a |an |the |any )?live (?:session|simulator|bridge|scene|mode)\b|"
     r"\b(?:do not|don't) (?:use|start|open) (?:a |the |any )?live\b"
 )
 
 
+PREVIEW = re.compile(r"\b(?:for|in) (?:this|the|a) preview\b|\btemporar(?:y|ily)\b|\bjust for now\b")
+WANTS_SOURCE = re.compile(
+    r"^(?!.*\b(?:explained|described|listed|shown|summari[sz]ed|printed)\b)(?:\w+ )?i (?:want|need|would like) "
+    rf"(?:an? |the )(?:(?!(?:of|list|summary|for|in|to|with)\b)[\w.-]+ ){{0,5}}?{SOURCE_WORK}\b"
+)
+
+
+def _changes_source(clause: str, offline: bool) -> bool:
+    """Whether a clause that no refusal covers asks to change the sources."""
+    if re.match(rf"{LEAD}(?:undo|revert)\b.*\b(?:bake|save|commit|{SOURCE_WORK}|{SOURCE_FILE})", clause):
+        return True
+    if WANTS_SOURCE.match(clause) and not re.search(r"\blive\b", clause):
+        return True
+    if re.match(rf"{LEAD}use \w+task in {SOURCE_FILE}", clause):
+        return True  # wiring a Task class: "Use ClinicWalkTask in clinic_walk.py."
+    if not re.match(rf"{LEAD}(?:{CHANGE}|work)\b", clause):
+        return False
+    if offline:
+        return True
+    if re.match(rf"{LEAD}work\b", clause) or re.search(r"(?<!is )\blive\b", clause):
+        return False
+    if TAKES_OUT.match(clause):
+        return True
+    if READS_FILE.search(clause):
+        return False
+    if re.search(SOURCE_FILE, clause):
+        return True
+    # What is changed, or what it is changed in, has to be the source work: "move the cart for the reach task" changes
+    # the cart.
+    changed, *places = re.split(rf"(?={PREPOSITION}|\b(?:where|whose|called|named|to)\b)", clause)
+    of_source = re.search(rf"\b{SOURCE_WORK}$", changed.strip()) or any(
+        re.match(rf"(?:in|into|to|with|as) .*\b{SOURCE_WORK}$", place.strip()) for place in places
+    )
+    return bool(of_source) and not re.match(rf"{LEAD}(?:move|put)\b", clause)
+
+
 def asks_for_source_work(message: str) -> bool:
-    """Whether the user asks to change the sources other than by a bake: a Task, a run mode, a named file, offline work."""
+    """Whether the user asks to change the sources other than by a bake: a Task, a mode, a named file, offline work."""
     if KEEPS_FILES.search(_plain(message)):
         return False
+    asked = False
     for sentence in sentences(message):
-        if not _instructs(sentence) or NOT_NOW.search(_normal(sentence)):
+        if not _instructs(sentence):
             continue
-        offline = OFFLINE.search(sentence)
-        clauses = _clauses(sentence)
-        for clause, _ in clauses:
-            own_refusal = NEGATION.search(OFFLINE.sub("", clause))
-            if own_refusal or re.match(r"(?:or|nor)\b", clause):
-                continue
-            undo = re.match(rf"{LEAD}(?:undo|revert)\b.*\b(?:bake|save|commit|{SOURCE_WORK}|{SOURCE_FILE})", clause)
-            wants = re.match(rf"^(?:\w+ )?i (?:want|need|would like) (?:an? |the ).*\b{SOURCE_WORK}\b", clause)
-            if undo or (wants and not re.search(r"\blive\b", clause)):
-                return True
-            if not re.match(rf"{LEAD}(?:{CHANGE}|work)\b", clause):
-                continue
-            if offline:
-                return True
-            if re.match(rf"{LEAD}work\b", clause) or re.search(r"(?<!is )\blive\b", clause):
-                continue
-            if TAKES_OUT.match(clause):
-                return True
-            if READS_FILE.search(clause):
-                continue
-            if re.search(SOURCE_FILE, clause):
-                return True
-            # What is changed, or what it is changed in, has to be the source work: "move the cart for the reach task" and
-            # "use the policy camera" change the cart and the view.
-            changed, *places = re.split(rf"(?={PREPOSITION}|\b(?:where|whose|called|named|to)\b)", clause)
-            if re.search(rf"\b{SOURCE_WORK}$", changed.strip()) or any(
-                re.match(rf"(?:in|into|to|with|as) .*\b{SOURCE_WORK}$", place.strip()) for place in places
-            ):
-                if not re.match(rf"{LEAD}(?:move|put)\b", clause):
-                    return True
-    return False
+        if SECOND_THOUGHTS.match(sentence):
+            asked = False
+        held = bool(NOT_NOW.search(_normal(sentence)) or PREVIEW.search(sentence))
+        offline = bool(OFFLINE.search(sentence))
+        for clause, refused in _clauses(OFFLINE.sub("", sentence)):  # "without a live session" refuses no change
+            if WITHDRAWS.search(clause):
+                asked = False
+            elif not refused and not held and _changes_source(clause, offline):
+                asked = True
+    return asked
 
 
 def main() -> int:
@@ -356,7 +425,7 @@ def main() -> int:
         "source": asks_for_source_work(message),
     }
     if args.words is not None:
-        answer["words"] = bool(answer["bake"]) and asks_to_save(args.words) and own_words(args.words, message)
+        answer["words"] = allows_words(args.words, message)
     print(json.dumps(answer))
     return 0
 

@@ -259,7 +259,7 @@ check_bake_taken() {
     run_dir="$(cat "$(run_file "$workflow")" 2>/dev/null || true)"
     : > "$(stop_asked_file "$workflow")"
     otherwise="repeat this stop: it will run, and report that the edits were discarded."
-    [[ ! -s "$STATE_DIR/user-message.txt" || -n "$(user_request stop)" ]] ||
+    [[ -n "$(user_request stop)" ]] ||
         otherwise="leave the session running and tell the user what failed."
     echo "bridge: $workflow was not stopped: the user asked to bake and nothing is saved yet. A stop now loses every" \
         "live edit. Run $(bake_steps "$workflow" "${run_dir:-<run dir>}"). If the bake cannot be done," \
@@ -283,6 +283,7 @@ status_bridge() {
 user_request() {
     local answer="$1" message="${2:-$STATE_DIR/user-message.txt}"
     [[ "$message" == "-" ]] && message=/dev/stdin
+    [[ -r "$message" ]] || return 1
     python3 -I "$ROOT/local-agent/user_request.py" "${@:3}" < "$message" |
         python3 -Ic 'import json, sys; answer = json.load(sys.stdin)[sys.argv[1]]; print(answer or "")' "$answer"
 }
@@ -305,9 +306,9 @@ unsaved_edits() {
 # answered by one stop: the edits made after the reopen, and the reopened scene once verified, are kept.
 check_stop_asked() {
     local workflow="$1" pid asked bake_dir answered=""
-    [[ "${I4H_LOCAL_AGENT:-}" == "1" && -s "$STATE_DIR/user-message.txt" ]] || return 0
+    [[ "${I4H_LOCAL_AGENT:-}" == "1" ]] || return 0
     pid="$(managed_pid "$workflow")" && kill -0 "$pid" 2>/dev/null || return 0
-    asked="$(user_request stop)" || asked=""  # a reader that fails allows nothing
+    asked="$(user_request stop)" || asked=""  # no recorded message, or a reader that fails, allows nothing
     if [[ -s "$(stopped_file "$workflow")" ]] && cmp -s "$STATE_DIR/user-message.id" "$(stopped_file "$workflow")"; then
         answered=1
     fi

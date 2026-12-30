@@ -629,6 +629,21 @@ def test_the_scene_the_user_asked_to_reopen_stays_open_once_verified(bridge_chec
     assert _bridge(root, "stop", "my_workflow").returncode == 0
 
 
+@pytest.mark.parametrize("message", [None, ""])
+def test_a_stop_without_a_recorded_message_keeps_unsaved_edits(bridge_checkout, live_pid, monkeypatch, message) -> None:
+    """No recorded user message is no permission to lose the user's edits (NVBug 7184853)."""
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    root, state, _ = bridge_checkout
+    (state / "my_workflow.pid").write_text(f"{live_pid}\n")
+    if message is not None:
+        (state / "user-message.txt").write_text(message)
+    (state / "live_edit.stamp").touch()
+    os.utime(state / "my_workflow.pid", (1, 1))
+    refused = _bridge(root, "stop", "my_workflow")
+    assert refused.returncode != 0 and "the user did not ask to stop" in refused.stderr
+    assert _alive(live_pid)
+
+
 def test_a_local_agent_stop_after_the_snapshot_runs_at_once(bridge_checkout, live_pid, monkeypatch) -> None:
     root, state, _ = bridge_checkout
     monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
