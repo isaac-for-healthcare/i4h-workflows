@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""The guard of a scaffold's saved items against what Python really does with them (NVBug 7184853)."""
+"""The guard of a scaffold's saved items: reading is free, a change needs a copy.deepcopy (NVBug 7184853)."""
 
 from __future__ import annotations
 
@@ -67,19 +67,50 @@ USES = [
     "for key, value in x.items():\n    if key == 'p': value[0] = 9",
 ]
 
-# Harmless, and refused all the same: which field a loop changes is not known from the code.
-CAUTIOUS = {
-    (reach, USES[-1]) for reach in ("{**ITEMS[0], 'p': list(ITEMS[0]['p'])}", "dict(ITEMS[0], p=list(ITEMS[0]['p']))")
-}
-
 
 @pytest.mark.parametrize("reach", REACHES)
-def test_the_guard_refuses_exactly_the_edits_that_change_a_saved_item(reach: str) -> None:
+def test_no_edit_that_changes_a_saved_item_is_allowed(reach: str) -> None:
     for use in USES:
         code = f"x = {reach.replace('ITEMS', 'AUTHORED_ITEMS')}\n{use}\n"
         names: dict = {}
         exec(SCENE, names)
         before = copy.deepcopy(names["AUTHORED_ITEMS"])
         exec(code, names)
-        harmless = names["AUTHORED_ITEMS"] == before and (reach, use) not in CAUTIOUS
-        assert guard.keeps_items(SCENE, SCENE + code) is harmless, code
+        assert names["AUTHORED_ITEMS"] == before or not guard.keeps_items(SCENE, SCENE + code), code
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "boxes = {}\nfor item in ITEMS:\n    boxes[item['name']] = item['p']\n",
+        "names = [i['name'] for i in ITEMS]\nnames.sort()\n",
+        "xyz = list(ITEMS[0]['p'])\nxyz[2] += 0.05\n",
+        "x, y, z = ITEMS[0]['p']\nz += 0.05\n",
+        "goal = dict(ITEMS[0])\ngoal['p'] = [0, 0, 1]\n",
+        "goal = {}\ngoal.update(ITEMS[0])\nitems = []\nitems.extend(ITEMS)\n",
+        "import copy\ngoal = copy.deepcopy(ITEMS[0])\ngoal['p'][2] += 0.05\ngoal['d']['k'].append(1)\n",
+        "class Task:\n    def __init__(self):\n        self.items = ITEMS\n        self.sizes = {}\n"
+        "    def reset(self):\n        for item in self.items:\n            self.sizes[item['name']] = item['p']\n",
+        "def table(items):\n    return next(i for i in items if i['name'] == 't')\nx = table(ITEMS)['p'][0]\n",
+        "def other(item):\n    item['x'] = 1\nfor item in ITEMS:\n    print(item)\n",
+    ],
+)
+def test_ordinary_task_code_may_use_the_saved_items(code: str) -> None:
+    assert guard.keeps_items(SCENE, SCENE + code.replace("ITEMS", "AUTHORED_ITEMS")), code
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "by = {}\nby.update((i['name'], i) for i in ITEMS)\nby['t']['p'] = 1\n",
+        "items = []\nitems[:] = [i for i in ITEMS]\nitems[0]['name'] = 'goal'\n",
+        "goal = {'p': ITEMS[0]['p']}\ngoal = {**goal, 'q': 1}\ngoal['p'][0] = 1\n",
+        "class Task:\n    def reset(self):\n        self.items[0]['p'] = 1\n"
+        "    def __init__(self):\n        self.items = list(ITEMS)\n",
+        "def f():\n    for item in ITEMS:\n        item['p'][0] = 1\n",
+        "pos = ITEMS[0]['p']\npos += [1]\n",
+        "[i.update(name='x') for i in ITEMS]\n",
+    ],
+)
+def test_a_change_through_another_name_is_refused(code: str) -> None:
+    assert not guard.keeps_items(SCENE, SCENE + code.replace("ITEMS", "AUTHORED_ITEMS")), code

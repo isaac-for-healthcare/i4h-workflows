@@ -174,7 +174,7 @@ export function sceneSourceRefusal(paths, root, turn, args = {}) {
         "written only by scripts/apply_authored_snapshot.py after the user's bake (bridge.sh bake, export-scene, " +
         "authoring_info.py snapshot). Never write them by hand; if the helper refuses, do what its message says or report it. " +
         "To wire a Task the user asked for, edit the scene class and leave AUTHORED_ITEMS exactly as it is: this works while " +
-        "the scene is open.";
+        "the scene is open. The class may read the items; to change something taken from them, change a copy.deepcopy of it.";
     }
     if (!turn.baked.has(scene) && !turn.sourceWork) return `i4h scene guard: ${scene} is open live and the user has not asked to bake, save ` +
       "or persist in this message; its sources stay unchanged. Report the live result and wait.";
@@ -604,7 +604,9 @@ export function sceneRecord(log, skills = [], changed = null, asked = "", early 
   const savedJoints = new Map(log.filter((entry) => entry.op === "verify-bake" && entry.seen.some((line) => /^verify_bake (?:passed|FAILED) /.test(line)))
     .map((entry) => [entry.prim, entry.seen.filter((line) => /^bake_joints /.test(line))]));
   // "NOT FINISHED" was said at a stop: a comparison that finished since answers it.
-  const at = (pattern) => log.findLastIndex((entry) => entry.seen.some((line) => pattern.test(line)));
+  // Commands of one call share its lines, so the place within them counts too.
+  const at = (pattern) => Math.max(-1, ...log.map((entry, index) => [index, entry.seen.findLastIndex((line) => pattern.test(line))])
+    .filter(([, line]) => line >= 0).map(([index, line]) => index * 1e6 + line));
   const compared = at(/^verify_bake (?:passed|FAILED) /) > at(/^bridge: NOT FINISHED/);
   const bridge = find(/^(?:bridge: (?:ready|stopped|no managed|not ready|baked session|NOT FINISHED|the bake of|\S+ was not stopped)|\[bridge\] (?:launching scene=|continuing the interrupted start of scene=|READY|FAILED))/)
     .filter((line) => !(compared && line.startsWith("bridge: NOT FINISHED")));

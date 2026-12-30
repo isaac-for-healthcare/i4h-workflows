@@ -1453,9 +1453,7 @@ test("a scaffold open live can be read, checked and given the Task the user aske
   await run("write", { filePath: scene, content: `${wired}\n\nclass MyWorkflow:\n    task = ReachTask\n` });
   // working on a copy leaves the saved items alone
   for (const copy of ['xyz = list(AUTHORED_ITEMS[0]["position_m"])\nxyz[2] += 0.05\n', 'names = [i["name"] for i in AUTHORED_ITEMS]\nnames.sort()\n',
-    'items = [i.copy() for i in AUTHORED_ITEMS]\nitems[0]["name"] = "goal"\nfor item in items:\n    item["color"] = 1\n',
-    'by_name = dict((i["name"], i.copy()) for i in AUTHORED_ITEMS)\nby_name["table"]["x"] = 1\n',
-    'for n, i in enumerate([i.copy() for i in AUTHORED_ITEMS]):\n    i["n"] = n\n'])
+    'goal = copy.deepcopy(AUTHORED_ITEMS[0])\ngoal["position_m"][2] += 0.05\n'])
     await run("write", { filePath: scene, content: `${wired}\n${copy}` });
   for (const alias of ['by_name = dict((i["name"], i) for i in AUTHORED_ITEMS)\nby_name["table"]["x"] = 1\n',
     'by_name = {i["name"]: i for i in AUTHORED_ITEMS}\nby_name["table"]["x"] = 1\n', 'first = {"t": AUTHORED_ITEMS[0]}\nfirst["t"]["x"] = 1\n',
@@ -1825,6 +1823,10 @@ test("the record follows edits, stops and starts in their order (NVBug 7074730)"
   const verified = entry("live_scene_edit.py", "verify-bake", "verify_bake passed items=1 mismatches=0 report=r");
   assert.match(sceneRecord([edit("/A"), left], [], []), /NOT FINISHED/);
   assert.doesNotMatch(sceneRecord([edit("/A"), left, start, verified], [], []), /NOT FINISHED/);
+  // stop, start and verify-bake in one call share its lines
+  const all = [...left.lines, "[bridge] READY scene=w", ...verified.lines];
+  const call = [left, start, verified].map((each, index) => ({ ...each, seen: all, lines: index ? [] : all }));
+  assert.doesNotMatch(sceneRecord([edit("/A"), ...call], [], []), /NOT FINISHED/);
   const chained = (scene) => ({ ...run(scene), chained: true });
   assert.match(sceneRecord([edit("/A"), chained("a"), chained("b")], [], []), /run b \(exit 0; its own result is not known: see the first/);
   // "run a || run b": the second never ran
