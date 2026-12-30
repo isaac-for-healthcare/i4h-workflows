@@ -554,7 +554,16 @@ export function sceneRecord(log, skills = [], changed = null, asked = "", early 
     [early && (early.length ? `NOT only during the bake: changed before it: ${listed(early)}` : "none had changed when the bake started"),
       late && (late.length ? `NOT only during the bake: changed after verify-bake: ${listed(late)}` : "none changed after verify-bake"),
       early && late && !early.length && !late.length && "so they changed only during the bake"].filter(Boolean).map((text) => `; ${text}`).join("");
-  const lost = find(/^bridge: the bake the user asked for was not taken: /).length ? "; NOT saved: the session was stopped before the bake was taken, so its live edits are lost" : "";
+  // A bake lost with its session may be repeated: only one with no later apply of that scene is still not saved (WF-AI-023
+  // at 5e70d978 was saved and verified, and its record said the edits were lost).
+  const printed = find(/^(?:bridge: the bake the user asked for was not taken: |apply_authored_snapshot applied: )/);
+  const drops = printed.flatMap((line, at) => {
+    const dropped = line.match(/^bridge: .* live edits of (\S+) are discarded/)?.[1];
+    return dropped ? [printed.slice(at + 1).some((later) => later.startsWith("apply_") && later.includes(`/${dropped}.`))] : [];
+  });
+  const lost = !drops.length ? "" : drops.every(Boolean) ?
+    "; a first try was not saved (its session was stopped before the bake was taken); a later bake of the scene was applied" :
+    "; NOT saved: the session was stopped before the bake was taken, so its live edits are lost";
   const unbaked = !changed ? "" : changed.length ? "; sources changed without a bake (see Owning sources)" : "; edits stay live, sources unchanged";
   return [RECORD_HEADER,
     `- Skills used: ${skills.length ? skills.join(", ") : "none recorded"}.`,

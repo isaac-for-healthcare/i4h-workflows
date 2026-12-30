@@ -1547,6 +1547,15 @@ test("the record says when an authorized bake was lost and when a start was cut 
   const text = await record();
   assert.match(text, /Persistence: authorized by the user's words "Bake all changes and stop\."; NOT saved: the session was stopped before the bake was taken/);
   assert.match(text, /Stop: bridge: stopped scene=w\./);
+  // at 5e70d978 the edits were made again and baked: the record must not call them lost. A bake of another scene saves nothing.
+  const apply = (scene) => ran(`arena/.venv/bin/python scripts/apply_authored_snapshot.py ${scene} runs/x/live_scene.json`,
+    `apply_authored_snapshot applied: 1 authored items to arena/i4h_arena/scenes/${scene}.py`);
+  await apply("other_w");
+  assert.match(await record(), /; NOT saved: /);
+  await apply("w");
+  const saved = await record();
+  assert.match(saved, /; a first try was not saved \(.*\); a later bake of the scene was applied\./);
+  assert.doesNotMatch(saved, /NOT saved/);
 });
 
 test("a turn that only changed sources ends with the record (NVBug 7074730)", () => {
