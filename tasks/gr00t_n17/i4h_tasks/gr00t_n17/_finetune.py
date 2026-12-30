@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import importlib
 import logging
-import os
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -19,6 +18,8 @@ from typing import Literal, NoReturn
 
 import torch
 import tyro
+
+from i4h_common.training import pin_training_gpus
 
 logger = logging.getLogger("i4h_tasks.gr00t_n17.train")
 
@@ -242,10 +243,10 @@ def run(cfg: TrainConfig) -> int:
         raise SystemExit("--dataset-path is required")
     # The launcher is one process: with several GPUs visible, the Hugging Face Trainer wraps
     # the model in nn.DataParallel, whose replicas have no parameters for GR00T's `device`
-    # property (StopIteration at step 0). Pin one GPU before the first CUDA query unless the
-    # caller chose, as the N1.5 trainer does; the launcher inherits it.
+    # property (StopIteration at step 0). Pin one GPU before the first CUDA query, the first of
+    # the caller's list when there is one, as the N1.5 trainer does; the launcher inherits it.
     if cfg.num_gpus == 1:
-        os.environ.setdefault("CUDA_VISIBLE_DEVICES", "0")
+        pin_training_gpus(1)
     available_gpus = torch.cuda.device_count() if torch.cuda.is_available() else 1
     if cfg.num_gpus > available_gpus:
         raise SystemExit(f"requested {cfg.num_gpus} GPUs but only {available_gpus} available")

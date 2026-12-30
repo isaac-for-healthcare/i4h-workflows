@@ -25,6 +25,12 @@ def test_pin_single_gpu_preserves_explicit_selection(monkeypatch) -> None:
     assert os.environ["CUDA_VISIBLE_DEVICES"] == "1"
 
 
+def test_pin_single_gpu_cuts_a_longer_list(monkeypatch) -> None:
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "6,7")
+    _pin_single_gpu()
+    assert os.environ["CUDA_VISIBLE_DEVICES"] == "6"
+
+
 def _train_argv(*extra: str) -> list[str]:
     return ["--task", "gr00t_n15/scissor_pick_and_place", "--dataset", "lerobot/svla_so101_pickplace", *extra]
 

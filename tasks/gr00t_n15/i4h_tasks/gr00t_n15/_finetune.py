@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from i4h_common.training import default_base_model, task_default, train_default
+from i4h_common.training import default_base_model, pin_training_gpus, task_default, train_default
 
 logger = logging.getLogger("i4h_tasks.gr00t_n15.train")
 #: Set by the CLI before TrainConfig is instantiated.
@@ -250,7 +250,7 @@ def _available_gpus() -> int:
 
 def _pin_single_gpu() -> None:
     """Prevent Transformers from silently enabling incompatible DataParallel."""
-    os.environ.setdefault("CUDA_VISIBLE_DEVICES", "0")
+    pin_training_gpus(1)
 
 
 def _torchrun_command(cfg: TrainConfig, *, module: str | None = None) -> list[str]:
