@@ -1088,14 +1088,15 @@ LEADING_VERDICT = re.compile(r"^\W*(?:verdict\W{0,6})?(MATCH|MISMATCH)[*_`]*\s*[
 
 
 NOTHING_WRONG = re.compile(
-    r"\b(?:no|not an?|without(?: an?| any)?)(?: \w+)? mismatch\b|"
+    r"\b(?:no|not an?|without(?: an?| any)?)(?: \w+)? mismatch\b|\bno missing\b|"
     r"\b(?:nothing|none|no (?:\w+ ){0,2}?(?:objects?|items?|parts?|elements?))"
     r"(?: (?:is|are|seems?|appears?(?: to be)?))? missing\b",
     re.IGNORECASE,
 )
 CONTRADICTS_MATCH = re.compile(
     r"\bmismatch\b|\b(?:no|not(?: an?)?|cannot|(?:do|does|did|ca)n['\u2019]t)(?: \w+)? match\b|\bmissing\b|"
-    r"\b(?:is|are) (?:gone|absent|not (?:visible|present|there))\b|\bno longer\b",
+    r"\b(?:is|are) (?:gone|absent|not (?:visible|present|there))\b|\bno longer\b|"
+    r"\bonly (?:in |visible in )?(?:the )?(?:first|second|image [12]|live|reopened)\b",
     re.IGNORECASE,
 )
 

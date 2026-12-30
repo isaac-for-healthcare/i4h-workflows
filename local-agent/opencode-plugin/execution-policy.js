@@ -73,7 +73,9 @@ const REFUSED = new RegExp("\\b(?:not|never|no|without|neither|nor|avoid|skip|in
   "confirm)\\b|n't\\b|\\b(?:dont|cannot)\\b|\\b(?:stop|pause|hold)\\b.*\\bbefore\\b");
 const ALREADY_DONE = /\b(?:the|a|an|my|our|this|that|last|previously|already|was|were|been|i|we|you|they) $/;
 // "before" after an article names a thing ("the before screenshot"), elsewhere it starts another part of the sentence
-const WORD = `(?:(?:the|a|an|my|our) (?:before|after)\\b|(?:this|that) (?:before|after)(?= ${OTHER_TARGET}\\b)|` +
+// "this before screenshot", "before and after viewport screenshots", but not "this before taking screenshots"
+const SHOTS = `(?= (?!(?:\\w+ing|the|a|an|any|each|every)\\b)(?:[\\w'-]+ ){0,3}?${OTHER_TARGET}\\b)`;
+const WORD = `(?:(?:the|a|an|my|our) (?:before|after)\\b|(?:this|that) (?:before|after)${SHOTS}|` +
   "(?!(?:in|into|to|onto|from|of|for|with|on|at|under|by|before|after|while|when|once)\\b)[\\w'-]+)";
 const UNRELATED = new RegExp(`^(?: ${WORD}){0,4}? ${OTHER_TARGET}\\b`);
 
@@ -81,7 +83,7 @@ export function asksToPersist(words) {
   const text = unescape(words).replace(/["`\\]/g, "").toLowerCase().replace(/[ \t\r\f\v]+/g, " ");
   for (const raw of text.split(/(?<=[.!?])\s+|\n+/)) {
     const sentence = raw.replace(/^[\s\-*+.,;:]+/, "").trim().replaceAll("go ahead and ", "go ahead ")
-      .replace(new RegExp(`\\bbefore and after(?= ${OTHER_TARGET}\\b)`, "g"), "both");
+      .replace(new RegExp(`\\bbefore and after${SHOTS}`, "g"), "both");
     if ((sentence.endsWith("?") && !POLITE.test(sentence)) || QUESTION.test(sentence)) continue;
     let negated = false, carried = false;  // "do not move the cube or save it", "don't bake, save or persist it"
     for (const part of sentence.split(/[,;:]|\b(?=(?:but|then|and|or|nor)\b)/)) {
@@ -168,7 +170,9 @@ const NAMES_FILE = /\.(?:py|ya?ml)\b/;
 // A file to change: the clause asks for a change and does not only take something from the file ("Use g1_cart.py as a
 // reference.", "Use the pose from g1_cart.py.").
 const POINTS_TO_FILE = new RegExp("\\bas (?:an? |the |your )?(?:reference|example|guide|template|model|basis)\\b|" +
-  "\\b(?:from|like|see|read|than|per|follow(?:ing)?|copy|match(?:ing)?|based on|look at|compare|inspect|open|check|show) (?:\\S+ ){0,4}?\\S*\\.(?:py|ya?ml)\\b|" +
+  "(?<!\\b(?:remove|delete|drop)\\b[^,;]*)\\bfrom (?:\\S+ ){0,4}?\\S*\\.(?:py|ya?ml)\\b|" +
+  "^\\s*(?:please )?(?:(?:can|could) you )?(?:show|explain|tell|describe|list|print|read|see|look|inspect|open|check|compare|find|how|what|where|why|which)\\b|" +
+  "\\b(?:like|see|read|than|per|follow(?:ing)?|copy|match(?:ing)?|based on|look at|compare|inspect|open|check|show) (?:\\S+ ){0,4}?\\S*\\.(?:py|ya?ml)\\b|" +
   "^\\s*(?:please )?(?:use|run) (?:the )?[\\w./-]+\\.(?:py|ya?ml)\\b");
 const CHANGES = new RegExp("\\b(?:add|adjust|change|connect|create|define|delete|edit|fix|implement|insert|make|modify|move|patch|" +
   "put|refactor|register|remove|rename|replace|revert|rewrite|set|undo|update|use|wire|write)\\b");
@@ -176,6 +180,8 @@ const CHANGES = new RegExp("\\b(?:add|adjust|change|connect|create|define|delete
 // Whether the message asks for work in the sources other than a bake: a Task, a run mode, a named file, offline work.
 export function asksForSourceWork(userText) {
   const text = unescape(userText).toLowerCase();
+  // "Show me how ... Do not change any files."
+  if (/\b(?:not|never|don't|without) (?:chang|edit|modify|touch|writ)\w* (?:any |the |any of the )?(?:files?|sources?|code|anything)\b/.test(text)) return false;
   if (ASKS_OFFLINE.test(text)) return true;
   const clauses = text.split(/[!?;,](?=\s|$)|\.(?=\s|["']|$)|\n+|\b(?:but|then|and)\b/)
     .filter((clause) => !NEGATES.test(clause) && !(NAMES_FILE.test(clause) && (POINTS_TO_FILE.test(clause) || !CHANGES.test(clause))));

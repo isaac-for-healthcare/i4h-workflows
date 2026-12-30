@@ -303,24 +303,29 @@ KEEP = re.compile(r"\b(?:leave|keep)\b[^.!?\n]*\b(?:running|open|alive|up)\b")
 REOPEN = re.compile(r"\b(?:re-?open|restart|start (?:it |the \w+ )?again|fresh (?:\w+ )?(?:process|session|simulator))\b")
 text = open(sys.argv[1], encoding="utf-8").read().lower().replace("\u2019", "'")
 text = re.sub(r"[ \t]+", " ", re.sub(r'["`\\\u201c\u201d]', "", text))
-clauses = [
-    clause.strip(" -*")
-    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text)
-    if not (sentence.endswith("?") and not re.match(r"(?:please )?(?:can|could|would|will) you\b", sentence))
-    for clause in re.split(r"[.!?;:,]|\b(?:and|but|then)\b", sentence)
-]
-if any(STOP.search(clause) for clause in clauses):
-    if REOPEN.search(text):
-        print("reopen")
-    elif not KEEP.search(text):
-        print("stop")
+asked, reopen = False, False
+for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
+    if sentence.endswith("?") and not re.match(r"(?:please )?(?:can|could|would|will) you\b", sentence):
+        continue
+    refused = False  # "Don't stop and restart it": the negation reaches over "and"
+    for part in re.split(r"([.!?;:,]|\b(?:and|but|then|or)\b)", sentence):
+        if re.fullmatch(r"[.!?;:,]|but|then", part):
+            refused = False
+        refused = refused or bool(re.search(r"\b(?:not|never|dont|without)\b|n't\b", part)) and not STOP.search(part.strip(" -*"))
+        if not refused:
+            asked = asked or bool(STOP.search(part.strip(" -*")))
+            reopen = reopen or bool(REOPEN.search(part))
+if asked and reopen:
+    print("reopen")
+elif asked and not KEEP.search(text):
+    print("stop")
 PY
 }
 
 # Whether the session holds live edits newer than its snapshot (or than its start, without one).
 unsaved_edits() {
-    local workflow="$1" since
-    since="$(cat "$(run_file "$workflow")" 2>/dev/null || true)/live_scene.json"
+    local workflow="$1" since="$STATE_DIR/$1.export"  # the export's receipt, whatever the snapshot is called
+    [[ -f "$since" ]] || since="$(cat "$(run_file "$workflow")" 2>/dev/null || true)/live_scene.json"
     if [[ ! -s "$(baked_file "$workflow")" ]]; then
         since="$(pid_file "$workflow")"
     elif [[ ! -f "$since" ]]; then
@@ -467,7 +472,9 @@ REFUSED = re.compile(
 DONE = re.compile(r"\b(?:the|a|an|my|our|this|that|last|previously|already|was|were|been|i|we|you|they) $")
 ASKS = re.compile(rf"\b{VERB}\b")
 # "before" after an article names a thing ("the before screenshot"), elsewhere it starts another part of the sentence
-WORD = rf"(?:(?:the|a|an|my|our) (?:before|after)\b|(?:this|that) (?:before|after)(?= {OTHER}\b)|(?!{PREPOSITION}\b)[\w'-]+)"
+# "this before screenshot", "before and after viewport screenshots", but not "this before taking screenshots"
+SHOTS = rf"(?= (?!(?:\w+ing|the|a|an|any|each|every)\b)(?:[\w'-]+ ){{0,3}}?{OTHER}\b)"
+WORD = rf"(?:(?:the|a|an|my|our) (?:before|after)\b|(?:this|that) (?:before|after){SHOTS}|(?!{PREPOSITION}\b)[\w'-]+)"
 UNRELATED = re.compile(rf"^(?: {WORD}){{0,4}}? {OTHER}\b")
 
 text = sys.argv[1].replace("\u2018", "'").replace("\u2019", "'")
@@ -475,7 +482,7 @@ text = re.sub(r"[ \t\r\f\v]+", " ", re.sub(r'["`\u201c\u201d\\]', "", text).lowe
 for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
     sentence = re.sub(r"^[\s\-*+.,;:]+", "", sentence).strip()
     sentence = sentence.replace("go ahead and ", "go ahead ")
-    sentence = re.sub(rf"\bbefore and after(?= {OTHER}\b)", "both", sentence)
+    sentence = re.sub(rf"\bbefore and after{SHOTS}", "both", sentence)
     polite = POLITE.search(sentence)
     if (sentence.endswith("?") and not polite) or QUESTION.search(sentence):
         continue

@@ -21,7 +21,8 @@
     "Save the scene before taking screenshots.",
     "Save the scene before the screenshot.",
     "Save this before taking a screenshot.",
-    "Save the scene before and after taking screenshots."
+    "Save the scene before and after taking screenshots.",
+    "Save this before the screenshot."
   ],
   "does_not_ask": [
     "Add a blue cube to my_workflow.",
@@ -59,6 +60,7 @@
     "Save the scene image.",
     "Save the before screenshot.",
     "Save before and after screenshots.",
-    "Save this “before” screenshot."
+    "Save this “before” screenshot.",
+    "Save before and after viewport screenshots."
   ]
 }
