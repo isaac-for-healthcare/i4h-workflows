@@ -625,6 +625,26 @@ def test_a_stop_says_when_the_reopened_bake_was_never_compared(bridge_checkout, 
     ) is not verified
 
 
+def test_a_stop_and_the_status_name_the_comparison_an_applied_bake_still_needs(bridge_checkout, live_pid) -> None:
+    """WF-AI-023 at 0f520539: "bake all changes and stop" ended at the stop, with the saved scene never compared."""
+    root, state, run_dir = bridge_checkout
+    (state / "my_workflow.pid").write_text(f"{live_pid}\n")
+    (state / "my_workflow.baked").write_text("Bake it.\n")
+    (state / "my_workflow.applied").write_text(f"{run_dir}\n")
+    for name in ("live_scene.json", "bake_request.txt"):
+        (run_dir / name).write_text("{}\n")
+    steps = "bridge.sh start my_workflow, then arena/.venv/bin/python scripts/live_scene_edit.py verify-bake"
+    for command in ("stop", "status"):
+        said = _bridge(root, command, "my_workflow").stdout
+        assert "NOT FINISHED" in said and steps in said, said
+    # compared, whatever it found, or not applied yet: neither is an open comparison
+    (run_dir / "verify_bake.json").write_text('{"verified": false, "visual_checks": []}\n')
+    assert "NOT FINISHED" not in _bridge(root, "status", "my_workflow").stdout
+    (run_dir / "verify_bake.json").unlink()
+    (state / "my_workflow.applied").unlink()
+    assert "NOT FINISHED" not in _bridge(root, "status", "my_workflow").stdout
+
+
 def test_the_scene_the_user_asked_to_reopen_stays_open_once_verified(bridge_checkout, live_pid, monkeypatch) -> None:
     root, state, run_dir = bridge_checkout
     monkeypatch.setenv("I4H_LOCAL_AGENT", "1")

@@ -571,11 +571,12 @@ export function sceneRecord(log, skills = [], changed = null, asked = "", early 
   const applied = find(/^apply_authored_snapshot (?:applied|would apply):/);
   const refusedApply = find(/^apply_authored_snapshot: /);
   const tests = log.filter((entry) => entry.tool === "tests");
+  const ranAll = (entry) => entry.chained && entry.exit === 0 && !entry.piped && !entry.nested && !entry.background;
   const rollouts = log.filter((entry) => entry.tool === "rollout").map((entry, _, runs) => {
     // Runs of one call share its output, and a summary does not name its run: they are given once, for all of them.
     const same = runs.filter((other) => other.seen === entry.seen);
     const counts = entry.seen.filter((line) => /\d+\/\d+ episodes succeeded/.test(line));
-    const result = same.length === 1 || !counts.length ? counts.at(-1) : "its own result, and whether it ran, is not known: " +
+    const result = same.length === 1 || !counts.length ? counts.at(-1) : `its own result${ranAll(entry) ? "" : ", and whether it ran,"} is not known: ` +
       (same[0] === entry ? `the call lists ${same.length} runs and printed ${counts.length} result${counts.length > 1 ? "s" : ""}: ${counts.join(" | ")}` : "see the first run of the call");
     return `${entry.command} ${result ? outcome(entry).replace(/\)$/, `; ${result})`) : outcome(entry)}`;
   });
@@ -602,7 +603,7 @@ export function sceneRecord(log, skills = [], changed = null, asked = "", early 
   // What the last finished verify-bake of each scene found about each robot's saved joints.
   const savedJoints = new Map(log.filter((entry) => entry.op === "verify-bake" && entry.seen.some((line) => /^verify_bake (?:passed|FAILED) /.test(line)))
     .map((entry) => [entry.prim, entry.seen.filter((line) => /^bake_joints /.test(line))]));
-  const bridge = find(/^(?:bridge: (?:ready|stopped|no managed|not ready|baked session|the bake of|\S+ was not stopped)|\[bridge\] (?:launching scene=|continuing the interrupted start of scene=|READY|FAILED))/);
+  const bridge = find(/^(?:bridge: (?:ready|stopped|no managed|not ready|baked session|NOT FINISHED|the bake of|\S+ was not stopped)|\[bridge\] (?:launching scene=|continuing the interrupted start of scene=|READY|FAILED))/);
   const stopped = find(/^bridge: stopped scene=/);
   // The state each scene was left in: a start after a stop (the reopen) leaves a session running again.
   const sessions = new Map();

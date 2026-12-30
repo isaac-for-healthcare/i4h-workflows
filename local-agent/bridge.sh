@@ -289,6 +289,21 @@ check_bake_taken() {
     return 1
 }
 
+# WF-AI-023 at 0f520539 (NVBug 7184853): asked to "bake all changes and stop", the agent applied the bake, ran the tests,
+# stopped, asked for the status and reported, with the saved scene never compared. Both answers now name what is left.
+compare_applied_bake() {
+    local workflow="$1" bake_dir="$2" unverified
+    [[ -s "$(applied_file "$workflow")" ]] && has_bake "$bake_dir" || return 1
+    unverified="$(bake_unverified "$bake_dir")"
+    # a comparison that finished and found a difference is another matter
+    [[ "$unverified" == "is not verified" || "$unverified" == *"stopped before the camera comparison finished"* ]] || return 1
+    echo "bridge: NOT FINISHED: the bake of $workflow is in the sources, but the saved scene was never compared with the" \
+        "live one. Before your reply, run ./local-agent/bridge.sh start $workflow, then" \
+        "arena/.venv/bin/python scripts/live_scene_edit.py verify-bake --workflow $workflow --snapshot" \
+        "$bake_dir/live_scene.json --check 'Does the reopened scene show the same objects in the same places as the live one?'," \
+        "then ./local-agent/bridge.sh stop $workflow if the user asked to stop, and report the verdict"
+}
+
 status_bridge() {
     local workflow="$1" pid start_lock
     validate_workflow "$workflow"
@@ -307,6 +322,7 @@ status_bridge() {
         return
     fi
     echo "bridge: not ready scene=$workflow"
+    compare_applied_bake "$workflow" "$(cat "$(run_file "$workflow")" 2>/dev/null || true)" || true
     return 1
 }
 
@@ -402,6 +418,7 @@ stop_bridge() {
             "(its grant lasts until the next start)"
     fi
     if [[ -n "$baked" && -n "$run_dir" && -f "$run_dir/live_scene.json" ]]; then
+        ! compare_applied_bake "$workflow" "$run_dir" || return 0
         echo "bridge: baked session; once its sources are edited and tested, reopen once with" \
             "./local-agent/bridge.sh start $workflow and run arena/.venv/bin/python scripts/live_scene_edit.py" \
             "verify-bake --workflow $workflow --snapshot $run_dir/live_scene.json --check 'Does the reopened scene show the same objects in the same places as the live one?'"

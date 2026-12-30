@@ -1454,8 +1454,13 @@ test("a scaffold open live can be read, checked and given the Task the user aske
   // working on a copy leaves the saved items alone
   for (const copy of ['xyz = list(AUTHORED_ITEMS[0]["position_m"])\nxyz[2] += 0.05\n', 'names = [i["name"] for i in AUTHORED_ITEMS]\nnames.sort()\n',
     'items = [i.copy() for i in AUTHORED_ITEMS]\nitems[0]["name"] = "goal"\nfor item in items:\n    item["color"] = 1\n',
+    'by_name = dict((i["name"], i.copy()) for i in AUTHORED_ITEMS)\nby_name["table"]["x"] = 1\n',
     'for n, i in enumerate([i.copy() for i in AUTHORED_ITEMS]):\n    i["n"] = n\n'])
     await run("write", { filePath: scene, content: `${wired}\n${copy}` });
+  for (const alias of ['by_name = dict((i["name"], i) for i in AUTHORED_ITEMS)\nby_name["table"]["x"] = 1\n',
+    'by_name = {i["name"]: i for i in AUTHORED_ITEMS}\nby_name["table"]["x"] = 1\n', 'first = {"t": AUTHORED_ITEMS[0]}\nfirst["t"]["x"] = 1\n',
+    'pairs = [(i["name"], i) for i in AUTHORED_ITEMS]\nfor name, item in pairs:\n    item["name"] = name + "_goal"\n'])
+    await assert.rejects(run("write", { filePath: scene, content: `${wired}\n${alias}` }), /leave AUTHORED_ITEMS exactly as it is/, alias);
   for (const content of [`${wired}\n[i.update(name="cart") for i in AUTHORED_ITEMS]\n`, `${wired}\nitems = [i.copy() for i in AUTHORED_ITEMS]\nitems[0]["size"][0] = 1\n`, `${wired}\ntables = list(AUTHORED_ITEMS)\ntables[0]["name"] = "cart"\n`, wired.replace(",)\n", ",) + ({},)\n"), `${wired}\nAUTHORED_ITEMS[0]["name"] = "cart"\n`, `${wired}\nAUTHORED_ITEMS[0].update(name="cart")\n`,
     `${wired}\nfor item in AUTHORED_ITEMS:\n    item["name"] = "cart"\n`, `${wired}\ntable = AUTHORED_ITEMS[0]\ntable.update(name="cart")\n`,
     `${wired}\ndef f():\n    for n, item in enumerate(AUTHORED_ITEMS):\n        item["size"].append(n)\n`,
@@ -1815,6 +1820,8 @@ test("the record follows edits, stops and starts in their order (NVBug 7074730)"
   const run = (scene) => ({ ...entry("rollout", scene, ""), seen, lines: [], command: `run ${scene}` });
   const both = sceneRecord([edit("/A"), run("a"), run("b")], [], []);
   assert.match(both, /run a \(exit 0; its own result, and whether it ran, is not known: the call lists 2 runs and printed 2 results: 1\/1 episodes succeeded \| 0\/1 episodes succeeded\); run b \(exit 0; its own result, and whether it ran, is not known: see the first run of the call\)/);
+  const chained = (scene) => ({ ...run(scene), chained: true });
+  assert.match(sceneRecord([edit("/A"), chained("a"), chained("b")], [], []), /run b \(exit 0; its own result is not known: see the first/);
   // "run a || run b": the second never ran
   const once = ["1/1 episodes succeeded"];
   assert.match(sceneRecord([edit("/A"), { ...run("a"), seen: once }, { ...run("b"), seen: once }], [], []), /the call lists 2 runs and printed 1 result: 1\/1 episodes succeeded\); run b \(exit 0; its own result, and whether it ran, is not known/);

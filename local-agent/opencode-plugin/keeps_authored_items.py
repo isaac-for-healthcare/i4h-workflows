@@ -51,7 +51,8 @@ def _assignments(tree: ast.Module) -> list[str]:
 # A saved item (or a part of one) under any name must not be changed in place; a copy may be. So a value is known by how
 # many new containers lie around the saved part: 0 is saved itself, 1 a copy such as ``list(item["position_m"])`` whose
 # elements are saved, 2 a list of copies. ``None`` has nothing to do with the saved items.
-COLLECTS = {"dict", "enumerate", "filter", "iter", "list", "reversed", "set", "sorted", "tuple", "zip"}
+COLLECTS = {"filter", "iter", "list", "reversed", "set", "sorted", "tuple"}
+PAIRS = {"enumerate", "zip"}
 COMPREHENSIONS = ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp
 SCOPES = ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | ast.ClassDef | COMPREHENSIONS
 
@@ -79,22 +80,36 @@ def _depth(node: ast.AST | None, names: dict[str, int]) -> int | None:
     if isinstance(node, ast.Tuple | ast.List):
         held = _least(_depth(item, names) for item in node.elts)
         return None if held is None else held + 1
-    if isinstance(node, ast.GeneratorExp | ast.ListComp):
+    if isinstance(node, ast.Dict):
+        held = _least(_depth(value, names) for value in node.values)
+        return None if held is None else held + 1
+    if isinstance(node, COMPREHENSIONS):
         inner = dict(names)
         for loop in node.generators:
             _bind(loop.target, _inside(_depth(loop.iter, inner)), inner)
-        held = _depth(node.elt, inner)
+        held = _depth(node.value if isinstance(node, ast.DictComp) else node.elt, inner)
         return None if held is None else held + 1
     if isinstance(node, ast.Call):
         if isinstance(node.func, ast.Name):
+            pairs = node.args[0] if node.func.id == "dict" and node.args else None
+            if isinstance(pairs, ast.GeneratorExp | ast.ListComp) and isinstance(pairs.elt, ast.Tuple):
+                key, *value = pairs.elt.elts  # read as {key: value for ...}: a key is no part of what the dict holds
+                if len(value) == 1:
+                    return _depth(ast.DictComp(key=key, value=value[0], generators=pairs.generators), names)
             given = _least(_depth(value, names) for value in node.args)
-            if given is None or node.func.id not in COLLECTS | {"next"}:
+            if given is None:
                 return None
-            return _inside(given) if node.func.id == "next" else max(given, 1)
+            if node.func.id in PAIRS:
+                return _inside(given) + 2
+            if node.func.id == "dict":  # of another dict, or of (key, value) pairs, which lie one layer deeper
+                return _inside(_inside(given)) + 1
+            return _inside(given) if node.func.id == "next" else max(given, 1) if node.func.id in COLLECTS else None
         if isinstance(node.func, ast.Attribute):
             given = _depth(node.func.value, names)
             if given is None or node.func.attr not in {"get", "copy", "items", "values"}:
                 return None
+            if node.func.attr == "items":
+                return _inside(given) + 2
             return _inside(given) if node.func.attr == "get" else max(given, 1)
     return None
 
@@ -105,13 +120,10 @@ def _bind(target: ast.AST, depth: int | None, names: dict[str, int]) -> None:
     if isinstance(target, ast.Name):
         names[target.id] = min(names.get(target.id, depth), depth)
     elif isinstance(target, ast.Tuple | ast.List):
-        # the tuples of enumerate, zip and items() are not counted as a layer, so their parts are as deep as they are
-        for name in _names(target):
-            names[name] = min(names.get(name, depth), depth)
-
-
-def _names(target: ast.AST) -> set[str]:
-    return {node.id for node in ast.walk(target) if isinstance(node, ast.Name)}
+        for part in target.elts:
+            _bind(part, _inside(depth), names)
+    elif isinstance(target, ast.Starred):
+        _bind(target.value, depth, names)
 
 
 def _own_nodes(scope: ast.AST) -> list[ast.AST]:
@@ -134,8 +146,7 @@ def _alias_changes(scope: ast.AST, outer: dict[str, int]) -> int:
         for node in nodes:
             if isinstance(node, ast.Assign):
                 for target in node.targets:
-                    depth = _depth(node.value, names)
-                    _bind(target, depth if isinstance(target, ast.Name) else _inside(depth), names)
+                    _bind(target, _depth(node.value, names), names)
             elif isinstance(node, ast.AnnAssign | ast.NamedExpr):
                 _bind(node.target, _depth(node.value, names), names)
             elif isinstance(node, ast.For | ast.AsyncFor | ast.comprehension):
