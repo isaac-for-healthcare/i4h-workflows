@@ -311,7 +311,8 @@ function grant(text, state) {
 // reported from what the helpers printed in this turn, never from model prose: each turn that ran a scene-edit
 // helper ends its reply with this record, as pipeline turns end with their recorded result.
 const SCENE_TOOL = /(?:^|\/)(?:live_scene_edit\.py|bridge\.sh|authoring_info\.py|apply_authored_snapshot\.py)$/;
-const TESTS = /(?:^|\/)(?:pytest|ruff|py\.test|run_tests\.py)(?:(?:==|@)\S+)?$|^-m$/;
+const TESTS = /(?:^|\/)(?:pytest|ruff|py\.test|run_tests\.py)(?:(?:==|@)\S+)?$/;
+const NO_TEST_RUN = /^(?:--collect-only|--co|--fixtures|--markers|--list|--version|-h|--help)$/;
 // A workflow rollout through the root run.sh (SKILL.md "Validate": ./run.sh <workflow> --rule-based --episodes 1);
 // local-agent/run.sh is the agent launcher, and list / show only print.
 const ROLLOUT = /(?:^|\/)run\.sh$/;
@@ -323,13 +324,14 @@ const isRollout = (words) => {
 // WF-AI-004 on DGX Station: the agent passed timeout 120000 with a rollout and with the light suite (409 s there), so
 // OpenCode stopped both and the turn ended without a result. A shorter limit on a run that ends by itself is raised to
 // run.sh's default; one on a mode that runs until it is stopped (idle, live, teleop) stays.
-const OPEN_ENDED = /^(?:--(?:idle|live|teleop)|--mode=(?:idle|live|teleop))$/;
+// Without a mode, run.sh opens the idle scene, which never ends.
+const MODES = /^--(?:rule-based|policy|replay|mode=(?:rule-based|policy|replay))(?:=|$)/;
 function endsByItself(command) {
-  return shellCommands(command).some((words) => {
-    if (words.some((word, at) => OPEN_ENDED.test(word) || (word === "--mode" && /^(?:idle|live|teleop)$/.test(words[at + 1] ?? "")))) return false;
-    return words.some((word) => /(?:^|\/)run_tests\.py$/.test(word)) ||
-      (isRollout(words) >= 0 && words.some((word) => /^--(?:rule-based|policy|episodes?|replay|mode)(?:=|$)/.test(word)));
-  });
+  const commands = shellCommands(command);
+  const finite = (words) => words.some((word, at) => MODES.test(word) || (word === "--mode" && /^(?:rule-based|policy|replay)$/.test(words[at + 1] ?? ""))) &&
+    !words.some((word) => /^--(?:idle|live|teleop)(?:=|$)/.test(word));
+  if (commands.some((words) => isRollout(words) >= 0 && !finite(words))) return false;
+  return commands.some((words) => isRollout(words) >= 0 || words.some((word) => /(?:^|\/)run_tests\.py$/.test(word)));
 }
 
 // Where a segment runs a helper: the program itself or Python's script. "cat scripts/live_scene_edit.py" runs none.
@@ -352,29 +354,36 @@ function helperEntry(words, at) {
     ...(tool === "bridge.sh" && words[op] === "bake" ? { words: words[op + 2] ?? "" } : {}) };
 }
 
+// Whether nothing but a "cd" or an export runs before the bake in this call.
+const bakesFirst = (command) => /(?:^|\/)bridge\.sh$/.test(shellCommands(command)
+  .find((words) => !/^(?:cd|export|set)$/.test(words[0] ?? ""))?.find((word) => !/^(?:bash|[A-Za-z_]\w*=.*)$/.test(word)) ?? "");
+
 // What a shell call ran, one entry per helper, test run or rollout in it. Several share the call's output and exit status.
 function sceneEntries(command, output, exit) {
   const text = String(command ?? "").replace(/\\\n/g, "");
   const found = [];
-  const commands = shellCommands(text).filter((words) => !/^(?:cd|pushd|popd|export|set|source|\.)$/.test(words[0] ?? ""));
+  // A "cd" or "export" before the commands leaves their exit status alone; one after them ("...; cd ..") supplies it.
+  const commands = shellCommands(text);
+  while (commands.length && /^(?:cd|pushd|popd|export|set|source|\.)$/.test(commands[0][0] ?? "")) commands.shift();
   for (const words of commands) {
     // a help page changes nothing, so it is not an edit the record should list
     if (words.includes("--help") || words.includes("-h") || words.at(-1) === "--version") continue;
     const at = helperAt(words);
     const short = { command: words.join(" ").replace(/ 2>&1$/, "").slice(0, 200) };
     if (at >= 0) found.push({ ...helperEntry(words, at), ...short });
-    else if (isInspection(words) || /^(?:uv )?pip3? install\b|^(?:\S*python[\d.]*) -m pip install\b/.test(short.command)) continue;
-    else if (words.some((word) => TESTS.test(word) || word === "pytest")) found.push({ tool: "tests", op: "", prim: "", ...short });
+    else if (isInspection(words) || /^(?:uv )?pip3? |^(?:\S*python[\d.]*) -m pip /.test(short.command)) continue;
+    else if (words.some((word) => TESTS.test(word))) { if (!words.some((word) => NO_TEST_RUN.test(word))) found.push({ tool: "tests", op: "", prim: "", ...short }); }
     else if (isRollout(words) >= 0) found.push({ tool: "rollout", op: words[isRollout(words) + 1] ?? "", prim: "", ...short });
   }
   const bare = text.trim().replace(/(["'])(?:\\.|(?!\1)[^\\])*\1/g, "");
   const piped = /(?<!\|)\|(?![|&])/.test(bare);
   // Only in an "a && b" chain does the call's exit status 0 say that every command ran and passed.
   const chained = !/\|\||[;\n]|(?<![&>])&(?![&>])/.test(bare);
+  const background = /(?<![&>])&(?![&>])/.test(bare);  // its exit status says only that it was started
   const suites = found.filter((entry) => entry.tool === "tests" && !/\bruff\b/.test(entry.command)).length;
   const lines = String(output ?? "").split("\n").map((line) => line.trim());
   // Shared output lines are listed once: the first entry holds them, the others point to them.
-  return found.map((entry, index) => ({ ...entry, piped, chained, suites, exit: exit ?? null, shared: commands.length > 1, seen: lines, lines: index ? [] : lines }));
+  return found.map((entry, index) => ({ ...entry, piped, chained, background, suites, exit: exit ?? null, shared: commands.length > 1, seen: lines, lines: index ? [] : lines }));
 }
 
 export const RECORD_HEADER = "Scene-edit record (from this turn's helper output):";
@@ -425,26 +434,27 @@ function outcome(entry) {
   const own = !entry.shared || (entry.tool === "tests" && entry.suites === 1 && !/\bruff\b/.test(entry.command));
   const result = !own ? [] : entry.seen.filter((line) => /^(?:=+ )?(?:\d+ (?:failed|passed|error)|failed: |all selected test suites passed)/.test(line))
     .slice(-2).map((line) => line.replace(/^=+ | =+$/g, ""));
-  const exit = entry.piped ? "exit status not known, the output was piped" : entry.shared && !(entry.chained && entry.exit === 0) ?
+  const exit = entry.background ? "started in the background, its exit status is not known" : entry.piped ? "exit status not known, the output was piped" : entry.shared && !(entry.chained && entry.exit === 0) ?
     `one of several commands in a call that ended with exit ${entry.exit ?? "not recorded"}; it may have failed or not run` :
     `exit ${entry.exit ?? "not recorded"}`;
   const cut = entry.seen.some((line) => /^shell tool terminated command after exceeding timeout/.test(line));
-  return `(${[...(entry.tool === "tests" ? [verdict(entry, result, cut)] : []), ...(cut ? ["stopped at its time limit"] : []), exit, ...result].join("; ")})`;
+  return `(${[...(entry.tool === "tests" ? [verdict(entry, result, cut)] : []), ...(cut ? ["the call was stopped at its time limit"] : []), exit, ...result].join("; ")})`;
 }
 
-// Whether a test run passed, from its own last line or its own exit status; not known when neither shows it.
+// Whether a test run passed, from its own last line and its own exit status; not known when neither shows it.
 function verdict(entry, result, cut) {
-  if (cut) return "no result";
   if (result.some((line) => /\b(?:failed|errors?)\b/.test(line))) return "FAILED";
+  const known = !entry.background && !entry.piped && !cut && entry.exit !== null;
+  if (known && entry.exit !== 0) return entry.shared ? "result not known" : "FAILED";  // whatever its lines say
   const suites = /\brun_tests\.py\b/.test(entry.command);  // its suites print their own counts before its last line
   if (result.some((line) => suites ? /^all selected test suites passed/.test(line) : /\bpassed\b/.test(line))) return "passed";
-  if (entry.piped || entry.exit === null) return "result not known";
-  if (entry.exit === 0) return !entry.shared || entry.chained ? "passed" : "result not known";
-  return entry.shared ? "result not known" : "FAILED";
+  if (cut) return "no result";
+  return known && (!entry.shared || entry.chained) && !entry.seen.some((line) => /\bno tests ran\b/.test(line)) ? "passed" : "result not known";
 }
 
-// `early`: the sources that had changed when the bake was authorized; null when that was not seen.
-export function sceneRecord(log, skills = [], changed = null, asked = "", early = null) {
+// `early`: the sources that had changed when the bake command started; `late`: those that changed after the last
+// verify-bake; each null when that was not seen.
+export function sceneRecord(log, skills = [], changed = null, asked = "", early = null, late = null) {
   // A turn that only changed sources (a Task, a run mode) ends with the record too.
   if (!log.some((entry) => !["tests", "rollout"].includes(entry.tool)) && !changed?.length) return "";
   const find = (pattern) => log.flatMap((entry) => entry.lines.filter((line) => pattern.test(line)));
@@ -509,9 +519,11 @@ export function sceneRecord(log, skills = [], changed = null, asked = "", early 
   const running = [...sessions].filter(([, up]) => up).map(([scene]) => scene || "the scene");
   const onDisk = !changed ? "changes on disk not checked (the session was resumed within this turn)" :
     changed.length ? `changed on disk in this turn: ${changed.slice(0, MOST_LISTED).join(", ")}${changed.length > MOST_LISTED ? `, and ${changed.length - MOST_LISTED} more` : ""}` : "none changed on disk in this turn";
-  const duringBake = !bakes.length || !changed?.length || !early ? "" : early.length ?
-    `; NOT only during the bake: changed before it was authorized: ${early.slice(0, MOST_LISTED).join(", ")}` :
-    "; changed only during the bake, none before it was authorized";
+  const listed = (paths) => paths.slice(0, MOST_LISTED).join(", ");
+  const duringBake = !bakes.length || !changed?.length ? "" :
+    [early && (early.length ? `NOT only during the bake: changed before it: ${listed(early)}` : "none had changed when the bake started"),
+      late && (late.length ? `NOT only during the bake: changed after verify-bake: ${listed(late)}` : "none changed after verify-bake"),
+      early && late && !early.length && !late.length && "so they changed only during the bake"].filter(Boolean).map((text) => `; ${text}`).join("");
   const unbaked = !changed ? "" : changed.length ? "; sources changed without a bake (see Owning sources)" : "; edits stay live, sources unchanged";
   return [RECORD_HEADER,
     `- Skills used: ${skills.length ? skills.join(", ") : "none recorded"}.`,
@@ -586,7 +598,7 @@ export async function executionPolicy({ client } = {}) {
     if (!restoring.has(id)) {
       restoring.set(id, (async () => {
         const state = { privileged: new Set(), skips: new Set(), results: new Set(), pipelineTurn: false,
-          evidence: new RunEvidence(), userText: "", baked: new Set(), created: new Set(), sceneLog: [], sources: null, early: null };
+          evidence: new RunEvidence(), userText: "", baked: new Set(), created: new Set(), sceneLog: [], sources: null, early: null, verified: null };
         try {
           const response = await client?.session?.messages?.({ path: { id } });
           const child = Boolean(await parentOf(id));
@@ -631,7 +643,7 @@ export async function executionPolicy({ client } = {}) {
       resetTurn(state, texts.join("\n"));
       state.messageID = `${input.sessionID}:${output?.message?.id ?? input.messageID ?? Date.now()}`;
       state.sources = sourceDigests(home);
-      state.early = state.atRequest = null;
+      state.early = state.atRequest = state.verified = null;
       if (child) return;
       for (const text of texts) grant(text, state);
       recordUserMessage(home, state.userText, state.messageID);
@@ -708,7 +720,8 @@ export async function executionPolicy({ client } = {}) {
         args.command = withGrants(command, state.skips);
       }
       if (PRIVILEGED.test(normalized)) state.privileged.delete(command);
-      if (requests.length) state.atRequest = changedSources(state.sources, home);
+      // A command before the bake in the same call ("ruff format ... && bridge.sh bake ...") may change them unseen.
+      if (requests.length) state.atRequest = bakesFirst(normalized) ? changedSources(state.sources, home) : null;
     },
     "tool.execute.after": async (input, output) => {
       const state = await stateFor(input.sessionID);
@@ -719,13 +732,16 @@ export async function executionPolicy({ client } = {}) {
           (await userOf(input.sessionID)).baked.add(scene);
           state.early ??= state.atRequest ?? null;
         }
+        if (/^verify_bake (?:passed|FAILED) /m.test(String(output?.output ?? "")))
+          state.verified = shellCommands(input.args?.command ?? "").at(-1)?.includes("verify-bake") ? sourceDigests(home) : null;
         if (output?.metadata?.exit === 0) for (const scene of createdScenes(input.args?.command ?? "")) state.created.add(scene);
       }
       if (input.tool === "bash" && isPipeline(input.args?.command ?? "")) collect(output?.output, state);
     },
     sceneRecordFor: async (sessionID, skills) => {
       const state = await stateFor(sessionID);
-      return sceneRecord(state.sceneLog, skills, changedSources(state.sources, home), bakeWords(state.userText), state.early);
+      return sceneRecord(state.sceneLog, skills, changedSources(state.sources, home), bakeWords(state.userText), state.early,
+        changedSources(state.verified, home));
     },
     "experimental.text.complete": async (input, output) => {
       const state = await stateFor(input.sessionID);

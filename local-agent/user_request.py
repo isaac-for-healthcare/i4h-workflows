@@ -34,12 +34,13 @@ ARTIFACT = (
     r"outputs?|reports?|frames?|renders?|views?|episodes?|datasets?|demos?|demonstrations?|checkpoints?|trajector(?:y|ies)|"
     r"notes?|summary|summaries|repl(?:y|ies)|answers?|messages?|tables? of results|results?|metrics|measurements?|"
     r"pngs?|jpe?gs?|csvs?|json|usd|usda|files?|folders?|director(?:y|ies)|clipboard|memory|time|space|energy|nothing|"
-    r"textures?|light ?maps?)"
+    r"textures?|light ?maps?|references?|examples?|templates?|backups?|cop(?:y|ies))"
 )
 SCENE = (
     r"(?:it|this|that|these|those|them|everything|all|both|scenes?|edits?|changes?|layout|arrangement|setup|workflow|"
     r"work|progress|placements?|modifications?|adjustments?|updates?|version)"
 )
+SOURCE_FILE = r"[\w./-]*\w\.(?:py|ya?ml)\b"
 SOURCE_PLACE = r"(?:sources?|scene|workflow|manifest|class|code|repo(?:sitory)?|[\w./-]+\.(?:py|ya?ml))"
 PREPOSITION = (
     r"\b(?:in|into|to|onto|as|for|from|of|with|on|at|before|after|when|once|while|so|except|if|only|without|that|which|"
@@ -51,21 +52,28 @@ NEGATION = re.compile(r"\b(?:not|never|no|dont|cannot|without|avoid|neither|nor|
 NOT_NOW = re.compile(
     r"\b(?:unless|until|whether)\b|\b(?:if|when|once|whenever|after) (?:i|we)\b|"
     r"(?<!for )\b(?:later|tomorrow|eventually)\b|"
-    r"\bmy (?:go[- ]?ahead|ok|okay|approval|permission|confirmation|signal|word)\b"
+    r"\bmy (?:go[- ]?ahead|ok|okay|approval|permission|confirmation|signal|word)\b|"
+    r"\bwait (?:for|until|till)\b|\blet me (?!know\b)|\blet's (?:try|test|check|see|keep|wait|look)\b"
 )
 # "Tell me how to move the robot and save the scene." asks for words, up to a "then".
 EXPLAINS = re.compile(
     r"\bhow (?:to|do|does|can|could|would|should|you|i|we)\b|"
+    r"\bsteps (?:to|for)\b|\bwalk (?:me|us) through\b|"
     r"\b(?:explain|describe|teach|(?:show|tell|remind) (?:me|us) (?:how|what|why|where|when|which|whether|about))\b"
 )
+SEQUENCE = re.compile(
+    r"\bhow to\b|\bsteps\b|\bthrough\b"
+)  # "... how to save it, then stop": the "then" is explained too
 # "Never mind.", "Actually, don't.", "Cancel that.": the user takes back what was asked before, whatever it was.
 WITHDRAWS = re.compile(
     r"\b(?:scratch that|never ?mind|on second thoughts?|changed my mind|undo that|unsaved|hold (?:on|off)|"
-    r"(?:forget|cancel|ignore|disregard|skip) (?:it|that|this|about|(?:that |the |my )?(?:last|previous|earlier)\b)|"
+    r"(?:forget|cancel|ignore|disregard|skip) (?:it|that|this|about|(?:that |the |my )?(?:last|previous|earlier)\b|"
+    r"(?:the |that |my )?(?:stop|bake|save|edit|change|request)$)|"
     r"take (?:it|that) back|leave (?:it|them|everything|the \w+) (?:live|as is|as it is)|"
     r"(?:don't|do not|not) (?:please )?(?:do|\w+) (?:it|that|this|them)(?: yet| now| please)*$)|"
     r"^(?:(?:actually|sorry|hmm|please|but) )*(?:no|wait|don't|do not|not yet)$"
 )
+FIRST = re.compile(r"\blet me\b|\blet's\b|\bwait\b")  # "Save it. Let me check the camera first."
 SECOND_THOUGHTS = re.compile(
     r"(?:actually|wait|hmm|sorry|correction|on reflection)\b|no(?:[,.!;]|$| (?:wait|don't|leave|keep)\b)"
 )
@@ -125,15 +133,16 @@ def _normal(sentence: str) -> str:
 
 def _clauses(sentence: str) -> list[tuple[str, bool]]:
     """The clauses of a sentence that instruct, each with whether a refusal covers it ("Do not move or save it.")."""
-    clauses, refused, explained, joined = [], False, False, False
+    clauses, refused, explained, joined, sequence = [], False, False, False, False
     for part in re.split(r"[,;:](?=\s|$)|\s(?=(?:but|then|and|or|nor)\b)|\s-+\s", _normal(sentence)):
         clause = part.strip().rstrip(".!?").strip()
         if not clause:
             continue
         if re.match(r"(?:but|then|just|instead|only)\b", clause):
-            refused, explained = False, explained and joined  # "how to save it and then stop" explains both
+            refused, explained = False, explained and (joined or sequence)
         joined = clause == "and"
         explained = explained or bool(EXPLAINS.search(clause))
+        sequence = sequence or bool(EXPLAINS.search(clause) and SEQUENCE.search(clause))
         if explained:
             continue
         here = bool(NEGATION.search(clause))
@@ -164,7 +173,8 @@ def _names_scene(verb: str, words: str) -> bool:
         return False
     if not target.strip():
         return not place or into_source
-    if verb == "bake" or into_source or re.fullmatch(r" [a-z0-9]+(?:_[a-z0-9]+)+", target):
+    into_scene = into_source and not re.search(SOURCE_FILE, place)  # not "joint angles to poses.yaml"
+    if verb == "bake" or into_scene or re.fullmatch(r" [a-z0-9]+(?:_[a-z0-9]+)+", target):
         return True
     return bool(re.search(rf" {SCENE}$", target))
 
@@ -202,6 +212,8 @@ def _asking(text: str) -> list[str]:
         if KEEPS_FILES.search(sentence):
             continue
         held, asked = bool(NOT_NOW.search(_normal(sentence))), False
+        if held and FIRST.search(sentence):
+            asking = []
         for clause, refused in _clauses(sentence):
             if WITHDRAWS.search(clause) or _takes_back(clause, refused):
                 asking, asked = [], False
@@ -264,7 +276,7 @@ STOPS_SESSION = re.compile(
 STOPS = re.compile(
     rf"{LEAD}(?:(?:stop|exit|quit)(?: (?:it|all|everything))?|"
     rf"(?:close|end|finish|kill|shut ?down) (?:it|all|everything)|"
-    rf"shut it down|start over)" + STOP_TAIL
+    rf"shut it down|start over)(?: (?:now|here|please))*(?: without (?:saving|baking)\b.*)?$"
 )
 ABOUT_SESSION = re.compile(
     r"\b(?:bake|baking|save|saving|persist|unsaved|discard|"
@@ -306,8 +318,8 @@ def stop_request(message: str) -> str:
         held, clauses = bool(NOT_NOW.search(_normal(sentence))), _clauses(sentence)
         if SECOND_THOUGHTS.match(sentence):
             asked = reopen = False
-        if len(clauses) > 1 and not any(ACTS.search(clause) and not REOPENS.search(clause) for clause, _ in clauses):
-            previous = []
+        if held and FIRST.search(sentence):
+            asked = reopen = False
         for clause, refused in clauses:
             if WITHDRAWS.search(clause):
                 asked = reopen = False
@@ -339,9 +351,9 @@ SOURCE_WORK = (
     r"(?:run|rule-based|policy|teleop|replay|demo|control)(?: \w+)? modes?|modes|polic(?:y|ies)|rewards?|observations?|"
     r"objectives?|goals?|terminations?|success (?:conditions?|criteri(?:a|on)|rules?|terms?)|rule-based)"
 )
-SOURCE_FILE = r"[\w./-]*\w\.(?:py|ya?ml)\b"
 # A file or class that is read, not changed: "like the one in g1_cart.py", "from g1_cart.py", "as a reference".
 READS_FILE = re.compile(
+    r"\b(?:specified|described|defined|declared|shown|listed|given|found|used|set|stored|written|see|is|are|was) in\b|"
     r"\bas (?:an? |the |your )?(?:reference|example|guide|template|model|basis)\b|"
     r"\b(?:like|as|than|per|following|match(?:ing|es)?|based on|where)\b.* (?:in|of|from) (?:the )?(?:\S+ )?"
     rf"(?:sources?|code|class|manifest|{SOURCE_FILE})|"
@@ -361,7 +373,8 @@ OFFLINE = re.compile(
 PREVIEW = re.compile(r"\b(?:for|in) (?:this|the|a) preview\b|\btemporar(?:y|ily)\b|\bjust for now\b")
 WANTS_SOURCE = re.compile(
     r"^(?!.*\b(?:explained|described|listed|shown|summari[sz]ed|printed)\b)(?:\w+ )?i (?:want|need|would like) "
-    rf"(?:an? |the )(?:(?!(?:of|list|summary|for|in|to|with)\b)[\w.-]+ ){{0,5}}?{SOURCE_WORK}\b"
+    rf"(?:an? |the )(?:(?!(?:of|list|summary|for|in|to|with)\b)[\w.-]+ ){{0,5}}?"
+    rf"{SOURCE_WORK}(?= (?:for|in|that|with)\b|$)"
 )
 
 
@@ -405,9 +418,11 @@ def asks_for_source_work(message: str) -> bool:
         if SECOND_THOUGHTS.match(sentence):
             asked = False
         held = bool(NOT_NOW.search(_normal(sentence)) or PREVIEW.search(sentence))
+        if held and FIRST.search(sentence):
+            asked = False
         offline = bool(OFFLINE.search(sentence))
         for clause, refused in _clauses(OFFLINE.sub("", sentence)):  # "without a live session" refuses no change
-            if WITHDRAWS.search(clause):
+            if WITHDRAWS.search(clause) or (refused and re.search(rf"\b(?:{SOURCE_WORK}|{SOURCE_FILE})", clause)):
                 asked = False
             elif not refused and not held and _changes_source(clause, offline):
                 asked = True

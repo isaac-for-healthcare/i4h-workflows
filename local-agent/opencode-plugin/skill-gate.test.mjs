@@ -1171,8 +1171,29 @@ test("the scene-edit record names the sources that changed on disk, whatever cha
       await bake("bridge: bake authorized for scene=my_workflow");
       writeFileSync(join(scenes, "my_workflow.py"), `task = Baked(${early})\n`);
       text = await record();
-      assert.ok(text.includes(early ? "NOT only during the bake: changed before it was authorized: arena/i4h_arena/envcfg/reach.py." :
-        "changed only during the bake, none before it was authorized."), text);
+      assert.ok(text.includes(early ? "; NOT only during the bake: changed before it: arena/i4h_arena/envcfg/reach.py." :
+        "; none had changed when the bake started."), text);
+      const verify = async (after = "") => {
+        const args = { command: `arena/.venv/bin/python scripts/live_scene_edit.py verify-bake --workflow my_workflow${after}` };
+        await hooks["tool.execute.after"]({ tool: "bash", sessionID: "ses_a", args }, { output: "verify_bake passed items=1", metadata: { exit: 0 } });
+        return record();
+      };
+      if (early) continue;
+      assert.ok((await verify()).includes("; none changed after verify-bake; so they changed only during the bake."));
+      assert.ok(!(await verify(" && touch x.py")).includes("after verify-bake"));  // what ran after it is not known
+      await verify();
+      writeFileSync(join(scenes, "my_workflow.py"), "task = Later()\n");
+      text = await record();
+      assert.ok(text.includes("NOT only during the bake: changed after verify-bake: arena/i4h_arena/scenes/my_workflow.py.") && !text.includes("so they"), text);
+    }
+    {
+      await say(hooks, "Bake all changes.");  // a command before the bake in one call may have changed them: nothing is claimed
+      const args = { command: 'ruff format arena && ./local-agent/bridge.sh bake my_workflow "Bake all changes."' };
+      await hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses_a" }, { args });
+      writeFileSync(join(scenes, "my_workflow.py"), "task = Formatted()\n");
+      await hooks["tool.execute.after"]({ tool: "bash", sessionID: "ses_a", args }, { output: "bridge: bake authorized for scene=my_workflow", metadata: { exit: 0 } });
+      text = await record();
+      assert.ok(!text.includes("during the bake") && !text.includes("when the bake started"), text);
     }
     // OpenCode restarted within the turn: the start was not seen, so nothing is claimed
     const resumed = await gate({}, { ses_a: [user("Add a blue cube."), toolCall("skill")] });
@@ -1516,7 +1537,7 @@ test("a run that ends by itself keeps run.sh's time limit, whatever shorter one 
   process.env[limit] = "3600000";
   try {
     const hooks = await gate();
-    for (const skill of ["i4h-workflow-scene-edit", "i4h-workflow-validate"]) await load(hooks, "ses_a", skill);
+    for (const skill of ["i4h-workflow-scene-edit", "i4h-workflow-validate", "i4h-workflow-dataset-teleop"]) await load(hooks, "ses_a", skill);
     const allowed = async (command, timeout) => {
       const args = { command, ...(timeout ? { timeout } : {}) };
       await hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses_a" }, { args });
@@ -1529,6 +1550,9 @@ test("a run that ends by itself keeps run.sh's time limit, whatever shorter one 
     // runs until it is stopped, so the agent's limit is what ends it
     assert.equal(await allowed("./run.sh my_workflow --idle", 120000), 120000);
     assert.equal(await allowed("./run.sh my_workflow --mode live --episodes 1", 120000), 120000);
+    assert.equal(await allowed("./run.sh my_workflow --episodes 1", 120000), 120000);  // no mode: the idle scene
+    assert.equal(await allowed("./run.sh my_workflow --teleop=keyboard --episodes 1", 120000), 120000);
+    assert.equal(await allowed("python3 scripts/run_tests.py --suite light && ./run.sh my_workflow --idle", 120000), 120000);
     assert.equal(await allowed("git status", 5000), 5000);
   } finally {
     if (before === undefined) delete process.env[limit]; else process.env[limit] = before;
@@ -1539,12 +1563,21 @@ test("the record says whether each test run passed, and never guesses (NVBug 707
   const cases = [
     ["python3 scripts/run_tests.py --suite light | tail -3", "9 passed in 1s\nall selected test suites passed", 0, "(passed; "],
     ["python3 scripts/run_tests.py --suite light | tail -3", "9 passed in 1s", 0, "(result not known; "],
-    ["python3 scripts/run_tests.py --suite light", "shell tool terminated command after exceeding timeout 120000 ms.", null, "(no result; stopped at its time limit; "],
+    ["python3 scripts/run_tests.py --suite light", "shell tool terminated command after exceeding timeout 120000 ms.", null, "(no result; the call was stopped at its time limit; "],
     ["uvx ruff check a.py", "All checks passed!", 0, "(passed; exit 0)"],
     ["uvx ruff check a.py", "a.py:1:1: E501", 1, "(FAILED; exit 1)"],
     ["uvx ruff check a.py | tail -1", "Found 1 error.", 0, "(result not known; "],
     ["pytest -q a.py; ls", "ok", 0, "(result not known; "],
     ["pytest -q a.py | tail -1", "1 failed, 3 passed in 1s", 0, "(FAILED; "],
+    ["pytest -q a.py", "4 passed in 0.4s", 1, "(FAILED; "],  // the exit status outranks the counts
+    ["pytest -q a.py &", "", 0, "(result not known; "],
+    ["cd arena && python3 -m pytest -q a.py; cd ..", "no tests ran in 0.1s", 0, "(result not known; "],
+    ["cd arena && python3 -m pytest -q a.py", "3 passed in 0.1s", 0, "(passed; exit 0; "],
+    ["python3 scripts/run_tests.py --suite light && ./run.sh w --idle",
+      "all selected test suites passed\nshell tool terminated command after exceeding timeout 3600000 ms.", null, "(passed; the call was stopped at its time limit; "],
+    ["python3 -m pytest --collect-only -q a.py", "16 tests collected", 0, "none run in this turn"],
+    ["python3 -m json.tool runs/bake/verify_bake.json", '{"passed": false}', 0, "none run in this turn"],
+    ["python3 -m pip show pytest", "Name: pytest", 0, "none run in this turn"],
   ];
   for (const [command, output, exit, expected] of cases) {
     const hooks = await gate();
@@ -1565,8 +1598,9 @@ test("the record says whether sources changed only during the bake (NVBug 707473
   const bake = { tool: "bridge.sh", op: "bake", prim: "w", words: "Bake all changes.", exit: 0, lines: [], seen: ["bridge: bake authorized for scene=w"] };
   const source = "arena/i4h_arena/scenes/w.py";
   const owning = (...args) => sceneRecord(...args).split("\n").find((line) => line.startsWith("- Owning sources:"));
-  assert.match(owning([bake], [], [source], "", []), /w\.py; changed only during the bake, none before it was authorized\.$/);
-  assert.match(owning([bake], [], [source, "tasks/a.py"], "", ["tasks/a.py"]), /NOT only during the bake: changed before it was authorized: tasks\/a\.py\.$/);
-  assert.doesNotMatch(owning([bake], [], [source], "", null), /during the bake/);  // not seen: nothing is claimed
-  assert.doesNotMatch(owning([], [], [source], "", []), /during the bake/);
+  assert.match(owning([bake], [], [source], "", [], []), /none changed after verify-bake; so they changed only during the bake\.$/);
+  assert.doesNotMatch(owning([bake], [], [source], "", [], null), /so they/);  // no verify-bake: the end was not seen
+  assert.match(owning([bake], [], [source], "", ["tasks/a.py"], []), /NOT only during the bake: changed before it: tasks\/a\.py/);
+  assert.doesNotMatch(owning([bake], [], [source], "", null, null), /bake/);
+  assert.doesNotMatch(owning([], [], [source], "", [], []), /bake/);
 });
