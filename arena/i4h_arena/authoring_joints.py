@@ -177,6 +177,11 @@ def _posed_world_deltas(root, joint_positions: dict[str, float]) -> dict:
         for e in arena._joint_edges(root, joints, joint_positions)
     ]
     walked = joints_away_from_base(edges, driven)
+    missed = sorted(body for body in driven if body and body not in {edge.child for edge in walked})
+    if missed:
+        raise ValueError(
+            f"no chain of joints leads from the robot's base to {missed}, so it cannot be posed; nothing moved"
+        )
     stage, cache = root.GetStage(), UsdGeom.XformCache(Usd.TimeCode.Default())
     rest = {
         path: np.array(cache.GetLocalToWorldTransform(stage.GetPrimAtPath(path)), dtype=np.float64)
@@ -247,7 +252,14 @@ def pose_usd_preview_checked(root, joint_positions: dict[str, float]) -> None:
     }
     try:
         pose_usd_preview(root, joint_positions)
-        usd_joint_positions(root)  # refuses a pose its links cannot hold
+        measured = usd_joint_positions(root)  # refuses a pose its links cannot hold
+        off = {
+            name: measured.get(name)
+            for name, value in joint_positions.items()
+            if abs(measured.get(name, math.inf) - value) > 1e-3
+        }
+        if off:
+            raise ValueError(f"the robot did not take the joint pose: measured {off}; nothing was moved")
     except Exception:
         stage = root.GetStage()
         for path, matrix in saved.items():
@@ -487,7 +499,7 @@ def draw_managed_robots(env) -> None:
     """
     import omni.usd
     import usdrt
-    from pxr import Usd, UsdPhysics
+    from pxr import Gf, Usd, UsdGeom, UsdPhysics
 
     from i4h_arena.tensor_utils import to_torch
 
@@ -499,6 +511,7 @@ def draw_managed_robots(env) -> None:
     hierarchy = usdrt.hierarchy.IFabricHierarchy().get_fabric_hierarchy(
         fabric.GetFabricId(), fabric.GetStageIdAsStageId()
     )
+    cache = UsdGeom.XformCache()
     for robot in robots.values():
         poses = to_torch(robot.data.body_link_pose_w).detach().cpu().tolist()
         for row, env_path in enumerate(env.scene.env_prim_paths):
@@ -515,10 +528,12 @@ def draw_managed_robots(env) -> None:
                 pose = links.get(prim.GetName()) if prim.HasAPI(UsdPhysics.RigidBodyAPI) else None
                 if pose is None:
                     continue
+                # A simulated pose has no scale; the drawn link keeps the one it has on the stage.
+                scale = Gf.Transform(cache.GetLocalToWorldTransform(prim)).GetScale()
                 x, y, z, qx, qy, qz, qw = pose
-                world = usdrt.Gf.Matrix4d(1.0)
-                world.SetRotateOnly(usdrt.Gf.Quatd(qw, qx, qy, qz))
-                world.SetTranslateOnly(usdrt.Gf.Vec3d(x, y, z))
+                drawn = Gf.Matrix4d(1.0).SetScale(scale) * Gf.Matrix4d(1.0).SetRotate(Gf.Quatd(qw, qx, qy, qz))
+                drawn.SetTranslateOnly(Gf.Vec3d(x, y, z))
+                world = usdrt.Gf.Matrix4d(*(drawn[i][j] for i in range(4) for j in range(4)))
                 hierarchy.set_world_xform(usdrt.Sdf.Path(str(prim.GetPath())), world)
     hierarchy.update_world_xforms()
 

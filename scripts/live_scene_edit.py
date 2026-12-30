@@ -311,23 +311,27 @@ print("attached_camera={attached.alias}:" + camera_path)
     return "".join(statements)
 
 
-def _refuse_managed_robot_code(path: str, robot_name: str) -> str:
-    """Kit-side: leave a robot the running scene simulates in place. Replacing its prims under the simulation makes
-    every later set-joints fail with "Failed to set DOF positions in backend" (NVBug 7184853, WF-AI-078)."""
+def _refuse_managed_robot_code(path: str) -> str:
+    """Kit-side: add nothing at a robot the running scene simulates. With its prims replaced under the simulation every
+    later set-joints failed with "Failed to set DOF positions in backend" (NVBug 7184853, WF-AI-078). Also after a
+    ``remove``: the session still simulates the robot it was opened with."""
     return f"""
 import re
-import omni.usd
 from i4h_arena.ui.live import current_env
 env = current_env()
-robot = env.scene.articulations.get({robot_name!r}) if env is not None else None
-if (robot is not None and re.fullmatch(robot.cfg.prim_path, {path!r})
-        and omni.usd.get_context().get_stage().GetPrimAtPath({path!r})):
+if env is not None and any(re.fullmatch(robot.cfg.prim_path, {path.rstrip("/")!r})
+                           for robot in getattr(env.scene, "articulations", {{}}).values()):
     raise RuntimeError(
-        "the scene already holds a robot at " + {path!r} + ", and adding one over it would break its joint control. "
-        "Nothing was changed. Pose it with set-joints, move it with set-transform, and list its prims with inspect. "
-        "A different robot is a change of the scene's sources."
+        "this session simulates a robot at " + {path!r} + ", and adding something there would break its joint control. "
+        "Nothing was changed. Pose the robot with set-joints, move it with set-transform, and list its prims with "
+        "inspect. To put another one there, remove it, and when the user asks to save, bake, stop and reopen first."
     )
 """
+
+
+def _guarded(build):
+    """``build``'s code, run only where no simulated robot stands."""
+    return lambda args: _refuse_managed_robot_code(args.prim_path) + build(args)
 
 
 def _add_known_asset_code(args: argparse.Namespace) -> str:
@@ -363,8 +367,6 @@ from i4h_arena.authoring_joints import initialize_robot_preview
 initialize_robot_preview(stage.GetPrimAtPath(path), {args.asset!r})
 """
     asset_code = _add_usd_code(args, finish=not (preset.attached_cameras or robot_pose)) + robot_pose
-    if preset.embodiment is not None:
-        asset_code = _refuse_managed_robot_code(args.prim_path.rstrip("/"), preset.embodiment.robot_name) + asset_code
     if not preset.attached_cameras:
         return asset_code + (_visible_tail(args.prim_path, steps=args.steps) if robot_pose else "")
     return asset_code + _attached_cameras_code(args, preset) + _visible_tail(args.prim_path, steps=args.steps)
@@ -1272,13 +1274,25 @@ def _bridge_state() -> Path:
     return WORKFLOWS_ROOT / ".run" / "local-agent-bridge"
 
 
+def _is_launcher(pid_file: Path) -> bool:
+    """Whether this pid file's process runs and is the launcher bridge.sh recorded, not one that got its PID later."""
+    try:
+        pid = int(pid_file.read_text(encoding="utf-8"))
+        os.kill(pid, 0)
+    except (OSError, ValueError):
+        return False
+    try:
+        recorded = pid_file.with_suffix(".pid-start").read_text(encoding="utf-8").strip()
+        return not recorded or Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19] == recorded
+    except (OSError, IndexError):
+        return True  # a session started before the launcher's start time was recorded
+
+
 def _require_prepared_scene() -> None:
     """Refuse while a bridge session's start is unfinished: its physics still runs, so the scene moves and cannot be
     exported, and the reset that ends the start would undo an edit (NVBug 7184853, WF-AI-023)."""
     for marker in sorted(_bridge_state().glob("*.preparing")):
-        try:
-            os.kill(int(marker.with_suffix(".pid").read_text(encoding="utf-8")), 0)
-        except (OSError, ValueError):
+        if not _is_launcher(marker.with_suffix(".pid")):
             continue  # that session is gone
         scene = marker.name.removesuffix(".preparing")
         raise SystemExit(
@@ -1968,6 +1982,36 @@ def _one_line(reply: str) -> str:
     return text if verdict is None or text.startswith(verdict) else f"{verdict} | {text}"
 
 
+def _saved_joints(expected: dict, actual: dict, tolerance: float) -> list[str]:
+    """Per robot, whether the joints measured in the reopened scene are the ones measured live, and by how much not.
+
+    A report that only gave "mismatches=0" left open whether the saved pose had been compared (NVBug 7184853).
+    """
+    reopened = {item["relative_prim_path"]: item for item in actual.get("items", [])}
+    lines = []
+    for item in expected.get("items", []):
+        live = item.get("joint_positions")
+        if not live:
+            continue
+        path = item["relative_prim_path"]
+        saved = reopened.get(path, {}).get("joint_positions") or {}
+        if live.keys() != saved.keys():
+            lines.append(f"{path}: the reopened robot does not have the same measured joints as the live one")
+            continue
+        name = max(live, key=lambda joint: _joint_error(live[joint], saved[joint]))
+        largest = _joint_error(live[name], saved[name])
+        verdict = "match" if largest <= tolerance else "DO NOT match"
+        lines.append(
+            f"{path}: the {len(live)} joints measured live and after reopening {verdict} "
+            f"(largest difference {largest:.6f} at {name}, tolerance {tolerance:g}, radians/metres)"
+        )
+    return lines
+
+
+def _joint_error(live: float, saved: float) -> float:
+    return abs(live - saved) if math.isfinite(live) and math.isfinite(saved) else math.inf
+
+
 def _verify_bake(args: argparse.Namespace) -> int:
     """Compare the reopened, baked scene with the live snapshot it was baked from (NVBug 7184853)."""
     reopened, report = _verify_bake_paths(args)
@@ -2031,6 +2075,8 @@ def _verify_bake(args: argparse.Namespace) -> int:
         report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     for line in mismatches:
         print("bake_mismatch " + line)
+    for line in _saved_joints(expected, actual, args.joint_position_tolerance):
+        print("bake_joints " + line)
     for check in result.get("visual_checks", []):
         if check["status"] == "verdict" and check.get("live_capture_stale"):
             print(
@@ -2066,19 +2112,14 @@ print("live_edit_complete active_camera=" + path)
 # Kit-side: a capture shows the scene, not the editor. Each edit leaves its prim selected, and the viewport outlines the
 # selection: the live image had the robot's outline, the reopened one had not, and verify-bake called the same scene a
 # MISMATCH (NVBug 7184853, WF-AI-078). The selection comes back after the capture.
-CLEAR_SELECTION = """
+def _without_selection(code: str) -> str:
+    """``code`` run with nothing selected, and the selection back afterwards, also when it fails."""
+    return f"""
 selection = omni.usd.get_context().get_selection()
 selected_paths = list(selection.get_selected_prim_paths())
 selection.set_selected_prim_paths([], True)
-"""
-
-
-def _capture_file_code(steps: int) -> str:
-    """Kit-side: write the viewport to ``output_path``, then select again what was selected."""
-    return f"""
 try:
-    viewport.schedule_capture(FileCapture(output_path))
-    app_utils.update_app(steps={steps})
+{textwrap.indent(code.strip(chr(10)), "    ")}
 finally:
     selection.set_selected_prim_paths(selected_paths, True)
 """
@@ -2103,9 +2144,11 @@ if parent:
 previous_mtime = os.stat(output_path).st_mtime_ns if os.path.exists(output_path) else None
 viewport = get_active_viewport()
 viewport.camera_path = path
-{CLEAR_SELECTION}
+{_without_selection(f"""
 app_utils.update_app(steps={args.steps})
-{_capture_file_code(args.steps)}
+viewport.schedule_capture(FileCapture(output_path))
+app_utils.update_app(steps={args.steps})
+""")}
 if not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
     raise RuntimeError("camera capture did not create a non-empty file: " + output_path)
 current_mtime = os.stat(output_path).st_mtime_ns
@@ -2119,6 +2162,22 @@ print(
     + " bytes="
     + str(os.path.getsize(output_path))
 )
+"""
+
+
+VIEWPORT_CAPTURE = """
+app_utils.update_app(steps=STEPS)
+source = UsdGeom.Camera(stage.GetPrimAtPath(viewport.camera_path))
+if not source:
+    raise RuntimeError("active viewport has no camera; run set-view --eye <x,y,z> --target <x,y,z> first")
+# GetCamera records the world transform, including the live camera's parent transforms.
+saved = Usd.Stage.CreateInMemory()
+UsdGeom.Camera.Define(saved, "/Camera").SetFromCamera(
+    source.GetCamera(Usd.TimeCode.Default()), Usd.TimeCode.Default()
+)
+framing = {"camera": saved.GetRootLayer().ExportToString(), "resolution": [int(v) for v in viewport.resolution]}
+viewport.schedule_capture(FileCapture(output_path))
+app_utils.update_app(steps=STEPS)
 """
 
 
@@ -2154,18 +2213,7 @@ if framing is not None:
     viewport.camera_path = "/OmniverseKit_Persp"
     viewport.fill_frame = False
     viewport.resolution = tuple(framing["resolution"])
-{CLEAR_SELECTION}
-app_utils.update_app(steps={args.steps})
-source = UsdGeom.Camera(stage.GetPrimAtPath(viewport.camera_path))
-if not source:
-    raise RuntimeError("active viewport has no camera; run set-view --eye <x,y,z> --target <x,y,z> first")
-# GetCamera records the world transform, including the live camera's parent transforms.
-saved = Usd.Stage.CreateInMemory()
-UsdGeom.Camera.Define(saved, "/Camera").SetFromCamera(
-    source.GetCamera(Usd.TimeCode.Default()), Usd.TimeCode.Default()
-)
-framing = {{"camera": saved.GetRootLayer().ExportToString(), "resolution": [int(v) for v in viewport.resolution]}}
-{_capture_file_code(args.steps)}
+{_without_selection(VIEWPORT_CAPTURE.replace("STEPS", str(int(args.steps))))}
 if not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
     raise RuntimeError("viewport capture did not create a non-empty file: " + output_path)
 current_mtime = os.stat(output_path).st_mtime_ns
@@ -2235,8 +2283,11 @@ def _vec3(raw: str) -> tuple[float, float, float]:
 def _degrees3(raw: str) -> tuple[float, float, float]:
     """A rotation in degrees. `--rotation=0,0,1.5708` turned a G1 by 1.6 degrees instead of 90: it looked away from the
     table, and the agent reported it as facing it (NVBug 7184853, WF-AI-004). Values that are all round angles in
-    radians (multiples of 30 or 45 degrees), and no round number of degrees, are refused."""
-    values = _vec3(raw)
+    radians (multiples of 30 or 45 degrees), and no round number of degrees, are refused; ``0,0,1.57deg`` says that a
+    small turn is meant."""
+    values = _vec3(raw.strip().removesuffix("deg"))
+    if raw.strip().endswith("deg"):
+        return values
     turned = [value for value in values if value]
     in_degrees = [math.degrees(value) for value in values]
     if turned and all(
@@ -2247,7 +2298,9 @@ def _degrees3(raw: str) -> tuple[float, float, float]:
         for value in turned
     ):
         same = ",".join(f"{15 * round(value / 15):g}" for value in in_degrees)
-        raise argparse.ArgumentTypeError(f"{raw} looks like radians, and this option takes degrees: use {same}")
+        raise argparse.ArgumentTypeError(
+            f"{raw} looks like radians, and this option takes degrees: use {same}, or {raw}deg for that small turn"
+        )
     return values
 
 
@@ -2295,7 +2348,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_usd.add_argument("--name", type=_source_identifier)
     add_usd.add_argument("--physics", choices=("static", "rigid"), default="static")
     add_usd.add_argument("--mass", type=_positive_float)
-    add_usd.set_defaults(code_builder=_add_usd_code, before=_mark_prim_added)
+    add_usd.set_defaults(code_builder=_guarded(_add_usd_code), before=_mark_prim_added)
 
     known = subparsers.add_parser("add-known-asset", help="add one asset with its canonical scale")
     known.add_argument("--asset", choices=sorted(AUTHORING_ASSETS), required=True)
@@ -2304,7 +2357,7 @@ def build_parser() -> argparse.ArgumentParser:
     known.add_argument("--rotation", type=_degrees3)
     known.add_argument("--tilted", action="store_true", help="the user wants this robot leaning or lying")
     known.add_argument("--name", type=_source_identifier)
-    known.set_defaults(code_builder=_add_known_asset_code, before=_mark_prim_added)
+    known.set_defaults(code_builder=_guarded(_add_known_asset_code), before=_mark_prim_added)
 
     transform = subparsers.add_parser("set-transform", help="change one live prim transform")
     transform.add_argument("--prim-path", required=True)
@@ -2348,7 +2401,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_cube.add_argument("--name", type=_source_identifier)
     add_cube.add_argument("--physics", choices=("static", "rigid"), default="static")
     add_cube.add_argument("--mass", type=_positive_float)
-    add_cube.set_defaults(code_builder=_add_cube_code, before=_mark_prim_added)
+    add_cube.set_defaults(code_builder=_guarded(_add_cube_code), before=_mark_prim_added)
 
     set_view = subparsers.add_parser("set-view", help="move and activate the perspective camera")
     set_view.add_argument("--eye", type=_vec3, required=True)
@@ -2503,12 +2556,13 @@ def main(argv: list[str] | None = None) -> int:
     ):
         raise SystemExit(f"{args.command}: Local Agent requires --check '<bounded rubric>'; no operation ran")
     _require_prepared_scene()
+    code = args.code_builder(args)  # a refusal here changed nothing, so it must not count as an edit below
     before = getattr(args, "before", None)
     if before is not None:
         before(args)
     started = time.monotonic()
     try:
-        _send(args.code_builder(args), args.timeout)
+        _send(code, args.timeout)
     except subprocess.CalledProcessError:
         if time.monotonic() - started >= args.timeout:
             target = getattr(args, "prim_path", None) or "the scene"

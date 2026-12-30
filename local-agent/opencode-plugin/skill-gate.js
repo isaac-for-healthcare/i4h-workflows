@@ -10,7 +10,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { RECORD_HEADER, executionPolicy, plainWrites, subagentLiveChange, toolPaths } from "./execution-policy.js";
+import { RECORD_HEADER, executionPolicy, plainWrites, startsSession, subagentLiveChange, toolPaths, userRequest } from "./execution-policy.js";
 import { profileApproval } from "./profile-approval.js";
 import { shellCommands, isInspection } from "./shell-commands.js";
 
@@ -34,6 +34,9 @@ const FIRST_CALL_ID = "prt_i4h_first_call";
 const FIRST_CALL = "[i4h] No repository skill is loaded in this session. If this request needs a tool, the first call is the " +
   "skill tool, with the skill the routing table names for the request (a scene edit: i4h-workflow-scene-edit). Do not look " +
   "for files first: every other tool is refused until a skill is loaded, and the skill says where things are.";
+const STAY_ID = "prt_i4h_stay";
+const STAY = "[i4h] This request asks to leave the live session running. When its work is done, reply with the report. Do not " +
+  "run bridge.sh stop or stop.sh: a session that is still running is the wanted result, not something to clean up.";
 // `opencode run` hands the prompt over in double quotes ("Stop all"), so allow quotes around it.
 const STOP_ALL = /^\s*["'`]?\s*stop all[\s.!]*["'`]?\s*$/i;
 
@@ -279,7 +282,15 @@ export const I4hSkillGate = async ({ client } = {}) => {
       await safety["experimental.chat.messages.transform"]?.(input, output);
       const message = (output?.messages ?? []).findLast((entry) => entry?.info?.role === "user");
       const id = message?.info?.sessionID;
-      if (!id || stopAll.has(id) || (await sessionSkills(id)).size) return;
+      if (!id || stopAll.has(id)) return;
+      // WF-AI-078 at 32efe7cd (NVBug 7184853): asked to leave the bridge running, the agent tried four times to stop it.
+      const asked = (message.parts ?? []).filter((part) => part?.type === "text" && !part.synthetic).map((part) => part.text ?? "").join("\n");
+      const { stay, bake, source } = userRequest(asked);
+      if (stay && !bake && !source) {  // a bake and source work stop the session to open the saved scene
+        message.parts = [...message.parts.filter((part) => part?.id !== STAY_ID),
+          { id: STAY_ID, sessionID: id, messageID: message.info.id, type: "text", synthetic: true, text: STAY }];
+      }
+      if ((await sessionSkills(id)).size) return;
       message.parts = [...(message.parts ?? []).filter((part) => part?.id !== FIRST_CALL_ID),
         { id: FIRST_CALL_ID, sessionID: id, messageID: message.info.id, type: "text", synthetic: true, text: FIRST_CALL }];
     },
@@ -318,6 +329,12 @@ export const I4hSkillGate = async ({ client } = {}) => {
         throw new Error("i4h skill gate: this is a new user request that changes workflow sources, so this " +
           `${input.tool} call did not run. Load i4h-workflow-scene-edit again: it says what a Task, a success condition, ` +
           "a run mode or a bake needs and how to validate it. Then repeat this call.");
+      }
+      // WF-AI-078 at 32efe7cd (NVBug 7184853): a request for another scene, 13 turns after the skill was read, was built
+      // from memory. A request that opens a live session starts from the skill.
+      if (inTurn && !children.get(id) && !inTurn.has("i4h-workflow-scene-edit") && input.tool === "bash" && startsSession(args.command)) {
+        throw new Error("i4h skill gate: this is a new user request that opens a live session, so this bash call did not " +
+          "run. Load i4h-workflow-scene-edit again: it says how to build, check, save and report a scene. Then repeat this call.");
       }
       if (newTaskModule(input.tool, args) && !exampleRead.has(id)) {
         throw new Error(`i4h skill gate: read ${TASK_EXAMPLE} before you write a new Task or policy module, so this ` +

@@ -28,7 +28,7 @@ const LESS_LOG_OPTIONS = /^(?:-[^-]*[oO]|--(?:log-file|LOG-FILE)\b)/;
 
 // NVBugs 7083316 and 7184853: saving, stopping and source work need the user's own instruction. user_request.py reads it
 // from this turn's message for this guard and for bridge.sh alike. A reader that fails allows nothing.
-const NOTHING_ASKED = { bake: "", stop: "", source: false, words: false };
+const NOTHING_ASKED = { bake: "", stop: "", source: false, stay: false, words: false };
 let lastRead = {};
 export function userRequest(userText, words) {
   const text = String(userText ?? "");
@@ -125,28 +125,12 @@ function scaffold(root, scene) {
   catch { return false; }
 }
 
-// Where the AUTHORED_ITEMS assignment starts and ends: to its closing bracket, brackets in strings and comments apart.
-function authoredItems(source) {
-  const match = source.match(/^AUTHORED_ITEMS\b[^=\n]*=\s*(?=[([])/m);
-  if (!match) return null;
-  let depth = 0;
-  for (const token of source.slice(match.index + match[0].length).matchAll(/"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|#[^\n]*|[()[\]{}]/g)) {
-    if (/^[([{]$/.test(token[0])) depth++;
-    else if (/^[)\]}]$/.test(token[0]) && --depth === 0)
-      return { start: match.index, end: match.index + match[0].length + token.index + 1 };
-  }
-  return null;
-}
-
 // Whether an edit-tool or write call leaves a scaffold's AUTHORED_ITEMS as they are, such as one that wires the Task the
 // user asked for. Judged on the result: an agent replaced the head of the file, items included and unchanged, was refused
 // three times, and could not finish the Task (NVBug 7184853, WF-AI-004 at 33df4e24).
 function keepsAuthoredItems(root, path, args) {
   let source;
   try { source = readFileSync(resolve(root, path), "utf8"); } catch { return false; }
-  const items = (text) => { const block = authoredItems(text); return block && text.slice(block.start, block.end); };
-  const before = items(source);
-  if (!before) return false;
   const edits = args?.edits ?? (args?.oldString === undefined ? [] : [args]);
   let after = source;
   if (!edits.length) after = typeof args?.content === "string" ? args.content : null;
@@ -155,8 +139,10 @@ function keepsAuthoredItems(root, path, args) {
     if (!old || !after.includes(old)) return false;
     after = replaceAll ? after.split(old).join(String(newString ?? "")) : after.replace(old, () => String(newString ?? ""));
   }
-  // One assignment, unchanged: a second one further down would replace the items when the module loads.
-  return after !== null && items(after) === before && after.match(/(?:^|;)[^\S\n]*AUTHORED_ITEMS\s*(?::[^=\n]*)?[+]?=(?!=)/gm)?.length === 1;
+  if (after === null) return false;
+  const kept = spawnSync("python3", ["-I", fileURLToPath(new URL("./keeps_authored_items.py", import.meta.url))],
+    { input: JSON.stringify({ before: source, after }), encoding: "utf8", timeout: 10_000 });
+  return kept.status === 0;
 }
 
 export function sceneSourceRefusal(paths, root, turn, args = {}) {
@@ -189,13 +175,16 @@ export function sceneSourceRefusal(paths, root, turn, args = {}) {
 // bake and left it open; the next request could then neither stop it nor finish (NVBug 7184853, WF-AI-004 at 33df4e24).
 const LIVE_READING = new Set(["inspect", "joint-state", "capture-camera", "capture-viewport"]);
 export function subagentLiveChange(command) {
-  return shellCommands(command).some((words) => words.some((word, index) => {
-    const next = words.slice(index + 1), op = next.find((each, at) => !each.startsWith("-") && !HELPER_OPTIONS.has(next[at - 1]));
-    if (next.some((each) => /^(?:-h|--help)$/.test(each))) return false;
-    if (/(?:^|\/)bridge\.sh$/.test(word)) return ["start", "stop", "bake"].includes(op);
-    if (/(?:^|\/)live_scene_edit\.py$/.test(word)) return op !== undefined && !LIVE_READING.has(op);
-    return /(?:^|\/)(?:apply_authored_snapshot\.py|stop\.sh)$/.test(word);
-  }));
+  return shellCommands(command).some((words) => {
+    if (words.some((word) => /^(?:-h|--help)$/.test(word))) return false;
+    if (stopAt(words) >= 0) return true;
+    if (isRollout(words) >= 0) return words.some((word) => /^--live(?:=|$)/.test(word)) || modeOf(words) === "live";
+    const at = helperAt(words);
+    if (at < 0) return false;
+    const { tool, op } = helperEntry(words, at);
+    if (tool === "bridge.sh") return ["start", "stop", "bake"].includes(op);
+    return tool === "apply_authored_snapshot.py" || (tool === "live_scene_edit.py" && op !== "" && !LIVE_READING.has(op));
+  });
 }
 
 // The destinations of a command's output redirections, attached (cat a>b, 2>/dev/null) or separate (> b).
@@ -338,16 +327,32 @@ const isRollout = (words) => {
   return at >= 0 && !["list", "show", "help", undefined].includes(words[at + 1]) ? at : -1;
 };
 
+// Where a segment stops this checkout's runs: ./stop.sh, ./run.sh stop, or run_workflow.py stop. It is no rollout, and for a
+// live session it prints bridge.sh's own lines.
+function stopAt(words) {
+  const at = programAt(words), name = basename(words[at] ?? "");
+  return name === "stop.sh" || (["run.sh", "run_workflow.py"].includes(name) && !/(?:^|\/)local-agent\/run\.sh$/.test(words[at]) &&
+    words[at + 1] === "stop") ? at : -1;
+}
+// A run that scores episodes; --live, --idle and --teleop open a scene, and so does a run without a mode.
+const isEpisodeRun = (words) => stopAt(words) < 0 && isRollout(words) >= 0 && (finite(words) || (!openEnded(words) &&
+  words.some((word) => /^--episodes(?:=|$)/.test(word))));
+
 // WF-AI-004 on DGX Station: the agent passed timeout 120000 with a rollout and with the light suite (409 s there), so
 // OpenCode stopped both and the turn ended without a result. A shorter limit on a run that ends by itself is raised to
 // run.sh's default; one on a mode that runs until it is stopped (idle, live, teleop) stays.
 // Without a mode, run.sh opens the idle scene, which never ends.
-function finite(words) {
-  if (words.some((word) => /^--(?:idle|live|teleop)(?:=|$)/.test(word))) return false;
+function modeOf(words) {
   const at = words.findIndex((word) => /^--mode(?:=|$)/.test(word));
-  const mode = at < 0 ? "" : words[at].split("=")[1] ?? words[at + 1] ?? "";
-  return mode ? !/^(?:idle|live|teleop)/.test(mode) : words.some((word) => /^--(?:rule-based|policy|replay)(?:=|$)/.test(word));
+  return at < 0 ? "" : words[at].split("=")[1] ?? words[at + 1] ?? "";
 }
+const openEnded = (words) => words.some((word) => /^--(?:idle|live|teleop)(?:=|$)/.test(word)) || /^(?:idle|live|teleop)/.test(modeOf(words));
+function finite(words) {
+  if (openEnded(words)) return false;
+  return modeOf(words) ? true : words.some((word) => /^--(?:rule-based|policy|replay)(?:=|$)/.test(word));
+}
+export const startsSession = (command) => shellCommands(String(command ?? "").replace(/\\\n/g, "")).some((words) =>
+  startsBridge(words) && !words.some((word) => /^(?:-h|--help)$/.test(word)));
 // bridge.sh start ends with READY or FAILED; cut short, it left the scene unprepared (WF-AI-023 on DGX Spark).
 const startsBridge = (words) => {
   const at = helperAt(words);
@@ -371,9 +376,18 @@ function testAt(words) {
 }
 
 // Where a segment runs a helper: the program itself or Python's script. "cat scripts/live_scene_edit.py" runs none.
-function helperAt(words) {
+function programAt(words) {
   let at = words.findIndex((word) => !/^[A-Za-z_]\w*=/.test(word));
-  while (/^(?:uv|run|nice|env|bash|sh|time|command|-[A-Za-z-]*|[A-Za-z_]\w*=.*|(?:.*\/)?python[\d.]*)$/.test(words[at] ?? "")) at++;
+  while (/^(?:uv|run|nice|env|bash|sh|time|command|exec|-[A-Za-z-]*|[A-Za-z_]\w*=.*|(?:.*\/)?python[\d.]*)$/.test(words[at] ?? "")) at++;
+  if (words[at] === "timeout") {
+    at++;
+    while (/^-/.test(words[at] ?? "")) at += /^-[ks]$/.test(words[at]) ? 2 : 1;
+    return programAt(words.slice(at + 1)) < 0 ? -1 : at + 1 + programAt(words.slice(at + 1));
+  }
+  return at;
+}
+function helperAt(words) {
+  const at = programAt(words);
   return at >= 0 && SCENE_TOOL.test(words[at] ?? "") ? at : -1;
 }
 
@@ -410,7 +424,8 @@ function sceneEntries(command, output, exit) {
     if (at >= 0) found.push({ ...helperEntry(words, at), ...short });
     else if (testAt(words) >= 0) found.push({ tool: "tests", op: "", prim: "", ...short });
     else if (isInspection(words)) continue;
-    else if (isRollout(words) >= 0) found.push({ tool: "rollout", op: words[isRollout(words) + 1] ?? "", prim: "", ...short });
+    else if (stopAt(words) >= 0) found.push({ tool: "stop.sh", op: "stop", prim: "", ...short });
+    else if (isEpisodeRun(words)) found.push({ tool: "rollout", op: words[isRollout(words) + 1] ?? "", prim: "", ...short });
   }
   const bare = text.trim().replace(/(["'])(?:\\.|(?!\1)[^\\])*\1/g, "");
   const piped = /(?<!\|)\|(?!\|)/.test(bare);
@@ -470,8 +485,12 @@ function changedSources(before, root) {
 // said "run_tests.py --suite light (exit 0)" for a run with 2 failed tests, because its output went through tail.
 function outcome(entry) {
   // Test counts in the output of several commands belong to the one test suite among them, never to a rollout.
-  const own = !entry.shared || (entry.tool === "tests" && entry.suites === 1 && !/\bruff\b/.test(entry.command));
-  const result = !own ? [] : entry.seen.filter((line) => /^(?:=+ )?(?:\d+ (?:failed|passed|error)|failed: |all selected test suites passed|All checks passed!|Found \d+ errors?)/.test(line))
+  // Each tool's own words: a missing pytest file was once "passed" on ruff's "All checks passed!" from the same call.
+  const ruff = /\bruff\b/.test(entry.command);
+  const own = !entry.shared || (entry.tool === "tests" && entry.suites === 1 && !ruff);
+  const words = ruff ? /^(?:All checks passed!|Found \d+ errors?|\d+ files? (?:already formatted|would be reformatted|reformatted))/ :
+    /^(?:=+ )?(?:\d+ (?:failed|passed|error)|failed: |all selected test suites passed)/;
+  const result = !own ? [] : entry.seen.filter((line) => words.test(line))
     .slice(-2).map((line) => line.replace(/^=+ | =+$/g, ""));
   const exit = entry.background ? "started in the background, its exit status is not known" : entry.nested ? "exit status not known, run in a nested shell" : entry.piped ? "exit status not known, the output was piped" : entry.shared && !(entry.chained && entry.exit === 0) ?
     `one of several commands in a call that ended with exit ${entry.exit ?? "not recorded"}; it may have failed or not run` :
@@ -484,10 +503,11 @@ function outcome(entry) {
 // ("pytest ... || true"), or that of a run that tested nothing.
 function verdict(entry, result, cut) {
   const suites = /\brun_tests\.py\b/.test(entry.command);  // its suites print their own counts before its last line
-  if (result.some((line) => /\b(?:[1-9]\d* )?(?:failed|errors?)\b/.test(line))) return "FAILED";
+  const fixed = (line) => /^Found \d+ errors? \(\d+ fixed, 0 remaining\)/.test(line);  // ruff check --fix: nothing is left
+  if (result.some((line) => !fixed(line) && /\b(?:[1-9]\d* )?(?:failed|errors?)\b/.test(line))) return "FAILED";
   const own = !entry.background && !entry.nested && !entry.piped && !cut && entry.exit !== null && !entry.shared;
   if (own && entry.exit !== 0) return entry.setup && !result.length ? "result not known" : "FAILED";  // whatever its lines say
-  if (result.some((line) => suites ? /^all selected test suites passed/.test(line) : /\bpassed\b/.test(line))) return "passed";
+  if (result.some((line) => suites ? /^all selected test suites passed/.test(line) : fixed(line) || /\bpassed\b/.test(line))) return "passed";
   return cut ? "no result" : "result not known";
 }
 
@@ -552,6 +572,9 @@ export function sceneRecord(log, skills = [], changed = null, asked = "", early 
     ...verifyOpen, ...[...tilts.values()].filter((line) => / not upright/.test(line))];
   const nothingSaved = !bakes.length && !applied.length && !lastVerify && changed?.length === 0;
   const joints = find(/^(?:joint_positions|configured_joint_positions) \{/);
+  // What the last finished verify-bake of each scene found about each robot's saved joints.
+  const savedJoints = new Map(log.filter((entry) => entry.op === "verify-bake" && entry.seen.some((line) => /^verify_bake (?:passed|FAILED) /.test(line)))
+    .map((entry) => [entry.prim, entry.seen.filter((line) => /^bake_joints /.test(line))]));
   const bridge = find(/^(?:bridge: (?:ready|stopped|no managed|not ready|baked session|the bake of|\S+ was not stopped)|\[bridge\] (?:launching scene=|continuing the interrupted start of scene=|READY|FAILED))/);
   const stopped = find(/^bridge: stopped scene=/);
   // The state each scene was left in: a start after a stop (the reopen) leaves a session running again.
@@ -581,7 +604,8 @@ export function sceneRecord(log, skills = [], changed = null, asked = "", early 
   const lost = !drops.length ? "" : drops.every(Boolean) ?
     "; a first try was not saved (its session was stopped before the bake was taken); a later bake of the scene was applied" :
     "; NOT saved: the session was stopped before the bake was taken, so its live edits are lost";
-  const unbaked = !changed ? "" : changed.length ? "; sources changed without a bake (see Owning sources)" : "; edits stay live, sources unchanged";
+  const unbaked = !changed ? "" : changed.length ? "; sources changed without a bake (see Owning sources)" :
+    done.length && stopped.length && !running.length ? "; the session was stopped, so its live edits are gone; sources unchanged" : "; edits stay live, sources unchanged";
   return [RECORD_HEADER,
     `- Skills used: ${skills.length ? skills.join(", ") : "none recorded"}.`,
     `- Live session / bridge: ${bridge.length ? bridge.slice(-3).join(" | ") : "no bridge status printed in this turn"}.`,
@@ -591,7 +615,7 @@ export function sceneRecord(log, skills = [], changed = null, asked = "", early 
     `- Static tests: ${tests.length ? tests.map((entry) => `${entry.command} ${outcome(entry)}`).join("; ") : "none run in this turn"}.`,
     `- Live visual and camera checks (vlcheck): ${visual.length ? visual.join(" | ") : "none in this turn"}.`,
     `- Persisted visual checks (verify-bake --check): ${persistedVisual.length ? persistedVisual.join(" | ") : nothingSaved ? "not applicable, nothing was saved in this turn" : "none in this turn"}.`,
-    `- Joints: ${joints.length ? joints.slice(-2).join(" | ") : "none measured in this turn"}.`,
+    `- Joints: ${[...joints.slice(-2), ...[...savedJoints.values()].flat()].join(" | ") || "none measured in this turn"}.`,
     `- verify-bake: ${verify.length || cutShort.length ? [...verify, ...cutShort].join(" | ") : nothingSaved ? "not applicable, nothing was saved in this turn" : "not run in this turn"}.`,
     `- Dynamic rollout: ${rollouts.length ? rollouts.join("; ") : rolloutAsked ? "NOT run, although the user asked for one: what the robot does is not known" : "none run in this turn"}.`,
     `- Stop: ${[...stopped, ...(running.length ? [`session left running: ${running.join(", ")}`] : [])].join(" | ") || (bridge.length || edits.length ? "no session was stopped in this turn" :
@@ -747,8 +771,9 @@ export async function executionPolicy({ client } = {}) {
       const requests = bakeRequests(normalized);
       const usual = Number(process.env.OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS);
       if (args.timeout && usual > args.timeout && endsByItself(normalized)) args.timeout = usual;
-      // Another conversation in this checkout may have written its own message there since.
-      if (/\bbridge\.sh\b|\.sh\b.*\bbake\b/.test(normalized) && asker.userText) recordUserMessage(root, asker.userText, asker.messageID);
+      // Another conversation in this checkout may have written its own message there since, and its "Stop the bridge."
+      // would allow this one's stop. Before every command: bridge.sh is also reached through stop.sh, run.sh or a script.
+      if (asker.userText) recordUserMessage(root, asker.userText, asker.messageID);
       for (const request of requests) {
         if (!userRequest(asker.userText, request.words).words) {
           const words = bakeWords(asker.userText);

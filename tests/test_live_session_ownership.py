@@ -422,3 +422,27 @@ def test_bridge_holds_physics_from_the_first_step(checkout):
         assert "start paused: 1" in log
     finally:
         assert bridge(checkout, "stop", "still").returncode == 0
+
+
+def test_bridge_leaves_a_process_that_got_the_launchers_pid_alone(checkout):
+    """An interrupted start whose launcher died: its PID may belong to another process by now."""
+    root, _, _ = checkout
+    state = root / ".run" / "local-agent-bridge"
+    state.mkdir(parents=True, exist_ok=True)
+    other = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    try:
+        (state / "reused.preparing").touch()
+        (state / "reused.pid").write_text(f"{other.pid}\n")
+        (state / "reused.pid-start").write_text("1\n")
+        assert "no managed session" in bridge(checkout, "stop", "reused").stdout
+        assert other.poll() is None
+        (state / "reused.preparing").touch()
+        (state / "reused.pid").write_text(f"{other.pid}\n")
+        (state / "reused.pid-start").write_text("1\n")
+        started = bridge(checkout, "start", "reused")
+        assert started.returncode == 0 and "launching scene=reused" in started.stdout, started
+        assert bridge(checkout, "status", "reused").returncode == 0
+        assert bridge(checkout, "stop", "reused").returncode == 0
+        assert other.poll() is None
+    finally:
+        other.kill()

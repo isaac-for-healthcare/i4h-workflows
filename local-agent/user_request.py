@@ -12,7 +12,8 @@ session or its source work. Whatever it does not recognize allows nothing: a que
 screenshot to save. The agent then reports the live result, and the user can say "Save the scene." or "Stop the
 bridge.". Live editing and reading never ask.
 
-    user_request.py < message  {"bake": "<the sentence that asks>", "stop": "stop|reopen|", "source": bool}
+    user_request.py < message  {"bake": "<the sentence that asks>", "stop": "stop|reopen|", "source": bool,
+                                "stay": whether the user asks to leave the live session running}
     user_request.py --words "<words>" < message  adds "words": whether they are the user's own and ask for a bake
 """
 
@@ -342,6 +343,28 @@ def stop_request(message: str) -> str:
     return "stop" if asked and not KEEPS_OPEN.search(_plain(message)) else ""
 
 
+STAYS = re.compile(
+    rf"{LEAD}(?:leave|keep) (?:{SESSION}|(?:the |this |my )?(?:live )?scene) (?:running|open|alive|up)\b|"
+    rf"\b(?:do not|don't|never) (?:stop|close|quit|exit|end|kill|shut ?down) {SESSION}\b"
+)
+
+
+def leaves_running(message: str) -> bool:
+    """Whether the user asks to leave the live session running, with nothing in the message that asks for a stop."""
+    if stop_request(message):
+        return False
+    stays = False
+    for sentence in sentences(message):
+        if not _instructs(sentence):
+            continue
+        if SECOND_THOUGHTS.match(sentence):
+            stays = False
+        for clause, refused in _clauses(sentence):
+            if STAYS.search(clause) and not (refused and re.search(r"\b(?:leave|keep)\b", clause)):
+                stays = True
+    return stays
+
+
 CHANGE = (
     r"(?:add|adjust|change|connect|create|define|delete|edit|fix|give(?! (?:me|us)\b)|implement|insert|make|modify|"
     r"move|patch|put|"
@@ -440,6 +463,7 @@ def main() -> int:
         "bake": bake_words(message),
         "stop": stop_request(message),
         "source": asks_for_source_work(message),
+        "stay": leaves_running(message),
     }
     if args.words is not None:
         answer["words"] = allows_words(args.words, message)

@@ -2177,6 +2177,29 @@ def test_robot_pose_difference_fails_even_with_identical_root_transforms(joints,
     assert any(message in item for item in module.compare_snapshots(_snapshot(live), _snapshot(reopened)))
 
 
+@pytest.mark.parametrize(
+    "joints, says",
+    [
+        ({"joint": 0.0005}, "joints measured live and after reopening match (largest difference 0.000500 at joint"),
+        ({"joint": 0.4}, "joints measured live and after reopening DO NOT match (largest difference 0.400000 at joint"),
+        ({"joint": float("nan")}, "DO NOT match (largest difference inf at joint"),
+        ({"other": 0.0}, "does not have the same measured joints"),
+        ({}, "does not have the same measured joints"),
+    ],
+)
+def test_verify_bake_says_whether_the_saved_joints_match(tmp_path, capsys, joints, says):
+    module = _load_script()
+    live, reopened = _g1(BAKED_HEAD), _g1(BAKED_HEAD)
+    reopened["joint_positions"] = joints
+    snapshot = tmp_path / "live_scene.json"
+    snapshot.write_text(json.dumps(_snapshot(live)))
+    (tmp_path / "reopened_scene.json").write_text(json.dumps(_snapshot(reopened)))
+    args = module.build_parser().parse_args(["verify-bake", "--workflow", "my_workflow", "--snapshot", str(snapshot)])
+    args.after(args)
+    [line] = [line for line in capsys.readouterr().out.splitlines() if line.startswith("bake_joints ")]
+    assert says in line
+
+
 def test_robot_joint_tolerance_is_absolute_near_zero():
     module = _load_script()
     live, reopened = _g1(BAKED_HEAD), _g1(BAKED_HEAD)
@@ -2525,6 +2548,7 @@ def test_a_rotated_robot_reports_whether_it_still_stands(usd_stage, monkeypatch,
         ("0,1.5708,90", None),
         ("0,0,0.001", None),
         ("0,0,12.5664", None),
+        ("0,0,1.57deg", None),
     ],
 )
 def test_a_rotation_in_radians_is_refused_with_its_degrees(capsys, given, degrees) -> None:
@@ -2533,7 +2557,7 @@ def test_a_rotation_in_radians_is_refused_with_its_degrees(capsys, given, degree
     argv = ["set-transform", "--prim-path", "/World/envs/env_0/Robot", f"--rotation={given}"]
     if degrees is None:
         parsed = module.build_parser().parse_args(argv).rotation
-        assert parsed == tuple(float(value) for value in given.split(","))
+        assert parsed == tuple(float(value) for value in given.removesuffix("deg").split(","))
         return
     with pytest.raises(SystemExit):
         module.build_parser().parse_args(argv)
@@ -2594,6 +2618,42 @@ def test_a_capture_does_not_show_the_selection_outline(usd_stage, monkeypatch, t
             exec(code, {})  # noqa: S102 - the generated Kit script
     assert seen == [[]] and updates and not any(updates)
     assert selected == [robot]
+    usd_stage.RemovePrim(CAMERA_PATH)
+    with pytest.raises(RuntimeError, match="camera"):
+        exec(code, {})  # noqa: S102 - the generated Kit script
+    assert selected == [robot]
+
+
+def test_a_refused_edit_leaves_the_scene_without_unsaved_edits(tmp_path, monkeypatch) -> None:
+    """The refusal of a tilted robot had already marked the scene as edited, so a clean stop was refused."""
+    module = _load_script()
+    sent = _fake_checkout(tmp_path, module, monkeypatch)
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    add = ["add-known-asset", "--asset", "g1", "--prim-path", "/World/envs/env_0/Robot"]
+    with pytest.raises(ValueError, match="would not stand"):
+        module.main([*add, "--rotation=0,180,0"])
+    assert not sent and not module._live_edit_stamp().exists() and not module._content_edit_stamp().exists()
+    module.main(add)
+    assert sent and module._live_edit_stamp().exists()
+
+
+def test_a_start_marker_of_a_launcher_whose_pid_was_reused_blocks_nothing(tmp_path, monkeypatch) -> None:
+    module = _load_script()
+    sent = _fake_checkout(tmp_path, module, monkeypatch)
+    state = module._bridge_state()
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "w.preparing").touch()
+    (state / "w.pid").write_text(f"{os.getpid()}\n")
+    inspect = ["inspect", "--prim-path", "/World"]
+    own = Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()[19]
+    for start, ready in ((own, False), ("1", True)):
+        (state / "w.pid-start").write_text(f"{start}\n")
+        if ready:
+            module.main(inspect)
+        else:
+            with pytest.raises(SystemExit, match="is not ready"):
+                module.main(inspect)
+    assert len(sent) == 1
 
 
 def test_a_robot_is_not_added_upside_down_unless_asked() -> None:
@@ -2806,14 +2866,18 @@ def test_a_robot_the_scene_simulates_is_not_added_again(managed_robot, monkeypat
     _, stage, _, _ = managed_robot
     robot = "/World/envs/env_0/Robot"
     add = ("add-known-asset", "--asset", "g1", "--prim-path", robot)
-    with pytest.raises(RuntimeError, match=r"already holds .*Nothing was changed.*set-joints"):
+    with pytest.raises(RuntimeError, match=r"simulates a robot at.*Nothing was changed.*set-joints"):
         _run_on_usd(monkeypatch, stage, _Viewport(), *add)
     assert stage.GetPrimAtPath(robot + "/head")
-    # Without a robot there, the add goes on: here to the asset it cannot load offline.
+    cube = ("add-cube", "--prim-path", robot, "--size", "0.1")
+    with pytest.raises(RuntimeError, match="simulates a robot at"):
+        _run_on_usd(monkeypatch, stage, _Viewport(), *cube)
+    # The session simulates it also once its prim is gone.
     stage.RemovePrim(robot)
-    with pytest.raises(Exception) as other:
+    with pytest.raises(RuntimeError, match=r"simulates a robot at.*stop and reopen"):
         _run_on_usd(monkeypatch, stage, _Viewport(), *add)
-    assert "already holds" not in str(other.value)
+    _run_on_usd(monkeypatch, stage, _Viewport(), *cube[:2], "/World/envs/env_0/Box", *cube[3:])
+    assert stage.GetPrimAtPath("/World/envs/env_0/Box")
 
 
 def test_a_moved_part_of_an_asset_is_named_before_a_bake_drops_it(managed_robot) -> None:

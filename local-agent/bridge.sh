@@ -89,11 +89,17 @@ raise SystemExit(0 if ready else 1)
 PYCODE
 }
 
+# When the launcher started (clock ticks since boot): the kernel may give its PID to another process once it is gone, and
+# "continue the interrupted start" would then wait for, and stop, that process.
+start_file() { printf '%s/%s.pid-start\n' "$STATE_DIR" "$1"; }
+process_start() { sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20 || true; }  # nothing once it is gone
 managed_pid() {
-    local file
+    local file pid
     file="$(pid_file "$1")"
     [[ -s "$file" ]] || return 1
-    cat "$file"
+    pid="$(cat "$file")"
+    [[ ! -s "$(start_file "$1")" || "$(cat "$(start_file "$1")")" == "$(process_start "$pid")" ]] || return 1
+    printf '%s\n' "$pid"
 }
 
 default_run_dir() {
@@ -178,6 +184,7 @@ start_bridge() {
     # Its physics waits from the first step on: a saved layout may collide, and those steps came before the pause below.
     I4H_LIVE_START_PAUSED=1 setsid "$ROOT/run.sh" "$workflow" --live --run-dir "$run_dir" "$@" >"$log" 2>&1 {bridge_lock}>&- &
     pid=$!
+    process_start "$pid" > "$(start_file "$workflow")"
     echo "$pid" > "$(pid_file "$workflow")"
     echo "[bridge] launching scene=$workflow pid=$pid"
     echo "RUN_DIR=$run_dir"
@@ -340,7 +347,8 @@ check_stop_asked() {
     if [[ -z "$asked" || -n "$answered" ]] && unsaved_edits "$workflow"; then
         echo "bridge: $workflow was not stopped: it holds live edits that are not saved, and the user did not ask to stop" \
             "now, so a stop would lose them. Leave the session running and say so in your reply; the user can go on" \
-            "editing, save, or say stop in the next message." >&2
+            "editing, save, or say stop in the next message. Repeating the stop gives the same answer: finish with" \
+            "the report." >&2
         return 1
     fi
     bake_dir="$(cat "$(unverified_file "$workflow")" 2>/dev/null || true)"
@@ -356,7 +364,7 @@ stop_bridge() {
     validate_workflow "$workflow"
     if ! pid="$(managed_pid "$workflow")" || ! kill -0 "$pid" 2>/dev/null; then
         # A repeated stop keeps the grant the first one left for the snapshot already taken (below).
-        rm -f "$(pid_file "$workflow")" "$(preparing_file "$workflow")" "$(bake_file "$workflow")" "$(baked_file "$workflow")"
+        rm -f "$(pid_file "$workflow")" "$(start_file "$workflow")" "$(preparing_file "$workflow")" "$(bake_file "$workflow")" "$(baked_file "$workflow")"
         echo "bridge: no managed session for $workflow"
         return
     fi
@@ -377,7 +385,7 @@ stop_bridge() {
         echo "bridge: the bake the user asked for was not taken: the live edits of $workflow are discarded and its sources" \
             "are unchanged"
     fi
-    rm -f "$(pid_file "$workflow")" "$(preparing_file "$workflow")" "$(bake_file "$workflow")" "$(baked_file "$workflow")" \
+    rm -f "$(pid_file "$workflow")" "$(start_file "$workflow")" "$(preparing_file "$workflow")" "$(bake_file "$workflow")" "$(baked_file "$workflow")" \
         "$(stop_asked_file "$workflow")"
     cp -f "$STATE_DIR/user-message.id" "$(stopped_file "$workflow")" 2>/dev/null || true
     echo "bridge: stopped scene=$workflow"

@@ -79,6 +79,37 @@ test("each model request asks for the skill first until one is loaded, and the s
   await hooks["experimental.chat.messages.transform"]({}, { messages: [] });
 });
 
+test("a request to leave the session running is said again beside the user's message (NVBug 7184853)", async () => {
+  const hooks = await gate();
+  await load(hooks);
+  const parts = async (text) => {
+    const messages = [{ info: { role: "user", sessionID: "ses_a", id: "msg_1" }, parts: [{ type: "text", text }] }];
+    await hooks["experimental.chat.messages.transform"]({}, { messages });
+    await hooks["experimental.chat.messages.transform"]({}, { messages });
+    return messages[0].parts;
+  };
+  const sent = await parts("Move G1. Refresh both images, then leave the bridge running.");
+  assert.equal(sent.length, 2);  // once, however often the request is sent
+  assert.match(sent[1].text, /Do not run bridge\.sh stop/);
+  assert.equal(sent[1].synthetic, true);
+  // a bake stops the session to open the saved scene again
+  for (const text of ["Move G1.", "Stop the bridge.", "Save the scene, but keep the live session open."])
+    assert.equal((await parts(text)).length, 1, text);
+});
+
+test("a new request that opens a live session loads the scene-edit skill again (NVBug 7184853)", async () => {
+  // WF-AI-078 at 32efe7cd: the Franka scene was built from memory, 13 turns after the skill was read
+  const hooks = await gate({ child: "ses_a" }, { ses_a: [user("Build the G1 scene."), toolCall("skill")] });
+  const run = (command, sessionID = "ses_a") => hooks["tool.execute.before"]({ tool: "bash", sessionID }, { args: { command } });
+  const start = "I4H_RUN_DIR=runs/x ./local-agent/bridge.sh start franka_pose runs/x";
+  await say(hooks, "Create a Franka scene.");
+  await run("./local-agent/bridge.sh status franka_pose");
+  await assert.rejects(run(start), /new user request that opens a live session.* Load i4h-workflow-scene-edit again/);
+  await load(hooks);
+  await run(start);
+  await run(start);  // once per request
+});
+
 test("a shell, file or subagent call before any skill load is refused and names the skills", async () => {
   const hooks = await gate();
   for (const tool of ["bash", "read", "edit", "write", "grep", "glob", "list", "task"]) {
@@ -219,12 +250,13 @@ test("a sub-agent reads the live scene and never changes it (NVBug 7184853, WF-A
   await load(hooks, "ses_a", "i4h-workflow-scene-edit");
   const run = (command, sessionID) => hooks["tool.execute.before"]({ tool: "bash", sessionID }, { args: { command } });
   const live = "arena/.venv/bin/python scripts/live_scene_edit.py";
-  const changes = ["./local-agent/bridge.sh start w", 'export X=1 && ./local-agent/bridge.sh stop w', `${live} set-transform --prim-path /W --position 0,0,0`,
+  const changes = ["./run.sh stop all", "python3 scripts/run_workflow.py stop all", "./run.sh g1_cart --live", "timeout 60 ./stop.sh all", "./local-agent/bridge.sh start w", 'export X=1 && ./local-agent/bridge.sh stop w', `${live} set-transform --prim-path /W --position 0,0,0`,
     `${live} --timeout 60 add-cube --prim-path /W/C`, "arena/.venv/bin/python scripts/apply_authored_snapshot.py w s.json", "./stop.sh w"];
   for (const id of ["ses_child", "ses_grandchild"]) {
     await load(hooks, id, "i4h-workflow-scene-edit");
     for (const command of changes) await assert.rejects(run(command, id), /a sub-agent may read the live scene/, command);
-    for (const command of ["./local-agent/bridge.sh status w", `${live} --timeout 60 inspect --prim-path /W`, `${live} set-joints --help`, "ls"]) await run(command, id);
+    for (const command of ["./local-agent/bridge.sh status w", `${live} --timeout 60 inspect --prim-path /W`, `${live} set-joints --help`, "ls",
+      "cat stop.sh", "rg -n verify scripts/live_scene_edit.py scripts/run_workflow.py", "grep -n stop local-agent/bridge.sh"]) await run(command, id);
   }
   await run("./local-agent/bridge.sh start w", "ses_a");
 });
@@ -1105,7 +1137,7 @@ test("a scene-edit turn's reply ends with the record of what the helpers printed
   await ran("./run.sh list", "my_workflow  rule-based", 0);  // only prints: no rollout
   await ran("./local-agent/run.sh status", "model: ready", 0);  // the agent launcher: no rollout
   await ran("arena/.venv/bin/python scripts/live_scene_edit.py verify-bake --workflow my_workflow --snapshot runs/w/live_scene.json --check 'Same?'",
-    "bake_visual /World/envs/env_0/Cam: MATCH\nverify_bake passed items=1 mismatches=0 report=runs/x/verify_bake.json");
+    "bake_joints Robot: the 7 joints measured live and after reopening match (largest difference 0.000001 at j)\nbake_visual /World/envs/env_0/Cam: MATCH\nverify_bake passed items=1 mismatches=0 report=runs/x/verify_bake.json");
   await ran("./local-agent/bridge.sh stop my_workflow", "bridge: stopped scene=my_workflow");
   const output = { text: "Done: the table is baked." };
   await hooks["experimental.text.complete"]({ sessionID: "ses_a" }, output);
@@ -1113,7 +1145,7 @@ test("a scene-edit turn's reply ends with the record of what the helpers printed
     "Edits applied live: add-known-asset /World/envs/env_0/T; failed (inspect before the next edit, part of one may show): add-cube /World/G; activate-camera; timed out, outcome unknown (inspect it): add-known-asset /World/envs/env_0/U",
     "authorized by the user's words", "apply_authored_snapshot applied: 1 authored items",
     "pytest tests/test_scene.py -q (passed; exit 0; 9 passed)", "vlcheck verdict: Yes, a surgical table is visible.",
-    "verify_bake passed items=1", "python3 scripts/run_tests.py --suite light (result not known; exit 0)",
+    "bake_joints Robot: the 7 joints measured live and after reopening match", "verify_bake passed items=1", "python3 scripts/run_tests.py --suite light (result not known; exit 0)",
     "Dynamic rollout: ./run.sh my_workflow --rule-based --episodes 1 --run-dir $I4H_RUN_DIR (exit 0; 1/1 episodes succeeded).",
     "bridge: stopped scene=my_workflow",
     "Live visual and camera checks (vlcheck): vlcheck verdict: Yes",
@@ -1418,7 +1450,8 @@ test("a scaffold open live can be read, checked and given the Task the user aske
   await run("edit", { filePath: scene, oldString: items, newString: wired });
   await run("edit", { filePath: scene, edits: [{ oldString: items, newString: wired }, { oldString: "task = None", newString: "task = ReachTask" }] });
   await run("write", { filePath: scene, content: `${wired}\n\nclass MyWorkflow:\n    task = ReachTask\n` });
-  for (const content of [wired.replace("table", "desk"), `${wired}\nAUTHORED_ITEMS = ()\n`, `${wired}\nx = 1; AUTHORED_ITEMS += ()\n`])
+  for (const content of [wired.replace(",)\n", ",) + ({},)\n"), `${wired}\nAUTHORED_ITEMS[0]["name"] = "cart"\n`, `${wired}\nAUTHORED_ITEMS[0].update(name="cart")\n`,
+    `${wired}\nfor AUTHORED_ITEMS in [()]: pass\n`, `${wired}\nglobals()["AUTHORED_ITEMS"] = ()\n`, `${wired}\nclass MyWorkflow(:\n`, wired.replace("table", "desk"), `${wired}\nAUTHORED_ITEMS = ()\n`, `${wired}\nx = 1; AUTHORED_ITEMS += ()\n`])
     await assert.rejects(run("write", { filePath: scene, content }), /leave AUTHORED_ITEMS exactly as it is/, content);
   await assert.rejects(run("edit", { ...wire, filePath: `${root}/arena/i4h_arena/scenes/manifest/my_workflow.yaml` }), /scaffold/);
   await request(hooks, "Bake all changes and stop.");
@@ -1630,6 +1663,9 @@ test("the record says whether each test run passed, and never guesses (NVBug 707
     ["python3 scripts/run_tests.py --suite light | tail -3", "9 passed in 1s", 0, "(result not known; "],
     ["python3 scripts/run_tests.py --suite light", "shell tool terminated command after exceeding timeout 120000 ms.", null, "(no result; the call was stopped at its time limit; "],
     ["uvx ruff check a.py", "All checks passed!", 0, "(passed; exit 0; "],
+    ["uvx ruff check --fix a.py", "Found 1 error (1 fixed, 0 remaining).", 0, "(passed; exit 0; "],
+    ["uvx ruff check --fix a.py", "Found 2 errors (1 fixed, 1 remaining).", 1, "(FAILED; exit 1; "],
+    ["ruff check a.py && python3 -m pytest -q b.py", "All checks passed!\nERROR: file or directory not found: b.py\nno tests ran in 0.01s", 4, "(result not known; "],
     ["uvx ruff check a.py", "a.py:1:1: E501", 1, "(FAILED; exit 1"],
     ["uvx ruff format a.py", "1 file left unchanged", 0, "(result not known; exit 0)"],  // an exit status alone shows no pass
     ["bash -c 'ruff check a.py 2>&1 | tail -5'", "Found 11 errors.", 0, "(result not known; exit status not known, run in a nested shell"],
@@ -1681,6 +1717,48 @@ test("the record says why a live-only turn has no persisted check (NVBug 7074730
     assert.doesNotMatch(persisted(...args), /not applicable/);
     assert.match(persisted(...args), /Persisted visual checks \(verify-bake --check\): none in this turn\./);
   }
+});
+
+test("a stop through stop.sh or run.sh is recorded as a stop, an open scene as no rollout (NVBug 7074730)", async () => {
+  for (const command of ["./stop.sh all", "./run.sh stop all", "python3 scripts/run_workflow.py stop w"]) {
+    const hooks = await gate();
+    await request(hooks, "Add a cube. Run a rollout.");
+    await load(hooks, "ses_a", "i4h-workflow-scene-edit");
+    await load(hooks, "ses_a", "i4h-workflow-validate");
+    const ran = async (line, output) => {
+      await hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses_a" }, { args: { command: line } });
+      await hooks["tool.execute.after"]({ tool: "bash", sessionID: "ses_a", args: { command: line } }, { output, metadata: { exit: 0 } });
+    };
+    await ran("./local-agent/bridge.sh status w", "bridge: ready scene=w pid=7 port=8226");
+    await ran("arena/.venv/bin/python scripts/live_scene_edit.py add-cube --prim-path /World/C", "live_edit_complete prim=/World/C");
+    await ran("./run.sh w --live", "");
+    await ran(command, "bridge: stopped scene=w\nstopped 1 process group(s)");
+    const reply = { text: "Done." };
+    await hooks["experimental.text.complete"]({ sessionID: "ses_a" }, reply);
+    assert.match(reply.text, /Stop: bridge: stopped scene=w\./, command);
+    assert.match(reply.text, /Dynamic rollout: NOT run, although the user asked for one/, command);
+    assert.match(reply.text, /the session was stopped, so its live edits are gone/, command);
+  }
+});
+
+test("another conversation's stop request does not stop this one's scene (NVBug 7184853)", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { root, join } = await checkout(true);
+  const cwd = process.cwd();
+  process.chdir(root);
+  try {
+    const hooks = await gate();
+    await say(hooks, "Leave the bridge running.", "ses_a");
+    await load(hooks, "ses_a", "i4h-workflow-scene-edit");
+    await say(hooks, "Stop the bridge.", "ses_b");
+    const message = () => readFileSync(join(root, ".run/local-agent-bridge/user-message.txt"), "utf8");
+    assert.match(message(), /Stop the bridge/);
+    for (const command of ["./stop.sh all", "./run.sh stop all", "python3 scripts/run_workflow.py stop all", "bash my_script.sh"]) {
+      await say(hooks, "Stop the bridge.", "ses_b");
+      await hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses_a" }, { args: { command } }).catch(() => {});
+      assert.match(message(), /Leave the bridge running/, command);
+    }
+  } finally { process.chdir(cwd); }
 });
 
 test("an asked-for rollout that did not run is named after the tests and in the record (NVBug 7074730, WF-AI-004)", async () => {

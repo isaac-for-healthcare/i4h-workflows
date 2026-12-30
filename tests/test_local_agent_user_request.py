@@ -63,4 +63,24 @@ def test_the_words_of_a_bake_are_the_users_own_request(message: str, words: str,
 
 def test_the_answer_names_the_sentence_that_asks() -> None:
     assert _read("Move the cart. Save the scene. Then stop.")["bake"] == "save the scene."
-    assert _read("") == {"bake": "", "stop": "", "source": False}
+    assert _read("") == {"bake": "", "stop": "", "source": False, "stay": False}
+
+
+@pytest.mark.parametrize(
+    ("message", "stays"),
+    [
+        ("Move G1. Refresh and check both images, then leave the bridge running.", True),
+        ("Report the measured joint pose, but leave the bridge running.", True),
+        ("Leave the bridge running and report the measured joints.", True),
+        ("Move the cart. Do not stop the session.", True),
+        ("Bake it, but keep the live session open.", True),
+        ("Move the cart. Keep the gripper open.", False),
+        ("Do not leave the bridge running.", False),
+        ("Should I leave the bridge running?", False),
+        ("Stop the bridge.", False),
+        ("Leave the bridge running. No, stop the bridge.", False),
+        ("Move the cart.", False),
+    ],
+)
+def test_a_request_to_leave_the_session_running_is_recognized(message: str, stays: bool) -> None:
+    assert _read(message)["stay"] is stays

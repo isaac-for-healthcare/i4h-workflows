@@ -293,6 +293,22 @@ def test_hold_holds_a_blank_scene_with_no_action_terms() -> None:
     assert HoldPolicy(HoldPolicyCfg()).get_action(env, None).shape == (2, 0)
 
 
+def test_hold_pauses_a_session_opened_for_authoring_before_its_first_step(monkeypatch) -> None:
+    """A saved layout that collides broke in the steps before bridge.sh paused it (NVBug 7184853)."""
+    from i4h_arena.policies import hold
+
+    pauses = []
+    monkeypatch.setattr(hold, "pause_before_first_step", lambda: pauses.append(True))
+    env = SimpleNamespace(num_envs=1, device="cpu", action_manager=SimpleNamespace(total_action_dim=0, active_terms=[]))
+    env.unwrapped = env
+    policy = hold.HoldPolicy(hold.HoldPolicyCfg())
+    policy.get_action(env, None)
+    policy.get_action(env, None)
+    policy.reset()
+    policy.get_action(env, None)
+    assert pauses == [True]
+
+
 def test_metrics_and_simulator_logs_follow_the_reserved_run_directory(monkeypatch, tmp_path):
     monkeypatch.setenv("I4H_RUN_DIR", str(tmp_path))
     evaluation = _configured_env_cfg(monkeypatch)

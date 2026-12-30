@@ -301,6 +301,7 @@ def test_two_consecutive_pose_saves_restore_joints_and_attached_camera(tmp_path)
     for index, positions in enumerate(({"hinge": -0.5, "slider": 0.1}, {"hinge": 1.0, "slider": 0.2})):
         pose_usd_preview(root, positions)
         captured = usd_joint_positions(root)
+        assert captured == pytest.approx(positions, abs=1e-6)
         camera_pose = world_pose(stage.GetPrimAtPath(camera_path))
         output = tmp_path / f"save-{index}.usda"
         stage.GetRootLayer().Export(str(output))
@@ -430,6 +431,19 @@ def test_a_camera_on_a_managed_robot_link_is_measured_where_the_simulation_holds
     assert world_pose(camera.GetPrim())["world_position_m"] == pytest.approx([1.1, 0, 1.3])
 
 
+def test_a_pose_the_links_did_not_take_is_undone(monkeypatch):
+    """The comparison with the asked-for joints came after the undo: a pose half taken stayed on the stage."""
+    from i4h_arena import authoring_joints
+
+    stage, root = robot_stage(angle=0.0, slide=0.0)
+    before = {str(p.GetPath()): UsdGeom.Xformable(p).GetLocalTransformation() for p in stage.Traverse()}
+    pose = authoring_joints.pose_usd_preview
+    monkeypatch.setattr(authoring_joints, "pose_usd_preview", lambda root, _: pose(root, {"hinge": 0.4, "slider": 0.0}))
+    with pytest.raises(ValueError, match=r"did not take the joint pose.*slider"):
+        authoring_joints.pose_usd_preview_checked(root, {"hinge": 0.4, "slider": 0.1})
+    assert {str(p.GetPath()): UsdGeom.Xformable(p).GetLocalTransformation() for p in stage.Traverse()} == before
+
+
 def _edge(parent, child, fixed=True):
     edge = SimpleNamespace(parent=parent, child=child, fixed=fixed)
     edge.reversed = lambda: _edge(child, parent)
@@ -490,24 +504,14 @@ def test_paused_robots_are_drawn_at_their_simulated_links(monkeypatch):
         UsdGeom.Xform.Define(stage, f"/World/envs/env_{env}/Robot/base/hand")  # same name, no body
     drawn, updated = {}, []
 
-    class Matrix:
-        def __init__(self, _):
-            pass
-
-        def SetRotateOnly(self, quat):
-            self.quat = quat
-
-        def SetTranslateOnly(self, at):
-            self.at = at
-
     hierarchy = SimpleNamespace(
-        set_world_xform=lambda path, world: drawn.__setitem__(path, (world.at, world.quat)),
+        set_world_xform=lambda path, world: drawn.__setitem__(path, Gf.Transform(Gf.Matrix4d(*world))),
         update_world_xforms=lambda: updated.append(len(drawn)),
     )
     fabric = SimpleNamespace(GetFabricId=lambda: 1, GetStageIdAsStageId=lambda: 2)
     usdrt = SimpleNamespace(
         Usd=SimpleNamespace(Stage=SimpleNamespace(Attach=lambda _: fabric)),
-        Gf=SimpleNamespace(Matrix4d=Matrix, Quatd=lambda *v: v, Vec3d=lambda *v: v),
+        Gf=SimpleNamespace(Matrix4d=lambda *values: values),
         Sdf=SimpleNamespace(Path=str),
         hierarchy=SimpleNamespace(IFabricHierarchy=lambda: SimpleNamespace(get_fabric_hierarchy=lambda *_: hierarchy)),
     )
@@ -532,12 +536,20 @@ def test_paused_robots_are_drawn_at_their_simulated_links(monkeypatch):
     )
     scene = SimpleNamespace(articulations={"robot": robot}, env_prim_paths=["/World/envs/env_0", "/World/envs/env_1"])
     authoring_joints.draw_managed_robots(SimpleNamespace(scene=scene))
-    assert {path: at for path, (at, _) in drawn.items()} == {
+    assert {path: tuple(pose.GetTranslation()) for path, pose in drawn.items()} == {
         "/World/envs/env_0/Robot/base": (0, 0, 0),
         "/World/envs/env_0/Robot/hand": (1, 2, 3),
         "/World/envs/env_1/Robot/base": (5, 0, 0),
         "/World/envs/env_1/Robot/hand": (6, 2, 3),
     }
-    assert drawn["/World/envs/env_0/Robot/hand"][1] == (0, 0, 0, 1)  # w first
+    turn = drawn["/World/envs/env_0/Robot/hand"].GetRotation()
+    assert tuple(turn.TransformDir(Gf.Vec3d(1, 0, 0))) == pytest.approx((-1, 0, 0))  # half a turn about z
+    assert all(tuple(pose.GetScale()) == pytest.approx((1, 1, 1)) for pose in drawn.values())
     assert updated == [4]
+    # The simulated pose has no scale: a robot added at twice its size stays that size.
+    UsdGeom.XformCommonAPI(stage.GetPrimAtPath("/World/envs/env_1/Robot")).SetScale(Gf.Vec3f(2, 2, 2))
+    authoring_joints.draw_managed_robots(SimpleNamespace(scene=scene))
+    assert tuple(drawn["/World/envs/env_1/Robot/hand"].GetScale()) == pytest.approx((2, 2, 2))
+    assert tuple(drawn["/World/envs/env_1/Robot/hand"].GetTranslation()) == pytest.approx((6, 2, 3))
+    assert tuple(drawn["/World/envs/env_0/Robot/hand"].GetScale()) == pytest.approx((1, 1, 1))
     authoring_joints.draw_managed_robots(SimpleNamespace(scene=SimpleNamespace()))  # a scene without robots
