@@ -584,6 +584,26 @@ def test_failed_bake_can_retry_without_another_request(tmp_path, bake_session, f
     assert (state / "my_workflow.baked").read_text() == "Save that too.\n"
 
 
+def test_a_dropped_first_character_does_not_lose_the_bake_receipt(tmp_path, bake_session):
+    # After Ctrl-C bash can drop the first character typed next. The command then ran without its receipt and the
+    # request stayed open for a second bake. This tmux always drops it from the line that runs a command.
+    state, command, env = bake_session
+    fake = tmp_path / "bin" / "tmux"
+    fake.parent.mkdir()
+    fake.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [[ $1 == send-keys && ${5:-} == Enter && $4 == *local-agent-tmux.*/*.sh* ]]; then\n'
+        f'    exec {shlex.quote(shutil.which("tmux"))} send-keys -t "$3" "${{4:1}}" Enter\n'
+        "fi\n"
+        f'exec {shlex.quote(shutil.which("tmux"))} "$@"\n'
+    )
+    fake.chmod(0o755)
+    result = _bake_command(command, env | {"PATH": f"{fake.parent}{os.pathsep}{env['PATH']}"})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not (state / "my_workflow.bake").exists()
+    assert (state / "my_workflow.baked").read_text() == "Bake it.\n"
+
+
 def test_successful_snapshot_consumes_request_even_if_a_later_command_fails(bake_session):
     state, command, env = bake_session
     result = _bake_command(command + "; false", env)

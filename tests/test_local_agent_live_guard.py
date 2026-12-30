@@ -147,7 +147,7 @@ def _passes(result: subprocess.CompletedProcess) -> bool:
 # A tmux that runs the adapter's command line at once in the checkout, and a Python that exits 1 when the
 # checkout holds fail.<one of its arguments> (fail.export-scene: the export refuses for a missing visual check).
 FAKE_TMUX = """#!{bash}
-[[ $1 == send-keys && ${{@: -1}} == Enter && ${{@: -2:1}} == *started.* ]] || exit 0
+[[ $1 == send-keys && ${{@: -1}} == Enter && ${{@: -2:1}} == *source\\ */run.* ]] || exit 0
 cd "$I4H_AGENT_REPO_ROOT" && exec {bash} -c "${{@: -2:1}}"
 """
 FAKE_PYTHON = """#!{bash}
