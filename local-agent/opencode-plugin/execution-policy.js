@@ -3,10 +3,10 @@
 // User grants come only from nonsynthetic user messages. This is an omission
 // guard, not an OS sandbox against arbitrary code with the user's permissions.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, resolve } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, resolve } from "node:path";
 
-import { isPipeline, isPipelineCommand, shellCommands } from "./shell-commands.js";
+import { isInspection, isPipeline, isPipelineCommand, shellCommands } from "./shell-commands.js";
 import { RunEvidence } from "./run-evidence.js";
 
 const STAGES = new Set(["mimic", "annotate", "replay", "visualize"]);
@@ -18,6 +18,8 @@ const PRIVILEGED = /(?:^|[\s;&|(`"'])\\?(?:[^\s;&|()"']*\/)?(?:sudo|doas|pkexec|
 const CHECK_EVIDENCE = /\.vlcheck\.json\b|\bverify_bake\.json\b|\bvlcheck-ledger\.jsonl\b|\.run\/local-agent-bridge(?:\/|\b|$)/;
 const READERS = new Set(["cat", "head", "tail", "less", "more", "grep", "rg", "jq", "ls", "stat", "wc", "file",
   "sha256sum", "md5sum", "diff", "test", "["]);
+// Options of live_scene_edit.py that come before its operation and take a value.
+const HELPER_OPTIONS = new Set(["--timeout", "--steps"]);
 const FIND_WRITE_ACTIONS = /^-(?:delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)$/;
 // less writes its input to a log file with -o/-O (also attached, -ofile, or in a group, -SO file) or --log-file / --LOG-FILE.
 const LESS_LOG_OPTIONS = /^(?:-[^-]*[oO]|--(?:log-file|LOG-FILE)\b)/;
@@ -57,23 +59,60 @@ export function userAskedThis(words, userText) {
   return false;
 }
 
+// Whether the words ask to save the scene: a request, not a question, a refusal or a wish to save something else
+// ("Do not bake or save it.", "Should we save it?", "Save a screenshot."). The same rule as bridge.sh asks_to_persist;
+// bake-requests.json holds the cases both are tested with.
+const VERB = "(?:bake|baked|baking|save|saved|saving|persist|persisted|persisting)";
+const OTHER_TARGET = "(?:screen ?shots?|images?|pictures?|photos?|captures?|videos?|recordings?|logs?|reports?|frames?|renders?|" +
+  "episodes?|datasets?|demos?|checkpoints?|time|memory|space|energy)";
+const QUESTION = /^(?:should|shall|did|does|is|are|was|were|has|how|why|what|which|who|(?:do|have) (?:we|i|you|they))\b/;
+const POLITE = /^(?:please )?(?:can|could|would|will) you\b/;
+const REFUSED = new RegExp("\\b(?:not|never|no|without|neither|nor|avoid|skip|instead of|rather than|unless|until|whether|ask|wait|" +
+  "confirm)\\b|n't\\b|\\b(?:dont|cannot)\\b|\\b(?:stop|pause|hold)\\b.*\\bbefore\\b");
+const ALREADY_DONE = /\b(?:the|a|an|my|our|this|that|last|previously|already|was|were|been|i|we|you|they) $/;
+const UNRELATED = new RegExp(`^(?: (?!(?:in|into|to|onto|from|of|for|with|on|at|under|by)\\b)[\\w'-]+){0,4}? ${OTHER_TARGET}\\b`);
+
+export function asksToPersist(words) {
+  const text = unescape(words).replace(/["`\\]/g, "").toLowerCase().replace(/[ \t\r\f\v]+/g, " ");
+  for (const raw of text.split(/(?<=[.!?])\s+|\n+/)) {
+    const sentence = raw.replace(/^[\s\-*+.,;:]+/, "").trim().replaceAll("go ahead and ", "go ahead ");
+    if ((sentence.endsWith("?") && !POLITE.test(sentence)) || QUESTION.test(sentence)) continue;
+    let carried = false;  // "do not bake or save it", "don't bake, save or persist it"
+    for (const part of sentence.split(/[,;:]|\b(?=(?:but|then|and|or|nor)\b)/)) {
+      const clause = part.trim();
+      const joined = /^(?:or|nor)\b/.test(clause);
+      const first = new RegExp(`^(?:(?:and|or|nor) )?${VERB}\\b`).test(clause);
+      const verbs = [...clause.matchAll(new RegExp(`\\b${VERB}\\b`, "g"))];
+      for (const verb of verbs) {
+        const before = clause.slice(0, verb.index);
+        if (REFUSED.test(before) || (carried && (joined || first))) carried = true;
+        else if (!(["baked", "saved", "persisted"].includes(verb[0]) && ALREADY_DONE.test(before)) &&
+          !UNRELATED.test(clause.slice(verb.index + verb[0].length))) return true;
+      }
+      if (!joined && !verbs.length) carried &&= REFUSED.test(clause);
+    }
+  }
+  return false;
+}
+
 // The user's own sentence or quoted instruction that asks for a bake, as bridge.sh bake takes it, or "" when the message
 // has none. A refusal names it: in WF-AI-023 at 8777325e the user had asked, the agent quoted the request without its
 // first words four times and gave up. Only a plain request counts: no negation, no question.
-const ASKS_BAKE = /\b(?:bake|baked|baking|save|saved|saving|persist|persisted|persisting)\b/;
 export function bakeWords(userText) {
   return [...quotedSegments(userText), ...sentences(userText)]
-    .filter((words) => ASKS_BAKE.test(words) && !NEGATES.test(words) && !/\?$|[$\\]/.test(words) && userAskedThis(words, userText))
+    .filter((words) => asksToPersist(words) && !/[$\\]/.test(words) && userAskedThis(words, userText))
     .sort((a, b) => a.length - b.length)[0] ?? "";
 }
 
 // The user's message of this turn, for bridge.sh bake to check the words of a bake it records however it was called
 // (also from inside a script). The agent cannot write .run/local-agent-bridge (CHECK_EVIDENCE above).
-export function recordUserMessage(root, text) {
+// Its id tells bridge.sh whether a later bake is a new request or the same message again.
+export function recordUserMessage(root, text, id = "") {
   try {
     const directory = resolve(root, ".run/local-agent-bridge");
     mkdirSync(directory, { recursive: true });
     writeFileSync(resolve(directory, "user-message.txt"), `${text}\n`, { mode: 0o600 });
+    writeFileSync(resolve(directory, "user-message.id"), `${id}\n`, { mode: 0o600 });
   } catch { /* bridge.sh then refuses a Local Agent bake: no recorded message */ }
 }
 
@@ -83,26 +122,53 @@ export function bakeRequests(command) {
     .map((words) => ({ scene: words[2] ?? "", words: words[3] ?? "" }));
 }
 
+// The scenes whose bake bridge.sh accepted, from what it printed: a refused or failed call authorizes nothing.
+function authorizedBakes(command, output) {
+  const accepted = new Set([...String(output ?? "").matchAll(/^\s*bridge: bake authorized for scene=([A-Za-z0-9_.-]+)/gm)]
+    .map((match) => match[1]));
+  return bakeRequests(String(command ?? "").replace(/\\\n/g, "")).map((request) => request.scene).filter((scene) => accepted.has(scene));
+}
+
+// A bake the turn asked for but never exported ends with the turn: the next message has to ask again.
+function retireBakes(root, state) {
+  for (const scene of state.baked) {
+    if (!/^[A-Za-z0-9_.-]+$/.test(scene)) continue;
+    try { unlinkSync(resolve(root, ".run/local-agent-bridge", `${scene}.bake`)); } catch { /* already used or stopped */ }
+  }
+}
+
 // NVBug 7083316: a scene's sources change only through the bake the user asked for. While its live session runs, a
 // hand write to the scene class or its manifest is refused unless this turn recorded the user's bake for that scene;
 // a scaffold (AUTHORED_ITEMS) is written only by scripts/apply_authored_snapshot.py, never by hand.
 // The scene's own asset source counts too: "Add a blue cube" was written into assets/<scene>.py.
-const SCENE_SOURCE = /(?<![A-Za-z0-9_.-])arena\/i4h_arena\/(scenes\/(?:manifest\/)?|assets\/)([A-Za-z0-9_.-]+)\.(?:py|ya?ml)\b/;
+const SCENE_SOURCE = /(?<![A-Za-z0-9_.-])(?:arena\/)?i4h_arena\/(scenes\/(?:manifest\/)?|assets\/)([A-Za-z0-9_.-]+)\.(?:py|ya?ml)\b/;
 
 // Before a live session is open the same edit request must not reach the sources either (WF-AI-053 at v0.10.0-rc4: the
 // agent edited them first, then opened the scene). An edit request is live unless the user asks otherwise (SKILL.md,
 // "An edit-scene request always means ..."), so this turn's message has to ask: to bake, save or persist, to work
 // offline, or for a change that lives in source (code, a Task, a mode, a reward). A clause that negates it does not ask.
 const ASKS_OFFLINE = /\b(?:offline|(?:no|non|without(?: an?| the)?|disable(?: the)?|(?:do not|don't)(?: use| start| open)?(?: an?| the)?)[- ]live)\b/;
-const ASKS_SOURCE = new RegExp("\\b(?:bak(?:e|ed|ing)|save|saves|saved|saving|persist(?:ed|ing)?|sources?|code|files?|class|python|manifest|yaml|" +
-  "tasks?|modes?|polic(?:y|ies)|rewards?|observations?|objectives?|terminations?|success|config(?:uration)?|rule-based|tests?|" +
-  "revert|undo)\\b|\\.(?:py|ya?ml)\\b");
+// Words that name the source itself, or work that only exists there. Everyday words ("test it", "in live mode", "a
+// file") do not count: "Add a cube in live mode. Do not save it." wrote the sources when no session was open.
+const ASKS_SOURCE = new RegExp("\\b(?:sources?|code|class|python|manifest|yaml|envcfg|env cfg|tasks?|(?:run|rule-based|policy|" +
+  "teleop|replay|demo|control|these|following)(?: \\w+)? modes?|modes:|run modes?|polic(?:y|ies)|rewards?|observations?|objectives?|" +
+  "terminations?|success (?:conditions?|criteri(?:a|on)|rules?|terms?)|rule-based|revert|undo)\\b|\\.(?:py|ya?ml)\\b");
 const NEGATES = /\b(?:not|never|no|without|un(?:changed|touched|modified)|leave|keep)\b|n't\b/;
+const NAMES_FILE = /\.(?:py|ya?ml)\b/;
+
+// Whether the message asks for work in the sources other than a bake: a Task, a run mode, a named file, offline work.
+export function asksForSourceWork(userText) {
+  const text = unescape(userText).toLowerCase();
+  if (ASKS_OFFLINE.test(text)) return true;
+  const clauses = text.split(/[!?;,](?=\s|$)|\.(?=\s|["']|$)|\n+|\b(?:but|then|and)\b/).filter((clause) => !NEGATES.test(clause));
+  if (clauses.some((clause) => NAMES_FILE.test(clause))) return true;
+  // The user said that the change stays live: only a file named above outweighs it.
+  if (/\blive[- ]only\b|\b(?:only|just) live\b/.test(text)) return false;
+  return clauses.some((clause) => ASKS_SOURCE.test(clause));
+}
 
 export function asksForSourceChange(userText) {
-  const text = unescape(userText).toLowerCase();
-  return ASKS_OFFLINE.test(text) ||
-    text.split(/[.!?;,](?=\s|$)|\n+|\b(?:but|then|and)\b/).some((clause) => ASKS_SOURCE.test(clause) && !NEGATES.test(clause));
+  return asksForSourceWork(userText) || sentences(userText).some(asksToPersist) || quotedSegments(userText).some(asksToPersist);
 }
 
 // The only skills whose own work changes scene sources without a live edit (an RL objective, a profile fix): not guarded
@@ -135,7 +201,25 @@ function scaffold(root, scene) {
   catch { return false; }
 }
 
-export function sceneSourceRefusal(paths, root, turn) {
+// Whether an edit-tool call changes a scaffold only outside its AUTHORED_ITEMS, such as wiring the Task the user asked for.
+function outsideAuthoredItems(root, path, args) {
+  const edits = args?.edits ?? (args?.oldString === undefined ? [] : [args]);
+  if (!edits.length) return false;
+  let source;
+  try { source = readFileSync(resolve(root, path), "utf8"); } catch { return false; }
+  // The assignment ends at its closing bracket at the start of a line, or on its own line when it is a one-liner.
+  const block = source.match(/^AUTHORED_ITEMS\b[^\n]*\([^\n]*\)[ \t]*$|^AUTHORED_ITEMS\b[\s\S]*?^\)[^\n]*$/m);
+  if (!block) return false;
+  return edits.every(({ oldString, newString }) => {
+    const old = String(oldString ?? "");
+    if (!old || /AUTHORED_ITEMS\s*(?::|=)/.test(`${old}\n${newString ?? ""}`)) return false;
+    const places = [];
+    for (let at = source.indexOf(old); at >= 0; at = source.indexOf(old, at + 1)) places.push(at);
+    return places.length > 0 && places.every((at) => at + old.length <= block.index || at >= block.index + block[0].length);
+  });
+}
+
+export function sceneSourceRefusal(paths, root, turn, args = {}) {
   for (const path of paths) {
     const [, folder, scene] = String(path).match(SCENE_SOURCE) ?? [];
     if (!scene) continue;
@@ -145,12 +229,17 @@ export function sceneSourceRefusal(paths, root, turn) {
       return `i4h scene guard: the user has not asked to change ${scene}'s sources in this message, so this write did not ` +
         `run. An edit request is live: open the scene with ./local-agent/bridge.sh start ${scene} and use ` +
         "scripts/live_scene_edit.py, then report the live result. If the change cannot be made live, say so and ask the " +
-        "user whether to change the source.";
+        "user whether to change the source. (Work on a reward or a profile: load its skill for this request first.)";
     }
-    if (folder !== "assets/" && scaffold(root, scene)) return `i4h scene guard: ${scene} is a scaffold open live; its AUTHORED_ITEMS and manifest are ` +
-      "written only by scripts/apply_authored_snapshot.py after the user's bake (bridge.sh bake, export-scene, " +
-      "authoring_info.py snapshot). Never write them by hand; if the helper refuses, do what its message says or report it.";
-    if (!turn.baked.has(scene)) return `i4h scene guard: ${scene} is open live and the user has not asked to bake, save ` +
+    if (folder !== "assets/" && scaffold(root, scene)) {
+      if (folder === "scenes/" && turn.sourceWork && outsideAuthoredItems(root, path, args)) continue;
+      return `i4h scene guard: ${scene} is a scaffold open live; its AUTHORED_ITEMS and manifest are ` +
+        "written only by scripts/apply_authored_snapshot.py after the user's bake (bridge.sh bake, export-scene, " +
+        "authoring_info.py snapshot). Never write them by hand; if the helper refuses, do what its message says or report it. " +
+        "To wire a Task the user asked for, change only its lines in the scene class with the edit tool, or stop the live " +
+        `session first (./local-agent/bridge.sh stop ${scene}).`;
+    }
+    if (!turn.baked.has(scene) && !turn.sourceWork) return `i4h scene guard: ${scene} is open live and the user has not asked to bake, save ` +
       "or persist in this message; its sources stay unchanged. Report the live result and wait.";
   }
   return "";
@@ -189,15 +278,43 @@ export function writesTo(command, pattern) {
   return false;
 }
 
+// A command segment that only reads or checks its files: git's readers, sed without -i, linters without a fix, tests.
+function onlyChecks(words) {
+  let rest = words.slice(words.findIndex((word) => !/^[A-Za-z_]\w*=/.test(word)));
+  while (/^(?:uv|uvx|nice|env)$/.test(basename(rest[0] ?? ""))) {
+    const runner = basename(rest[0]);
+    rest = rest.slice(runner === "uv" && rest[1] === "run" ? 2 : 1);
+    while (/^-/.test(rest[0] ?? "")) rest = rest.slice(1);
+  }
+  let program = basename(rest[0] ?? "");
+  if (/^python[\d.]*$/.test(program) && rest[1] === "-m") { rest = rest.slice(2); program = rest[0] ?? ""; }
+  if (isInspection([program, ...rest.slice(1)]) || READERS.has(program)) return true;
+  if (program === "sed") return !rest.some((word) => /^-[A-Za-z]*i|^--in-place/.test(word)) && !rest.some((word) => /(?:^|[;\d$/])w\s/.test(word));
+  if (program === "ruff") return rest[1] === "check" ? !rest.some((word) => /^--(?:unsafe-)?fix/.test(word)) :
+    rest[1] === "format" && rest.some((word) => /^--(?:check|diff)$/.test(word));
+  if (program === "cp") return !SCENE_SOURCE.test(rest.at(-1) ?? "");
+  return ["pytest", "py_compile"].includes(program);
+}
+
+// Whether a command changes a scene source the pattern names while its session is open.
+function changesSource(command, pattern) {
+  return shellCommands(command).some((words) => redirectTargets(words).some((target) => pattern.test(target)) ||
+    (words.some((word) => pattern.test(word)) && !onlyChecks(words)));
+}
+
 // Whether a command writes this path itself: a redirection, an in-place editor, a copy over it, or inline Python.
 function plainWrite(command, path) {
+  return plainWrites(command, new RegExp(path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+}
+
+export function plainWrites(command, pattern) {
   return shellCommands(command).some((words) => {
-    if (redirectTargets(words).some((target) => target.includes(path))) return true;
-    if (!words.some((word) => word.includes(path))) return false;
+    if (redirectTargets(words).some((target) => pattern.test(target))) return true;
+    if (!words.some((word) => pattern.test(word))) return false;
     const program = basename(words.find((word) => !/^[A-Za-z_]\w*=/.test(word)) ?? "");
     if (["sed", "perl"].includes(program)) return words.some((word) => /^-[A-Za-z]*i|^--in-place/.test(word));
-    if (/^python[\d.]*$/.test(program)) return words.some((word) => word.includes(path) && /\bopen\(|write_text|write_bytes|\breplace\(/.test(word));
-    if (["cp", "mv", "install"].includes(program)) return words.at(-1).includes(path);
+    if (/^python[\d.]*$/.test(program)) return words.some((word) => pattern.test(word) && /\bopen\(|write_text|write_bytes|\breplace\(/.test(word));
+    if (["cp", "mv", "install"].includes(program)) return pattern.test(words.at(-1));
     return ["tee", "truncate", "patch", "ed"].includes(program);
   });
 }
@@ -250,26 +367,44 @@ const isRollout = (words) => {
   return at >= 0 && !["list", "show", "help", undefined].includes(words[at + 1]) ? at : -1;
 };
 
-function sceneEntry(command, output, exit) {
-  const words = shellCommands(command).find((each) => each.some((word) => SCENE_TOOL.test(word))) ??
-    shellCommands(command).find((each) => each.some((word) => TESTS.test(word) || word === "pytest")) ??
-    shellCommands(command).find((each) => isRollout(each) >= 0);
-  if (!words) return null;
-  // a help page changes nothing, so it is not an edit the record should list
-  if (words.includes("--help") || words.includes("-h")) return null;
-  const scene = words.findIndex((word) => SCENE_TOOL.test(word));
-  const rollout = scene < 0 && !words.some((word) => TESTS.test(word) || word === "pytest") ? isRollout(words) : -1;
-  const at = scene >= 0 ? scene : rollout;
-  const tool = scene >= 0 ? basename(words[at]) : rollout >= 0 ? "rollout" : "tests";
-  const op = at >= 0 ? (words[at + 1] ?? "") : "";
-  const prim = words[words.indexOf("--prim-path") + 1] ?? words[words.indexOf("--workflow") + 1] ?? "";
+// Where a segment runs a helper: the program itself or Python's script. "cat scripts/live_scene_edit.py" runs none.
+function helperAt(words) {
+  let at = words.findIndex((word) => !/^[A-Za-z_]\w*=/.test(word));
+  while (/^(?:uv|run|nice|env|bash|sh|time|command|-[A-Za-z-]*|[A-Za-z_]\w*=.*|(?:.*\/)?python[\d.]*)$/.test(words[at] ?? "")) at++;
+  return at >= 0 && SCENE_TOOL.test(words[at] ?? "") ? at : -1;
+}
+
+function helperEntry(words, at) {
+  const tool = basename(words[at]);
+  let op = at + 1;
+  while (HELPER_OPTIONS.has(words[op]) || /^--(?:timeout|steps|compact)(?:=|$)/.test(words[op] ?? "")) op += HELPER_OPTIONS.has(words[op]) ? 2 : 1;
+  const named = ["--prim-path", "--workflow"].map((option) => words.indexOf(option)).find((index) => index >= 0);
+  const option = words.find((word) => /^--(?:prim-path|workflow)=/.test(word));
   // a bare operand names the prim; an option or a shell redirect (2>&1) does not
-  const operand = /^[^->&|;][^>&|;]*$/.test(words[at + 2] ?? "") ? words[at + 2] : "";
-  return { tool, op, prim: words.includes("--prim-path") || words.includes("--workflow") ? prim : operand,
+  const operand = /^[^->&|;][^>&|;]*$/.test(words[op + 1] ?? "") ? words[op + 1] : "";
+  return { tool, op: words[op] ?? "", prim: named !== undefined ? words[named + 1] ?? "" : option ? option.replace(/^[^=]*=/, "") : operand,
     // the bake's words as the shell passed them (a trailing 2>&1 is not the user's)
-    ...(tool === "bridge.sh" && op === "bake" ? { words: words[at + 3] ?? "" } : {}),
-    command: words.join(" ").replace(/ 2>&1$/, "").slice(0, 200), piped: /(?<!\|)\|(?![|&])/.test(String(command ?? "").replace(/(["'])(?:\\.|(?!\1)[^\\])*\1/g, "")), lines: String(output ?? "").split("\n").map((line) => line.trim()),
-    exit: exit ?? null };
+    ...(tool === "bridge.sh" && words[op] === "bake" ? { words: words[op + 2] ?? "" } : {}) };
+}
+
+// What a shell call ran, one entry per helper, test run or rollout in it. Several share the call's output and exit status.
+function sceneEntries(command, output, exit) {
+  const text = String(command ?? "").replace(/\\\n/g, "");
+  const found = [];
+  for (const words of shellCommands(text)) {
+    // a help page changes nothing, so it is not an edit the record should list
+    if (words.includes("--help") || words.includes("-h")) continue;
+    const at = helperAt(words);
+    const short = { command: words.join(" ").replace(/ 2>&1$/, "").slice(0, 200) };
+    if (at >= 0) found.push({ ...helperEntry(words, at), ...short });
+    else if (isInspection(words)) continue;
+    else if (words.some((word) => TESTS.test(word) || word === "pytest")) found.push({ tool: "tests", op: "", prim: "", ...short });
+    else if (isRollout(words) >= 0) found.push({ tool: "rollout", op: words[isRollout(words) + 1] ?? "", prim: "", ...short });
+  }
+  const piped = /(?<!\|)\|(?![|&])/.test(text.replace(/(["'])(?:\\.|(?!\1)[^\\])*\1/g, ""));
+  const lines = String(output ?? "").split("\n").map((line) => line.trim());
+  // Shared output lines are listed once: the first entry holds them, the others point to them.
+  return found.map((entry, index) => ({ ...entry, piped, exit: exit ?? null, shared: found.length > 1, seen: lines, lines: index ? [] : lines }));
 }
 
 export const RECORD_HEADER = "Scene-edit record (from this turn's helper output):";
@@ -278,20 +413,23 @@ const quote = (text) => `"${String(text).slice(0, 300)}"`;
 
 // NVBug 7074730: whether the turn changed sources is read from the files, not from the commands the plugin saw: in a
 // WF-AI-004 run the agent changed the scene class with the edit tool and the record still said "sources unchanged".
-const SOURCE_DIRS = ["arena/i4h_arena/scenes", "arena/i4h_arena/assets", "arena/i4h_arena/envcfg", "arena/i4h_arena/policies", "workflows"];
+const SOURCE_DIRS = ["arena/i4h_arena/scenes", "arena/i4h_arena/assets", "arena/i4h_arena/envcfg", "arena/i4h_arena/policies",
+  "arena/i4h_arena/embodiments", "arena/i4h_arena/devices", "arena/i4h_arena/environments.py", "tasks", "workflows"];
 
 export function sourceDigests(root) {
   const digests = new Map();
+  const read = (path) => {
+    try { digests.set(path, createHash("sha256").update(readFileSync(resolve(root, path))).digest("hex")); }
+    catch { digests.set(path, "unreadable"); }
+  };
   const walk = (directory) => {
+    if (/\.py$/.test(directory)) { if (existsSync(resolve(root, directory))) read(directory); return; }
     let entries;
     try { entries = readdirSync(resolve(root, directory), { withFileTypes: true }); } catch { return; }
     for (const entry of entries) {
       const path = `${directory}/${entry.name}`;
       if (entry.isDirectory()) walk(path);
-      else if (entry.isFile() && /\.(?:py|ya?ml)$/.test(entry.name)) {
-        try { digests.set(path, createHash("sha256").update(readFileSync(resolve(root, path))).digest("hex")); }
-        catch { digests.set(path, "unreadable"); }
-      }
+      else if (entry.isFile() && /\.(?:py|ya?ml)$/.test(entry.name)) read(path);
     }
   };
   for (const directory of SOURCE_DIRS) walk(directory);
@@ -308,24 +446,33 @@ function changedSources(before, root) {
 // A command's own exit status and test counts. The shell returns the last command of a pipeline: in WF-AI-004 the record
 // said "run_tests.py --suite light (exit 0)" for a run with 2 failed tests, because its output went through tail.
 function outcome(entry) {
-  const result = entry.lines.filter((line) => /^(?:=+ )?(?:\d+ (?:failed|passed|error)|failed: |all selected test suites passed)/.test(line))
+  const result = entry.seen.filter((line) => /^(?:=+ )?(?:\d+ (?:failed|passed|error)|failed: |all selected test suites passed)/.test(line))
     .slice(-2).map((line) => line.replace(/^=+ | =+$/g, ""));
-  const exit = entry.piped ? "exit status not known, the output was piped" : `exit ${entry.exit ?? "not recorded"}`;
+  const exit = entry.piped ? "exit status not known, the output was piped" : entry.shared && entry.exit !== 0 ?
+    `the call that ran it with other commands ended with exit ${entry.exit ?? "not recorded"}` : `exit ${entry.exit ?? "not recorded"}`;
   return `(${[exit, ...result].join("; ")})`;
 }
 
 export function sceneRecord(log, skills = [], changed = null, asked = "") {
-  if (!log.some((entry) => !["tests", "rollout"].includes(entry.tool))) return "";
+  // A turn that only changed sources (a Task, a run mode) ends with the record too.
+  if (!log.some((entry) => !["tests", "rollout"].includes(entry.tool)) && !changed?.length) return "";
   const find = (pattern) => log.flatMap((entry) => entry.lines.filter((line) => pattern.test(line)));
-  const ok = (entry) => entry.exit === 0 || (entry.exit === null && entry.lines.some((line) => /_complete\b/.test(line)));
-  const edits = log.filter((entry) => entry.tool === "live_scene_edit.py" &&
-    !["capture-camera", "capture-viewport", "export-scene", "verify-bake", "inspect", "joint-state", "--help"].includes(entry.op));
-  const done = edits.filter(ok).map((entry) => `${entry.op} ${entry.prim}`.trim());
-  // a client timeout does not cancel the edit in Kit: its outcome is unknown, not "not applied" (agent-guidance.md:63)
-  const timedOut = (entry) => entry.lines.some((line) => /outcome is unknown/.test(line));
-  const failed = edits.filter((entry) => !ok(entry) && !timedOut(entry)).map((entry) => `${entry.op} ${entry.prim}`.trim());
-  const unknown = edits.filter((entry) => !ok(entry) && timedOut(entry)).map((entry) => `${entry.op} ${entry.prim}`.trim());
-  const bakes = log.filter((entry) => entry.tool === "bridge.sh" && entry.op === "bake" && ok(entry));
+  const edits = log.filter((entry) => entry.tool === "live_scene_edit.py" && entry.op &&
+    !["capture-camera", "capture-viewport", "export-scene", "verify-bake", "inspect", "joint-state"].includes(entry.op));
+  // An edit is applied when the helper printed so for that prim. An exit status alone does not show it: a pipe hides it.
+  const completed = (entry) => entry.seen.some((line) => /^live_edit_complete\b/.test(line) &&
+    (!entry.shared || !entry.prim || line.split(/[\s=]/).includes(entry.prim)));
+  // a client timeout does not cancel the edit in Kit: its outcome is unknown, not "not applied"
+  const timedOut = (entry) => entry.seen.some((line) => /outcome is unknown/.test(line));
+  const failure = (entry) => !entry.piped && entry.exit !== null && entry.exit !== 0;
+  const name = (entry) => `${entry.op} ${entry.prim}`.trim();
+  const done = edits.filter((entry) => completed(entry) && !timedOut(entry)).map(name);
+  const open = edits.filter((entry) => !completed(entry) || timedOut(entry));
+  const failed = open.filter((entry) => failure(entry) && !timedOut(entry)).map(name);
+  const unknown = open.filter(timedOut).map(name);
+  const unreported = open.filter((entry) => !failure(entry) && !timedOut(entry)).map(name);
+  const bakes = log.filter((entry) => entry.tool === "bridge.sh" && entry.op === "bake" &&
+    entry.seen.some((line) => line.startsWith(`bridge: bake authorized for scene=${entry.prim}`)));
   const applied = find(/^apply_authored_snapshot (?:applied|would apply):/);
   const refusedApply = find(/^apply_authored_snapshot: /);
   const tests = log.filter((entry) => entry.tool === "tests");
@@ -335,28 +482,42 @@ export function sceneRecord(log, skills = [], changed = null, asked = "") {
   });
   const visual = find(/^(?:vlcheck verdict: |visual validation (?:deferred|unverified): |bake_visual )/);
   const verify = find(/^verify_bake (?:passed|FAILED) /);
+  // A verify-bake that ended before its verdict (no reopened session, a refused capture) was run, and proved nothing.
+  const cutShort = log.filter((entry) => entry.tool === "live_scene_edit.py" && entry.op === "verify-bake" &&
+    !entry.seen.some((line) => /^verify_bake (?:passed|FAILED) /.test(line)))
+    .map((entry) => `run without a verdict ${outcome(entry)}${entry.seen.filter((line) => /^verify-bake: /.test(line)).slice(-1).map((line) => `: ${line.slice(0, 200)}`).join("")}`);
+  const lastVerify = log.filter((entry) => entry.op === "verify-bake").at(-1);
+  const verifyOpen = lastVerify && !lastVerify.seen.some((line) => /^verify_bake (?:passed|FAILED) /.test(line)) ? ["the last verify-bake ended without a verdict"] : [];
   // The last measured tilt of each robot: one left lying down is a finding, whatever the reply says about it.
   const tilts = new Map(find(/^robot_tilt /).map((line) => [line.match(/prim=(\S+)/)?.[1], line]));
   const mismatches = [...find(/^bake_mismatch /), ...verify.slice(-1).filter((line) => /^verify_bake FAILED /.test(line)),
-    ...[...tilts.values()].filter((line) => / not upright/.test(line))];
+    ...verifyOpen, ...[...tilts.values()].filter((line) => / not upright/.test(line))];
   const joints = find(/^(?:joint_positions|configured_joint_positions) \{/);
-  const bridge = find(/^bridge: (?:ready|stopped|no managed|not ready|baked session|the bake of)/);
+  const bridge = find(/^(?:bridge: (?:ready|stopped|no managed|not ready|baked session|the bake of)|\[bridge\] (?:launching scene=|READY|FAILED))/);
   const stopped = find(/^bridge: stopped scene=/);
+  // The state each scene was left in: a start after a stop (the reopen) leaves a session running again.
+  const sessions = new Map();
+  for (const line of bridge) {
+    const scene = line.match(/scene=([A-Za-z0-9_.-]+)/)?.[1] ?? [...sessions.keys()].at(-1) ?? "";
+    if (/^bridge: (?:stopped|not ready|no managed)|^\[bridge\] FAILED/.test(line)) sessions.set(scene, false);
+    else if (/^bridge: ready|^\[bridge\] READY/.test(line)) sessions.set(scene, true);
+  }
+  const running = [...sessions].filter(([, up]) => up).map(([scene]) => scene || "the scene");
   const onDisk = !changed ? "changes on disk not checked (the session was resumed within this turn)" :
     changed.length ? `changed on disk in this turn: ${changed.join(", ")}` : "none changed on disk in this turn";
   const unbaked = !changed ? "" : changed.length ? "; sources changed without a bake (see Owning sources)" : "; edits stay live, sources unchanged";
   return [RECORD_HEADER,
     `- Skills used: ${skills.length ? skills.join(", ") : "none recorded"}.`,
     `- Live session / bridge: ${bridge.length ? bridge.slice(-3).join(" | ") : "no bridge status printed in this turn"}.`,
-    `- Edits applied live: ${done.length ? done.join("; ") : "none"}${failed.length ? `; failed (not applied): ${failed.join("; ")}` : ""}${unknown.length ? `; timed out, outcome unknown (inspect it): ${unknown.join("; ")}` : ""}.`,
+    `- Edits applied live: ${done.length ? done.join("; ") : "none"}${failed.length ? `; failed (inspect before the next edit, part of one may show): ${failed.join("; ")}` : ""}${unreported.length ? `; no completion printed, outcome unknown (inspect it): ${unreported.join("; ")}` : ""}${unknown.length ? `; timed out, outcome unknown (inspect it): ${unknown.join("; ")}` : ""}.`,
     `- Persistence: ${bakes.length ? `authorized by the user's words ${bakes.map((entry) => quote(entry.words ?? "")).join(", ")}` : `${asked ? `the user asked (${quote(asked)}), but no bake was recorded` : "not requested in this turn"}${unbaked}`}.`,
     `- Owning sources: ${[...(applied.length ? applied : refusedApply.slice(-1)), onDisk].join(" | ")}.`,
     `- Static tests: ${tests.length ? tests.map((entry) => `${entry.command} ${outcome(entry)}`).join("; ") : "none run in this turn"}.`,
     `- Visual and camera checks (vlcheck): ${visual.length ? visual.join(" | ") : "none in this turn"}.`,
     `- Joints: ${joints.length ? joints.slice(-2).join(" | ") : "none measured in this turn"}.`,
-    `- verify-bake: ${verify.length ? verify.join(" | ") : "not run in this turn"}.`,
+    `- verify-bake: ${verify.length || cutShort.length ? [...verify, ...cutShort].join(" | ") : "not run in this turn"}.`,
     `- Dynamic rollout: ${rollouts.length ? rollouts.join("; ") : "none run in this turn"}.`,
-    `- Stop: ${stopped.length ? stopped.join(" | ") : "session left running"}.`,
+    `- Stop: ${[...stopped, ...(running.length ? [`session left running: ${running.join(", ")}`] : [])].join(" | ") || (bridge.length || edits.length ? "no session was stopped in this turn" : "no live session used in this turn")}.`,
     `- Unresolved mismatches: ${mismatches.length ? mismatches.join(" | ") : "none recorded"}.`].join("\n");
 }
 
@@ -387,8 +548,33 @@ function collect(output, state) {
   state.pendingAttempt = !matches.length && !state.dryRun;
 }
 
+// The checkout a call works in. The shell's own directory moves with cd, so neither it nor a workdir inside the checkout
+// is the root: after "cd arena" the guard looked for manifests and sessions under arena/ and refused nothing.
+export function checkoutRoot(directory, fallback) {
+  for (let at = resolve(directory ?? fallback); ; at = dirname(at)) {
+    if (existsSync(resolve(at, "arena/i4h_arena"))) return at;
+    if (at === dirname(at)) return fallback;
+  }
+}
+
 export async function executionPolicy({ client } = {}) {
   const restoring = new Map();
+  const home = checkoutRoot(process.cwd(), process.cwd());
+  const parents = new Map();
+  // A subagent's prompt is written by the model: it authorizes nothing, the user's message to its parent does.
+  async function parentOf(id) {
+    if (!parents.has(id)) {
+      try {
+        const response = await client?.session?.get?.({ path: { id } });
+        parents.set(id, (response?.data ?? response)?.parentID ?? null);
+      } catch { parents.set(id, null); }
+    }
+    return parents.get(id) === id ? null : parents.get(id);
+  }
+  async function userOf(id) {
+    for (let parent = await parentOf(id), depth = 0; parent && depth < 8; parent = await parentOf(id), depth++) id = parent;
+    return stateFor(id);
+  }
   async function stateFor(id) {
     if (!restoring.has(id)) {
       restoring.set(id, (async () => {
@@ -396,6 +582,7 @@ export async function executionPolicy({ client } = {}) {
           evidence: new RunEvidence(), userText: "", baked: new Set(), created: new Set(), sceneLog: [], sources: null };
         try {
           const response = await client?.session?.messages?.({ path: { id } });
+          const child = Boolean(await parentOf(id));
           let lastUser = null;
           for (const { info, parts = [] } of (response?.data ?? response) || []) {
             for (const part of parts) {
@@ -403,17 +590,15 @@ export async function executionPolicy({ client } = {}) {
                 // One user message may hold several text parts: the turn's words are all of them.
                 resetTurn(state, lastUser === info ? `${state.userText}\n${part.text ?? ""}` : part.text ?? "");
                 lastUser = info;
-                grant(part.text ?? "", state);
+                state.messageID = info?.id ?? "";
+                if (!child) grant(part.text ?? "", state);
               }
               if (part.type === "tool" && part.tool === "bash" && part.state?.status === "completed") {
                 const command = part.state.input?.command;
                 state.evidence.inspect(command ?? "", part.state.input ?? {});
-                const entry = sceneEntry(command ?? "", part.state.output, part.state.metadata?.exit);
-                if (entry) state.sceneLog.push(entry);
+                state.sceneLog.push(...sceneEntries(command, part.state.output, part.state.metadata?.exit));
                 if (part.state.metadata?.exit === 0) for (const scene of createdScenes(command ?? "")) state.created.add(scene);
-                for (const request of bakeRequests(command ?? "")) {
-                  if (userAskedThis(request.words, state.userText)) state.baked.add(request.scene);
-                }
+                for (const scene of authorizedBakes(command, part.state.output)) state.baked.add(scene);
                 state.privileged.delete(command);
                 for (const granted of state.privileged) {
                   if (command === withGrants(granted, state.skips)) state.privileged.delete(granted);
@@ -434,15 +619,21 @@ export async function executionPolicy({ client } = {}) {
       const texts = (output?.parts ?? []).filter((part) => part.type === "text" && !part.synthetic)
         .map((part) => part.text ?? "");
       if (!texts.length) return;
+      const child = Boolean(await parentOf(input.sessionID));
+      if (!child) retireBakes(home, state);
       resetTurn(state, texts.join("\n"));
-      state.sources = sourceDigests(state.evidence.cwd);
+      state.messageID = `${input.sessionID}:${input.messageID ?? output?.message?.id ?? Date.now()}`;
+      state.sources = sourceDigests(home);
+      if (child) return;
       for (const text of texts) grant(text, state);
-      recordUserMessage(state.evidence.cwd, state.userText);
+      recordUserMessage(home, state.userText, state.messageID);
     },
     "tool.execute.before": async (input, output, skills = new Set()) => {
       const state = await stateFor(input.sessionID);
-      const turn = { baked: state.baked, created: state.created, editRequest: Boolean(state.userText) &&
-        ![...skills].some((skill) => SOURCE_SKILLS.has(skill)) && !asksForSourceChange(state.userText) };
+      const asker = await userOf(input.sessionID);
+      const turn = { baked: new Set([...asker.baked, ...state.baked]), created: new Set([...asker.created, ...state.created]),
+        sourceWork: asksForSourceWork(asker.userText), editRequest: Boolean(asker.userText) &&
+        ![...skills].some((skill) => SOURCE_SKILLS.has(skill)) && !asksForSourceChange(asker.userText) };
       const args = output?.args ?? {};
       if (["edit", "write", "patch", "apply_patch", "multiedit"].includes(input.tool) && toolPaths(args).some((path) =>
         state.evidence.contains(path, args.workdir) &&
@@ -452,29 +643,31 @@ export async function executionPolicy({ client } = {}) {
         throw new Error("i4h execution guard: visual-check evidence is written only by scripts/live_scene_edit.py " +
           "(capture-camera/capture-viewport --check, verify-bake --check); a hand-written record is not a check. " +
           "If no capture works, report that visual validation could not run.");
-      const root = args.workdir ?? state.evidence.cwd;
+      const root = checkoutRoot(args.workdir ?? state.evidence.cwd, home);
       if (["edit", "write", "patch", "apply_patch", "multiedit"].includes(input.tool)) {
-        const refusal = sceneSourceRefusal(toolPaths(args), root, turn);
+        const refusal = sceneSourceRefusal(toolPaths(args), root, turn, args);
         if (refusal) throw new Error(refusal);
       }
       if (input.tool !== "bash") return;
       const command = String(args.command ?? "");
       const normalized = command.replace(/\\\n/g, "");
-      for (const request of bakeRequests(normalized)) {
-        if (!userAskedThis(request.words, state.userText)) {
-          const words = bakeWords(state.userText);
+      const requests = bakeRequests(normalized);
+      // Another conversation in this checkout may have written its own message there since.
+      if (/\bbridge\.sh\b|\.sh\b.*\bbake\b/.test(normalized) && asker.userText) recordUserMessage(root, asker.userText, asker.messageID);
+      for (const request of requests) {
+        if (!userAskedThis(request.words, asker.userText) || !asksToPersist(request.words)) {
+          const words = bakeWords(asker.userText);
           throw new Error("i4h scene guard: bridge.sh bake takes the " +
             "user's own words from this turn's message, quoted whole (one or more of its sentences); these words are not in it. " +
             (words ? `The user did ask for it. Run: ./local-agent/bridge.sh bake ${request.scene} "${words}"` :
               "Without the user's request to bake, save or persist, the edits stay live-only: report and wait."));
         }
-        state.baked.add(request.scene);
       }
       const liveSources = [...new Set(shellCommands(normalized).flat().map((word) => String(word).match(SCENE_SOURCE)?.[0])
         .filter(Boolean))];
       if (liveSources.length) {
-        const written = liveSources.filter((path) => writesTo(normalized, new RegExp(path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))));
-        // Without a live session, tests, linters and git on a source stay allowed: only a plain write is refused.
+        const written = liveSources.filter((path) => changesSource(normalized, new RegExp(path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))));
+        // Reading, tests and linters are never refused. Without a live session, git is allowed too: only a plain write is refused.
         const refusal = sceneSourceRefusal(written.filter((path) =>
           liveScene(root, path.match(SCENE_SOURCE)[2]) || plainWrite(normalized, path)), root, turn);
         if (refusal) throw new Error(refusal);
@@ -508,15 +701,16 @@ export async function executionPolicy({ client } = {}) {
     "tool.execute.after": async (input, output) => {
       const state = await stateFor(input.sessionID);
       if (input.tool === "bash") {
-        const entry = sceneEntry(input.args?.command ?? "", output?.output, output?.metadata?.exit);
-        if (entry) state.sceneLog.push(entry);
+        state.sceneLog.push(...sceneEntries(input.args?.command, output?.output, output?.metadata?.exit));
+        // Only a bake that bridge.sh accepted opens the sources; a refused one changes nothing.
+        for (const scene of authorizedBakes(input.args?.command, output?.output)) (await userOf(input.sessionID)).baked.add(scene);
         if (output?.metadata?.exit === 0) for (const scene of createdScenes(input.args?.command ?? "")) state.created.add(scene);
       }
       if (input.tool === "bash" && isPipeline(input.args?.command ?? "")) collect(output?.output, state);
     },
     sceneRecordFor: async (sessionID, skills) => {
       const state = await stateFor(sessionID);
-      return state.sceneLog.length ? sceneRecord(state.sceneLog, skills, changedSources(state.sources, state.evidence.cwd), bakeWords(state.userText)) : "";
+      return sceneRecord(state.sceneLog, skills, changedSources(state.sources, home), bakeWords(state.userText));
     },
     "experimental.text.complete": async (input, output) => {
       const state = await stateFor(input.sessionID);

@@ -665,3 +665,26 @@ def test_queued_snapshot_checks_authorization_after_acquiring_the_lock(tmp_path,
         first.communicate(timeout=10)
         if second is not None:
             second.communicate(timeout=10)
+
+
+def test_a_slow_pane_runs_a_repeated_line_once(tmp_path, bake_session):
+    """The adapter types a line again when the pane has not started it: a pane that was only slow then has both."""
+    _, _, env = bake_session
+    fake = tmp_path / "bin" / "tmux"
+    fake.parent.mkdir()
+    real = shlex.quote(shutil.which("tmux"))
+    fake.write_text(
+        "#!/usr/bin/env bash\n"
+        "if [[ $1 == send-keys && ${5:-} == Enter && $4 == *local-agent-tmux.*/run.* ]]; then\n"
+        f'    {real} send-keys -t "$3" "$4" Enter\n'
+        "fi\n"
+        f'exec {real} "$@"\n'
+    )
+    fake.chmod(0o755)
+    count = tmp_path / "count"
+    result = _bake_command(
+        f"echo ran >> {shlex.quote(str(count))}; sleep .3", env | {"PATH": f"{fake.parent}{os.pathsep}{env['PATH']}"}
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    time.sleep(0.5)
+    assert count.read_text() == "ran\n"

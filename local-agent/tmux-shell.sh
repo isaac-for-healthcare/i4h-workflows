@@ -137,10 +137,13 @@ release_lock() {
     fi
     [[ -z "${env_file}" ]] || rm -f "${env_file}"
     [[ -z "${snapshot_receipt}" ]] || rm -f "${snapshot_receipt}"
+    [[ -z "${claim_dir:-}" ]] || rmdir "${claim_dir}" 2>/dev/null || true
     rm -f "${lock_dir}/owner"
     rmdir "${lock_dir}" 2>/dev/null || true
 }
-trap release_lock EXIT INT TERM
+trap release_lock EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # Check authorizations under the same lock as execution, including queued shell calls.
 # An edit request changes only the live stage (NVBug 7083316). While a live scene session that
@@ -219,12 +222,15 @@ printf '%s\n' "${cmd}" > "${cmd_file}"
 # open for a second bake (NVBug 7083316). Type one short line after spare spaces: it runs whole or not at all, and
 # a line that did not start is typed again below.
 run_file="${RUNDIR}/run.${id}.sh"
+claim_dir="${RUNDIR}/claim.${id}"
 {
+    # A slow pane may read both the first line and the one typed again: only the first that starts runs the command.
+    printf 'if mkdir %q 2>/dev/null; then\n' "${claim_dir}"
     printf 'export I4H_BAKE_SNAPSHOT_RECEIPT=%q\n' "${snapshot_receipt}"
     printf 'touch %q\n' "${started_file}"
     printf '{ source %q ; } > %q 2>&1\n' "${cmd_file}" "${output_file}"
     # shellcheck disable=SC2016 # $? is for the pane's shell
-    printf 'echo $? > %q; unset I4H_BAKE_SNAPSHOT_RECEIPT\n' "${rc_file}"
+    printf 'echo $? > %q; unset I4H_BAKE_SNAPSHOT_RECEIPT\nfi\n' "${rc_file}"
 } > "${run_file}"
 runline="   source $(printf '%q' "${run_file}")"
 tmux send-keys -t "=${SESSION}:" "${runline}" Enter

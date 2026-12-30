@@ -36,6 +36,8 @@ stop_asked_file() { printf '%s/%s.stop-asked\n' "$STATE_DIR" "$1"; }
 apply_file() { printf '%s/%s.apply\n' "$STATE_DIR" "$1"; }
 applied_file() { printf '%s/%s.applied\n' "$STATE_DIR" "$1"; }
 baked_file() { printf '%s/%s.baked\n' "$STATE_DIR" "$1"; }
+# The user message (as the plugin numbered it) that authorized the scene's newest bake.
+message_file() { printf '%s/%s.bake-message\n' "$STATE_DIR" "$1"; }
 # The run directory of the scene's newest bake while no verify-bake has finished for it. verify-bake runs in the
 # reopened session, which is a session of its own, so the start after that one no longer finds the bake as the
 # previous run directory (NVBug 7184853).
@@ -129,8 +131,7 @@ start_bridge() {
         exit 1
     fi
     # A new session starts live-only, whatever an earlier session was allowed to bake.
-    rm -f "$(bake_file "$workflow")" "$(baked_file "$workflow")" "$(apply_file "$workflow")" \
-        "$(applied_file "$workflow")" "$(stop_asked_file "$workflow")"
+    rm -f "$(bake_file "$workflow")" "$(baked_file "$workflow")" "$(stop_asked_file "$workflow")"
     readiness=0
     port_ready || readiness=$?
     if [[ "$readiness" == 2 ]]; then exit 1; fi
@@ -159,6 +160,8 @@ start_bridge() {
         bake_dir="$(cat "$(unverified_file "$workflow")" 2>/dev/null || true)"
     fi
     echo "$run_dir" > "$(run_file "$workflow")"
+    # A grant to apply the last snapshot stays valid until this launch, so a start that fails before it loses nothing.
+    rm -f "$(apply_file "$workflow")" "$(applied_file "$workflow")"
     # run.sh --live holds the robot still, keeps the episode as long as the session so a
     # reset never undoes an edit, and opens Isaac Sim's Python server.
     setsid "$ROOT/run.sh" "$workflow" --live --run-dir "$run_dir" "$@" >"$log" 2>&1 {bridge_lock}>&- &
@@ -271,7 +274,8 @@ stop_bridge() {
     local workflow="$1" pid baked="" run_dir
     validate_workflow "$workflow"
     if ! pid="$(managed_pid "$workflow")" || ! kill -0 "$pid" 2>/dev/null; then
-        rm -f "$(pid_file "$workflow")" "$(bake_file "$workflow")" "$(baked_file "$workflow")" "$(apply_file "$workflow")" "$(applied_file "$workflow")"
+        # A repeated stop keeps the grant the first one left for the snapshot already taken (below).
+        rm -f "$(pid_file "$workflow")" "$(bake_file "$workflow")" "$(baked_file "$workflow")"
         echo "bridge: no managed session for $workflow"
         return
     fi
@@ -346,38 +350,86 @@ sys.exit(1)
 PY
 }
 
+# Whether the words ask to save the scene: a request, not a question, a refusal or a wish to save something else
+# ("Do not bake or save it.", "Should we save it?", "Save a screenshot."; NVBug 7083316). The same rule as the
+# plugin's asksToPersist; local-agent/opencode-plugin/bake-requests.json holds the cases both are tested with.
+asks_to_persist() {
+    python3 - "$1" <<'PY'
+import re
+import sys
+
+VERB = r"(?:bake|baked|baking|save|saved|saving|persist|persisted|persisting)"
+OTHER = (
+    r"(?:screen ?shots?|images?|pictures?|photos?|captures?|videos?|recordings?|logs?|reports?|frames?|renders?|"
+    r"episodes?|datasets?|demos?|checkpoints?|time|memory|space|energy)"
+)
+PREPOSITION = r"(?:in|into|to|onto|from|of|for|with|on|at|under|by)"
+QUESTION = re.compile(r"^(?:should|shall|did|does|is|are|was|were|has|how|why|what|which|who|(?:do|have) (?:we|i|you|they))\b")
+POLITE = re.compile(r"^(?:please )?(?:can|could|would|will) you\b")
+REFUSED = re.compile(
+    r"\b(?:not|never|no|without|neither|nor|avoid|skip|instead of|rather than|unless|until|whether|ask|wait|confirm)\b|n't\b|"
+    r"\b(?:dont|cannot)\b|\b(?:stop|pause|hold)\b.*\bbefore\b"
+)
+DONE = re.compile(r"\b(?:the|a|an|my|our|this|that|last|previously|already|was|were|been|i|we|you|they) $")
+ASKS = re.compile(rf"\b{VERB}\b")
+UNRELATED = re.compile(rf"^(?: (?!{PREPOSITION}\b)[\w'-]+){{0,4}}? {OTHER}\b")
+
+text = sys.argv[1].replace("\u2018", "'").replace("\u2019", "'")
+text = re.sub(r"[ \t\r\f\v]+", " ", re.sub(r'["`\u201c\u201d\\]', "", text).lower())
+for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
+    sentence = re.sub(r"^[\s\-*+.,;:]+", "", sentence).strip()
+    sentence = sentence.replace("go ahead and ", "go ahead ")
+    polite = POLITE.search(sentence)
+    if (sentence.endswith("?") and not polite) or QUESTION.search(sentence):
+        continue
+    carried = False  # "do not bake or save it", "don't bake, save or persist it"
+    for clause in re.split(r"[,;:]|\b(?=(?:but|then|and|or|nor)\b)", sentence):
+        clause = clause.strip()
+        joined = re.match(r"(?:or|nor)\b", clause)
+        first = re.match(rf"(?:(?:and|or|nor) )?{VERB}\b", clause)
+        for verb in ASKS.finditer(clause):
+            refused = REFUSED.search(clause[: verb.start()]) or (carried and (joined or first))
+            if refused:
+                carried = True
+            elif not (verb[0] in ("baked", "saved", "persisted") and DONE.search(clause[: verb.start()])) and not (
+                UNRELATED.search(clause[verb.end() :])
+            ):
+                sys.exit(0)
+        if not joined and not ASKS.search(clause):
+            carried = bool(REFUSED.search(clause)) and carried
+sys.exit(1)
+PY
+}
+
 # Record that the user's own message asked to bake, save or persist the open session's live edits, so the
 # Local Agent may export them once (NVBug 7083316). Under the Local Agent the words must be the user's own
-# (user_words); for anyone it is also a keyword check that the quote asks for it (a verb no negation such as
-# "don't" or "no need to" comes just before), kept in the run directory as bake_request.txt.
+# (user_words); for anyone they must ask for it (asks_to_persist). Kept in the run directory as bake_request.txt.
 bake_bridge() {
-    local workflow="$1" request="$2" pid run_dir remaining
-    local verbs='(bake|baked|baking|save|saved|saving|persist|persisted|persisting)'
-    local asks="(^|[^[:alpha:]])${verbs}([^[:alpha:]]|\$)"
-    local negated="(^|[^[:alpha:]])((do|does|did)n['’]?t|(do|does|did) not|no need to|not|never|without)"
-    # Cross common intent/politeness phrases, but not a different action in
-    # requests such as "don't move anything else and save".
-    negated+="[[:space:]]+((want|wish|intend|need|you|us|to|go|ahead|and|please|ever|really|actually|on)[[:space:]]+)*"
-    negated+="([[:alpha:]]+[[:space:]]+)?${verbs}([^[:alpha:]]|\$)"
+    local workflow="$1" request="$2" pid run_dir message_id=""
     validate_workflow "$workflow"
     if ! pid="$(managed_pid "$workflow")" || ! kill -0 "$pid" 2>/dev/null; then
         echo "bridge: no managed session for $workflow; there is no live edit to bake" >&2
         exit 1
     fi
-    shopt -s nocasematch
-    remaining="$request"
-    while [[ "$remaining" =~ $negated ]]; do
-        remaining="${remaining/"${BASH_REMATCH[0]}"/ }"
-    done
-    if [[ ! "$remaining" =~ $asks ]]; then
+    if ! asks_to_persist "$request"; then
         echo "bridge: give the user's own words that ask to bake, save or persist; without them the edits stay live-only" >&2
         exit 2
     fi
-    shopt -u nocasematch
-    if [[ "${I4H_LOCAL_AGENT:-}" == "1" ]] && ! user_words "$request"; then
-        echo "bridge: under the Local Agent the bake takes the user's own words from this turn's message, quoted whole" \
-            "(one or more of its sentences); these words are not in it, so the edits stay live-only" >&2
-        exit 2
+    if [[ "${I4H_LOCAL_AGENT:-}" == "1" ]]; then
+        if ! user_words "$request"; then
+            echo "bridge: under the Local Agent the bake takes the user's own words from this turn's message, quoted whole" \
+                "(one or more of its sentences); these words are not in it, so the edits stay live-only" >&2
+            exit 2
+        fi
+        # One message asks for one bake: once its snapshot was applied, the same message cannot authorize another.
+        message_id="$(cat "$STATE_DIR/user-message.id" 2>/dev/null || true)"
+        if [[ -n "$message_id" && -s "$(applied_file "$workflow")" \
+            && "$(cat "$(message_file "$workflow")" 2>/dev/null || true)" == "$message_id" ]]; then
+            echo "bridge: the bake this message asked for was already applied to $workflow; edits made since then stay" \
+                "live until the user asks again. Report the live result and wait" >&2
+            exit 2
+        fi
+        printf '%s\n' "$message_id" > "$(message_file "$workflow")"
     fi
     printf '%s\n' "$request" > "$(bake_file "$workflow")"
     rm -f "$(stop_asked_file "$workflow")"

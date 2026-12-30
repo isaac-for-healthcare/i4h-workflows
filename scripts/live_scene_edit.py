@@ -452,9 +452,15 @@ path = {args.prim_path!r}
 prim = stage.GetPrimAtPath(path)
 if not prim or not prim.IsValid():
     raise RuntimeError("missing prim: " + path)
+from i4h_arena.authoring_joints import mark_unsaved_part, sync_managed_root
 set_local_pose(prim, {pose})
+sync_managed_root(prim)
 app_utils.update_app(steps={args.steps})
 check_local_pose(prim, {pose})
+owner = mark_unsaved_part(prim)
+if owner:
+    print("unsaved_part prim=" + path + ": this moved a part of " + owner + "; a bake keeps only that asset's own "
+          "pose, so export-scene refuses it. Move " + owner + ", or add a room camera with camera-from-view")
 """
         + (ROBOT_TILT if args.rotation is not None else "")
         + _visible_tail(args.prim_path, steps=args.steps)
@@ -510,6 +516,8 @@ position, rotation = spawn_pose_facing_rectangle(
 yaw_deg = math.degrees(2.0 * math.atan2(rotation[2], rotation[3]))
 local = tuple(parent_to_world.GetInverse().Transform(Gf.Vec3d(*position)))
 set_local_pose(robot, translate=local, rotate_xyz=(0.0, 0.0, yaw_deg))
+from i4h_arena.authoring_joints import sync_managed_root
+sync_managed_root(robot)
 app_utils.update_app(steps={args.steps})
 check_local_pose(robot, translate=local, rotate_xyz=(0.0, 0.0, yaw_deg))
 print("place_facing side=" + side + " edge_distance_m={args.edge_distance!r} yaw_deg=" + str(round(yaw_deg, 3)))
@@ -796,6 +804,7 @@ def _export_scene_code(args: argparse.Namespace) -> str:
         """
 import json
 import os
+import time
 import omni.usd
 from pxr import Gf, Usd, UsdGeom
 stage = omni.usd.get_context().get_stage()
@@ -826,6 +835,15 @@ def camera_optics(camera):
     }
 
 
+if not verification:
+    from i4h_arena.authoring_joints import unsaved_parts
+    parts = unsaved_parts(stage)
+    if parts:
+        raise RuntimeError(
+            "export-scene: these parts of an asset were moved, and a bake keeps only the asset's own pose, so they "
+            "would be lost: " + ", ".join(parts) + ". Remove and add the asset again (or reopen the scene) to put them back, "
+            "then export; use a room camera for another view"
+        )
 seed_by_path = {}
 baseline = {}
 baseline_path = """
@@ -911,6 +929,7 @@ payload = {
     "environment_root": root_path,
     "items": items,
     "execution_state": execution_state,
+    "exported_ns": time.time_ns(),
     "last_live_edit_ns": """
         + repr(_last_live_edit())
         + """,
@@ -1052,7 +1071,23 @@ SINGLE_IMAGE_ANSWER = (
     "sentences what in the image shows it."
 )
 ANSWERED = re.compile(r"^\W*(?:yes|no)\b", re.IGNORECASE)
-COMPARED = re.compile(r"\b(?:MATCH|MISMATCH)\b")
+# A pair's verdict is a line or sentence of its own ("VERDICT: MATCH", "MATCH."), or the word the reply starts with
+# ("MISMATCH: the cube is gone"). The word inside prose is none: "The images do not MATCH." and "I cannot determine a
+# MATCH." both hold it (NVBug 7184853).
+VERDICT = re.compile(
+    r"(?:^|(?<=[.!?\n]))[^\S\n]*[*_`#>\s-]*(?:(?:final\s+)?verdict\W{0,6})?(MATCH|MISMATCH)[*_`]*[^\S\n]*(?=[.!\n]|$)",
+    re.MULTILINE,
+)
+LEADING_VERDICT = re.compile(r"^\W*(?:verdict\W{0,6})?(MATCH|MISMATCH)[*_`]*\s*[:,;\u2013\u2014-]", re.IGNORECASE)
+
+
+def compared_verdict(reply: str) -> str | None:
+    """MATCH or MISMATCH when the reply gives exactly one of them as its verdict, else None."""
+    found = set(VERDICT.findall(re.sub(r"(?i)\bverdict\b", "verdict", reply)))
+    leading = LEADING_VERDICT.match(reply)
+    if leading:
+        found.add(leading[1].upper())
+    return found.pop() if len(found) == 1 else None
 
 
 def _answer_status(answer: dict[str, str], *, paired: bool) -> dict[str, str]:
@@ -1060,13 +1095,13 @@ def _answer_status(answer: dict[str, str], *, paired: bool) -> dict[str, str]:
     unverified: kept with its text, it is neither a verdict nor the documented deferral."""
     if answer["status"] != "verdict":
         return answer
-    if (COMPARED if paired else ANSWERED).search(answer["verdict"]):
+    if compared_verdict(answer["verdict"]) if paired else ANSWERED.search(answer["verdict"]):
         return answer
     return {
         "status": "unverified",
         "verdict": answer["verdict"],
         "error": "the vision model did not answer the question"
-        + (" with MATCH or MISMATCH" if paired else " with YES or NO"),
+        + (" with one verdict, MATCH or MISMATCH" if paired else " with YES or NO"),
     }
 
 
@@ -1437,6 +1472,14 @@ def _require_attached_cameras(args: argparse.Namespace) -> int:
                 "<run dir>/<name>.png --check 'Is the table in front of the robot, within reach?'` (your own yes/no "
                 "question about the scene) and export again."
             )
+    if os.environ.get("I4H_LOCAL_AGENT") == "1":
+        # authoring_info.py snapshot grants an apply only for a file this export wrote after its checks passed.
+        receipt = _bridge_state() / f"{args.workflow}.export"
+        receipt.parent.mkdir(parents=True, exist_ok=True)
+        receipt.write_text(
+            json.dumps({"snapshot": str(output.resolve()), "sha256": _sha256(output.read_bytes())}) + "\n",
+            encoding="utf-8",
+        )
     for item, camera in attached:
         print(f"attached_camera {item['relative_prim_path']}:{camera['alias']}={camera['prim_path']}")
     return 0
@@ -1562,21 +1605,53 @@ def _verify_bake_paths(args: argparse.Namespace) -> tuple[Path, Path]:
     return snapshot.with_name("reopened_scene.json"), snapshot.with_name("verify_bake.json")
 
 
+def _session_started(pid_file: Path) -> int | None:
+    """When bridge.sh launched the session of this pid file (ns), or None when it is not running."""
+    try:
+        os.kill(int(pid_file.read_text()), 0)
+        return pid_file.stat().st_mtime_ns
+    except (OSError, ValueError):
+        return None
+
+
+def _reopened_since(workflow: str) -> int | None:
+    """When the session verify-bake talks to was launched, or None without a session of bridge.sh.
+
+    A scene can be started under its workflow's name and exported under its scene id (locomanip_push_cart, g1_cart).
+    One bridge session serves the port, so without a session of this very name any running one is it.
+    """
+    own = _session_started(_bridge_state() / f"{workflow}.pid")
+    if own is not None:
+        return own
+    return max(filter(None, map(_session_started, _bridge_state().glob("*.pid"))), default=None)
+
+
+def _exported_ns(snapshot: Path) -> int:
+    """When the live session wrote this snapshot. The file's own time only for an older one: a copy is newer."""
+    try:
+        exported = json.loads(snapshot.read_text(encoding="utf-8")).get("exported_ns")
+    except (OSError, ValueError, AttributeError):
+        exported = None
+    return exported if isinstance(exported, int) else snapshot.stat().st_mtime_ns
+
+
 def _require_reopened_session(workflow: str, snapshot: Path) -> None:
     """Refuse to verify a bake in the session it was exported from: that compares the live scene with itself.
 
     WF-AI-023 (NVBug 7184853): `bridge.sh start` refused because the session was still open, verify-bake then
     passed in that same session, and the report said the reopened scene matched. bridge.sh writes the pid file when it
-    launches, so a running session whose file is older than the snapshot is the one that was exported. A session
-    started without bridge.sh has no pid file and is not checked.
+    launches, so a running session older than the export is the one that was exported. A person may verify a session
+    started without bridge.sh; the Local Agent starts every session with it.
     """
-    pid_file = _bridge_state() / f"{workflow}.pid"
-    try:
-        os.kill(int(pid_file.read_text()), 0)
-        started = pid_file.stat().st_mtime_ns
-    except (OSError, ValueError):
+    started = _reopened_since(workflow)
+    if started is None:
+        if os.environ.get("I4H_LOCAL_AGENT") == "1":
+            raise SystemExit(
+                f"verify-bake: no session of {workflow} started with bridge.sh is running, so there is no reopened scene "
+                f"to verify. Run ./local-agent/bridge.sh start {workflow}, then repeat this command"
+            )
         return
-    if started <= snapshot.stat().st_mtime_ns:
+    if started <= _exported_ns(snapshot):
         raise SystemExit(
             f"verify-bake: {workflow} has not been reopened: the bake was exported from this same live session, "
             "so it would be compared with itself. Nothing was verified. Once the sources hold the bake, run "
@@ -1623,17 +1698,20 @@ def declared_cameras(expected: dict, actual: dict) -> list[dict[str, str | None]
     return cameras
 
 
-def _live_capture(run_dir: Path, camera: str | None, last_edit: int) -> tuple[Path | None, bool]:
+def _live_capture(
+    run_dir: Path, camera: str | None, last_edit: int, reopened: int | None = None
+) -> tuple[Path | None, bool]:
     """The newest checked capture of a camera (None for the viewport), and whether it is stale.
 
     A capture older than the bake's last live edit shows the scene before that edit, not the one that was baked;
-    prefer a newer one, and flag an older one so its MISMATCH is not read as the bake's.
+    prefer a newer one, and flag an older one so its MISMATCH is not read as the bake's. A capture made since the
+    scene was ``reopened`` shows the baked scene, not the live one, and is never the live side of the comparison.
     """
     captures = sorted(
         (
             (mtime >= last_edit, mtime, image)
             for mtime, prim, image in _capture_checks(run_dir)
-            if prim == (camera.rstrip("/") if camera is not None else None)
+            if prim == (camera.rstrip("/") if camera is not None else None) and (reopened is None or mtime < reopened)
         ),
         key=lambda capture: capture[:2],
     )
@@ -1645,8 +1723,9 @@ def _live_capture(run_dir: Path, camera: str | None, last_edit: int) -> tuple[Pa
 
 PAIR_PROMPT = (
     "{rubric}\n\nImage 1 is the {name} view in the live session the bake was made from. Image 2 is that view "
-    "in the scene reopened from the baked source. Answer the question for each image, then say MATCH if both show "
-    "the same objects in the same places, or MISMATCH and name each difference."
+    "in the scene reopened from the baked source. Answer the question for each image and name each difference. Then "
+    "end with one line that holds only your verdict: 'VERDICT: MATCH' if both show the same objects in the same places, "
+    "or 'VERDICT: MISMATCH' if they do not."
 )
 
 
@@ -1671,7 +1750,9 @@ def _compare_captures(args: argparse.Namespace, expected: dict, actual: dict) ->
         cameras = [{"name": "viewport", "live": None, "reopened": None}]
     for camera in cameras:
         check = {"camera": camera["name"], "live_prim": camera["live"], "reopened_prim": camera["reopened"]}
-        live_image, stale = _live_capture(run_dir, None if viewport else camera["live"] or "", last_edit)
+        live_image, stale = _live_capture(
+            run_dir, None if viewport else camera["live"] or "", last_edit, _reopened_since(args.workflow)
+        )
         framing = _viewport_framing(live_image) if viewport and live_image else None
         check["live_image"] = str(live_image or "")
         if stale:
@@ -1726,6 +1807,12 @@ def _compare_captures(args: argparse.Namespace, expected: dict, actual: dict) ->
     return checks
 
 
+def _one_line(reply: str) -> str:
+    """The verdict first and the whole reply on one line, so a line-based reader of the output keeps both."""
+    verdict, text = compared_verdict(reply), " ".join(reply.split())
+    return text if verdict is None or text.startswith(verdict) else f"{verdict} | {text}"
+
+
 def _verify_bake(args: argparse.Namespace) -> int:
     """Compare the reopened, baked scene with the live snapshot it was baked from (NVBug 7184853)."""
     reopened, report = _verify_bake_paths(args)
@@ -1773,8 +1860,7 @@ def _verify_bake(args: argparse.Namespace) -> int:
             and all(
                 check.get("status") == "verdict"
                 and not check.get("live_capture_stale")
-                and re.search(r"\bMATCH\b", check.get("verdict", ""))
-                and not re.search(r"\bMISMATCH\b", check.get("verdict", ""))
+                and compared_verdict(check.get("verdict", "")) == "MATCH"
                 for check in result["visual_checks"]
             )
         )
@@ -1784,9 +1870,11 @@ def _verify_bake(args: argparse.Namespace) -> int:
         print("bake_mismatch " + line)
     for check in result.get("visual_checks", []):
         if check["status"] == "verdict" and check.get("live_capture_stale"):
-            print(f"bake_visual {check['camera']} (stale live capture: {check['error']}): {check['verdict']}")
+            print(
+                f"bake_visual {check['camera']} (stale live capture: {check['error']}): {_one_line(check['verdict'])}"
+            )
         elif check["status"] == "verdict":
-            print(f"bake_visual {check['camera']}: {check['verdict']}")
+            print(f"bake_visual {check['camera']}: {_one_line(check['verdict'])}")
         else:
             print(f"bake_visual {check['camera']} {check['status']}: {check['error']}; report it as unverified")
     print(

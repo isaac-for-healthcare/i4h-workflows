@@ -9,6 +9,7 @@ hand-written source called Pose(position_m=...), which the runtime does not acce
 from __future__ import annotations
 
 import ast
+import hashlib
 import importlib.util
 import json
 import os
@@ -285,11 +286,20 @@ def test_a_failed_second_write_leaves_both_files_as_they_were(checkout, monkeypa
     assert not list((root / "arena/i4h_arena/scenes").rglob(".*.apply.*"))
 
 
+def _exported(root, snapshot, data) -> None:
+    """The snapshot and the receipt `live_scene_edit.py export-scene` leaves under the Local Agent."""
+    snapshot.write_text(json.dumps(data))
+    receipt = root / ".run" / "local-agent-bridge" / "my_workflow.export"
+    receipt.parent.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256(snapshot.read_bytes()).hexdigest()
+    receipt.write_text(json.dumps({"snapshot": str(snapshot.resolve()), "sha256": digest}))
+
+
 def test_under_the_local_agent_only_the_authorized_snapshot_is_applied_once(checkout, monkeypatch) -> None:
     """authoring_info.py snapshot (which the shell guard lets run only after a bake request) leaves a one-use grant."""
     root, module = checkout
     snapshot = root / "live_scene.json"
-    snapshot.write_text(json.dumps(_snapshot()))
+    _exported(root, snapshot, _snapshot())
     monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
     monkeypatch.delenv("I4H_BAKE_SNAPSHOT_RECEIPT", raising=False)
     scene = root / "arena/i4h_arena/scenes/my_workflow.py"
@@ -321,7 +331,7 @@ def test_under_the_local_agent_only_the_authorized_snapshot_is_applied_once(chec
 def test_a_grant_does_not_cover_a_changed_snapshot(checkout, monkeypatch) -> None:
     root, module = checkout
     snapshot = root / "live_scene.json"
-    snapshot.write_text(json.dumps(_snapshot()))
+    _exported(root, snapshot, _snapshot())
     monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
     request = root / ".run" / "local-agent-bridge" / "my_workflow.bake"
     request.parent.mkdir(parents=True, exist_ok=True)
@@ -345,14 +355,14 @@ def test_one_bake_request_is_applied_once_even_within_one_shell_command(checkout
     """tmux-shell.sh retires the request only after the whole command; a second snapshot in it must grant nothing."""
     root, module = checkout
     snapshot = root / "live_scene.json"
-    snapshot.write_text(json.dumps(_snapshot()))
+    _exported(root, snapshot, _snapshot())
     monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
     request = root / ".run" / "local-agent-bridge" / "my_workflow.bake"
     request.parent.mkdir(parents=True, exist_ok=True)
     request.write_text("bake it\n")
     assert module.authoring_info.main(["snapshot", "my_workflow", str(snapshot)]) == 0
     assert module.main(["my_workflow", str(snapshot)]) == 0
-    snapshot.write_text(json.dumps(_snapshot(robot=False)))  # an edit and a second export under the same request
+    _exported(root, snapshot, _snapshot(robot=False))  # an edit and a second export under the same request
     assert module.authoring_info.main(["snapshot", "my_workflow", str(snapshot)]) == 0
     assert not module.authoring_info.apply_grant("my_workflow").exists()
     with pytest.raises(SystemExit, match="no bake grant"):
@@ -366,20 +376,39 @@ def test_the_same_words_asked_again_after_an_applied_bake_are_a_new_request(chec
     """bridge.sh bake rewrites the record each time: the same wording asked again grants a new apply."""
     root, module = checkout
     snapshot = root / "live_scene.json"
-    snapshot.write_text(json.dumps(_snapshot()))
+    _exported(root, snapshot, _snapshot())
     monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
     request = root / ".run" / "local-agent-bridge" / "my_workflow.bake"
     request.parent.mkdir(parents=True, exist_ok=True)
     request.write_text("Save it.\n")
     assert module.authoring_info.main(["snapshot", "my_workflow", str(snapshot)]) == 0
     assert module.main(["my_workflow", str(snapshot)]) == 0
-    snapshot.write_text(json.dumps(_snapshot(robot=False)))  # a later live edit
+    _exported(root, snapshot, _snapshot(robot=False))  # a later live edit
     request.write_text("Save it.\n")  # bridge.sh bake records the same words again
     first = request.stat().st_mtime_ns
     os.utime(request, ns=(first + 1_000_000_000, first + 1_000_000_000))
     assert module.authoring_info.main(["snapshot", "my_workflow", str(snapshot)]) == 0
     assert module.authoring_info.apply_grant("my_workflow").is_file()
     assert module.main(["my_workflow", str(snapshot)]) == 0
+
+
+def test_a_snapshot_export_scene_did_not_write_gets_no_grant(checkout, monkeypatch, capsys) -> None:
+    """NVBug 7184853: a hand-written snapshot passed the schema and could empty the scene."""
+    root, module = checkout
+    snapshot = root / "live_scene.json"
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    request = root / ".run" / "local-agent-bridge" / "my_workflow.bake"
+    request.parent.mkdir(parents=True, exist_ok=True)
+    request.write_text("bake it\n")
+    snapshot.write_text(json.dumps(_snapshot()))
+    argv = ["snapshot", "my_workflow", str(snapshot)]
+    with pytest.raises(SystemExit, match="is not the file the last .* wrote"):
+        module.authoring_info.main(argv)
+    _exported(root, snapshot, _snapshot())
+    snapshot.write_text(json.dumps({**_snapshot(), "items": []}))  # changed after the export
+    with pytest.raises(SystemExit, match="never write or edit a snapshot"):
+        module.authoring_info.main(argv)
+    assert not module.authoring_info.apply_grant("my_workflow").exists()
 
 
 def test_a_run_directory_in_place_of_the_snapshot_is_refused_by_name(checkout, capsys) -> None:

@@ -144,6 +144,29 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _require_export_receipt(path: Path, workflow: str) -> None:
+    """Under the Local Agent, resolve a bake only from the file export-scene wrote, unchanged (NVBug 7184853).
+
+    export-scene checks the cameras and the paused state before it leaves this receipt; a snapshot written by hand would
+    pass the schema and get a grant to rewrite the scene.
+    """
+    state = WORKFLOWS_ROOT / ".run" / "local-agent-bridge"
+    if os.environ.get("I4H_LOCAL_AGENT") != "1" or not (state / f"{workflow}.bake").is_file():
+        return
+    try:
+        receipt = json.loads((state / f"{workflow}.export").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        receipt = {}
+    if (
+        receipt.get("snapshot") != str(path.resolve())
+        or receipt.get("sha256") != hashlib.sha256(path.read_bytes()).hexdigest()
+    ):
+        raise SystemExit(
+            f"snapshot: {path} is not the file the last `live_scene_edit.py export-scene --workflow {workflow}` wrote. "
+            "Run export-scene and pass its output unchanged; never write or edit a snapshot"
+        )
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.command == "assets":
@@ -151,6 +174,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command == "asset":
         payload = _asset_payload(args.name)
     else:
+        _require_export_receipt(args.path, args.workflow)
         payload = _resolved_snapshot(args.path, args.workflow)
     print(
         json.dumps(

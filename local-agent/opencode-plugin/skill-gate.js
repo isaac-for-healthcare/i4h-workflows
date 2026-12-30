@@ -10,7 +10,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { RECORD_HEADER, executionPolicy, toolPaths } from "./execution-policy.js";
+import { RECORD_HEADER, executionPolicy, plainWrites, toolPaths } from "./execution-policy.js";
 import { profileApproval } from "./profile-approval.js";
 import { shellCommands, isInspection } from "./shell-commands.js";
 
@@ -84,7 +84,7 @@ function withoutModelRecord(text) {
   return kept.join("\n");
 }
 
-const OWNING_SOURCE = /(?:arena\/i4h_arena\/(?:scenes|policies|environments|envcfg|embodiments|devices|assets)|workflows\/[^\s]+\.yaml|tasks\/[^\s]+\.(?:yaml|py))/;
+const OWNING_SOURCE = /(?:(?<![A-Za-z0-9_.-])(?:arena\/)?i4h_arena\/(?:scenes|policies|environments|envcfg|embodiments|devices|assets)|workflows\/[^\s]+\.yaml|tasks\/[^\s]+\.(?:yaml|py))/;
 const EDIT_TOOLS = ["edit", "write", "patch", "apply_patch", "multiedit"];
 
 function changedTargets(tool, args) {
@@ -97,10 +97,22 @@ function changedTargets(tool, args) {
 // neither the skill in that turn nor the worked example, so the Task was never connected to the scene and the
 // "rule-based" mode only held the pose. A new Task or policy module starts from the example.
 const TASK_EXAMPLE = "local-agent/references/arena-task-example.md";
-const readsExample = (tool, args) => ["read", "bash"].includes(tool) &&
-  [args?.filePath, args?.path, args?.command].some((value) => String(value ?? "").includes(TASK_EXAMPLE));
-const newTaskModule = (tool, args) => EDIT_TOOLS.includes(tool) && toolPaths(args).some((path) =>
-  /(?:^|\/)arena\/i4h_arena\/(?:envcfg|policies)\/[^/]+\.py$/.test(path) && !existsSync(resolve(path)));
+// Reading its content counts; listing it, or a command that failed, does not.
+function readsExample(tool, args, exit = 0) {
+  if (tool === "read") return [args?.filePath, args?.path].some((value) => String(value ?? "").includes(TASK_EXAMPLE));
+  return tool === "bash" && exit === 0 && shellCommands(String(args?.command ?? "")).some((words) =>
+    ["cat", "less", "more", "head", "tail", "sed"].includes(words[0]) && words.some((word) => word.includes(TASK_EXAMPLE)));
+}
+const TASK_MODULE = /(?<![A-Za-z0-9_.-])(?:arena\/)?i4h_arena\/(?:envcfg|policies)\/[^/\s"'`]+\.py/;
+const isNew = (path) => !existsSync(resolve(path)) && !existsSync(resolve(path.replace(/^(?:\.\/)?i4h_arena\//, "arena/i4h_arena/")));
+function newTaskModule(tool, args) {
+  if (EDIT_TOOLS.includes(tool)) return toolPaths(args).some((path) => TASK_MODULE.test(path) && path.endsWith(".py") && isNew(path));
+  if (tool !== "bash") return false;
+  const command = String(args.command ?? "").replace(/\\\n/g, "");
+  return plainWrites(command, TASK_MODULE) && [...command.matchAll(new RegExp(TASK_MODULE, "g"))].some(([path]) => isNew(path));
+}
+const changesOwningSource = (tool, args) => EDIT_TOOLS.includes(tool) ? toolPaths(args).some((path) => OWNING_SOURCE.test(path)) :
+  tool === "bash" && plainWrites(String(args.command ?? "").replace(/\\\n/g, ""), OWNING_SOURCE);
 
 // Match maintained entrypoints and source ownership, not the user's vocabulary.
 function operationSkills(tool, args) {
@@ -185,6 +197,7 @@ export const I4hSkillGate = async ({ client } = {}) => {
       return new Set();
     }
     let found = new Set();
+    let turn = null;  // the loads since the last user message of an earlier process
     for (const { info, parts = [] } of Array.isArray(storedMessages) ? storedMessages : []) {
       // A compaction's summary message has summary: true; user messages carry a summary object (diffs).
       if (info?.summary === true || parts.some((part) => part?.type === "compaction")) {
@@ -192,15 +205,22 @@ export const I4hSkillGate = async ({ client } = {}) => {
         exampleRead.delete(sessionID);
         compacted.add(sessionID);
       }
+      if (info?.role === "user" && parts.some((part) => part?.type === "text" && !part.synthetic && (part.text ?? "").trim())) turn = new Set();
       const ran = (part) =>
         part?.type === "tool" &&
         part.tool === "skill" &&
         part.state?.status === "completed" &&
         isRepoSkill(part.state?.input?.name);
-      for (const part of parts.filter(ran)) found.add(part.state.input.name);
-      if (parts.some((part) => part?.type === "tool" && part.state?.status === "completed" && readsExample(part.tool, part.state.input)))
+      for (const part of parts.filter(ran)) {
+        found.add(part.state.input.name);
+        turn?.add(part.state.input.name);
+      }
+      if (parts.some((part) => part?.type === "tool" && part.state?.status === "completed" &&
+        readsExample(part.tool, part.state.input, part.state.metadata?.exit ?? 0)))
         exampleRead.add(sessionID);
     }
+    // A message this process received itself (chat.message) already began its own turn.
+    if (turn && !turnSkills.has(sessionID)) turnSkills.set(sessionID, turn);
     return found;
   }
 
@@ -257,12 +277,15 @@ export const I4hSkillGate = async ({ client } = {}) => {
       if (!skills.size && !stopAll.has(id)) {
         throw new Error(refusal(input.tool, table, otherSkill.get(id)));
       }
-      await safety["tool.execute.before"](input, output, skills);
+      // Which skills this request runs under: one loaded for an earlier request does not exempt this one's source changes.
+      // A subagent works for its parent's request.
+      const parent = children.get(id);
+      const current = new Set([...(turnSkills.get(id) ?? (parent ? [] : skills)), ...(parent ? turnSkills.get(parent) ?? skills : [])]);
+      await safety["tool.execute.before"](input, output, current);
       // After the scene guard: a change the user did not ask for is refused as that, not answered with a reload.
       const args = output?.args ?? {};
       const inTurn = turnSkills.get(id);
-      if (EDIT_TOOLS.includes(input.tool) && inTurn && !children.get(id) && !inTurn.has("i4h-workflow-scene-edit") &&
-          toolPaths(args).some((path) => OWNING_SOURCE.test(path))) {
+      if (inTurn && !children.get(id) && !inTurn.has("i4h-workflow-scene-edit") && changesOwningSource(input.tool, args)) {
         throw new Error("i4h skill gate: this is a new user request that changes workflow sources, so this " +
           `${input.tool} call did not run. Load i4h-workflow-scene-edit again: it says what a Task, a success condition, ` +
           "a run mode or a bake needs and how to validate it. Then repeat this call.");
@@ -277,7 +300,7 @@ export const I4hSkillGate = async ({ client } = {}) => {
     // first, and a skill of the user's own OpenCode setup says nothing about this repository.
     "tool.execute.after": async (input, output) => {
       await safety["tool.execute.after"](input, output);
-      if (readsExample(input.tool, input.args)) exampleRead.add(input.sessionID);
+      if (readsExample(input.tool, input.args, output?.metadata?.exit ?? 0)) exampleRead.add(input.sessionID);
       if (input.tool !== "skill") {
         return;
       }

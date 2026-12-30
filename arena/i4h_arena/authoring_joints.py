@@ -258,6 +258,75 @@ def _managed_link_pose(prim):
     return None
 
 
+def _managed_root(prim):
+    """The scene-managed articulation spawned at exactly this prim, with its environment's row; None for anything else."""
+    from i4h_arena.ui.live import current_env
+
+    env = current_env()
+    if env is None:
+        return None
+    path = str(prim.GetPath())
+    for robot in getattr(env.scene, "articulations", {}).values():
+        if re.fullmatch(robot.cfg.prim_path, path):
+            row = _environment_row(env.scene, path)
+            if row is None:
+                raise ValueError(f"cannot tell which environment's robot is at {path}")
+            return env, robot, row
+    return None
+
+
+def sync_managed_root(prim) -> bool:
+    """Give a scene-managed robot the root pose its USD prim was just moved to, and read it back.
+
+    Isaac Lab keeps the pose in the simulation: a USD edit alone left the links, and the attached camera measured
+    through them, where the robot stood before the move (NVBug 7184853). False for a preview or any other prim.
+    """
+    managed = _managed_root(prim)
+    if managed is None:
+        return False
+    import torch
+    from pxr import Gf, UsdGeom
+
+    from i4h_arena.tensor_utils import to_torch
+
+    env, robot, row = managed
+    matrix = Gf.Transform(UsdGeom.XformCache().GetLocalToWorldTransform(prim))
+    quat = matrix.GetRotation().GetQuat().GetNormalized()
+    wanted = [*matrix.GetTranslation(), *quat.GetImaginary(), quat.GetReal()]
+    before = to_torch(robot.data.root_link_pose_w)
+    pose = torch.tensor([wanted], device=before.device, dtype=before.dtype)
+    robot.write_root_link_pose_to_sim_index(root_pose=pose, env_ids=torch.tensor([row], device=before.device))
+    env.sim.forward()
+    env.scene.update(0.0)
+    after = to_torch(robot.data.root_link_pose_w)[row].detach().cpu().tolist()
+    same_turn = abs(sum(a * b for a, b in zip(after[3:], wanted[3:], strict=True)))
+    if math.dist(after[:3], wanted[:3]) > 1e-3 or same_turn < 1 - 1e-6:
+        raise RuntimeError(
+            f"the simulator did not take the pose of {prim.GetPath()}: measured {after}, wanted {wanted}"
+        )
+    return True
+
+
+UNSAVED_PART = "i4h_unsaved_part"
+
+
+def mark_unsaved_part(prim) -> str | None:
+    """Mark a moved prim inside an authored asset or a managed robot, and name that asset: a bake saves the asset's own
+    pose, joints and optics, so the part's new place would be dropped without a word (NVBug 7184853)."""
+    owner = prim.GetParent()
+    while owner and owner.GetPath().pathString != "/":
+        if owner.GetCustomDataByKey("i4h_authoring") or _managed_root(owner) is not None:
+            prim.SetCustomDataByKey(UNSAVED_PART, True)
+            return str(owner.GetPath())
+        owner = owner.GetParent()
+    return None
+
+
+def unsaved_parts(stage) -> list[str]:
+    """The prims mark_unsaved_part marked that are still on the stage."""
+    return sorted(str(prim.GetPath()) for prim in stage.Traverse() if prim.GetCustomDataByKey(UNSAVED_PART))
+
+
 def world_pose(prim) -> dict[str, list[float]]:
     """Measure a prim's world transform: through the simulated link pose for a part of a scene-managed robot, its
     fixed offset from that link taken from USD; otherwise the rendered USD transform, including a preview's links."""

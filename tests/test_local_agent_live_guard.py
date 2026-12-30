@@ -16,6 +16,7 @@ bake request is used up run commands through a stand-in ``tmux`` and ``arena/.ve
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import shutil
 import signal
@@ -388,25 +389,11 @@ def _bridge(root: Path, *args: str) -> subprocess.CompletedProcess:
     )
 
 
-@pytest.mark.parametrize(
-    "request_text",
-    [
-        "Add a blue cube to my_workflow.",
-        "Stop.",
-        "Looks good",
-        "Bakery",
-        "Don't save anything yet",
-        "No need to persist it, just move the cube",
-        "do NOT bake",
-        "Please don’t ever save this",
-        "Please don’t automatically save this",
-        "I don't want to save this yet",
-        "I do not want you to save this scene yet",
-        "Please do not go ahead and bake it",
-        "There is no need to go ahead and persist it",
-        "Never really intend to save this",
-    ],
-)
+# The requests both bridge.sh and the plugin's asksToPersist are tested with.
+BAKE_REQUESTS = json.loads((ROOT / "local-agent" / "opencode-plugin" / "bake-requests.json").read_text())
+
+
+@pytest.mark.parametrize("request_text", BAKE_REQUESTS["does_not_ask"])
 def test_bake_needs_the_users_words_asking_for_it(bridge_checkout, live_pid, request_text) -> None:
     root, state, run_dir = bridge_checkout
     (state / "my_workflow.pid").write_text(f"{live_pid}\n")
@@ -418,18 +405,7 @@ def test_bake_needs_the_users_words_asking_for_it(bridge_checkout, live_pid, req
     assert not (state / "my_workflow.bake").exists()
 
 
-@pytest.mark.parametrize(
-    "request_text",
-    [
-        "Bake it.",
-        "bake all changes and stop",
-        "Save the scene",
-        "PERSIST this",
-        "Bake it but don't stop",
-        "Don't stop, just save it",
-        "Don't move anything else and save",
-    ],
-)
+@pytest.mark.parametrize("request_text", BAKE_REQUESTS["asks"])
 def test_bake_records_the_request_for_the_open_session(bridge_checkout, live_pid, request_text) -> None:
     root, state, run_dir = bridge_checkout
     (state / "my_workflow.pid").write_text(f"{live_pid}\n")
@@ -581,3 +557,36 @@ def test_the_words_a_refused_bake_names_pass_the_bridge_too(bridge_checkout, liv
     result = _bridge(root, "bake", "my_workflow", words)
 
     assert result.returncode == 0, result.stderr
+
+
+def test_one_message_authorizes_one_applied_bake(bridge_checkout, live_pid, monkeypatch) -> None:
+    """NVBug 7083316: repeating bridge.sh bake with the same words opened a second bake for later edits."""
+    root, state, _ = bridge_checkout
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    (state / "my_workflow.pid").write_text(f"{live_pid}\n")
+    (state / "user-message.txt").write_text("Bake it.\n")
+    (state / "user-message.id").write_text("ses_a:1\n")
+    assert _bridge(root, "bake", "my_workflow", "Bake it.").returncode == 0
+    # the snapshot was taken but not applied yet: the same request may be repeated
+    assert _bridge(root, "bake", "my_workflow", "Bake it.").returncode == 0
+    (state / "my_workflow.applied").write_text("grant\n")
+    again = _bridge(root, "bake", "my_workflow", "Bake it.")
+    assert again.returncode == 2
+    assert "already applied" in again.stderr
+    (state / "user-message.id").write_text("ses_a:2\n")  # the user asks again
+    assert _bridge(root, "bake", "my_workflow", "Bake it.").returncode == 0
+
+
+def test_a_repeated_stop_or_a_failed_start_keeps_the_grant_to_apply(bridge_checkout, live_pid) -> None:
+    root, state, run_dir = bridge_checkout
+    (state / "my_workflow.pid").write_text(f"{live_pid}\n")
+    grant = state / "my_workflow.apply"
+    grant.write_text("{}\n")
+    assert _bridge(root, "stop", "my_workflow").returncode == 0
+    assert _bridge(root, "stop", "my_workflow").returncode == 0
+    assert grant.exists()
+    # a start refused before its launch
+    assert _bridge(root, "start", "my_workflow", "/elsewhere").returncode == 2
+    assert grant.exists()
+    _bridge(root, "start", "my_workflow")  # launched (there is no run.sh here, so it fails after that)
+    assert not grant.exists()

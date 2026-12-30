@@ -1328,6 +1328,7 @@ def _run_export_code(code: str, prims: list[_Prim], monkeypatch: pytest.MonkeyPa
     joints.robot_joint_positions = lambda prim, name, *, initial=False: joints.reads.append(initial) or {"joint": 0.0}
     joints.world_pose = lambda prim: {"world_position_m": [0.0, 0.0, 0.0], "world_rotation_xyzw": [0.0, 0.0, 0.0, 1.0]}
     joints.authoring_execution_state = lambda **kwargs: {"timeline_paused": True, "control_step": 0}
+    joints.unsaved_parts = lambda stage: []
     monkeypatch.setitem(sys.modules, joints.__name__, joints)
     exec(compile(code, "export_remote.py", "exec"), {})  # noqa: S102 - the generated Kit script
 
@@ -1685,6 +1686,16 @@ def test_bake_success_requires_a_fresh_match_for_every_camera(tmp_path, monkeypa
     assert json.loads((run_dir / "verify_bake.json").read_text())["verified"] is (expected == 0)
 
 
+def _reopen(root: Path, snapshot: Path, workflow: str = "my_workflow", after_s: int = 1) -> Path:
+    """The pid file of a running bridge session launched ``after_s`` seconds after the snapshot was written."""
+    pid_file = root / ".run" / "local-agent-bridge" / f"{workflow}.pid"
+    pid_file.parent.mkdir(parents=True, exist_ok=True)
+    pid_file.write_text(f"{os.getpid()}\n")
+    started = snapshot.stat().st_mtime_ns + after_s * 10**9
+    os.utime(pid_file, ns=(started, started))
+    return pid_file
+
+
 def _camera_free_bake(tmp_path, module, monkeypatch):
     run_dir = tmp_path / "run"
     sent = _fake_checkout(tmp_path, module, monkeypatch, snapshot=_snapshot(_item("BlueCube")))
@@ -1699,6 +1710,7 @@ def _camera_free_bake(tmp_path, module, monkeypatch):
     image.with_name(image.name + ".viewport.json").write_text(json.dumps(framing))
     _check_capture(module, run_dir / "captures" / "viewport.png")
     assert module.main(_export_argv(run_dir)) == 0
+    _reopen(tmp_path, run_dir / "live_scene.json")
     kit = module._send
 
     def fake_kit(code, timeout):
@@ -2464,3 +2476,138 @@ def test_a_no_verdict_is_explained_as_a_finding(tmp_path, monkeypatch, capsys, v
     monkeypatch.setattr(module, "_vlcheck", lambda *a: {"status": "verdict", "verdict": verdict, "error": ""})
     assert module.main(["capture-viewport", "--output-path", str(image), "--check", "Is a room visible?"]) == 0
     assert ("needs a recorded check, not a YES" in capsys.readouterr().out) is explained
+
+
+@pytest.mark.parametrize(
+    "reply, verdict",
+    [
+        ("MATCH", "MATCH"),
+        ("MISMATCH", "MISMATCH"),
+        ("Both show a table.\nVERDICT: MATCH", "MATCH"),
+        ("Both show a table.\n\n**Verdict: MISMATCH**", "MISMATCH"),
+        ("MATCH. Both images show the same table.", "MATCH"),
+        ("MISMATCH: the cube is missing in image 2.", "MISMATCH"),
+        ("The cube moved. MISMATCH.", "MISMATCH"),
+        ("The images do not MATCH.", None),
+        ("I cannot determine a MATCH.", None),
+        ("MATCH cannot be determined.", None),
+        ("It is either MATCH or MISMATCH.", None),
+        ("VERDICT: MATCH\nVERDICT: MISMATCH", None),
+        ("The images look alike.", None),
+    ],
+)
+def test_a_pair_is_judged_only_by_a_verdict_of_its_own(reply, verdict) -> None:
+    """NVBug 7184853: "The images do not MATCH." passed verify-bake because it holds the word."""
+    module = _load_script()
+    assert module.compared_verdict(reply) == verdict
+    status = module._answer_status({"status": "verdict", "verdict": reply, "error": ""}, paired=True)["status"]
+    assert status == ("verdict" if verdict else "unverified")
+
+
+def test_a_reopened_session_is_recognized_whatever_its_name_or_the_snapshot_copy(tmp_path, monkeypatch) -> None:
+    module = _load_script()
+    monkeypatch.setattr(module, "WORKFLOWS_ROOT", tmp_path)
+    snapshot = tmp_path / "live_scene.json"
+    snapshot.write_text(json.dumps(_snapshot(_item("BlueCube"))))
+    # started as locomanip_push_cart, exported and verified as its scene id
+    pid_file = _reopen(tmp_path, snapshot, "locomanip_push_cart", after_s=-1)
+    with pytest.raises(SystemExit, match="has not been reopened"):
+        module._require_reopened_session("g1_cart", snapshot)
+    started = pid_file.stat().st_mtime_ns
+    # a copy made after the reopen is newer than the session; the export it holds is not
+    snapshot.write_text(json.dumps({**_snapshot(_item("BlueCube")), "exported_ns": started - 1}))
+    os.utime(snapshot, ns=(started + 10**9, started + 10**9))
+    module._require_reopened_session("g1_cart", snapshot)
+    pid_file.unlink()
+    module._require_reopened_session("g1_cart", snapshot)  # a person's own session
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    with pytest.raises(SystemExit, match="no reopened scene to verify"):
+        module._require_reopened_session("g1_cart", snapshot)
+
+
+def test_a_capture_of_the_reopened_scene_is_not_the_live_side(tmp_path, monkeypatch) -> None:
+    module = _load_script()
+    images = [(100, None, Path("live.png")), (300, None, Path("reopened.png"))]
+    monkeypatch.setattr(module, "_capture_checks", lambda run_dir: images)
+    assert module._live_capture(tmp_path, None, 50) == (Path("reopened.png"), False)
+    assert module._live_capture(tmp_path, None, 50, reopened=200) == (Path("live.png"), False)
+    assert module._live_capture(tmp_path, None, 50, reopened=90) == (None, False)
+
+
+def test_a_local_agent_export_leaves_a_receipt_of_what_it_wrote(tmp_path, monkeypatch) -> None:
+    module = _load_script()
+    run_dir, _ = _camera_free_bake(tmp_path, module, monkeypatch)
+    receipt = json.loads((tmp_path / ".run/local-agent-bridge/my_workflow.export").read_text())
+    snapshot = run_dir / "live_scene.json"
+    assert receipt == {"snapshot": str(snapshot), "sha256": hashlib.sha256(snapshot.read_bytes()).hexdigest()}
+
+
+class _Robot:
+    """A scene-managed articulation whose root pose the test reads back."""
+
+    def __init__(self, torch, obeys: bool = True) -> None:
+        self.cfg = SimpleNamespace(prim_path="/World/envs/env_.*/Robot")
+        self.data = SimpleNamespace(root_link_pose_w=torch.tensor([[0.0, 0.0, 0.8, 0.0, 0.0, 0.0, 1.0]]))
+        self.obeys = obeys
+
+    def write_root_link_pose_to_sim_index(self, *, root_pose, env_ids) -> None:
+        if self.obeys:
+            self.data.root_link_pose_w[env_ids] = root_pose
+
+
+@pytest.fixture
+def managed_robot(monkeypatch):
+    torch = pytest.importorskip("torch")
+    usd, usd_geom = pytest.importorskip("pxr.Usd"), pytest.importorskip("pxr.UsdGeom")
+    from i4h_arena import authoring_joints
+
+    stage = usd.Stage.CreateInMemory()
+    for path in (
+        "/World",
+        "/World/envs",
+        "/World/envs/env_0",
+        "/World/envs/env_0/Robot",
+        "/World/envs/env_0/Robot/head",
+    ):
+        usd_geom.Xform.Define(stage, path)
+    robot, calls = _Robot(torch), []
+    scene = SimpleNamespace(
+        articulations={"robot": robot}, env_prim_paths=["/World/envs/env_0"], update=lambda dt: calls.append("update")
+    )
+    env = SimpleNamespace(scene=scene, sim=SimpleNamespace(forward=lambda: calls.append("forward")))
+    live = ModuleType("i4h_arena.ui.live")
+    live.current_env = lambda: env
+    monkeypatch.setitem(sys.modules, "i4h_arena.ui.live", live)
+    tensors = ModuleType("i4h_arena.tensor_utils")
+    tensors.to_torch = lambda value: value
+    monkeypatch.setitem(sys.modules, "i4h_arena.tensor_utils", tensors)
+    return authoring_joints, stage, robot, calls
+
+
+def test_moving_a_managed_robot_moves_it_in_the_simulator_too(managed_robot) -> None:
+    """NVBug 7184853: set-transform moved the USD root only; the links and the head camera kept the old pose."""
+    joints, stage, robot, calls = managed_robot
+    from pxr import Gf, UsdGeom
+
+    prim = stage.GetPrimAtPath("/World/envs/env_0/Robot")
+    UsdGeom.XformCommonAPI(prim).SetTranslate(Gf.Vec3d(1.0, 2.0, 0.8))
+    UsdGeom.XformCommonAPI(prim).SetRotate(Gf.Vec3f(0, 0, 90))
+    assert joints.sync_managed_root(prim) is True
+    measured = robot.data.root_link_pose_w[0].tolist()
+    assert measured == pytest.approx([1.0, 2.0, 0.8, 0.0, 0.0, 0.7071068, 0.7071068], abs=1e-5)
+    assert calls == ["forward", "update"]
+    assert joints.sync_managed_root(stage.GetPrimAtPath("/World/envs/env_0")) is False
+    robot.obeys = False
+    UsdGeom.XformCommonAPI(prim).SetTranslate(Gf.Vec3d(3.0, 2.0, 0.8))
+    with pytest.raises(RuntimeError, match="did not take the pose"):
+        joints.sync_managed_root(prim)
+
+
+def test_a_moved_part_of_an_asset_is_named_before_a_bake_drops_it(managed_robot) -> None:
+    """NVBug 7184853: a moved head camera was exported, then dropped by the apply."""
+    joints, stage, _, _ = managed_robot
+    head = stage.GetPrimAtPath("/World/envs/env_0/Robot/head")
+    assert joints.mark_unsaved_part(stage.GetPrimAtPath("/World/envs/env_0/Robot")) is None
+    assert joints.unsaved_parts(stage) == []
+    assert joints.mark_unsaved_part(head) == "/World/envs/env_0/Robot"
+    assert joints.unsaved_parts(stage) == ["/World/envs/env_0/Robot/head"]
