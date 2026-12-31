@@ -9,7 +9,7 @@ import { test } from "node:test";
 
 import { readFileSync } from "node:fs";
 
-import { asksForRollout, asksForSourceChange, bakeWords, checkoutRoot, sceneRecord, sourceDigests, userRequest } from "./execution-policy.js";
+import { asksForRollout, asksForSourceChange, bakeWords, checkoutRoot, instructsRollout, sceneRecord, sourceDigests, userRequest } from "./execution-policy.js";
 import { I4hSkillGate } from "./skill-gate.js";
 
 const client = (parents = {}, stored = {}) => ({
@@ -1980,9 +1980,24 @@ test("an asked-for rollout that did not run is named after the tests and in the 
   assert.match(await record(), /Dynamic rollout: .*0\/1 episodes succeeded/);
 });
 
+test("only a direct instruction to run a rollout holds back other checks (Greptile on #440)", () => {
+  for (const [text, instructed] of [
+    ["Add these run modes to w: rule-based, trainable GR00T N1.6 policy. Validate the rule-based rollout and statically validate all modes.", true],
+    ["Run a rollout.", true], ["Please run one rollout with the rule-based mode.", true], ["Add a mode, then run a rollout.", true],
+    ["Add a mode and validate the rule-based rollout", true], ["1. Add a mode\n2. Run the light suite and a rollout", true],
+    ["Explain what happens when you run a rollout. Run the light suite and lint.", false], ["Explain what happens\nwhen you\nrun a rollout.", false],
+    ["Tell me how you would run a rollout.", false], ["Can you run a rollout?", false], ["If the tests pass, run a rollout.", false],
+    ['The guide says "Run a rollout." Run the light suite.', false], ["The guide says `run a rollout`. Run lint.", false],
+    ["> Run a rollout.\nRun the light suite.", false], ["```\nRun a rollout.\n```\nRun lint.", false], ["For example, run a rollout.", false],
+    ["Check the rollout code. Run lint.", false], ["Test the rollout script and lint it.", false], ["Check the rollout results.", false],
+    ["Do not run a rollout.", false], ["Run the light suite. We run a rollout every week.", false], ["", false], [undefined, false]])
+    assert.equal(instructsRollout(text), instructed, String(text));
+});
+
 test("without a passed suite, or without a rollout asked for, checks run as often as needed (WF-AI-004)", async () => {
   for (const [asked, said] of [["Validate the rule-based rollout.", "failed: contracts and manifests"],
-    ["Statically validate all modes.", "all selected test suites passed"], ["Statically validate all modes. Do not run a rollout.", "all selected test suites passed"]]) {
+    ["Statically validate all modes.", "all selected test suites passed"], ["Statically validate all modes. Do not run a rollout.", "all selected test suites passed"],
+    ["Explain what happens when you run a rollout. Run the light suite.", "all selected test suites passed"]]) {
     const hooks = await gate();
     await request(hooks, `Add a rule-based mode. ${asked}`);
     await load(hooks, "ses_a", "i4h-workflow-scene-edit");

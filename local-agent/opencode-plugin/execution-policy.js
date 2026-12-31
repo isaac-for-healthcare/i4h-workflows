@@ -711,10 +711,21 @@ function rolloutOpen(state) {
   return asksForRollout(state.userText) && !state.sceneLog.some((entry) => entry.tool === "rollout");
 }
 
+// Refusing a check needs more than a reminder does: the message itself instructs a rollout ("Run a rollout.", "add the mode,
+// then validate the rule-based rollout"). A question, an explanation, a condition, quoted text or a rollout's code, log or
+// results is no such instruction (Greptile on #440).
+export function instructsRollout(userText) {
+  const own = String(userText ?? "").replace(/```[\s\S]*?(?:```|$)|`[^`]*`|"[^"]*"|\u201c[^\u201d]*\u201d|(?<!\w)'[^'\n]*'(?!\w)/g, " QUOTED ")
+    .replace(/^\s*>.*$/gm, "").replace(/,?[ \t]*\n[ \t]*(?=[a-z])/g, " ");
+  return (own.match(/[^.!?\n;]+[.!?\n;]*/g) ?? []).some((clause) => !clause.includes("?") && asksForRollout(clause) &&
+    !/\b(?:explain|describe|tell|show|say|what|why|when|whenever|whether|if|unless|would|could|can|may|might|example|means?|about|document(?:ation)?)\b/i.test(clause) &&
+    /(?:^[^a-z]*(?:(?:please|then|now|also|next|finally|and)\W+)*|,\s*|\b(?:and|then|please|also)\s+)(?:validate|verify|run|execute|do|perform|check|test)\b[^,]*\brollouts?(?=\s*(?:$|[^\w\s-])|\s+(?:and|then|with|for|in|on|at|of|once|again|now|to)\b)/i.test(clause));
+}
+
 // WF-AI-004 at a153c113: told so after each of six checks, the agent linted and ran the passed suite again, then reported
 // the rollout's command as something to try. Once a whole suite has passed, the next check is the rollout.
 function rolloutFirst(command, state) {
-  if (!rolloutOpen(state) || !state.sceneLog.some((entry) => /\brun_tests\.py\b/.test(entry.command) &&
+  if (!instructsRollout(state.userText) || !rolloutOpen(state) || !state.sceneLog.some((entry) => /\brun_tests\.py\b/.test(entry.command) &&
     entry.seen.some((line) => /^all selected test suites passed/.test(line)))) return false;
   const tools = sceneEntries(command, "", null).map((entry) => entry.tool);
   return tools.includes("tests") && !tools.includes("rollout");
