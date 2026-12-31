@@ -2053,6 +2053,19 @@ def _one_line(reply: str) -> str:
     return text if verdict is None or text.startswith(verdict) else f"{verdict} | {text}"
 
 
+def _checks_summary(checks: list[dict]) -> str:
+    """How many cameras were compared, and which were not: a report that only lists verdicts leaves that open."""
+    open_checks = [
+        f"{check['camera']} ({'stale' if check['status'] == 'verdict' else check['status']})"
+        for check in checks
+        if check["status"] != "verdict" or check.get("live_capture_stale")
+    ]
+    return (
+        f"{len(checks) - len(open_checks)} of {len(checks)} cameras compared with a current live picture; "
+        f"unverified (missing, deferred or stale): {', '.join(open_checks) or 'none'}"
+    )
+
+
 def _saved_joints(expected: dict, actual: dict, tolerance: float) -> list[str]:
     """Per robot, whether the joints measured in the reopened scene are the ones measured live, and by how much not.
 
@@ -2165,6 +2178,8 @@ def _verify_bake(args: argparse.Namespace) -> int:
             print(f"bake_visual {check['camera']}: {_one_line(check['verdict'])}")
         else:
             print(f"bake_visual {check['camera']} {check['status']}: {check['error']}; report it as unverified")
+    if result.get("visual_checks"):
+        print("bake_checks " + _checks_summary(result["visual_checks"]))
     print(
         f"verify_bake {'passed' if result['passed'] else 'FAILED'} items={result['items_checked']} "
         f"mismatches={len(mismatches)} report={report}"

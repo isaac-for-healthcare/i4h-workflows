@@ -1209,7 +1209,7 @@ test("a scene-edit turn's reply ends with the record of what the helpers printed
   await ran("./run.sh list", "my_workflow  rule-based", 0);  // only prints: no rollout
   await ran("./local-agent/run.sh status", "model: ready", 0);  // the agent launcher: no rollout
   await ran("arena/.venv/bin/python scripts/live_scene_edit.py verify-bake --workflow my_workflow --snapshot runs/w/live_scene.json --check 'Same?'",
-    "bake_joints Robot: the 7 joints measured live and after reopening match (largest difference 0.000001 at j)\nbake_visual /World/envs/env_0/Cam: MATCH\nverify_bake passed items=1 mismatches=0 report=runs/x/verify_bake.json");
+    "bake_joints Robot: the 7 joints measured live and after reopening match (largest difference 0.000001 at j)\nbake_visual /World/envs/env_0/Cam: MATCH\nbake_checks 1 of 1 cameras compared with a current live picture; unverified (missing, deferred or stale): none\nverify_bake passed items=1 mismatches=0 report=runs/x/verify_bake.json");
   await ran("./local-agent/bridge.sh stop my_workflow", "bridge: stopped scene=my_workflow");
   const output = { text: "Done: the table is baked." };
   await hooks["experimental.text.complete"]({ sessionID: "ses_a" }, output);
@@ -1221,7 +1221,7 @@ test("a scene-edit turn's reply ends with the record of what the helpers printed
     "Dynamic rollout: ./run.sh my_workflow --rule-based --episodes 1 --run-dir $I4H_RUN_DIR (exit 0; 1/1 episodes succeeded).",
     "bridge: stopped scene=my_workflow",
     "Live visual and camera checks (vlcheck): vlcheck verdict: Yes",
-    "Persisted visual checks (verify-bake --check): bake_visual /World/envs/env_0/Cam: MATCH.", "Unresolved mismatches: none recorded"]) assert.ok(output.text.includes(line), line);
+    "Persisted visual checks (verify-bake --check): bake_visual /World/envs/env_0/Cam: MATCH | bake_checks 1 of 1 cameras compared with a current live picture; unverified (missing, deferred or stale): none.", "Unresolved mismatches: none recorded"]) assert.ok(output.text.includes(line), line);
   assert.ok(output.text.includes('authorized by the user\'s words "Add a surgical table, check it visually, then bake all changes and stop.".'));
   assert.ok(!output.text.includes("2>&1"));
   assert.ok(output.text.startsWith("Done: the table is baked.\n\nScene-edit record"));

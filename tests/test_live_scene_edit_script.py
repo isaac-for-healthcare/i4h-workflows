@@ -1531,6 +1531,23 @@ def test_verify_bake_check_judges_each_reopened_camera_beside_its_live_capture(t
     assert checks["WristCamera"]["status"] == "no live capture"
     out = capsys.readouterr().out
     assert "bake_visual WristCamera no live capture" in out and "report it as unverified" in out
+    assert (
+        "bake_checks 2 of 3 cameras compared with a current live picture; "
+        "unverified (missing, deferred or stale): WristCamera (no live capture)\n" in out
+    )
+
+
+def test_the_summary_of_the_picture_checks_names_what_was_not_compared() -> None:
+    module = _load_script()
+    seen = {"status": "verdict", "verdict": "MATCH"}
+    assert module._checks_summary([{"camera": "Room", **seen}]) == (
+        "1 of 1 cameras compared with a current live picture; unverified (missing, deferred or stale): none"
+    )
+    stale = {"camera": "Head", **seen, "live_capture_stale": True}
+    late = {"camera": "Wrist", "status": "deferred"}
+    assert module._checks_summary([{"camera": "Room", **seen}, stale, late]).endswith(
+        ": Head (stale), Wrist (deferred)"
+    )
 
 
 def test_verify_bake_check_records_a_deferred_comparison(tmp_path, monkeypatch, capsys) -> None:

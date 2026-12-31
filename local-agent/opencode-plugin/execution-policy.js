@@ -646,7 +646,7 @@ export function sceneRecord(log, skills = [], changed = null, asked = "", early 
   const visual = find(/^(?:vlcheck verdict: |visual validation (?:deferred|unverified): )/);
   // The gate asks for the live and the persisted verdicts, or why one is missing: a live-only turn was graded incomplete
   // because its record said nothing of a saved scene (NVBug 7074730, WF-AI-053).
-  const persistedVisual = find(/^bake_visual /);
+  const persistedVisual = find(/^bake_(?:visual|checks) /);
   const verify = find(/^verify_bake (?:passed|FAILED) /);
   // A verify-bake that ended before its verdict (no reopened session, a refused capture) was run, and proved nothing.
   const cutShort = log.filter((entry) => entry.tool === "live_scene_edit.py" && entry.op === "verify-bake" &&
