@@ -315,6 +315,13 @@ check_bake_taken() {
 
 # WF-AI-023 at 0f520539 (NVBug 7184853): asked to "bake all changes and stop", the agent applied the bake, ran the tests,
 # stopped, asked for the status and reported, with the saved scene never compared. Both answers now name what is left.
+# Whether verify-bake has no result for the bake: it never ran, was cut short, or its report is cut off.
+bake_uncompared() {
+    [[ -f "$1/verify_bake.json" ]] || return 0
+    ! python3 -c 'import json, sys; sys.exit(json.load(open(sys.argv[1])).get("visual_checks") == "pending")' \
+        "$1/verify_bake.json" 2>/dev/null
+}
+
 compare_applied_bake() {
     local workflow="$1" bake_dir="$2" unverified
     # a newer snapshot that is still to be applied comes first, and a start would end its grant
@@ -404,10 +411,10 @@ check_stop_asked() {
         return 1
     fi
     bake_dir="$(cat "$(unverified_file "$workflow")" 2>/dev/null || true)"
-    # WF-AI-078 at ca375081: the reopened scene was closed before it was compared with its own bake. A comparison that failed
-    # is no reason to keep it open: the repair needs a stop.
-    if [[ -n "$answered" ]] && has_bake "$bake_dir" && [[ ! -f "$bake_dir/verify_bake.json" ]]; then
-        echo "bridge: $workflow was not stopped: this is the reopened scene, and it was never compared with its bake. Run" \
+    # WF-AI-078 at ca375081: the reopened scene was closed before it was compared with its own bake. One that was compared and
+    # differs may be stopped: the repair needs it. A comparison cut short has no result yet.
+    if [[ -n "$answered" ]] && has_bake "$bake_dir" && bake_uncompared "$bake_dir"; then
+        echo "bridge: $workflow was not stopped: this is the reopened scene, and its comparison with the bake has no result. Run" \
             "arena/.venv/bin/python scripts/live_scene_edit.py verify-bake --workflow $workflow --snapshot" \
             "$bake_dir/live_scene.json --check 'Does the reopened scene show the same objects in the same places as the" \
             "live one?' and report its verdict." >&2

@@ -731,9 +731,16 @@ def test_the_scene_the_user_asked_to_reopen_stays_open_once_verified(bridge_chec
         (run_dir / name).write_text("{}\n")
     (state / "my_workflow.unverified-bake").write_text(f"{run_dir}\n")
     # WF-AI-078 at ca375081: closed before it was compared with its own bake
-    never = _bridge(root, "stop", "my_workflow")
-    assert never.returncode == 1 and "never compared with its bake" in never.stderr
-    assert f"--snapshot {run_dir}/live_scene.json" in never.stderr and _alive(live_pid)
+    for report in (
+        None,
+        '{"passed": false, "visual_checks": "pending"}\n',
+        '{"passed": fal',
+    ):  # never run, cut short, cut off
+        if report:
+            (run_dir / "verify_bake.json").write_text(report)
+        never = _bridge(root, "stop", "my_workflow")
+        assert never.returncode == 1 and "its comparison with the bake has no result" in never.stderr, report
+        assert f"--snapshot {run_dir}/live_scene.json" in never.stderr and _alive(live_pid)
     (run_dir / "verify_bake.json").write_text('{"verified": true, "visual_checks": []}\n')
 
     refused = _bridge(root, "stop", "my_workflow")
