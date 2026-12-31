@@ -120,6 +120,33 @@ test("each model request says which scene is open live (NVBug 7184853, WF-AI-078
   assert.equal((await sent()).length, 1);  // stopped since
 });
 
+test("a request to save or stop is not told to leave the open scene unstarted (WF-AI-078)", async () => {
+  const { root } = await checkout(true);
+  const hooks = await gate({}, {}, root);
+  await load(hooks);
+  for (const [text, named] of [["Move G1.", true], ["Continue from the first reopened scene. Move G1 to another pose.", true], ["Stop.", false],
+    ["Save the scene and authored arm pose into the owning source, stop, and reopen in a fresh simulator process. Verify the scene visually.", false],
+    ["Bake all changes.", false]]) {
+    const messages = [{ info: { role: "user", sessionID: "ses_a", id: "msg_1" }, parts: [{ type: "text", text }] }];
+    await hooks["experimental.chat.messages.transform"]({}, { messages });
+    assert.equal(messages[0].parts.some((part) => /Open live now/.test(part.text)), named, text);
+  }
+});
+
+test("the record says which joints set-joints changed (WF-AI-078)", () => {
+  const set = (prim, before, after, seen) => ({ tool: "live_scene_edit.py", op: "set-joints", prim, command: "set-joints", exit: 0, lines: [],
+    seen: seen ?? [`joint_positions_before ${JSON.stringify(before)}`, `joint_positions ${JSON.stringify(after)}`, `live_edit_complete prim=${prim}`] });
+  const joints = (...log) => sceneRecord(log).split("\n").find((line) => line.startsWith("- Joints:"));
+  assert.match(joints(set("/R", { a: 0.22038573, b: 1, c: -0.5 }, { a: 0.99999999, b: 1.0000002, c: 0 })),
+    /changed by set-joints at \/R \(before -> after\): a 0\.2204 -> 1, c -0\.5 -> 0\./);
+  // two edits: from the first pose to the last
+  assert.match(joints(set("/R", { a: 0, b: 0 }, { a: 1, b: 0 }), set("/R", { a: 1, b: 0 }, { a: 0, b: 2 })), /after\): b 0 -> 2\./);
+  assert.match(joints(set("/R", { a: 0 }, { a: 1 }), set("/S", { a: 0 }, { a: 2 })), /at \/R .*a 0 -> 1 \| .*at \/S .*a 0 -> 2\./);
+  const shared = ['joint_positions_before {"a": 0}', 'joint_positions {"a": 1}'];  // one of two in a call failed: not known which
+  for (const log of [[set("/R", null, null, shared), set("/S", null, null, shared)], [set("/R", null, null, ["ERROR [ValueError]: outside its limits"])],
+    [set("/R", null, null, ['joint_positions_before {"a": 0}'])]]) assert.doesNotMatch(joints(...log), /changed by set-joints/);
+});
+
 test("a new request that opens a live session loads the scene-edit skill again (NVBug 7184853)", async () => {
   // WF-AI-078 at 32efe7cd: the Franka scene was built from memory, 13 turns after the skill was read
   const hooks = await gate({ child: "ses_a" }, { ses_a: [user("Build the G1 scene."), toolCall("skill")] });

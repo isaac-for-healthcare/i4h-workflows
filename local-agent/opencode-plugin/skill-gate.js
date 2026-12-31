@@ -38,7 +38,7 @@ const STAY_ID = "prt_i4h_stay";
 const STAY = "[i4h] This request asks to leave the live session running. When its work is done, reply with the report. Do not " +
   "run bridge.sh stop or stop.sh: a session that is still running is the wanted result, not something to clean up.";
 const OPEN_ID = "prt_i4h_open";
-const openNow = (scenes) => `[i4h] Open live now: ${scenes.join(", ")}. A live edit goes on in that session: do not start it again.`;
+const openNow = (scenes) => `[i4h] Open live now: ${scenes.join(", ")}. A live edit goes on in that session: do not start it again while it is open.`;
 // `opencode run` hands the prompt over in double quotes ("Stop all"), so allow quotes around it.
 const STOP_ALL = /^\s*["'`]?\s*stop all[\s.!]*["'`]?\s*$/i;
 
@@ -287,13 +287,15 @@ export const I4hSkillGate = async ({ client, directory = process.cwd() } = {}) =
       if (!id || stopAll.has(id)) return;
       // WF-AI-078 at 32efe7cd (NVBug 7184853): asked to leave the bridge running, the agent tried four times to stop it.
       const asked = (message.parts ?? []).filter((part) => part?.type === "text" && !part.synthetic).map((part) => part.text ?? "").join("\n");
-      const { stay, bake, source } = userRequest(asked);
+      const { stay, bake, stop, source } = userRequest(asked);
       if (stay && !bake && !source) {  // a bake and source work stop the session to open the saved scene
         message.parts = [...message.parts.filter((part) => part?.id !== STAY_ID),
           { id: STAY_ID, sessionID: id, messageID: message.info.id, type: "text", synthetic: true, text: STAY }];
       }
       // WF-AI-078 at f2dace5e: the first command of "Continue from the first reopened scene" was another bridge.sh start.
-      const open = openScenes(checkoutRoot(directory, directory));
+      // Not beside a request to save or stop: told so with "Save ..., stop, and reopen", the agent never opened the saved
+      // scene (WF-AI-078 at a153c113).
+      const open = bake || stop ? [] : openScenes(checkoutRoot(directory, directory));
       message.parts = (message.parts ?? []).filter((part) => part?.id !== OPEN_ID);
       if (open.length) message.parts.push({ id: OPEN_ID, sessionID: id, messageID: message.info.id, type: "text", synthetic: true, text: openNow(open) });
       if ((await sessionSkills(id)).size) return;

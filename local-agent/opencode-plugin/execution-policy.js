@@ -566,6 +566,28 @@ function verdict(entry, result, cut) {
 
 // `early`: the sources that had changed when the bake command started; `late`: those that changed after the last
 // verify-bake; each null when that was not seen.
+// Which joints set-joints moved in this turn, from the first pose to the last one of each robot: the reply listed the new
+// values and not what had changed (WF-AI-078 at a153c113).
+function movedJoints(log) {
+  const robots = new Map();
+  for (const entry of log.filter((item) => item.op === "set-joints")) {
+    // Several set-joints in one call share their output, so whose lines are whose is not known.
+    if (log.some((other) => other !== entry && other.op === "set-joints" && other.seen === entry.seen)) continue;
+    const at = entry.seen.findIndex((line) => /^joint_positions_before \{/.test(line));
+    try {
+      const before = JSON.parse(entry.seen[at].replace("joint_positions_before ", ""));
+      const after = JSON.parse(entry.seen[at + 1].replace(/^joint_positions /, ""));
+      robots.set(entry.prim, { before: robots.get(entry.prim)?.before ?? before, after });
+    } catch { continue; }  // refused, or cut off: nothing measured
+  }
+  const short = (value) => String(Number(value.toFixed(4)) + 0);
+  return [...robots].map(([prim, { before, after }]) => {
+    const names = Object.keys(after).filter((name) => Math.abs(after[name] - before[name]) > 1e-3);
+    return `changed by set-joints at ${prim} (before -> after): ` +
+      (names.map((name) => `${name} ${short(before[name])} -> ${short(after[name])}`).join(", ") || "none");
+  });
+}
+
 export function sceneRecord(log, skills = [], changed = null, asked = "", early = null, late = null, rolloutAsked = false) {
   // A turn that only changed sources (a Task, a run mode) ends with the record too.
   if (!log.some((entry) => !["tests", "rollout"].includes(entry.tool)) && !changed?.length) return "";
@@ -630,6 +652,7 @@ export function sceneRecord(log, skills = [], changed = null, asked = "", early 
     ...verifyOpen, ...[...tilts.values()].filter((line) => / not upright/.test(line))];
   const nothingSaved = !bakes.length && !applied.length && !lastVerify && changed?.length === 0;
   const joints = find(/^(?:joint_positions|configured_joint_positions) \{/);
+  const moved = movedJoints(log);
   // What the last finished verify-bake of each scene found about each robot's saved joints.
   const savedJoints = new Map(log.filter((entry) => entry.op === "verify-bake" && entry.seen.some((line) => /^verify_bake (?:passed|FAILED) /.test(line)))
     .map((entry) => [entry.prim, entry.seen.filter((line) => /^bake_joints /.test(line))]));
@@ -688,7 +711,7 @@ export function sceneRecord(log, skills = [], changed = null, asked = "", early 
     `- Static tests: ${tests.length ? tests.map((entry) => `${entry.command} ${outcome(entry)}`).join("; ") : "none run in this turn"}.`,
     `- Live visual and camera checks (vlcheck): ${visual.length ? visual.join(" | ") : "none in this turn"}.`,
     `- Persisted visual checks (verify-bake --check): ${persistedVisual.length ? persistedVisual.join(" | ") : nothingSaved ? "not applicable, nothing was saved in this turn" : "none in this turn"}.`,
-    `- Joints: ${[...joints.slice(-2), ...[...savedJoints.values()].flat()].join(" | ") || "none measured in this turn"}.`,
+    `- Joints: ${[...joints.slice(-2), ...moved, ...[...savedJoints.values()].flat()].join(" | ") || "none measured in this turn"}.`,
     ...(tilts.size ? [`- Robot stance, measured: ${[...tilts.values()].join(" | ")}.`] : []),
     `- verify-bake: ${verify.length || cutShort.length ? [...verify, ...cutShort].join(" | ") : nothingSaved ? "not applicable, nothing was saved in this turn" : "not run in this turn"}.`,
     `- Dynamic rollout: ${rollouts.length ? rollouts.join("; ") : rolloutAsked ? "NOT run, although the user asked for one: what the robot does is not known" : "none run in this turn"}.`,
