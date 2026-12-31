@@ -1975,13 +1975,13 @@ test("a run that ended in an error of the scene's own file is named as that, in 
   const from = (file, line) => `Traceback (most recent call last):\n  File "/w/arena/i4h_arena/${file}.py", line ${line}, in <module>\n`;
   const text = await ran(`${from("policies/my_workflow", 14)}    from i4h_arena.envcfg.my_workflow import table_box\n${from("envcfg/my_workflow", 15)}` +
     "    from isaaclab_arena.tensor_utils import to_torch\nModuleNotFoundError: No module named 'isaaclab_arena.tensor_utils'\nClosing simulation app");
-  assert.match(text, /ended before it simulated: ModuleNotFoundError: .* \(arena\/i4h_arena\/envcfg\/my_workflow\.py:15\)/);
+  assert.match(text, /ended before an episode finished: ModuleNotFoundError: .* \(arena\/i4h_arena\/envcfg\/my_workflow\.py:15\)/);
   assert.match(text, /The import is wrong, the environment is not: this repository has the module as i4h_arena\.tensor_utils\./);
   assert.match(await ran(`${from("envcfg/my_workflow", 9)}ModuleNotFoundError: No module named 'nowhere'`), /Compare that line with .*arena-task-example\.md before/);
   assert.doesNotMatch(await ran("0/1 episodes succeeded"), /\[i4h\]/);
   const reply = { text: "Validated earlier with 1/1 episodes succeeded." };
   await hooks["experimental.text.complete"]({ sessionID: "ses_a" }, reply);
-  assert.match(reply.text, /Dynamic rollout: .*exit 1; no episode was simulated: ModuleNotFoundError: No module named 'isaaclab_arena\.tensor_utils' at arena\/i4h_arena\/envcfg\/my_workflow\.py:15\).*0\/1 episodes succeeded/);
+  assert.match(reply.text, /Dynamic rollout: .*exit 1; no episode finished: ModuleNotFoundError: No module named 'isaaclab_arena\.tensor_utils' at arena\/i4h_arena\/envcfg\/my_workflow\.py:15\).*0\/1 episodes succeeded/);
 });
 
 test("three broken runs in a row send the agent back to the worked example (NVBug 7184853, WF-AI-004)", async () => {

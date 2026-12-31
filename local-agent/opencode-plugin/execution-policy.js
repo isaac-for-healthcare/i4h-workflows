@@ -640,7 +640,7 @@ export function sceneRecord(log, skills = [], changed = null, asked = "", early 
     const result = same.length === 1 || !counts.length ? counts.at(-1) : `its own result${ranAll(entry) ? "" : ", and whether it ran,"} is not known: ` +
       (same[0] === entry ? `the call lists ${same.length} runs and printed ${counts.length} result${counts.length > 1 ? "s" : ""}: ${counts.join(" | ")}` : "see the first run of the call");
     const crash = brokenRun(entry) && same.length === 1 ? runError(entry) : null;
-    const said = result ?? (crash ? `no episode was simulated: ${crash.error} at ${crash.at}` : "");
+    const said = result ?? (crash ? `no episode finished: ${crash.error} at ${crash.at}` : "");
     return `${entry.command} ${said ? outcome(entry).replace(/\)$/, () => `; ${said})`) : outcome(entry)}`;
   });
   const visual = find(/^(?:vlcheck verdict: |visual validation (?:deferred|unverified): )/);
@@ -792,7 +792,7 @@ function brokenRunHint(entry, root) {
   const missing = found.error.match(/^ModuleNotFoundError: No module named '[\w.]*?(\w+)'/)?.[1];
   const here = missing ? [["arena", "i4h_arena"], ["common", "i4h_common"]].filter(([folder, name]) =>
     existsSync(resolve(root, folder, name, `${missing}.py`))).map(([, name]) => `${name}.${missing}`) : [];
-  return `\n[i4h] The run ended before it simulated: ${found.error} (${found.at}). ` +
+  return `\n[i4h] The run ended before an episode finished: ${found.error} (${found.at}). ` +
     (here.length ? `The import is wrong, the environment is not: this repository has the module as ${here.join(" and ")}. ` :
       "Compare that line with the matching part of local-agent/references/arena-task-example.md before you call it a fault of the environment. ") +
     "Correct the file, then run the same command again in this turn. If it stays broken, report the rollout as failed with this error.";
