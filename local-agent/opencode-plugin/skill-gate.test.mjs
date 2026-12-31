@@ -1432,6 +1432,30 @@ async function checkout(live = false) {
   return { root, scene: join(root, "arena/i4h_arena/scenes/my_workflow.py"), join };
 }
 
+test("a bake that waits to be applied is not written by hand (NVBug 7184853, WF-AI-078)", async () => {
+  const { writeFileSync, unlinkSync } = await import("node:fs");
+  const { root, scene, join } = await checkout();  // stopped after the export, as bridge.sh asks
+  const hooks = await gate();
+  const run = (tool, args) => hooks["tool.execute.before"]({ tool, sessionID: "ses_a" }, { args: { workdir: root, ...args } });
+  const manifest = join(root, "arena/i4h_arena/scenes/manifest/my_workflow.yaml");
+  const waiting = join(root, ".run/local-agent-bridge/my_workflow.apply");
+  await request(hooks, "Save the scene, then stop and reopen it.");
+  await run("edit", { filePath: manifest, oldString: "id: my_workflow", newString: "id: my_workflow\ndof: 0" });  // nothing waits
+  writeFileSync(waiting, JSON.stringify({ snapshot: "/runs/my_workflow/1/live_scene.json", sha256: "0", bake: "b" }));
+  const next = /apply_authored_snapshot\.py my_workflow \/runs\/my_workflow\/1\/live_scene\.json/;
+  await assert.rejects(run("edit", { filePath: scene, oldString: "    task = None", newString: "    embodiment = 1" }), next);
+  await assert.rejects(run("write", { filePath: scene, content: "class MyWorkflow: pass\n" }), next);
+  await assert.rejects(run("edit", { filePath: manifest, oldString: "id: my_workflow", newString: "id: my_workflow\ndof: 43" }), next);
+  await assert.rejects(run("bash", { command: "cat > arena/i4h_arena/scenes/my_workflow.py <<'EOF'\nclass MyWorkflow: pass\nEOF" }), next);
+  await run("bash", { command: "cat arena/i4h_arena/scenes/my_workflow.py" });
+  await run("bash", { command: "arena/.venv/bin/python scripts/apply_authored_snapshot.py my_workflow /runs/my_workflow/1/live_scene.json" });
+  // A Task the user asked for in the same message leaves the items as they are.
+  await request(hooks, "Save the scene and add a rule-based Task to my_workflow.");
+  await run("edit", { filePath: scene, oldString: "    task = None", newString: "    task = ReachTask(table_box(AUTHORED_ITEMS))" });
+  unlinkSync(waiting);  // applied: later work on the class goes on
+  await run("edit", { filePath: scene, oldString: "    task = None", newString: "    task = ReachTask()" });
+});
+
 test("a scaffold open live can be read, checked and given the Task the user asked for (NVBug 7184853)", async () => {
   const { root, scene } = await checkout(true);
   const hooks = await gate();

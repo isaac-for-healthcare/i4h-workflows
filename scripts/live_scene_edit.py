@@ -1278,6 +1278,14 @@ def _visual_check(args: argparse.Namespace) -> int:
                     "--alias, size and lens options it was made with, if any. It replaces the camera; do not guess "
                     "its angles with set-transform, and do not remove a camera the user asked for."
                 )
+            # WF-AI-078 at dc6862d8: asked whether "the robot head camera is visible", the head camera got a NO twice,
+            # and the agent undid the pose the user had asked for.
+            elif args.command == "capture-camera":
+                print(
+                    f"{args.prim_path} is the robot's own camera: it looks out from the robot and cannot show its own "
+                    "head or camera. Ask what should lie in front of the robot. Keep the pose the user asked for: do "
+                    "not change joints or the robot's place to get a YES."
+                )
     print(f"vlcheck_record={_vlcheck_record(image)}")
     return 0
 

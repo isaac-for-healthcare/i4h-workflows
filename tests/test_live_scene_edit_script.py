@@ -2776,6 +2776,8 @@ def test_a_check_says_how_to_aim_a_camera(tmp_path, monkeypatch, capsys, prim, v
     said = capsys.readouterr().out
     assert (f"To aim {prim}: set-view --eye <x,y,z> --target <x,y,z>" in said) is aims
     assert ("Repeat the --alias, size and lens options" in said) is aims
+    # A robot's own camera cannot show itself: after two such NOs the agent undid the pose it was asked for.
+    assert ("cannot show its own head or camera" in said) is ("/Robot/" in prim and verdict.startswith("NO"))
 
 
 def test_a_refused_edit_leaves_the_scene_without_unsaved_edits(tmp_path, monkeypatch) -> None:

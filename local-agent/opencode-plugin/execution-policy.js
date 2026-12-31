@@ -136,6 +136,12 @@ function scaffold(root, scene) {
   catch { return false; }
 }
 
+// The exported snapshot of a bake the user asked for that is not applied to the scene's sources yet.
+function waitingBake(root, scene) {
+  try { return JSON.parse(readFileSync(resolve(root, ".run/local-agent-bridge", `${scene}.apply`), "utf8")).snapshot ?? ""; }
+  catch { return ""; }
+}
+
 // Whether an edit-tool or write call leaves a scaffold's AUTHORED_ITEMS as they are, such as one that wires the Task the
 // user asked for. Judged on the result: an agent replaced the head of the file, items included and unchanged, was refused
 // three times, and could not finish the Task (NVBug 7184853, WF-AI-004 at 33df4e24).
@@ -160,6 +166,14 @@ export function sceneSourceRefusal(paths, root, turn, args = {}) {
   for (const path of paths) {
     const [, folder, scene] = String(path).match(SCENE_SOURCE) ?? [];
     if (!scene) continue;
+    // bridge.sh named the next command, and the agent rewrote the class by hand instead: every object was lost, and the
+    // turn ended in Python errors (NVBug 7184853, WF-AI-078 at dc6862d8).
+    const snapshot = folder !== "assets/" && scaffold(root, scene) ? waitingBake(root, scene) : "";
+    if (snapshot && !(folder === "scenes/" && turn.sourceWork && keepsAuthoredItems(root, path, args)))
+      return `i4h scene guard: the user's bake of ${scene} is exported and not applied yet, so this write did not run: ` +
+        "written by hand, objects, joints and cameras get lost. Run: arena/.venv/bin/python " +
+        `scripts/apply_authored_snapshot.py ${scene} ${snapshot} -- it writes the scene class and its manifest. Then ` +
+        `./local-agent/bridge.sh start ${scene} and verify-bake. If the helper refuses, do what its message says or report it.`;
     if (!liveScene(root, scene)) {
       // Shared modules (assets/authored_scene.py, scenes/base.py) are no scene's own source.
       if (!turn.editRequest || turn.baked.has(scene) || turn.created.has(scene) || !ownsManifest(root, scene)) continue;
