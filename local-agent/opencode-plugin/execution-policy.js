@@ -639,7 +639,9 @@ export function sceneRecord(log, skills = [], changed = null, asked = "", early 
     const counts = entry.seen.filter((line) => /\d+\/\d+ episodes succeeded/.test(line));
     const result = same.length === 1 || !counts.length ? counts.at(-1) : `its own result${ranAll(entry) ? "" : ", and whether it ran,"} is not known: ` +
       (same[0] === entry ? `the call lists ${same.length} runs and printed ${counts.length} result${counts.length > 1 ? "s" : ""}: ${counts.join(" | ")}` : "see the first run of the call");
-    return `${entry.command} ${result ? outcome(entry).replace(/\)$/, `; ${result})`) : outcome(entry)}`;
+    const crash = brokenRun(entry) && same.length === 1 ? runError(entry) : null;
+    const said = result ?? (crash ? `no episode was simulated: ${crash.error} at ${crash.at}` : "");
+    return `${entry.command} ${said ? outcome(entry).replace(/\)$/, () => `; ${said})`) : outcome(entry)}`;
   });
   const visual = find(/^(?:vlcheck verdict: |visual validation (?:deferred|unverified): )/);
   // The gate asks for the live and the persisted verdicts, or why one is missing: a live-only turn was graded incomplete
@@ -776,6 +778,25 @@ function brokenRuns(log) {
 
 // A run of its own that ended in an error raised through the scene's own modules: not a full GPU, a missing checkpoint or
 // a policy server or checkpoint that does not serve the scene, which writing the file again does not mend.
+// Where a run ended in a Python error: the exception, and the last line of the scene's files that led to it.
+function runError(entry) {
+  const line = entry.seen.findLast((each) => /^(?:[A-Za-z_]\w*\.)*[A-Z]\w*(?:Error|Exception): /.test(each));
+  const frame = entry.seen.map((each) => each.match(/^File "[^"]*?(arena\/i4h_arena\/(?:envcfg|policies|scenes)\/\w+\.py)", line (\d+)/)).filter(Boolean).at(-1);
+  return line && frame ? { error: line.slice(0, 200), at: `${frame[1]}:${frame[2]}` } : null;
+}
+// WF-AI-004 at 5d7ae204: the Task imported isaaclab_arena.tensor_utils; the repository has i4h_arena.tensor_utils. The reply
+// called it a fault of the environment.
+function brokenRunHint(entry, root) {
+  const found = runError(entry);
+  if (!found) return "";
+  const missing = found.error.match(/^ModuleNotFoundError: No module named '[\w.]*?(\w+)'/)?.[1];
+  const here = missing ? [["arena", "i4h_arena"], ["common", "i4h_common"]].filter(([folder, name]) =>
+    existsSync(resolve(root, folder, name, `${missing}.py`))).map(([, name]) => `${name}.${missing}`) : [];
+  return `\n[i4h] The run ended before it simulated: ${found.error} (${found.at}). ` +
+    (here.length ? `The import is wrong, the environment is not: this repository has the module as ${here.join(" and ")}. ` :
+      "Compare that line with the matching part of local-agent/references/arena-task-example.md before you call it a fault of the environment. ") +
+    "Correct the file, then run the same command again in this turn. If it stays broken, report the rollout as failed with this error.";
+}
 function brokenRun(entry) {
   return entry.tool === "rollout" && !entry.shared &&
     !entry.seen.some((line) => /episodes succeeded|episode\(s\) ran/.test(line)) &&
@@ -1005,6 +1026,10 @@ export async function executionPolicy({ client } = {}) {
             "scene's own files. Do not patch the file from memory again. Print the part of local-agent/references/arena-task-example.md that " +
             "matches it (sed -n '/^## 1/,/^## 2/p' prints the Task, '/^## 2/,/^## 3/p' the policy), write the file again as a complete copy " +
             "of that code, change only the names, conditions and numbers the user asked for, then run again.";
+        else if (output && broken) {
+          const last = sceneEntries(input.args?.command, output.output, output.metadata?.exit).find(brokenRun);
+          if (last) output.output += brokenRunHint(last, checkoutRoot(input.args?.workdir ?? state.evidence.cwd, home));
+        }
         if (output?.metadata?.exit === 0) for (const scene of createdScenes(input.args?.command ?? "")) state.created.add(scene);
       }
       if (input.tool === "bash" && isPipeline(input.args?.command ?? "")) collect(output?.output, state);
