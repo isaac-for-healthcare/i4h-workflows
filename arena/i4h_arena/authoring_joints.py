@@ -388,12 +388,17 @@ def sync_managed_root(prim) -> bool:
     managed = _managed_root(prim)
     if managed is None:
         return False
+    import omni.kit.app
     import torch
     from pxr import Gf, UsdGeom
 
     from i4h_arena.tensor_utils import to_torch
 
     env, robot, row = managed
+    # Fabric, which the renderer reads, takes the root's USD edit with the next app update and carries the links along.
+    # Links drawn before that were moved twice: the head camera looked from 0.3 m beside its place, and the picture
+    # did not match the reopened scene (NVBug 7184853, WF-AI-078).
+    omni.kit.app.get_app().update()
     matrix = Gf.Transform(UsdGeom.XformCache().GetLocalToWorldTransform(prim))
     quat = matrix.GetRotation().GetQuat().GetNormalized()
     wanted = [*matrix.GetTranslation(), *quat.GetImaginary(), quat.GetReal()]
