@@ -320,6 +320,10 @@ status_bridge() {
     fi
     if pid="$(managed_pid "$workflow")" && kill -0 "$pid" 2>/dev/null && port_ready "$pid" && env_ready; then
         echo "bridge: ready scene=$workflow pid=$pid port=$PORT"
+        # WF-AI-078 (NVBug 7184853): asked to leave the session running, the agent read this answer and then stopped it.
+        if [[ "${I4H_LOCAL_AGENT:-}" == "1" && -n "$(user_request stay || true)" && -z "$(user_request bake || true)" ]]; then
+            echo "bridge: the user asked to leave this session running, so there is nothing left to stop: finish with the report"
+        fi
         return
     fi
     echo "bridge: not ready scene=$workflow"

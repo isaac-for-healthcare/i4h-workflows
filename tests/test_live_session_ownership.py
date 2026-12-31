@@ -400,6 +400,16 @@ def test_a_local_agent_stop_sh_keeps_unsaved_live_edits(checkout):
             refused = stop_sh(target, I4H_LOCAL_AGENT="1")
             assert refused.returncode == 1 and "not saved" in refused.stderr, refused
             assert bridge(checkout, "status", "edited").returncode == 0
+        # The agent stopped it right after this answer, so the answer itself repeats the user's wish (WF-AI-078).
+        for message, kept in (
+            ("Move G1 again. Leave the bridge running.\n", True),
+            ("Move G1 again.\n", False),
+            ("Save the scene, but leave the bridge running.\n", False),  # saving stops and opens it again
+        ):
+            (state / "user-message.txt").write_text(message)
+            command = ["bash", str(root / "local-agent/bridge.sh"), "status", "edited"]
+            said = subprocess.run(command, env={**env, "I4H_LOCAL_AGENT": "1"}, capture_output=True, text=True).stdout
+            assert ("nothing left to stop" in said) is kept, (message, said)
         # Another conversation's message in the shared file does not answer for the one this command names.
         (state / "user-message.txt").write_text("Stop the bridge.\n")
         (state / "messages").mkdir()

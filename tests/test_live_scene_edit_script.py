@@ -2276,8 +2276,11 @@ def test_verify_bake_says_whether_the_saved_joints_match(tmp_path, capsys, joint
     (tmp_path / "reopened_scene.json").write_text(json.dumps(_snapshot(reopened)))
     args = module.build_parser().parse_args(["verify-bake", "--workflow", "my_workflow", "--snapshot", str(snapshot)])
     args.after(args)
-    [line] = [line for line in capsys.readouterr().out.splitlines() if line.startswith("bake_joints ")]
+    line, *values = (line for line in capsys.readouterr().out.splitlines() if line.startswith("bake_joints "))
     assert says in line
+    if joints.keys() == {"joint"}:  # and each joint by name: saved, measured again, configured
+        named = f"joint 0.0000 / {joints['joint']:.4f} / 0.0000"
+        assert values == [f"bake_joints Robot, saved / measured after reopening / configured default: {named}"]
 
 
 def test_robot_joint_tolerance_is_absolute_near_zero():

@@ -2049,6 +2049,14 @@ def _saved_joints(expected: dict, actual: dict, tolerance: float) -> list[str]:
             f"{path}: the {len(live)} joints measured live and after reopening {verdict} "
             f"(largest difference {largest:.6f} at {name}, tolerance {tolerance:g}, radians/metres)"
         )
+        # WF-AI-078 at 4c5d7dca: a report that has to compare the joints by name had only this verdict to go by.
+        configured = reopened[path].get("configured_joint_positions") or {}
+        values = "; ".join(
+            f"{joint} {live[joint]:.4f} / {saved[joint]:.4f} / "
+            + (f"{configured[joint]:.4f}" if joint in configured else "unknown")
+            for joint in sorted(live)
+        )
+        lines.append(f"{path}, saved / measured after reopening / configured default: {values}")
     return lines
 
 
