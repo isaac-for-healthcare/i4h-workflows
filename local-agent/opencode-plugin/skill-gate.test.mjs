@@ -111,6 +111,11 @@ test("each model request says which scene is open live (NVBug 7184853, WF-AI-078
   assert.equal(messages[0].parts[1].synthetic, true);
   writeFileSync(join(root, ".run/local-agent-bridge/gone.pid"), "999999999\n");  // left by a session that ended
   assert.match((await sent())[1].text, /now: my_workflow\./);
+  const preparing = join(root, ".run/local-agent-bridge/my_workflow.preparing");
+  writeFileSync(preparing, "");
+  assert.equal((await sent()).length, 1);  // its start was cut short: another start finishes it
+  unlinkSync(preparing);
+  assert.equal((await sent()).length, 2);
   unlinkSync(join(root, ".run/local-agent-bridge/my_workflow.pid"));
   assert.equal((await sent()).length, 1);  // stopped since
 });

@@ -127,11 +127,12 @@ function liveScene(root, scene) {
   } catch { return false; }
 }
 
-// The scenes open live now.
+// The scenes open live now. One whose start was cut short is not: another start continues it, as bridge.sh says.
 export function openScenes(root) {
   try {
     return readdirSync(resolve(root, ".run/local-agent-bridge")).filter((name) => name.endsWith(".pid"))
-      .map((name) => name.slice(0, -4)).filter((scene) => liveScene(root, scene)).sort();
+      .map((name) => name.slice(0, -4)).filter((scene) => liveScene(root, scene) &&
+        !existsSync(resolve(root, ".run/local-agent-bridge", `${scene}.preparing`))).sort();
   } catch { return []; }
 }
 
