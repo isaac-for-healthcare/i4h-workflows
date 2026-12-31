@@ -150,6 +150,12 @@ class SceneEnvironment(ExampleEnvironmentBase):
                 from i4h_arena.embodiments.recorders import PhysicsBackendRecorderCfg  # noqa: PLC0415
 
                 demo.record_physics_backend = PhysicsBackendRecorderCfg(preset=preset, backend=backend)
+            joints = getattr(recorders, "record_joint_pos", None)
+            if joints is not None and hasattr(demo, "dataset_export_dir_path"):
+                # Arena's camera demo recorder has no obs/joint_pos, which the dataset converter
+                # reads as the state. Record it with the embodiment's own term.
+                if getattr(demo, "record_joint_pos", None) is None:
+                    demo.record_joint_pos = copy.deepcopy(joints)
             if getattr(args_cli, "recorder_dataset_export_dir_path", None) is None and recorders is not None:
                 # Arena records episode results independently of observation datasets. The
                 # observations, camera frames included, are worth recording only into a dataset

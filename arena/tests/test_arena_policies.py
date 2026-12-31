@@ -350,6 +350,37 @@ def test_arena_camera_demo_recorder_gets_the_physics_term(monkeypatch):
     assert demo.record_physics_backend.backend == "newton"
 
 
+@pytest.mark.parametrize("physics_term", [None, "already set"])
+def test_arena_camera_demo_recorder_gets_the_embodiments_joint_positions(monkeypatch, physics_term):
+    # The G1 observes its camera in Arena's camera group, so record_demos.py records with Arena's
+    # recorder. Without this term a keyboard recording has no obs/joint_pos and cannot be converted.
+    from i4h_arena.embodiments.recorders import JointPositionRecorderCfg
+
+    joints = JointPositionRecorderCfg(assets=("robot",))
+    demo = SimpleNamespace(
+        dataset_export_dir_path="/tmp/demos",
+        record_pre_step_flat_policy_observations="arena observations",
+        record_physics_backend=physics_term,
+    )
+    env_cfg = _configured_env_cfg(
+        monkeypatch, camera_obs="cameras", demo_recorder_config=demo, extra_recorders={"record_joint_pos": joints}
+    )
+
+    assert demo.record_joint_pos.assets == ("robot",)
+    assert demo.record_joint_pos is not joints
+    assert demo.record_pre_step_flat_policy_observations == "arena observations"
+    # A run without a requested dataset still records no observations of its own.
+    assert env_cfg.recorders.record_joint_pos is None
+
+
+def test_a_demo_recorder_with_its_own_joint_positions_keeps_them(monkeypatch):
+    demo = SimpleNamespace(dataset_export_dir_path="/tmp/demos", record_joint_pos="arena joints")
+    _configured_env_cfg(
+        monkeypatch, camera_obs="cameras", demo_recorder_config=demo, extra_recorders={"record_joint_pos": "i4h joints"}
+    )
+    assert demo.record_joint_pos == "arena joints"
+
+
 @pytest.mark.parametrize("sidecar", [None, "missing"])
 def test_a_run_without_launcher_metadata_writes_none(monkeypatch, tmp_path, sidecar):
     if sidecar is None:

@@ -20,6 +20,7 @@ from i4h_common.episode import (
     episodes,
     read_initial_state,
     read_segments,
+    state_path,
     write_dataset_format_version,
     write_initial_state,
     write_segments,
@@ -94,6 +95,21 @@ def test_episode_accessors(tmp_path):
         assert first.actions.shape == (7, 6)
         assert first.states.shape == (7, 6)
         assert first.camera("room").shape == (7, 4, 4, 3)
+
+
+def test_states_are_read_from_a_g1_keyboard_recording(tmp_path):
+    # v0.10.0 recorded the G1's joints under Arena's name only.
+    path = _make(tmp_path / "d.hdf5", frames=7)
+    with h5py.File(path, "r+") as handle:
+        demo = handle["data/demo_0"]
+        demo["obs/robot_joint_pos"] = demo["obs/joint_pos"][()] + 1.0
+        assert state_path(demo) == "obs/joint_pos"
+        joints = demo["obs/joint_pos"][()]
+        del demo["obs/joint_pos"]
+        assert state_path(demo) == "obs/robot_joint_pos"
+        assert np.array_equal(episodes(handle)[0].states, joints + 1.0)
+        del demo["obs/robot_joint_pos"]
+        assert state_path(demo) is None
 
 
 def test_segments_roundtrip(tmp_path):
