@@ -377,7 +377,8 @@ const isEpisodeRun = (words, output = "") => stopAt(words) < 0 && isRollout(word
 
 // WF-AI-004 on DGX Station: the agent passed timeout 120000 with a rollout and with the light suite (409 s there), so
 // OpenCode stopped both and the turn ended without a result. A shorter limit on a run that ends by itself is raised to
-// run.sh's default; one on a mode that runs until it is stopped (idle, live, teleop) stays.
+// run.sh's default; one on a mode that runs until it is stopped (idle, live, teleop) stays. A teleop recording with
+// --episodes ends by itself after that many saved demos (WF-AI-005: the agent's 300 s cut it with the task done).
 // Without a mode, run.sh opens the idle scene, which never ends.
 function modeOf(words) {
   const at = words.findIndex((word) => /^--mode(?:=|$)/.test(word));
@@ -388,6 +389,8 @@ function finite(words) {
   if (openEnded(words)) return false;
   return modeOf(words) ? true : words.some((word) => /^--(?:rule-based|policy|replay)(?:=|$)/.test(word));
 }
+const recordsTeleop = (words) => words.some((word) => /^--teleop(?:=|$)/.test(word)) &&
+  words.some((word) => /^--record(?:=|$)/.test(word)) && words.some((word) => /^--episodes(?:=|$)/.test(word));
 export const startsSession = (command) => shellCommands(String(command ?? "").replace(/\\\n/g, "")).some((words) =>
   startsBridge(words) && !words.some((word) => /^(?:-h|--help)$/.test(word)));
 // bridge.sh start ends with READY or FAILED; cut short, it left the scene unprepared (WF-AI-023 on DGX Spark).
@@ -403,7 +406,7 @@ const takesPictures = (words) => {
 };
 function endsByItself(command) {
   const commands = shellCommands(command);
-  if (commands.some((words) => (isRollout(words) >= 0 && stopAt(words) < 0 && !finite(words)) || words[0] === "watch" ||
+  if (commands.some((words) => (isRollout(words) >= 0 && stopAt(words) < 0 && !finite(words) && !recordsTeleop(words)) || words[0] === "watch" ||
     (words[0] === "tail" && words.some((word) => /^(?:-\w*[fF]|--follow)/.test(word))))) return false;
   // A stop takes up to 45 s: cut at 10 s, its request was never recorded (WF-AI-078 at f2dace5e).
   return commands.some((words) => isRollout(words) >= 0 || startsBridge(words) || runsBridge(words, "stop") || stopAt(words) >= 0 || takesPictures(words) || (testAt(words) >= 0 && /run_tests\.py$/.test(words[testAt(words)])));

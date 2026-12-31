@@ -1740,7 +1740,11 @@ test("a run that ends by itself keeps run.sh's time limit, whatever shorter one 
     for (const stop of ["./local-agent/bridge.sh stop my_workflow", "sleep 2 && ./stop.sh my_workflow"]) assert.equal(await allowed(stop, 10000), 3600000, stop);
     assert.equal(await allowed("./local-agent/bridge.sh status my_workflow", 5000), 5000);
     assert.equal(await allowed("cat local-agent/bridge.sh start", 5000), 5000);
+    const record = 'RUN_DIR="$PWD/runs/w/$(date +%Y%m%d_%H%M%S)" && ./run.sh scissor_pick_and_place --teleop keyboard --episodes 1 --record --run-dir "$RUN_DIR"';
+    assert.equal(await allowed(record, 300000), 3600000);
+    assert.equal(await allowed("./run.sh my_workflow --teleop=keyboard --record --episodes=2", 300000), 3600000);
     // runs until it is stopped, so the agent's limit is what ends it
+    assert.equal(await allowed("./run.sh my_workflow --teleop keyboard --record", 120000), 120000);
     assert.equal(await allowed("./run.sh my_workflow --idle", 120000), 120000);
     assert.equal(await allowed("./run.sh my_workflow --mode live --episodes 1", 120000), 120000);
     assert.equal(await allowed("./run.sh my_workflow --episodes 1", 120000), 120000);  // no mode: the idle scene
