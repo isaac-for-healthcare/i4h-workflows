@@ -566,10 +566,12 @@ function verdict(entry, result, cut) {
 
 // `early`: the sources that had changed when the bake command started; `late`: those that changed after the last
 // verify-bake; each null when that was not seen.
-// Which joints set-joints moved in this turn, from the first pose to the last one of each robot: the reply listed the new
+// Which joints set-joints moved in this turn, from the first pose to the last one of each robot. A pose that does not go on
+// from the last one is another robot at the same path (each scene has its own Robot) or a reset one: listed apart. The reply listed the new
 // values and not what had changed (WF-AI-078 at a153c113).
 function movedJoints(log) {
-  const robots = new Map();
+  const robots = [];
+  const same = (a, b) => Object.keys(a).length === Object.keys(b).length && Object.keys(a).every((name) => Math.abs(a[name] - b[name]) <= 1e-3);
   for (const entry of log.filter((item) => item.op === "set-joints")) {
     // Several set-joints in one call share their output, so whose lines are whose is not known.
     if (log.some((other) => other !== entry && other.op === "set-joints" && other.seen === entry.seen)) continue;
@@ -577,11 +579,13 @@ function movedJoints(log) {
     try {
       const before = JSON.parse(entry.seen[at].replace("joint_positions_before ", ""));
       const after = JSON.parse(entry.seen[at + 1].replace(/^joint_positions /, ""));
-      robots.set(entry.prim, { before: robots.get(entry.prim)?.before ?? before, after });
+      const last = robots.findLast((robot) => robot.prim === entry.prim);
+      if (last && same(last.after, before)) last.after = after;
+      else robots.push({ prim: entry.prim, before, after });
     } catch { continue; }  // refused, or cut off: nothing measured
   }
   const short = (value) => String(Number(value.toFixed(4)) + 0);
-  return [...robots].map(([prim, { before, after }]) => {
+  return robots.map(({ prim, before, after }) => {
     const names = Object.keys(after).filter((name) => Math.abs(after[name] - before[name]) > 1e-3);
     return `changed by set-joints at ${prim} (before -> after): ` +
       (names.map((name) => `${name} ${short(before[name])} -> ${short(after[name])}`).join(", ") || "none");

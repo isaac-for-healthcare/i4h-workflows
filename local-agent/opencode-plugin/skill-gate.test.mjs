@@ -142,6 +142,9 @@ test("the record says which joints set-joints changed (WF-AI-078)", () => {
   // two edits: from the first pose to the last
   assert.match(joints(set("/R", { a: 0, b: 0 }, { a: 1, b: 0 }), set("/R", { a: 1, b: 0 }, { a: 0, b: 2 })), /after\): b 0 -> 2\./);
   assert.match(joints(set("/R", { a: 0 }, { a: 1 }), set("/S", { a: 0 }, { a: 2 })), /at \/R .*a 0 -> 1 \| .*at \/S .*a 0 -> 2\./);
+  // the robot of another scene has the same path (Greptile on #440); a reset pose is no continuation either
+  assert.match(joints(set("/R", { a: 0 }, { a: 1 }), set("/R", { p: 0 }, { p: 3 })), /a 0 -> 1 \| .*p 0 -> 3\./);
+  assert.match(joints(set("/R", { a: 0 }, { a: 1 }), set("/R", { a: 0 }, { a: 2 })), /a 0 -> 1 \| .*a 0 -> 2\./);
   const shared = ['joint_positions_before {"a": 0}', 'joint_positions {"a": 1}'];  // one of two in a call failed: not known which
   for (const log of [[set("/R", null, null, shared), set("/S", null, null, shared)], [set("/R", null, null, ["ERROR [ValueError]: outside its limits"])],
     [set("/R", null, null, ['joint_positions_before {"a": 0}'])]]) assert.doesNotMatch(joints(...log), /changed by set-joints/);
