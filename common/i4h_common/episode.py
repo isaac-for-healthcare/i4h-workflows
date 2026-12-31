@@ -9,7 +9,7 @@ runner or Isaac Lab's ``record_demos.py``. Layout::
     /data                              attrs: env_args, total
       demo_0                           attrs: success, num_samples
         actions            (T, A)      or obs/actions on compatible files
-        obs/joint_pos      (T, D)
+        obs/joint_pos      (T, D)      or obs/robot_joint_pos on compatible files
         obs/<camera>       (T, H, W, 3) uint8
         diagnostics/<name> (T,) or (T, K) float32
         initial_state/<family>/<asset>/<field>   (1, ...)
@@ -179,7 +179,11 @@ def write_dataset_format_version(handle: h5py.File, version: int = DATASET_FORMA
 
 
 def state_path(demo: h5py.Group) -> str | None:
-    return "obs/joint_pos" if "obs/joint_pos" in demo else None
+    """Where the measured joint positions live.
+
+    G1 keyboard recordings made with v0.10.0 hold them only under Arena's name for them, ``robot_joint_pos``.
+    """
+    return next((path for path in ("obs/joint_pos", "obs/robot_joint_pos") if path in demo), None)
 
 
 def camera_keys(demo: h5py.Group) -> list[str]:
