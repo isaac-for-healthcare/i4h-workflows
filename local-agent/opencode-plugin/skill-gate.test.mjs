@@ -163,6 +163,24 @@ test("a new request that opens a live session loads the scene-edit skill again (
   await run(start);  // once per request
 });
 
+test("the scene this request saved opens again without loading the skill once more (WF-AI-078)", async () => {
+  const { root } = await checkout();
+  const hooks = await gate({}, { ses_a: [user("Create a Franka scene."), toolCall("skill")] }, root);
+  const run = (command) => hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses_a" }, { args: { command } });
+  const start = (scene) => `I4H_RUN_DIR=runs/y ./local-agent/bridge.sh start ${scene} "$I4H_RUN_DIR"`;
+  const words = "Save the scene, stop, and reopen in a fresh simulator process.";
+  await say(hooks, words);
+  await assert.rejects(run(start("franka_pose")), /call of the skill tool, not a command/);  // nothing saved yet
+  const args = { command: `./local-agent/bridge.sh bake franka_pose "${words}"` };
+  await run(args.command);
+  await hooks["tool.execute.after"]({ tool: "bash", sessionID: "ses_a", args }, { output: `bridge: bake authorized for scene=franka_pose by: ${words}`, metadata: { exit: 0 } });
+  await run(start("franka_pose"));
+  await assert.rejects(run(start("g1_pose")), /new user request that opens a live session/);  // another scene
+  await assert.rejects(run(`${start("franka_pose")}; ${start("g1_pose")}`), /new user request that opens a live session/);
+  await say(hooks, "Now build another Franka scene.");
+  await assert.rejects(run(start("franka_pose")), /new user request that opens a live session/);
+});
+
 test("a shell, file or subagent call before any skill load is refused and names the skills", async () => {
   const hooks = await gate();
   for (const tool of ["bash", "read", "edit", "write", "grep", "glob", "list", "task"]) {

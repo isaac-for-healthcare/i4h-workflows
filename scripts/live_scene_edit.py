@@ -2635,6 +2635,32 @@ def _refuse_evidence_output(args: argparse.Namespace) -> None:
         raise SystemExit(f"{args.command}: --output-path {path} would replace visual-check evidence; no operation ran")
 
 
+def _refuse_unwritable_output(args: argparse.Namespace) -> None:
+    """Refuse an output path Kit cannot write, before the 60 s wait for a picture that never comes.
+
+    Each command of an agent runs in a new shell, so ``$I4H_RUN_DIR`` set at bridge start is empty later and
+    ``"$I4H_RUN_DIR/head.png"`` names a file in ``/`` (NVBug 7184853, WF-AI-078 at 5d7ae204).
+    """
+    raw = getattr(args, "output_path", None)
+    if not raw:
+        return
+    path = Path(raw)
+    parent = path.resolve().parent
+    existing = next(folder for folder in (parent, *parent.parents) if folder.exists())
+    in_root = path.is_absolute() and path.parent == Path(path.anchor)
+    if not in_root and existing.is_dir() and os.access(existing, os.W_OK | os.X_OK):
+        return
+    recorded = [file for file in sorted(_bridge_state().glob("*.run-dir")) if file.with_suffix(".pid").is_file()]
+    folders = "; ".join(f"{file.stem}: {file.read_text(encoding='utf-8').strip()}" for file in recorded)
+    raise SystemExit(
+        f"{args.command}: no operation ran, because {path} cannot be written"
+        + (": it is in the root folder. A variable such as $I4H_RUN_DIR is empty in a new shell" if in_root else "")
+        + ". Write the full path of the open scene's run directory"
+        + (f" ({folders})" if folders else ", which ./local-agent/bridge.sh rundir <scene> prints")
+        + f", for example <run directory>/{path.name}, and repeat the command."
+    )
+
+
 # The options whose value is a comma-separated number list (place-facing --target is a prim path, not one of them).
 VECTOR_OPTIONS = {"--position", "--rotation", "--scale", "--size-xyz", "--color", "--eye", "--clipping-range"}
 VECTOR_COMMANDS_WITH_TARGET = {"set-view"}
@@ -2672,6 +2698,7 @@ def main(argv: list[str] | None = None) -> int:
             else DEFAULT_TIMEOUT_S
         )
     _refuse_evidence_output(args)
+    _refuse_unwritable_output(args)
     if getattr(args, "size_xyz", None) is not None and any(value <= 0.0 for value in args.size_xyz):
         raise SystemExit("--size-xyz requires three positive values")
     if (

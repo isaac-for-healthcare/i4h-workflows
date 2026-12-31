@@ -391,8 +391,10 @@ function finite(words) {
 }
 const recordsTeleop = (words) => words.some((word) => /^--teleop(?:=|$)/.test(word)) &&
   words.some((word) => /^--record(?:=|$)/.test(word)) && words.some((word) => /^--episodes(?:=|$)/.test(word));
-export const startsSession = (command) => shellCommands(String(command ?? "").replace(/\\\n/g, "")).some((words) =>
-  startsBridge(words) && !words.some((word) => /^(?:-h|--help)$/.test(word)));
+// The scenes a command opens with bridge.sh start.
+export const startedScenes = (command) => shellCommands(String(command ?? "").replace(/\\\n/g, ""))
+  .filter((words) => startsBridge(words) && !words.some((word) => /^(?:-h|--help)$/.test(word)))
+  .map((words) => words[helperAt(words) + 2] ?? "");
 // bridge.sh start ends with READY or FAILED; cut short, it left the scene unprepared (WF-AI-023 on DGX Spark).
 const startsBridge = (words) => runsBridge(words, "start");
 const runsBridge = (words, op) => {
@@ -874,7 +876,7 @@ export async function executionPolicy({ client } = {}) {
     }
     return restoring.get(id);
   }
-  return {
+  const policy = {
     "chat.message": async (input, output) => {
       const state = await stateFor(input.sessionID);
       const texts = (output?.parts ?? []).filter((part) => part.type === "text" && !part.synthetic)
@@ -1047,4 +1049,7 @@ export async function executionPolicy({ client } = {}) {
       output.text = summaries.length ? summaries.join("\n\n") : "Recorded pipeline result: no campaign execution facts; the pipeline did not complete.";
     },
   };
+  // For the skill gate, not a hook of OpenCode's: the scenes this conversation baked at the user's current request.
+  Object.defineProperty(policy, "bakedNow", { value: async (id) => (await stateFor(id)).baked });
+  return policy;
 }

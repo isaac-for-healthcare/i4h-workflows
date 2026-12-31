@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import ast
 import hashlib
 import importlib.util
@@ -791,6 +792,40 @@ def test_no_helper_output_replaces_visual_check_evidence(tmp_path, monkeypatch, 
     with pytest.raises(SystemExit, match="would replace visual-check evidence"):
         module.main(argv)
     assert sent == []
+
+
+@pytest.mark.parametrize("command", ["capture-camera", "capture-viewport", "export-scene"])
+def test_an_output_path_that_cannot_be_written_is_refused_before_kit_is_asked(tmp_path, monkeypatch, command) -> None:
+    module = _load_script()
+    sent = _fake_checkout(tmp_path, module, monkeypatch)
+    state = module._bridge_state()
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "g1_pose.pid").write_text("1", encoding="utf-8")
+    (state / "g1_pose.run-dir").write_text("/runs/g1_pose/now\n", encoding="utf-8")
+    (state / "closed.run-dir").write_text("/runs/closed/then\n", encoding="utf-8")
+    argv = {
+        "capture-camera": [command, "--prim-path", "/World/cam", "--check", "Is it there?"],
+        "capture-viewport": [command, "--check", "Is it there?"],
+        "export-scene": [command, "--workflow", "g1_pose", "--root-path", "/World/envs/env_0"],
+    }[command]
+    # "$I4H_RUN_DIR/head.png" in a shell where the variable is not set
+    with pytest.raises(
+        SystemExit, match=r"\$I4H_RUN_DIR is empty in a new shell.*g1_pose: /runs/g1_pose/now\)"
+    ) as refused:
+        module.main([*argv, "--output-path", "/head.png"])
+    assert "closed" not in str(refused.value) and "<run directory>/head.png" in str(refused.value)
+    (tmp_path / "file").write_text("", encoding="utf-8")
+    with pytest.raises(SystemExit, match="cannot be written. Write the full path"):
+        module.main([*argv, "--output-path", str(tmp_path / "file" / "head.png")])
+    assert sent == []
+
+
+def test_an_output_path_in_a_folder_still_to_be_made_is_accepted(tmp_path) -> None:
+    module = _load_script()
+    module._refuse_unwritable_output(
+        argparse.Namespace(command="x", output_path=str(tmp_path / "new" / "deep" / "a.png"))
+    )
+    module._refuse_unwritable_output(argparse.Namespace(command="x", output_path="a.png"))
 
 
 def test_a_retried_check_whose_image_changed_meanwhile_is_refused(tmp_path, monkeypatch) -> None:

@@ -10,7 +10,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { RECORD_HEADER, checkoutRoot, executionPolicy, openScenes, plainWrites, startsSession, subagentLiveChange, toolPaths, userRequest } from "./execution-policy.js";
+import { RECORD_HEADER, checkoutRoot, executionPolicy, openScenes, plainWrites, startedScenes, subagentLiveChange, toolPaths, userRequest } from "./execution-policy.js";
 import { profileApproval } from "./profile-approval.js";
 import { shellCommands, isInspection } from "./shell-commands.js";
 
@@ -336,13 +336,17 @@ export const I4hSkillGate = async ({ client, directory = process.cwd() } = {}) =
       if (inTurn && !children.get(id) && !inTurn.has("i4h-workflow-scene-edit") && changesOwningSource(input.tool, args)) {
         throw new Error("i4h skill gate: this is a new user request that changes workflow sources, so this " +
           `${input.tool} call did not run. Load i4h-workflow-scene-edit again: it says what a Task, a success condition, ` +
-          "a run mode or a bake needs and how to validate it. Then repeat this call.");
+          "a run mode or a bake needs and how to validate it. That is a call of the skill tool, not a command. Then repeat this call.");
       }
       // WF-AI-078 at 32efe7cd (NVBug 7184853): a request for another scene, 13 turns after the skill was read, was built
-      // from memory. A request that opens a live session starts from the skill.
-      if (inTurn && !children.get(id) && !inTurn.has("i4h-workflow-scene-edit") && input.tool === "bash" && startsSession(args.command)) {
+      // from memory. A request that opens a live session starts from the skill. Opening the scene that this request saved
+      // only finishes the save: refused eight times, the agent never compared the saved scene (WF-AI-078 at 5d7ae204).
+      const opened = inTurn && !children.get(id) && !inTurn.has("i4h-workflow-scene-edit") && input.tool === "bash" ? startedScenes(args.command) : [];
+      const baked = opened.length ? await execution.bakedNow(id) : new Set();
+      if (opened.some((scene) => !baked.has(scene))) {
         throw new Error("i4h skill gate: this is a new user request that opens a live session, so this bash call did not " +
-          "run. Load i4h-workflow-scene-edit again: it says how to build, check, save and report a scene. Then repeat this call.");
+          "run. Load i4h-workflow-scene-edit again: it says how to build, check, save and report a scene. That is a call of the " +
+          "skill tool, not a command. Then repeat this call; until the skill is loaded, every repeat is refused.");
       }
       if (newTaskModule(input.tool, args) && !exampleRead.has(id)) {
         throw new Error(`i4h skill gate: read ${TASK_EXAMPLE} before you write a new Task or policy module, so this ` +
