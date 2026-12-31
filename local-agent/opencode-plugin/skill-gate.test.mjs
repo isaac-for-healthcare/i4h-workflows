@@ -1865,15 +1865,21 @@ test("three broken runs in a row send the agent back to the worked example (NVBu
     return result.output;
   };
   const run = "./run.sh my_workflow --rule-based --episodes 1", hint = /3 runs in a row ended in a Python error/;
-  const broken = "Traceback (most recent call last):\nAttributeError: 'MyTask' object has no attribute 'robot'";
+  const from = 'Traceback (most recent call last):\n  File "/w/arena/i4h_arena/envcfg/my_workflow.py", line 9, in __init__\n';
+  const broken = `${from}AttributeError: 'MyTask' object has no attribute 'robot'`;
   assert.doesNotMatch(await ran(run, broken), hint);
-  assert.doesNotMatch(await ran(run, "NameError: name 'env' is not defined"), hint);
+  assert.doesNotMatch(await ran(run, `${from}NameError: name 'env' is not defined`), hint);
   assert.doesNotMatch(await ran("python3 -c 'x'", "NameError: name 'x' is not defined"), hint);  // no run of the scene
   assert.match(await ran(run, broken), hint);
   assert.doesNotMatch(await ran(run, broken), /runs in a row/);  // told again only after three more
   await ran(run, "0/1 episodes succeeded");  // it simulated: counting starts again
   for (const _ of [1, 2]) assert.doesNotMatch(await ran(run, broken), /runs in a row/);
   assert.match(await ran(run, broken), hint);
+  // several runs in one call, a full GPU or another program's error say nothing about the Task
+  await ran(run, "0/1 episodes succeeded");
+  assert.doesNotMatch(await ran(`${run} && ${run} && ${run}`, broken), /runs in a row/);
+  for (const _ of [1, 2, 3]) assert.doesNotMatch(await ran(run, `${from}torch.OutOfMemoryError: CUDA out of memory`), /runs in a row/);
+  for (const _ of [1, 2, 3]) assert.doesNotMatch(await ran(run, "FileNotFoundError: no checkpoint"), /runs in a row/);
 });
 
 test("an asked-for rollout that did not run is named after the tests and in the record (NVBug 7074730, WF-AI-004)", async () => {

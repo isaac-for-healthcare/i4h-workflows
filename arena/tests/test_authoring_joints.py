@@ -138,6 +138,7 @@ def test_another_managed_robot_does_not_replace_the_preview_state(monkeypatch):
     scene = SimpleNamespace(articulations={"robot": robot}, env_prim_paths=ENV_PATHS[:1])
     monkeypatch.setattr(live, "current_env", lambda: SimpleNamespace(scene=scene))
     assert robot_joint_positions(root, "robot") == pytest.approx({"hinge": 0.65, "slider": 0.12}, abs=1e-6)
+    assert robot_joint_positions(root, "robot", initial=True) == {}  # a USD pose is no configuration
 
 
 def test_preview_poses_links_using_arena_forward_kinematics():

@@ -300,7 +300,8 @@ def _environment_row(scene, path: str) -> int | None:
 def robot_joint_positions(root, robot_name: str, *, initial: bool = False) -> dict[str, float]:
     """Read the matching managed articulation, or a newly added USD-only preview.
 
-    With ``initial``, read configured defaults as separate configuration evidence.
+    With ``initial``, read configured defaults as separate configuration evidence: none for a robot the scene does not
+    manage, whose USD pose is no configuration.
     Bake verification must also compare measured state: defaults cannot establish that the visible pose survived.
     """
     from i4h_arena.ui.live import current_env
@@ -320,7 +321,7 @@ def robot_joint_positions(root, robot_name: str, *, initial: bool = False) -> di
         if not names or len(set(names)) != len(names) or not all(math.isfinite(value) for value in values):
             raise ValueError(f"invalid measured joint positions for {root.GetPath()}")
         return dict(sorted(zip(names, values, strict=True)))
-    return usd_joint_positions(root)
+    return {} if initial else usd_joint_positions(root)
 
 
 def _managed_link_pose(prim):
