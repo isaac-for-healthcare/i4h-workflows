@@ -149,6 +149,7 @@ start_bridge() {
             "scene from its sources, run ./local-agent/bridge.sh stop $workflow first" >&2
         exit 1
     fi
+    check_start_asked "$workflow" || exit 1
     # A new session starts live-only, whatever an earlier session was allowed to bake.
     rm -f "$(bake_file "$workflow")" "$(baked_file "$workflow")" "$(stop_asked_file "$workflow")"
     readiness=0
@@ -196,6 +197,22 @@ start_bridge() {
     echo "[bridge] launching scene=$workflow pid=$pid"
     echo "RUN_DIR=$run_dir"
     await_ready "$workflow" "$pid" "$run_dir"
+}
+
+# WF-AI-053 at ca375081: the user's whole message was "Stop."; the agent stopped the scene and opened it again. Once this
+# message's stop has run, the scene opens again only for the comparison a bake still needs. A message that asks for more than the stop is not held to that.
+check_start_asked() {
+    local workflow="$1" asked bake_dir
+    [[ "${I4H_LOCAL_AGENT:-}" == "1" && -s "$(stopped_file "$workflow")" ]] || return 0
+    cmp -s "$USER_MESSAGE.id" "$(stopped_file "$workflow")" || return 0
+    asked="$(user_request only_stop)" || return 0
+    [[ -n "$asked" ]] || return 0
+    has_bake "$(cat "$(run_file "$workflow")" 2>/dev/null || true)" && return 0
+    bake_dir="$(cat "$(unverified_file "$workflow")" 2>/dev/null || true)"
+    if has_bake "$bake_dir" && [[ -n "$(bake_unverified "$bake_dir")" ]]; then return 0; fi
+    echo "bridge: $workflow was not started: the user asked to stop it, and it is stopped. Say so in your reply; the user can" \
+        "ask to open it again." >&2
+    return 1
 }
 
 # Wait for the launched scene, reset it into its saved pose and pause it, then announce READY.
@@ -387,6 +404,15 @@ check_stop_asked() {
         return 1
     fi
     bake_dir="$(cat "$(unverified_file "$workflow")" 2>/dev/null || true)"
+    # WF-AI-078 at ca375081: the reopened scene was closed before it was compared with its own bake. A comparison that failed
+    # is no reason to keep it open: the repair needs a stop.
+    if [[ -n "$answered" ]] && has_bake "$bake_dir" && [[ ! -f "$bake_dir/verify_bake.json" ]]; then
+        echo "bridge: $workflow was not stopped: this is the reopened scene, and it was never compared with its bake. Run" \
+            "arena/.venv/bin/python scripts/live_scene_edit.py verify-bake --workflow $workflow --snapshot" \
+            "$bake_dir/live_scene.json --check 'Does the reopened scene show the same objects in the same places as the" \
+            "live one?' and report its verdict." >&2
+        return 1
+    fi
     if [[ "$asked" != stop && -n "$answered" ]] && has_bake "$bake_dir" && [[ -z "$(bake_unverified "$bake_dir")" ]]; then
         echo "bridge: $workflow was not stopped: this is the reopened scene, its bake is verified, and the user did not ask to" \
             "stop it now. Leave it running and say so in your reply." >&2

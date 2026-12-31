@@ -108,9 +108,28 @@ def test_the_words_of_a_bake_are_the_users_own_request(message: str, words: str,
     assert _read(message, f"--words={words}")["words"] is own
 
 
+@pytest.mark.parametrize(
+    ("message", "only"),
+    [
+        ("Stop.", True),
+        ("Stop the bridge.", True),
+        ("Save the scene, then stop.", True),
+        ("Great, thanks. Stop the session.", True),
+        ("Bake all changes and stop. Report what was saved.", True),
+        ("Stop the bridge and open the scene again.", False),
+        ("Save it, stop, and reopen it.", False),
+        ("Stop the bridge. Then add a lamp to g1_cart live.", False),
+        ("Move the cart.", False),
+        ("Do not stop the bridge.", False),
+    ],
+)
+def test_a_message_that_asks_only_for_the_stop_is_recognized(message: str, only: bool) -> None:
+    assert _read(message)["only_stop"] is only
+
+
 def test_the_answer_names_the_sentence_that_asks() -> None:
     assert _read("Move the cart. Save the scene. Then stop.")["bake"] == "save the scene."
-    assert _read("") == {"bake": "", "stop": "", "source": False, "stay": False}
+    assert _read("") == {"bake": "", "stop": "", "source": False, "stay": False, "only_stop": False}
 
 
 @pytest.mark.parametrize(

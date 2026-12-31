@@ -38,8 +38,7 @@ const STAY_ID = "prt_i4h_stay";
 const STAY = "[i4h] This request asks to leave the live session running. When its work is done, reply with the report. Do not " +
   "run bridge.sh stop or stop.sh: a session that is still running is the wanted result, not something to clean up.";
 const OPEN_ID = "prt_i4h_open";
-const openNow = (scenes) => `[i4h] Open live now: ${scenes.join(", ")}. A live edit goes on in that session: do not start it ` +
-  "again. To open the saved scene instead, stop the session first, then start it without a run directory.";
+const openNow = (scenes) => `[i4h] Open live now: ${scenes.join(", ")}. A live edit goes on in that session: do not start it again.`;
 // `opencode run` hands the prompt over in double quotes ("Stop all"), so allow quotes around it.
 const STOP_ALL = /^\s*["'`]?\s*stop all[\s.!]*["'`]?\s*$/i;
 

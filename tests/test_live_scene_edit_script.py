@@ -1183,6 +1183,26 @@ def test_verify_bake_names_the_bake_when_given_the_reopened_run_directory(tmp_pa
         module.main(argv)
 
 
+def test_verify_bake_takes_the_newest_bake(tmp_path, monkeypatch) -> None:
+    """WF-AI-078 at ca375081: after the second bake the reopened scene was compared with the first snapshot only."""
+    module = _load_script()
+    monkeypatch.setattr(module, "WORKFLOWS_ROOT", tmp_path)
+    state = tmp_path / ".run" / "local-agent-bridge"
+    state.mkdir(parents=True)
+    first, second = (tmp_path / "runs" / name / "live_scene.json" for name in ("first", "second"))
+    for exported, snapshot in enumerate((first, second), start=1):
+        snapshot.parent.mkdir(parents=True)
+        snapshot.write_text(json.dumps({**_snapshot(_item("BlueCube")), "exported_ns": exported}))
+    (state / "my_workflow.unverified-bake").write_text(f"{second.parent}\n")
+    monkeypatch.setattr(module, "_reopened_since", lambda *_: 10)
+    with pytest.raises(SystemExit, match=rf"earlier bake; my_workflow was baked again.*--snapshot {second} --check"):
+        module._require_reopened_session("my_workflow", first)
+    module._require_reopened_session("my_workflow", second)
+    copy = tmp_path / "copy.json"
+    copy.write_text(second.read_text())
+    module._require_reopened_session("my_workflow", copy)  # the same bake under another name
+
+
 # NVBug 7184853: live_scene.json could never list the G1's head camera, which add-known-asset creates
 # unmarked below the robot, and verify-bake compared only transforms and optics, not what the cameras show.
 ROOT = "/World/envs/env_0"

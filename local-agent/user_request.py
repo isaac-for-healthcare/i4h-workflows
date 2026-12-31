@@ -13,7 +13,8 @@ screenshot to save. The agent then reports the live result, and the user can say
 bridge.". Live editing and reading never ask.
 
     user_request.py < message  {"bake": "<the sentence that asks>", "stop": "stop|reopen|", "source": bool,
-                                "stay": whether the user asks to leave the live session running}
+                                "stay": whether the user asks to leave the live session running,
+                                "only_stop": whether it asks for nothing but the stop, and a save before it}
     user_request.py --words "<words>" < message  adds "words": whether they are the user's own and ask for a bake
 """
 
@@ -430,6 +431,20 @@ def _stops(message: str) -> str:
     return "stop" if asked and not KEEPS_OPEN.search(_plain(message)) else ""
 
 
+def only_stops(message: str) -> bool:
+    """Whether the message asks for nothing but the stop, and a save before it: no work that needs the scene open."""
+    if stop_request(message) != "stop":
+        return False
+    clauses = [clause for sentence in sentences(message) if _instructs(sentence) for clause, _ in _clauses(sentence)]
+    return all(
+        STOPS_SESSION.match(clause)
+        or STOPS.match(clause)
+        or SAVES.match(clause)
+        or (ABOUT_SESSION.search(clause) and not ACTS.search(clause))
+        for clause in clauses
+    )
+
+
 STAYS = re.compile(
     rf"{LEAD}(?:leave|keep) (?:{SESSION}|(?:the |this |my )?(?:live )?scene) (?:running|open|alive|up)\b|"
     rf"\b(?:do not|don't|never) (?:stop|close|quit|exit|end|kill|shut ?down) {SESSION}\b"
@@ -551,6 +566,7 @@ def main() -> int:
         "stop": stop_request(message),
         "source": asks_for_source_work(message),
         "stay": leaves_running(message),
+        "only_stop": only_stops(message),
     }
     if args.words is not None:
         answer["words"] = allows_words(args.words, message)

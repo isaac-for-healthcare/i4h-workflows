@@ -1821,15 +1821,21 @@ def _exported_ns(snapshot: Path) -> int:
     return exported if isinstance(exported, int) else snapshot.stat().st_mtime_ns
 
 
-def _bake_to_verify(workflow: str) -> str:
-    """Where the snapshot to verify is. After the reopen the agent named the new session's run directory; told only
-    that export-scene writes the snapshot, it tried to export again and verified nothing (WF-AI-023, NVBug 7184853)."""
+def _recorded_bake(workflow: str) -> Path | None:
+    """The snapshot of the newest bake, as bridge.sh recorded it at the reopen."""
     try:
         recorded = (_bridge_state() / f"{workflow}.unverified-bake").read_text(encoding="utf-8").strip()
     except OSError:
-        recorded = ""
+        return None
     snapshot = Path(recorded) / "live_scene.json"
-    if not recorded or not snapshot.is_file():
+    return snapshot.resolve() if recorded and snapshot.is_file() else None
+
+
+def _bake_to_verify(workflow: str) -> str:
+    """Where the snapshot to verify is. After the reopen the agent named the new session's run directory; told only
+    that export-scene writes the snapshot, it tried to export again and verified nothing (WF-AI-023, NVBug 7184853)."""
+    snapshot = _recorded_bake(workflow)
+    if snapshot is None:
         return "export-scene writes it when baking"
     return (
         f"the bake to verify is in the run directory it was exported to, not in the reopened session's. Do not export "
@@ -1846,6 +1852,14 @@ def _require_reopened_session(workflow: str, snapshot: Path) -> None:
     launches, so a running session older than the export is the one that was exported. A person may verify a session
     started without bridge.sh; the Local Agent starts every session with it.
     """
+    # WF-AI-078 at ca375081: after a second bake the agent compared the reopened scene with the first snapshot, got a
+    # mismatch and stopped without comparing it with its own.
+    newest = _recorded_bake(workflow)
+    if newest is not None and newest != snapshot.resolve() and _exported_ns(newest) > _exported_ns(snapshot):
+        raise SystemExit(
+            f"verify-bake: {snapshot} is an earlier bake; {workflow} was baked again since, so nothing was compared: "
+            + _bake_to_verify(workflow)
+        )
     started = _reopened_since(workflow, snapshot)
     if started is None:
         if os.environ.get("I4H_LOCAL_AGENT") == "1":

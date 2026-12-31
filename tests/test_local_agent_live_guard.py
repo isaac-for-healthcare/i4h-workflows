@@ -673,6 +673,39 @@ def test_a_stop_cut_short_has_still_answered_the_request(bridge_checkout, live_p
             scene.kill()
 
 
+@pytest.mark.parametrize(
+    ("message", "bake", "refused"),
+    [
+        ("Stop.", None, True),
+        ("Stop the bridge and open the scene again.", None, False),
+        ("Stop the bridge. Then add a lamp to my_workflow live.", None, False),
+        ("Move the cart.", None, False),  # a stop of an earlier message
+        ("Save the scene and stop.", "unverified", False),  # reopened once for verify-bake
+        ("Save the scene and stop.", "verified", True),
+    ],
+)
+def test_a_scene_the_user_stopped_is_not_opened_again(bridge_checkout, monkeypatch, message, bake, refused) -> None:
+    """WF-AI-053 at ca375081: asked to stop, the agent stopped the scene and started it again."""
+    root, state, run_dir = bridge_checkout
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    (state / "user-message.txt").write_text(message + "\n")
+    (state / "user-message.id").write_text("ses_a:2\n")
+    (state / "my_workflow.stop-message").write_text("ses_a:1\n" if message.startswith("Move") else "ses_a:2\n")
+    if bake:
+        for name in ("live_scene.json", "bake_request.txt"):
+            (run_dir / name).write_text("{}\n")
+        (run_dir / "verify_bake.json").write_text(
+            f'{{"verified": {str(bake == "verified").lower()}, "visual_checks": []}}\n'
+        )
+        (state / "my_workflow.unverified-bake").write_text(f"{run_dir}\n")
+        (state / "my_workflow.run-dir").write_text(f"{run_dir.parent}/20261207_130000\n")  # the reopened session
+    started = _bridge(
+        root, "start", "my_workflow"
+    )  # this checkout has no simulator: a start that is let through fails later
+    assert ("the user asked to stop it" in started.stderr) is refused, started.stderr
+    assert started.returncode != 0
+
+
 def test_a_session_does_not_start_in_the_run_directory_of_a_bake(bridge_checkout) -> None:
     """WF-AI-078 at f2dace5e: the reopened session wrote its log and state over those of the bake."""
     root, state, run_dir = bridge_checkout
@@ -696,8 +729,12 @@ def test_the_scene_the_user_asked_to_reopen_stays_open_once_verified(bridge_chec
     (state / "my_workflow.stop-message").write_text("ses_a:1\n")  # the stop before the reopen
     for name in ("live_scene.json", "bake_request.txt"):
         (run_dir / name).write_text("{}\n")
-    (run_dir / "verify_bake.json").write_text('{"verified": true, "visual_checks": []}\n')
     (state / "my_workflow.unverified-bake").write_text(f"{run_dir}\n")
+    # WF-AI-078 at ca375081: closed before it was compared with its own bake
+    never = _bridge(root, "stop", "my_workflow")
+    assert never.returncode == 1 and "never compared with its bake" in never.stderr
+    assert f"--snapshot {run_dir}/live_scene.json" in never.stderr and _alive(live_pid)
+    (run_dir / "verify_bake.json").write_text('{"verified": true, "visual_checks": []}\n')
 
     refused = _bridge(root, "stop", "my_workflow")
 
