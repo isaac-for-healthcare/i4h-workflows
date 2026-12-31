@@ -165,6 +165,13 @@ start_bridge() {
             "$ROOT/runs/$workflow"/*) ;;
             *) echo "bridge: run directory must be under $ROOT/runs/$workflow/" >&2; exit 2 ;;
         esac
+        # WF-AI-078 at f2dace5e (NVBug 7184853): the reopened session wrote its log and state over those of the bake.
+        if has_bake "$run_dir"; then
+            echo "bridge: $run_dir holds the bake of $workflow and its evidence; a session started there would write over it." \
+                "Run ./local-agent/bridge.sh start $workflow without a directory: it makes a new one. verify-bake still takes" \
+                "--snapshot $run_dir/live_scene.json" >&2
+            exit 2
+        fi
     else
         run_dir="$(default_run_dir "$workflow")"
     fi
@@ -396,6 +403,9 @@ stop_bridge() {
         echo "bridge: no managed session for $workflow"
         return
     fi
+    # Recorded first: a stop cut short by the agent's own time limit had answered the request too, and the next one closed
+    # the reopened scene, which nobody had asked for (NVBug 7184853, WF-AI-078 at f2dace5e).
+    cp -f "$USER_MESSAGE.id" "$(stopped_file "$workflow")" 2>/dev/null || true
     # run.sh stops the simulator on SIGTERM and kills it if it has not exited after 20 s.
     kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
     for _ in $(seq 45); do
@@ -403,6 +413,7 @@ stop_bridge() {
         sleep 1
     done
     if kill -0 "$pid" 2>/dev/null; then
+        rm -f "$(stopped_file "$workflow")"  # the request is still open
         echo "bridge: $workflow did not stop cleanly (pid $pid)" >&2
         return 1
     fi
@@ -415,7 +426,6 @@ stop_bridge() {
     fi
     rm -f "$(pid_file "$workflow")" "$(start_file "$workflow")" "$(preparing_file "$workflow")" "$(bake_file "$workflow")" "$(baked_file "$workflow")" \
         "$(stop_asked_file "$workflow")"
-    cp -f "$USER_MESSAGE.id" "$(stopped_file "$workflow")" 2>/dev/null || true
     echo "bridge: stopped scene=$workflow"
     run_dir="$(cat "$(run_file "$workflow")" 2>/dev/null || true)"
     if [[ -s "$(apply_file "$workflow")" ]]; then

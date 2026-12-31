@@ -19,9 +19,10 @@ const client = (parents = {}, stored = {}) => ({
   },
 });
 
-async function gate(parents, stored) {
+// `directory` holds no checkout unless a test gives one: a real live session may run beside these tests.
+async function gate(parents, stored, directory = "/nonexistent") {
   delete process.env.I4H_AGENT_SKILL_GATE;
-  return I4hSkillGate({ client: client(parents, stored) });
+  return I4hSkillGate({ client: client(parents, stored), directory });
 }
 
 // Stored messages as the OpenCode server returns them: {info, parts}.
@@ -95,6 +96,23 @@ test("a request to leave the session running is said again beside the user's mes
   // a bake stops the session to open the saved scene again
   for (const text of ["Move G1.", "Stop the bridge.", "Save the scene, but keep the live session open."])
     assert.equal((await parts(text)).length, 1, text);
+});
+
+test("each model request says which scene is open live (NVBug 7184853, WF-AI-078)", async () => {
+  const { writeFileSync, unlinkSync } = await import("node:fs");
+  const { root, join } = await checkout(true);
+  const hooks = await gate({}, {}, root);
+  await load(hooks);
+  const messages = [{ info: { role: "user", sessionID: "ses_a", id: "msg_1" }, parts: [{ type: "text", text: "Move G1." }] }];
+  const sent = async () => { await hooks["experimental.chat.messages.transform"]({}, { messages }); return messages[0].parts; };
+  await sent();
+  assert.equal((await sent()).length, 2);  // once, however often the request is sent
+  assert.match(messages[0].parts[1].text, /Open live now: my_workflow\..*do not start it again/s);
+  assert.equal(messages[0].parts[1].synthetic, true);
+  writeFileSync(join(root, ".run/local-agent-bridge/gone.pid"), "999999999\n");  // left by a session that ended
+  assert.match((await sent())[1].text, /now: my_workflow\./);
+  unlinkSync(join(root, ".run/local-agent-bridge/my_workflow.pid"));
+  assert.equal((await sent()).length, 1);  // stopped since
 });
 
 test("a new request that opens a live session loads the scene-edit skill again (NVBug 7184853)", async () => {
@@ -1683,6 +1701,8 @@ test("a run that ends by itself keeps run.sh's time limit, whatever shorter one 
     assert.equal(await allowed("arena/.venv/bin/python scripts/live_scene_edit.py inspect --prim-path /World", 120000), 120000);
     assert.equal(await allowed("python3 scripts/run_tests.py --suite light && tail -f a.log", 120000), 120000);
     assert.equal(await allowed('export I4H_WORKFLOWS="/x" && ./local-agent/bridge.sh start my_workflow 2>&1 || echo "EXIT CODE: $?"', 120000), 3600000);
+    await request(hooks, "Stop the bridge.");
+    for (const stop of ["./local-agent/bridge.sh stop my_workflow", "sleep 2 && ./stop.sh my_workflow"]) assert.equal(await allowed(stop, 10000), 3600000, stop);
     assert.equal(await allowed("./local-agent/bridge.sh status my_workflow", 5000), 5000);
     assert.equal(await allowed("cat local-agent/bridge.sh start", 5000), 5000);
     // runs until it is stopped, so the agent's limit is what ends it

@@ -127,6 +127,14 @@ function liveScene(root, scene) {
   } catch { return false; }
 }
 
+// The scenes open live now.
+export function openScenes(root) {
+  try {
+    return readdirSync(resolve(root, ".run/local-agent-bridge")).filter((name) => name.endsWith(".pid"))
+      .map((name) => name.slice(0, -4)).filter((scene) => liveScene(root, scene)).sort();
+  } catch { return []; }
+}
+
 function ownsManifest(root, scene) {
   return ["yaml", "yml"].some((type) => existsSync(resolve(root, "arena/i4h_arena/scenes/manifest", `${scene}.${type}`)));
 }
@@ -382,9 +390,10 @@ function finite(words) {
 export const startsSession = (command) => shellCommands(String(command ?? "").replace(/\\\n/g, "")).some((words) =>
   startsBridge(words) && !words.some((word) => /^(?:-h|--help)$/.test(word)));
 // bridge.sh start ends with READY or FAILED; cut short, it left the scene unprepared (WF-AI-023 on DGX Spark).
-const startsBridge = (words) => {
+const startsBridge = (words) => runsBridge(words, "start");
+const runsBridge = (words, op) => {
   const at = helperAt(words);
-  return at >= 0 && basename(words[at]) === "bridge.sh" && words[at + 1] === "start";
+  return at >= 0 && basename(words[at]) === "bridge.sh" && words[at + 1] === op;
 };
 // A capture waits for Kit's picture and for the vision model, verify-bake does so for each camera.
 const takesPictures = (words) => {
@@ -395,7 +404,8 @@ function endsByItself(command) {
   const commands = shellCommands(command);
   if (commands.some((words) => (isRollout(words) >= 0 && stopAt(words) < 0 && !finite(words)) || words[0] === "watch" ||
     (words[0] === "tail" && words.some((word) => /^(?:-\w*[fF]|--follow)/.test(word))))) return false;
-  return commands.some((words) => isRollout(words) >= 0 || startsBridge(words) || takesPictures(words) || (testAt(words) >= 0 && /run_tests\.py$/.test(words[testAt(words)])));
+  // A stop takes up to 45 s: cut at 10 s, its request was never recorded (WF-AI-078 at f2dace5e).
+  return commands.some((words) => isRollout(words) >= 0 || startsBridge(words) || runsBridge(words, "stop") || stopAt(words) >= 0 || takesPictures(words) || (testAt(words) >= 0 && /run_tests\.py$/.test(words[testAt(words)])));
 }
 
 // Where a segment runs a test tool: the program itself, or what uv, uvx or Python runs. "which pytest" runs none.

@@ -649,6 +649,44 @@ def test_a_stop_and_the_status_name_the_comparison_an_applied_bake_still_needs(b
     assert "NOT FINISHED" not in _bridge(root, "status", "my_workflow").stdout
 
 
+def test_a_stop_cut_short_has_still_answered_the_request(bridge_checkout, live_pid, monkeypatch) -> None:
+    """WF-AI-078 at f2dace5e: the agent gave the stop 10 s; the next one then closed the reopened, verified scene."""
+    root, state, _ = bridge_checkout
+    monkeypatch.setenv("I4H_LOCAL_AGENT", "1")
+    deaf = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"  # still closing down
+    with subprocess.Popen([sys.executable, "-c", deaf], start_new_session=True) as scene:
+        try:
+            time.sleep(0.5)
+            (state / "my_workflow.pid").write_text(f"{scene.pid}\n")
+            (state / "user-message.txt").write_text(
+                "Save the scene, then stop. Reopen it in a fresh simulator process.\n"
+            )
+            (state / "user-message.id").write_text("ses_a:1\n")
+            with pytest.raises(subprocess.TimeoutExpired):
+                subprocess.run(
+                    ["bash", str(root / "local-agent" / "bridge.sh"), "stop", "my_workflow"],
+                    capture_output=True,
+                    timeout=3,
+                )
+            assert (state / "my_workflow.stop-message").read_text() == "ses_a:1\n"
+        finally:
+            scene.kill()
+
+
+def test_a_session_does_not_start_in_the_run_directory_of_a_bake(bridge_checkout) -> None:
+    """WF-AI-078 at f2dace5e: the reopened session wrote its log and state over those of the bake."""
+    root, state, run_dir = bridge_checkout
+    for name in ("live_scene.json", "bake_request.txt"):
+        (run_dir / name).write_text("{}\n")
+    (run_dir / "local-agent-live.log").write_text("the session that baked\n")
+    refused = _bridge(root, "start", "my_workflow", str(run_dir))
+    assert refused.returncode == 2
+    assert "bridge.sh start my_workflow without a directory" in refused.stderr
+    assert f"--snapshot {run_dir}/live_scene.json" in refused.stderr
+    assert (run_dir / "local-agent-live.log").read_text() == "the session that baked\n"
+    assert not (state / "my_workflow.pid").exists()
+
+
 def test_the_scene_the_user_asked_to_reopen_stays_open_once_verified(bridge_checkout, live_pid, monkeypatch) -> None:
     root, state, run_dir = bridge_checkout
     monkeypatch.setenv("I4H_LOCAL_AGENT", "1")

@@ -10,7 +10,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { RECORD_HEADER, executionPolicy, plainWrites, startsSession, subagentLiveChange, toolPaths, userRequest } from "./execution-policy.js";
+import { RECORD_HEADER, checkoutRoot, executionPolicy, openScenes, plainWrites, startsSession, subagentLiveChange, toolPaths, userRequest } from "./execution-policy.js";
 import { profileApproval } from "./profile-approval.js";
 import { shellCommands, isInspection } from "./shell-commands.js";
 
@@ -37,6 +37,9 @@ const FIRST_CALL = "[i4h] No repository skill is loaded in this session. If this
 const STAY_ID = "prt_i4h_stay";
 const STAY = "[i4h] This request asks to leave the live session running. When its work is done, reply with the report. Do not " +
   "run bridge.sh stop or stop.sh: a session that is still running is the wanted result, not something to clean up.";
+const OPEN_ID = "prt_i4h_open";
+const openNow = (scenes) => `[i4h] Open live now: ${scenes.join(", ")}. A live edit goes on in that session: do not start it ` +
+  "again. To open the saved scene instead, stop the session first, then start it without a run directory.";
 // `opencode run` hands the prompt over in double quotes ("Stop all"), so allow quotes around it.
 const STOP_ALL = /^\s*["'`]?\s*stop all[\s.!]*["'`]?\s*$/i;
 
@@ -166,7 +169,7 @@ function operationSkills(tool, args) {
   return [...new Set(required)];
 }
 
-export const I4hSkillGate = async ({ client } = {}) => {
+export const I4hSkillGate = async ({ client, directory = process.cwd() } = {}) => {
   const history = new Map();
   const messages = (args) => {
     const id = args.path.id;
@@ -290,6 +293,10 @@ export const I4hSkillGate = async ({ client } = {}) => {
         message.parts = [...message.parts.filter((part) => part?.id !== STAY_ID),
           { id: STAY_ID, sessionID: id, messageID: message.info.id, type: "text", synthetic: true, text: STAY }];
       }
+      // WF-AI-078 at f2dace5e: the first command of "Continue from the first reopened scene" was another bridge.sh start.
+      const open = openScenes(checkoutRoot(directory, directory));
+      message.parts = (message.parts ?? []).filter((part) => part?.id !== OPEN_ID);
+      if (open.length) message.parts.push({ id: OPEN_ID, sessionID: id, messageID: message.info.id, type: "text", synthetic: true, text: openNow(open) });
       if ((await sessionSkills(id)).size) return;
       message.parts = [...(message.parts ?? []).filter((part) => part?.id !== FIRST_CALL_ID),
         { id: FIRST_CALL_ID, sessionID: id, messageID: message.info.id, type: "text", synthetic: true, text: FIRST_CALL }];
