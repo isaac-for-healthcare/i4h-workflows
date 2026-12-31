@@ -1856,6 +1856,26 @@ test("a rollout that only printed its plan did not run (NVBug 7074730)", async (
   }
 });
 
+test("three broken runs in a row send the agent back to the worked example (NVBug 7184853, WF-AI-004)", async () => {
+  const hooks = await gate();
+  await request(hooks, "Add a rule-based mode to my_workflow.");
+  const ran = async (command, output) => {
+    const result = { output, metadata: { exit: 1 } };
+    await hooks["tool.execute.after"]({ tool: "bash", sessionID: "ses_a", args: { command } }, result);
+    return result.output;
+  };
+  const run = "./run.sh my_workflow --rule-based --episodes 1", hint = /3 runs in a row ended in a Python error/;
+  const broken = "Traceback (most recent call last):\nAttributeError: 'MyTask' object has no attribute 'robot'";
+  assert.doesNotMatch(await ran(run, broken), hint);
+  assert.doesNotMatch(await ran(run, "NameError: name 'env' is not defined"), hint);
+  assert.doesNotMatch(await ran("python3 -c 'x'", "NameError: name 'x' is not defined"), hint);  // no run of the scene
+  assert.match(await ran(run, broken), hint);
+  assert.doesNotMatch(await ran(run, broken), /runs in a row/);  // told again only after three more
+  await ran(run, "0/1 episodes succeeded");  // it simulated: counting starts again
+  for (const _ of [1, 2]) assert.doesNotMatch(await ran(run, broken), /runs in a row/);
+  assert.match(await ran(run, broken), hint);
+});
+
 test("an asked-for rollout that did not run is named after the tests and in the record (NVBug 7074730, WF-AI-004)", async () => {
   for (const [text, asked] of [["Validate the rule-based rollout and statically validate all modes.", true], ["Run a rollout.", true],
     ["Statically validate all modes.", false], ["Do not run a rollout.", false], ["How do I run a rollout?", false], ["Add a rule-based mode.", false]])
