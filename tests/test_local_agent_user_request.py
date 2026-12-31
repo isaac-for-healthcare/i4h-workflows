@@ -37,6 +37,53 @@ def test_a_message_allows_what_it_instructs_and_nothing_else(allowed: str) -> No
     assert not wrong
 
 
+def _allows(message: str) -> tuple[bool, bool, bool]:
+    asks = user_request.bake_words, user_request.stop_request, user_request.asks_for_source_work
+    return tuple(bool(ask(message)) for ask in asks)
+
+
+@pytest.mark.parametrize("joint", [", then ", ". Then ", "\nThen ", " and then "])
+@pytest.mark.parametrize(
+    "quote", ["Save the scene. Stop the bridge.", "Move G1. Save the scene and stop.", "Edit g1_cart.py."]
+)
+def test_a_quoted_instruction_counts_only_as_the_sentence_around_it_does(quote: str, joint: str) -> None:
+    waits = ["If I approve", "Unless I object", "Move G1 and wait for my ok", "Only when I say so"]
+    after = [" once I approve.", " \u2014 only if I approve.", ", but only after I say so."]
+    for message in [f'{lead}{joint}"{quote}"' for lead in waits] + [f'Move G1{joint}"{quote}"{end}' for end in after]:
+        assert _allows(message) == (False, False, False), message
+    plain = (quote.startswith(("Save", "Move")),) * 2 + (quote.startswith("Edit"),)
+    for lead in ("Move the box", "When both cameras match"):
+        assert _allows(f'{lead}{joint}"{quote}"') == plain, lead
+
+
+HOLDS = ["Only if I approve.", "Wait for my approval.", "Ask me first.", "Ask for my OK.", "Unless I object."]
+
+
+@pytest.mark.parametrize("hold", HOLDS)
+@pytest.mark.parametrize(
+    "form",
+    [
+        "{hold} {asks}",
+        "{asks} {hold}",
+        "Move G1. {hold}\n{asks}",
+        "1) Move G1.\n2) {hold}\n3) {asks}",
+        '{hold} Then "{asks}"',
+        'Move G1, then "{asks}" {hold}',
+        "{hold}\n\nMove the box.\n\n{asks}",
+    ],
+)
+def test_a_message_that_keeps_a_decision_for_the_user_allows_nothing(form: str, hold: str) -> None:
+    for asks in ("Save the scene.", "Stop the bridge.", "Save the scene and stop.", "Edit g1_cart.py."):
+        message = form.format(hold=hold, asks=asks)
+        assert _allows(message) == (False, False, False), message
+
+
+def test_words_said_only_under_a_condition_do_not_authorize_a_bake() -> None:
+    message = 'Save the scene. If I approve, then "Save the scene and stop."'
+    assert not user_request.allows_words("Save the scene.", message)  # which of the two it covers is not guessed
+    assert not user_request.allows_words("Save the scene and stop.", message)
+
+
 def _read(message: str, *args: str) -> dict:
     run = subprocess.run(
         [sys.executable, "-I", SCRIPT, *args], input=message, capture_output=True, text=True, check=True

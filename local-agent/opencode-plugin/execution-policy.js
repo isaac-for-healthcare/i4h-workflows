@@ -690,15 +690,21 @@ function rolloutOpen(state) {
 // after another, until the time was over. How many runs since the last one that simulated an episode ended that way.
 function brokenRuns(log) {
   let count = 0;
-  for (const entry of log.filter((each) => each.tool === "rollout" && !each.shared).reverse()) {
-    if (entry.seen.some((line) => /episodes succeeded|episode\(s\) ran/.test(line)) ||
-      // an error raised through the scene's own modules, not a full GPU or a missing checkpoint
-      !entry.seen.some((line) => /^(?:[A-Za-z_]\w*\.)*[A-Z]\w*(?:Error|Exception): /.test(line)) ||
-      !entry.seen.some((line) => /i4h_arena\/(?:envcfg|policies|scenes)\/\w+\.py/.test(line)) ||
-      entry.seen.some((line) => /out of memory|OutOfMemory/i.test(line))) break;
+  for (const entry of log.filter((each) => each.tool === "rollout").reverse()) {
+    if (!brokenRun(entry)) break;
     count++;
   }
   return count;
+}
+
+// A run of its own that ended in an error raised through the scene's own modules: not a full GPU, a missing checkpoint or
+// a policy server or checkpoint that does not serve the scene, which writing the file again does not mend.
+function brokenRun(entry) {
+  return entry.tool === "rollout" && !entry.shared &&
+    !entry.seen.some((line) => /episodes succeeded|episode\(s\) ran/.test(line)) &&
+    entry.seen.some((line) => /^(?:[A-Za-z_]\w*\.)*[A-Z]\w*(?:Error|Exception): /.test(line)) &&
+    entry.seen.some((line) => /i4h_arena\/(?:envcfg|policies|scenes)\/\w+\.py/.test(line)) &&
+    !entry.seen.some((line) => /out of memory|OutOfMemory|server failed to infer|rejected reply|checkpoint does not match/i.test(line));
 }
 
 function resetTurn(state, userText = "") {
@@ -914,7 +920,7 @@ export async function executionPolicy({ client } = {}) {
             "one, set it as task=... in the scene's build() (local-agent/references/arena-task-example.md, part 3) and run again.";
         const broken = brokenRuns(state.sceneLog);
         if (output && broken && broken % 3 === 0 && sceneEntries(input.args?.command, output.output, output.metadata?.exit)
-          .some((entry) => entry.tool === "rollout")) output.output += `\n[i4h] ${broken} runs in a row ended in a Python error in the ` +
+          .some(brokenRun)) output.output += `\n[i4h] ${broken} runs in a row ended in a Python error in the ` +
             "scene's own files. Do not patch the file from memory again. Print the part of local-agent/references/arena-task-example.md that " +
             "matches it (sed -n '/^## 1/,/^## 2/p' prints the Task, '/^## 2/,/^## 3/p' the policy), write the file again as a complete copy " +
             "of that code, change only the names, conditions and numbers the user asked for, then run again.";

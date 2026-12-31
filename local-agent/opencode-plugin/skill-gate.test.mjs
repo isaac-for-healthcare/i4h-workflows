@@ -983,7 +983,7 @@ test("bridge.sh bake takes the user's own words from this turn (NVBug 7083316)",
     /The user did ask for it\. Run: \.\/local-agent\/bridge\.sh bake my_workflow "bake all changes and stop\."/);
   await bash('./local-agent/bridge.sh bake my_workflow "bake all changes and stop."');
   await say(hooks, "Edit my_workflow live.\n  - Add a surgical table.\n  - Bake all changes and stop.");
-  await assert.rejects(bash('./local-agent/bridge.sh bake my_workflow "Add a table and bake"'), /bake my_workflow "- bake all changes and stop\."/);
+  await assert.rejects(bash('./local-agent/bridge.sh bake my_workflow "Add a table and bake"'), /bake my_workflow "bake all changes and stop\."/);
   await bash('./local-agent/bridge.sh bake my_workflow "- bake all changes and stop."');
   for (const message of ["Add a cube. Do not save it.", "Add a cube without baking it.", "Add a cube. Should we save it?", "Add a cube."]) {
     await say(hooks, message);
@@ -1880,6 +1880,19 @@ test("three broken runs in a row send the agent back to the worked example (NVBu
   assert.doesNotMatch(await ran(`${run} && ${run} && ${run}`, broken), /runs in a row/);
   for (const _ of [1, 2, 3]) assert.doesNotMatch(await ran(run, `${from}torch.OutOfMemoryError: CUDA out of memory`), /runs in a row/);
   for (const _ of [1, 2, 3]) assert.doesNotMatch(await ran(run, "FileNotFoundError: no checkpoint"), /runs in a row/);
+  // nor does a policy server that failed: its client is one of the scene's modules
+  const server = 'Traceback (most recent call last):\n  File "/w/arena/i4h_arena/policies/gr00t_n15.py", line 101, in _call\n' +
+    "RuntimeError: GR00T N1.5 server failed to infer; see its log";
+  for (const _ of [1, 2, 3]) assert.doesNotMatch(await ran(run, server), /runs in a row/);
+  const width = 'Traceback (most recent call last):\n  File "/w/arena/i4h_arena/policies/_chunks.py", line 60, in check\n' +
+    "RuntimeError: GR00T N1.5 [g1] from the server at h:1: the served checkpoint returned 26 action values per step (a 26) " +
+    "but this scene applies 28. The checkpoint does not match this scene; no action was applied.";
+  for (const _ of [1, 2, 3]) assert.doesNotMatch(await ran(run, width), /runs in a row/);
+  // told once: a call that then succeeds is not told again, and a call with several runs starts the count again
+  for (const _ of [1, 2]) await ran(run, broken);
+  assert.match(await ran(run, broken), hint);
+  assert.doesNotMatch(await ran(`${run} && ${run}`, "1/1 episodes succeeded\n1/1 episodes succeeded"), /runs in a row/);
+  for (const _ of [1, 2]) assert.doesNotMatch(await ran(run, broken), /runs in a row/);
 });
 
 test("an asked-for rollout that did not run is named after the tests and in the record (NVBug 7074730, WF-AI-004)", async () => {

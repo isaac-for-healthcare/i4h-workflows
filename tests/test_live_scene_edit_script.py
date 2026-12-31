@@ -2257,6 +2257,16 @@ def test_robot_pose_difference_fails_even_with_identical_root_transforms(joints,
     assert any(message in item for item in module.compare_snapshots(_snapshot(live), _snapshot(reopened)))
 
 
+def test_a_reopened_robot_without_configured_joints_is_named_as_such():
+    module = _load_script()
+    live, reopened = _g1(BAKED_HEAD), _g1(BAKED_HEAD)
+    reopened["joint_positions"] = dict(live["joint_positions"])
+    reopened["configured_joint_positions"] = {}
+    found = module.compare_snapshots(_snapshot(live), _snapshot(reopened), configured_joints=True)
+    assert any("has no configured_joint_positions" in item for item in found)
+    assert not any("lacks joint_positions" in item for item in found)
+
+
 @pytest.mark.parametrize(
     "joints, says",
     [

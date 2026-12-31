@@ -1719,6 +1719,11 @@ def compare_snapshots(
             )
             if not live_joints:
                 mismatches.append(f"{path}: live snapshot lacks joint_positions; export a fresh snapshot")
+            elif not baked_joints and configured_joints:
+                mismatches.append(
+                    f"{path}: reopened robot has no configured_joint_positions, so its default pose is not known: "
+                    "no articulation of the scene is at this path"
+                )
             elif not baked_joints:
                 mismatches.append(f"{path}: reopened robot lacks joint_positions")
             else:

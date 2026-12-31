@@ -28,7 +28,7 @@ def test_the_plugin_hooks() -> None:
         ["node", "--test", str(PLUGIN / "skill-gate.test.mjs"), str(PLUGIN / "profile-approval.test.mjs")],
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=300,  # the 114 tests start bash and python many times: about a minute on 4 cores
         check=False,
     )
     assert done.returncode == 0, done.stdout + done.stderr
