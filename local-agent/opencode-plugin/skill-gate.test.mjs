@@ -1965,6 +1965,10 @@ test("an asked-for rollout that did not run is named after the tests and in the 
   await ran("./local-agent/bridge.sh status w", "bridge: no managed session for w");
   assert.match(await ran("python3 scripts/run_tests.py --suite light", "all selected test suites passed"), /also asked for a rollout, and none has run.* load i4h-workflow-validate, run /);
   assert.match(await record(), /Dynamic rollout: NOT run, although the user asked for one/);
+  // The suite has passed: another check waits for the rollout, everything else still runs (WF-AI-004 at a153c113).
+  for (const command of ["python3 scripts/run_tests.py --suite light 2>&1 | grep passed", "uvx ruff==0.5.2 check --config pyproject.toml w.yaml",
+    "python3 -m pytest arena/tests -q"]) await assert.rejects(ran(command, ""), /did not run\. .*rollout the user asked for has not run\. Run it now/, command);
+  await ran("cat workflows/hospital-automation-robotics/w.yaml", "scene: w");
   await load(hooks, "ses_a", "i4h-workflow-validate");
   assert.equal(await ran("./run.sh w --rule-based --episodes 1", "0/1 episodes succeeded"), "0/1 episodes succeeded");
   assert.match(await ran("./run.sh w --rule-based --episodes 1", "==> w [rule-based]: 1 episode(s) ran; the scene has no success term"), /This rollout measured nothing/);
@@ -1974,6 +1978,20 @@ test("an asked-for rollout that did not run is named after the tests and in the 
     assert.doesNotMatch(await ran(command, text), /measured nothing/, command);
   assert.equal(await ran("python3 scripts/run_tests.py --suite light", "all selected test suites passed"), "all selected test suites passed");
   assert.match(await record(), /Dynamic rollout: .*0\/1 episodes succeeded/);
+});
+
+test("without a passed suite, or without a rollout asked for, checks run as often as needed (WF-AI-004)", async () => {
+  for (const [asked, said] of [["Validate the rule-based rollout.", "failed: contracts and manifests"],
+    ["Statically validate all modes.", "all selected test suites passed"], ["Statically validate all modes. Do not run a rollout.", "all selected test suites passed"]]) {
+    const hooks = await gate();
+    await request(hooks, `Add a rule-based mode. ${asked}`);
+    await load(hooks, "ses_a", "i4h-workflow-scene-edit");
+    for (let n = 0; n < 3; n += 1) {
+      const args = { command: "python3 scripts/run_tests.py --suite light" };
+      await hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses_a" }, { args });
+      await hooks["tool.execute.after"]({ tool: "bash", sessionID: "ses_a", args }, { output: said, metadata: { exit: 0 } });
+    }
+  }
 });
 
 test("the record says whether sources changed only during the bake (NVBug 7074730)", () => {

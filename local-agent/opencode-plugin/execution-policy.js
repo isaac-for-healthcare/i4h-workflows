@@ -711,6 +711,15 @@ function rolloutOpen(state) {
   return asksForRollout(state.userText) && !state.sceneLog.some((entry) => entry.tool === "rollout");
 }
 
+// WF-AI-004 at a153c113: told so after each of six checks, the agent linted and ran the passed suite again, then reported
+// the rollout's command as something to try. Once a whole suite has passed, the next check is the rollout.
+function rolloutFirst(command, state) {
+  if (!rolloutOpen(state) || !state.sceneLog.some((entry) => /\brun_tests\.py\b/.test(entry.command) &&
+    entry.seen.some((line) => /^all selected test suites passed/.test(line)))) return false;
+  const tools = sceneEntries(command, "", null).map((entry) => entry.tool);
+  return tools.includes("tests") && !tools.includes("rollout");
+}
+
 // WF-AI-004 at ddbda5ee (NVBug 7184853): a Task written from memory ended 24 runs in a row in a new Python error, one patch
 // after another, until the time was over. How many runs since the last one that simulated an episode ended that way.
 function brokenRuns(log) {
@@ -903,6 +912,10 @@ export async function executionPolicy({ client } = {}) {
         if (!state.privileged.has(command)) throw new Error(
           'i4h execution guard: privileged command requires explicit user authorization. Report the exact command; the user may run it or send I4H authorization: {"privileged_command":"<exact command>"}.');
       }
+      if (rolloutFirst(normalized, state)) throw new Error("i4h execution guard: this call did not run. The test suite has " +
+        "passed in this turn, and the rollout the user asked for has not run. Run it now, before any other test or lint: load " +
+        "i4h-workflow-validate, then ./run.sh <workflow> --<mode> --episodes 1. Report its \"k/N episodes succeeded\" line, " +
+        "whatever it says; if it cannot run here, its error is the result. After it, tests and linters run again.");
       if (isPipeline(normalized)) {
         state.pipelineTurn = true;
         state.pendingAttempt = true;
