@@ -776,33 +776,45 @@ function unwrapped(userText) {
   return text.match(/^\s*"([^"]*)"\s*$/)?.[1] ?? text.match(/^\s*\u201c([^\u201c\u201d]*)\u201d\s*$/)?.[1] ?? text;
 }
 
-// What the user wants a robot to face ("facing the center of the table"): the words that name it, and how far off its
-// front may be. Only a centre is a point; "facing the table" from beside one end is still true well off its middle.
+// What the user tells the agent to make a robot face ("Keep G1 facing the center of the table"): the words that name it,
+// and how far off its front may be. Only a centre is a point; "facing the table" from beside one end is still true well
+// off its middle. An export is refused on this, so only a direct instruction counts, not how the scene is described, and
+// nothing does once a later sentence speaks of a direction in a way this does not read (Greptile on #440).
+const PLACES = /^[^a-z]*(?:(?:please|then|now|also|next|finally|and)\W+)*(?:keep|make|turn|rotate|place|move|stand|put|set|position|orient|point|let|have|ensure|add|face)\b/i;
+const DIRECTION = /\b(?:fac(?:e|es|ed|ing)|turn\w*|rotate[sd]?|rotating|rotation|orient\w*|spin\w*|flip\w*|revers\w*|away|yaw|degrees?|look(?:s|ing)?|point(?:s|ing)?)\b/i;
 export function facingAsked(userText) {
-  for (const clause of unwrapped(userText).split(/[.!;\n]+/)) {
+  let asked = null;
+  // "1 m away" is a distance
+  for (const clause of unwrapped(userText).replace(/\b(c?m|met(?:er|re)s?|feet|ft) away\b/gi, "$1").split(/[.!;\n]+(?!\d)/)) {
+    if (!DIRECTION.test(clause)) continue;
     const at = clause.match(/^(.*?)\bfac(?:e|es|ing)\s+(.*)$/i);
-    if (!at || /\?|\b(?:no|not|never|without|don't|if|how|whether)\b/i.test(clause) || /\b(?:camera|view|light|lamp|image|picture)\b/i.test(at[1])) continue;
-    const named = at[2].split(/,|\b(?:and|then|with|while|so|but|from|at)\b/i)[0].toLowerCase().match(/[a-z0-9]+/g) ?? [];
-    if (named.includes("away")) continue;
-    const words = named.filter((word) => word.length > 2 && !/^(?:the|its|towards?|cent(?:er|re)|middle|edge|side|front|nearest)$/.test(word));
-    if (words.length) return { words, most: named.some((word) => /^(?:cent(?:er|re)|middle)$/.test(word)) ? 30 : 90 };
+    const named = at?.[2].match(/^(.*?)(?=,|\b(?:and|then|with|while|so|but|from|at|before|after|until)\b|$)/i)[0] ?? "";
+    const words = (named.toLowerCase().match(/[a-z0-9]+/g) ?? []);
+    const target = words.filter((word) => word.length > 2 && !/^(?:the|its|towards?|cent(?:er|re)|middle|edge|side|front|nearest)$/.test(word));
+    const plain = at && PLACES.test(clause) && target.length && !DIRECTION.test(named) && !DIRECTION.test(at[2].slice(named.length)) &&
+      !/\?|["`\u201c]|\b(?:no|not|never|without|don't|if|unless|how|whether|when|currently|already)\b/i.test(clause) &&
+      !/\b(?:camera|view|light|lamp|image|picture)\b/i.test(at[1]);
+    asked = plain ? { words: target, most: words.some((word) => /^(?:cent(?:er|re)|middle)$/.test(word)) ? 30 : 90,
+      subject: at[1].toLowerCase().match(/[a-z0-9]+/g) ?? [] } : null;
   }
-  return null;
+  return asked;
 }
 
 // The last measured direction of the robot towards what the user named, from live_scene_edit.py's robot_facing lines.
-// Nothing with two robots: which of them the user meant is not known.
+// Nothing with two robots, or when the sentence also names another asset ("turn the cart to face the table"): what should
+// face it is not known.
 function facing(log, userText) {
   const asked = facingAsked(userText);
-  const last = new Map();
+  const last = new Map(), others = new Set();
   for (const line of asked ? log.flatMap((entry) => entry.lines) : []) {
     const [, prim, asset, off] = line.match(/^robot_facing prim=(\S+) asset=(\S+) off_deg=([\d.]+): /) ?? [];
     if (!prim) continue;
     const name = asset.split("/").at(-1).replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/);
     if (asked.words.some((word) => name.includes(word))) last.set(`${prim} ${asset}`, { prim, line, off: Number(off) });
+    else name.forEach((word) => others.add(word));
   }
   const all = [...last.values()];
-  if (!all.length || new Set(all.map((each) => each.prim)).size > 1) return { lines: [], away: "" };
+  if (!all.length || asked.subject.some((word) => others.has(word) && !asked.words.includes(word)) || new Set(all.map((each) => each.prim)).size > 1) return { lines: [], away: "" };
   return { lines: all.map((each) => each.line), away: all.every((each) => each.off > asked.most) ? all[0].line : "" };
 }
 const TURN = "Turn it with the rotation this line names (set-transform --rotation), or with place-facing --target <asset> " +

@@ -2128,13 +2128,18 @@ test("after a compaction each model request carries the user's current request (
 
 test("what a robot is asked to face is read from the user's words (WF-AI-004)", () => {
   for (const [text, words, most] of [['"Add a table.\n  - Keep G1 upright and facing the center of the table.\n  - Bake."', "table", 30],
-    ["Make G1 face the surgical table and stop.", "surgical table", 90], ["Place it facing towards the centre of the cart, 1 m away", "cart", 30]]) {
+    ["Make G1 face the surgical table and stop.", "surgical table", 90], ["G1 faces the door. Turn G1 to face the table.", "table", 90],
+    ["1. Add a table\n2. Rotate G1 to face the table, 1.5 m from its edge", "table", 90], ["Place it facing towards the centre of the cart, 1 m away", "cart", 30]]) {
     const asked = facingAsked(text);
     assert.equal(asked?.words.join(" ").replace(/^of /, ""), words, text);
     assert.equal(asked.most, most, text);
   }
   for (const text of ["Keep G1 facing away from the table.", "Do not face the table.", "Is G1 facing the table?", "Add a camera facing the table.",
-    "Move G1 to the table.", "Fix the surface.", "", undefined]) assert.equal(facingAsked(text), null, String(text));
+    "Move G1 to the table.", "Fix the surface.", "", undefined,
+    // a description, and a direction that a later instruction replaces (Greptile on #440)
+    "G1 currently faces the table. Turn it 180 degrees to face away from the table and save the scene.", "The robot is facing the table. Save the scene.",
+    "Make G1 face the table. Then turn it by 180 degrees.", "Make G1 face the table, then turn it around.", "Turn G1 from facing the table to facing the cart.",
+    "Keep G1 facing the table until I say so. It should look at the door.", 'The guide says "Keep G1 facing the table".', "When G1 is facing the table, save."]) assert.equal(facingAsked(text), null, String(text));
 });
 
 test("a robot that looks away from what the user named is not exported (WF-AI-004)", async () => {
@@ -2163,7 +2168,8 @@ test("a robot that looks away from what the user named is not exported (WF-AI-00
   assert.match(await record(), /Robot direction, measured: .*off_deg=0\.0.*Unresolved mismatches: none recorded/s);
   // not asked for, not named, no centre asked for, or two robots: nothing is refused and nothing is added
   for (const [text, output] of [["Move G1. Bake all changes.", line("180.0")], [wanted, line("180.0", "/World/envs/env_0/Cart")],
-    ["Make G1 face the table. Bake all changes.", line("60.0")], [wanted, `${line("180.0")}\n${line("90.0", T, "/World/envs/env_0/Second")}`]]) {
+    ["Make G1 face the table. Bake all changes.", line("60.0")],
+    ["Turn the cart to face the center of the table. Bake all changes.", `${line("180.0")}\n${line("20.0", "/World/envs/env_0/Cart")}`], [wanted, `${line("180.0")}\n${line("90.0", T, "/World/envs/env_0/Second")}`]]) {
     const other = await start(text);
     assert.equal(await other.ran(move, output), output, text);
     await other.ran(save, "ok");
