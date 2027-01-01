@@ -326,9 +326,10 @@ export function toolPaths(args) {
 
 // WF-AI-004 at b5ea6986: the agent took the folder above the checkout for the checkout. OpenCode denied every command there,
 // even echo, with a list of its rules, so the agent gave up. Say which path is wrong and which one is meant.
-export function outsideCheckout(args, root) {
+// The folders the user allows are in the config the launcher writes (I4H_AGENT_ALLOWED_DIRS) and names in OPENCODE_CONFIG.
+export function outsideCheckout(args, root, config = process.env.OPENCODE_CONFIG || resolve(root, "local-agent/opencode.json")) {
   let rules = {};
-  try { rules = JSON.parse(readFileSync(resolve(root, "opencode.json"), "utf8")).permission?.external_directory ?? {}; } catch { /* no config: nothing else is allowed */ }
+  try { rules = JSON.parse(readFileSync(config, "utf8")).permission?.external_directory ?? {}; } catch { /* no config: nothing else is allowed */ }
   const allowed = Object.entries(rules).filter(([pattern, rule]) => rule === "allow" && pattern.endsWith("/**")).map(([pattern]) => pattern.slice(0, -3));
   const under = (path, folder) => path === folder || path.startsWith(`${folder}/`);
   const open = (path) => under(path, root) || allowed.some((folder) => under(path, folder));

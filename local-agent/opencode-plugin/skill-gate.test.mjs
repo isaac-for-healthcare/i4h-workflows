@@ -2064,9 +2064,11 @@ test("a call in the folder above the checkout is told where the checkout is (WF-
   const { join } = await import("node:path");
   const { tmpdir } = await import("node:os");
   const above = mkdtempSync(join(tmpdir(), "i4h-above-")), root = join(above, "scratch");
-  mkdirSync(join(root, "tasks"), { recursive: true });
+  for (const folder of ["tasks", "local-agent"]) mkdirSync(join(root, folder), { recursive: true });
   mkdirSync(join(above, "other"));
-  const config = (allowed) => writeFileSync(join(root, "opencode.json"), JSON.stringify({ permission: { external_directory: { "*": "deny", ...allowed } } }));
+  const launcher = process.env.OPENCODE_CONFIG;
+  delete process.env.OPENCODE_CONFIG;
+  const config = (allowed, path = join(root, "local-agent/opencode.json")) => writeFileSync(path, JSON.stringify({ permission: { external_directory: { "*": "deny", ...allowed } } }));
   config({});
   assert.match(outsideCheckout({ command: "echo DONE", workdir: above }, root), /did not run, because .* is outside the checkout, which is .*\/scratch\. Leave workdir out/);
   for (const args of [{ command: `find ${above}/tasks -name '*.yaml' 2>/dev/null` }, { filePath: `${above}/tasks/a.yaml` }])
@@ -2076,6 +2078,11 @@ test("a call in the folder above the checkout is told where the checkout is (WF-
     { command: "nvidia-smi > /dev/null", workdir: "/nonexistent" }, {}]) assert.equal(outsideCheckout(args, root), "", JSON.stringify(args));
   config({ [`${above}/**`]: "allow" });  // the user's own I4H_AGENT_ALLOWED_DIRS
   for (const args of [{ command: "echo DONE", workdir: above }, { filePath: `${above}/tasks/a.yaml` }]) assert.equal(outsideCheckout(args, root), "");
+  // the config the launcher names wins over the file beside it
+  config({}, join(above, "named.json"));
+  process.env.OPENCODE_CONFIG = join(above, "named.json");
+  try { assert.match(outsideCheckout({ command: "echo DONE", workdir: above }, root), /did not run/); }
+  finally { if (launcher === undefined) delete process.env.OPENCODE_CONFIG; else process.env.OPENCODE_CONFIG = launcher; }
 });
 
 test("only a direct instruction to run a rollout holds back other checks (Greptile on #440)", () => {
