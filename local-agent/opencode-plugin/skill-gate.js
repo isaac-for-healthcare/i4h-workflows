@@ -37,6 +37,11 @@ const FIRST_CALL = "[i4h] No repository skill is loaded in this session. If this
 const STAY_ID = "prt_i4h_stay";
 const STAY = "[i4h] This request asks to leave the live session running. When its work is done, reply with the report. Do not " +
   "run bridge.sh stop or stop.sh: a session that is still running is the wanted result, not something to clean up.";
+// WF-AI-004 at a32877b6 (NVBug 7074730): OpenCode summarised the conversation within a turn and went on with its own
+// "Continue if you have next steps". The summary named only earlier requests, so the rollout just asked for was not run.
+const ASKED_ID = "prt_i4h_asked";
+const askedNow = (text) => "[i4h] The conversation was summarised. The user's current request, word for word, is between the lines; " +
+  `finish all of it, whatever the summary says.\n---\n${text.slice(0, 8000)}\n---`;
 const OPEN_ID = "prt_i4h_open";
 const openNow = (scenes) => `[i4h] Open live now: ${scenes.join(", ")}. A live edit goes on in that session: do not start it again while it is open.`;
 // `opencode run` hands the prompt over in double quotes ("Stop all"), so allow quotes around it.
@@ -286,7 +291,10 @@ export const I4hSkillGate = async ({ client, directory = process.cwd() } = {}) =
       const id = message?.info?.sessionID;
       if (!id || stopAll.has(id)) return;
       // WF-AI-078 at 32efe7cd (NVBug 7184853): asked to leave the bridge running, the agent tried four times to stop it.
-      const asked = (message.parts ?? []).filter((part) => part?.type === "text" && !part.synthetic).map((part) => part.text ?? "").join("\n");
+      const own = (message.parts ?? []).filter((part) => part?.type === "text" && !part.synthetic).map((part) => part.text ?? "").join("\n");
+      const asked = own.trim() ? own : await execution.askedNow(id);
+      if (!own.trim() && asked.trim()) message.parts = [...(message.parts ?? []).filter((part) => part?.id !== ASKED_ID),
+        { id: ASKED_ID, sessionID: id, messageID: message.info.id, type: "text", synthetic: true, text: askedNow(asked) }];
       const { stay, bake, stop, source } = userRequest(asked);
       if (stay && !bake && !source) {  // a bake and source work stop the session to open the saved scene
         message.parts = [...message.parts.filter((part) => part?.id !== STAY_ID),

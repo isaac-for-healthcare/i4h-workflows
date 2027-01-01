@@ -9,7 +9,7 @@ import { test } from "node:test";
 
 import { readFileSync } from "node:fs";
 
-import { asksForRollout, asksForSourceChange, bakeWords, checkoutRoot, instructsRollout, outsideCheckout, sceneRecord, sourceDigests, userRequest } from "./execution-policy.js";
+import { asksForRollout, asksForSourceChange, bakeWords, checkoutRoot, facingAsked, instructsRollout, outsideCheckout, sceneRecord, sourceDigests, userRequest } from "./execution-policy.js";
 import { I4hSkillGate } from "./skill-gate.js";
 
 const client = (parents = {}, stored = {}) => ({
@@ -2047,6 +2047,9 @@ test("an asked-for rollout that did not run is named after the tests and in the 
   // The suite has passed: another check waits for the rollout, everything else still runs (WF-AI-004 at a153c113).
   for (const command of ["python3 scripts/run_tests.py --suite light 2>&1 | grep passed", "uvx ruff==0.5.2 check --config pyproject.toml w.yaml",
     "python3 -m pytest arena/tests -q"]) await assert.rejects(ran(command, ""), /did not run\. .*rollout the user asked for has not run\. Run it now/, command);
+  // nor does a closing line stand in for it (a32877b6): "=== Done ===" was the last call of the turn
+  for (const command of ['echo "=== Done ==="', "printf 'a > b\\n'; echo DONE"]) await assert.rejects(ran(command, ""), /did not run\. .*Run it now/, command);
+  await ran('echo "x" > notes.txt', "");
   await ran("cat workflows/hospital-automation-robotics/w.yaml", "scene: w");
   await load(hooks, "ses_a", "i4h-workflow-validate");
   assert.equal(await ran("./run.sh w --rule-based --episodes 1", "0/1 episodes succeeded"), "0/1 episodes succeeded");
@@ -2095,8 +2098,77 @@ test("only a direct instruction to run a rollout holds back other checks (Grepti
     ['The guide says "Run a rollout." Run the light suite.', false], ["The guide says `run a rollout`. Run lint.", false],
     ["> Run a rollout.\nRun the light suite.", false], ["```\nRun a rollout.\n```\nRun lint.", false], ["For example, run a rollout.", false],
     ["Check the rollout code. Run lint.", false], ["Test the rollout script and lint it.", false], ["Check the rollout results.", false],
+    // the README's prompt as a user pastes it: the quotes around the whole message quote nothing (WF-AI-004 at a32877b6)
+    ['"Add these run modes to w:\n  - rule-based\nValidate the rule-based rollout and statically validate all modes."', true],
+    ["\u201cValidate the rule-based rollout.\u201d\n", true], ['"Run a rollout." is in the guide. Run "the light suite"', false],
     ["Do not run a rollout.", false], ["Run the light suite. We run a rollout every week.", false], ["", false], [undefined, false]])
     assert.equal(instructsRollout(text), instructed, String(text));
+});
+
+test("after a compaction each model request carries the user's current request (WF-AI-004)", async () => {
+  const hooks = await gate();
+  await request(hooks, "Add a table.");
+  await request(hooks, "Add a rule-based mode. Validate the rule-based rollout.");
+  const sent = async (parts) => {
+    const messages = [{ info: { role: "user", sessionID: "ses_a", id: "msg_9" }, parts }];
+    await hooks["experimental.chat.messages.transform"]({}, { messages });
+    await hooks["experimental.chat.messages.transform"]({}, { messages });
+    return messages[0].parts.filter((part) => /conversation was summarised/.test(part.text));
+  };
+  const own = [{ type: "text", text: "Continue if you have next steps.", synthetic: true }];
+  const asked = await sent(own);
+  assert.equal(asked.length, 1);  // once, however often the request is sent
+  assert.match(asked[0].text, /finish all of it, whatever the summary says\.\n---\nAdd a rule-based mode\. Validate the rule-based rollout\.\n---$/);
+  assert.equal(asked[0].synthetic, true);  // the plugin never reads it as a new message
+  assert.equal((await sent([{ type: "text", text: "Add a rule-based mode." }])).length, 0);
+  const fresh = [{ info: { role: "user", sessionID: "ses_new", id: "m" }, parts: [{ type: "text", text: "Continue.", synthetic: true }] }];
+  await hooks["experimental.chat.messages.transform"]({}, { messages: fresh });
+  assert.ok(!fresh[0].parts.some((part) => /summarised/.test(part.text)));
+});
+
+test("what a robot is asked to face is read from the user's words (WF-AI-004)", () => {
+  for (const [text, words, most] of [['"Add a table.\n  - Keep G1 upright and facing the center of the table.\n  - Bake."', "table", 30],
+    ["Make G1 face the surgical table and stop.", "surgical table", 90], ["Place it facing towards the centre of the cart, 1 m away", "cart", 30]]) {
+    const asked = facingAsked(text);
+    assert.equal(asked?.words.join(" ").replace(/^of /, ""), words, text);
+    assert.equal(asked.most, most, text);
+  }
+  for (const text of ["Keep G1 facing away from the table.", "Do not face the table.", "Is G1 facing the table?", "Add a camera facing the table.",
+    "Move G1 to the table.", "Fix the surface.", "", undefined]) assert.equal(facingAsked(text), null, String(text));
+});
+
+test("a robot that looks away from what the user named is not exported (WF-AI-004)", async () => {
+  const live = "arena/.venv/bin/python scripts/live_scene_edit.py", R = "/World/envs/env_0/Robot", T = "/World/envs/env_0/SurgicalTable";
+  const line = (off, asset = T, robot = R) => `robot_facing prim=${robot} asset=${asset} off_deg=${off}: --rotation 0,0,180.0 faces its centre`;
+  const start = async (text) => {
+    const hooks = await gate();
+    await request(hooks, text);
+    const ran = async (command, output) => {
+      const result = { output, metadata: { exit: 0 } };
+      await hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses_a" }, { args: { command } });
+      await hooks["tool.execute.after"]({ tool: "bash", sessionID: "ses_a", args: { command } }, result);
+      return result.output;
+    };
+    const record = async () => { const output = { text: "Done." }; await hooks["experimental.text.complete"]({ sessionID: "ses_a" }, output); return output.text; };
+    return { ran, record };
+  };
+  const move = `${live} set-transform --prim-path ${R} --position 2.64,0,0.5`, save = `${live} export-scene --root-path /World/envs/env_0 --output-path runs/w/s.json`;
+  const wanted = "Move G1 2 m from the table. Keep G1 upright and facing the center of the table. Bake all changes and stop.";
+  const { ran, record } = await start(wanted);
+  assert.match(await ran(move, `${line("180.0")}\n${line("10.0", "/World/envs/env_0/Cart")}\nlive_edit_complete prim=${R}`), /\[i4h\] The user asked for a robot that faces it, and it looks elsewhere\. Turn it/);
+  await assert.rejects(ran(save, ""), /this export did not run\. .*faces table, .*off_deg=180\.0: --rotation 0,0,180\.0 faces its centre\. Turn it .*Then export\./);
+  assert.match(await record(), /Robot direction, measured: robot_facing .*Unresolved mismatches: the robot does not face what the user named: robot_facing/s);
+  assert.doesNotMatch(await ran(`${live} set-transform --prim-path ${R} --rotation 0,0,180`, line("0.0")), /looks elsewhere/);
+  await ran(save, "ok");
+  assert.match(await record(), /Robot direction, measured: .*off_deg=0\.0.*Unresolved mismatches: none recorded/s);
+  // not asked for, not named, no centre asked for, or two robots: nothing is refused and nothing is added
+  for (const [text, output] of [["Move G1. Bake all changes.", line("180.0")], [wanted, line("180.0", "/World/envs/env_0/Cart")],
+    ["Make G1 face the table. Bake all changes.", line("60.0")], [wanted, `${line("180.0")}\n${line("90.0", T, "/World/envs/env_0/Second")}`]]) {
+    const other = await start(text);
+    assert.equal(await other.ran(move, output), output, text);
+    await other.ran(save, "ok");
+    assert.match(await other.record(), /Unresolved mismatches: none recorded/, text);
+  }
 });
 
 test("without a passed suite, or without a rollout asked for, checks run as often as needed (WF-AI-004)", async () => {

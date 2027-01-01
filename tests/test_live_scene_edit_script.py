@@ -2128,6 +2128,9 @@ def _run_place_facing(
         def GetPath(self):  # noqa: N802
             return self.path
 
+        def GetChildren(self):  # noqa: N802 - the direction report is tested on a real stage
+            return []
+
     parent = Prim("/World/envs/env_0", parent_at)
     prims = {
         "/World/envs/env_0/Robot": Prim("/World/envs/env_0/Robot", robot_at, parent),
@@ -2162,6 +2165,7 @@ def _run_place_facing(
             ComputeLocalToWorldTransform=lambda time: Matrix(prim.offset), GetLocalTransformation=lambda time: None
         ),
         XformCommonAPI=XformCommonAPI,
+        XformCache=lambda time: SimpleNamespace(GetLocalToWorldTransform=lambda prim: Matrix(prim.offset)),
     )
     stage = SimpleNamespace(GetPrimAtPath=prims.get)
     context = SimpleNamespace(
@@ -2189,6 +2193,7 @@ def _run_place_facing(
             ),
             Usd=SimpleNamespace(TimeCode=SimpleNamespace(Default=lambda: 0)),
             UsdGeom=usd_geom,
+            UsdPhysics=SimpleNamespace(),
         ),
     }
     saved = {name: sys.modules.get(name) for name in stubs}
@@ -2663,6 +2668,41 @@ def test_a_camera_from_the_view_can_be_moved_and_turned(usd_stage, monkeypatch) 
     assert tuple(pose.GetTranslation()) == pytest.approx((1, -2, 3))
     # X by 90 degrees points the camera's -Z along +Y; Z by 30 then turns it towards -X.
     assert tuple(pose.GetRotation().TransformDir(gf.Vec3d(0, 0, -1))) == pytest.approx((-0.5, 0.8660254, 0))
+
+
+def test_an_edit_says_how_far_a_robot_is_turned_from_each_asset(usd_stage, monkeypatch, capsys) -> None:
+    """WF-AI-004 at a32877b6: a G1 moved across the table kept its yaw, looked away, and was baked as facing it."""
+    usd_physics = pytest.importorskip("pxr.UsdPhysics")
+    robot, table = "/World/envs/env_0/Robot", "/World/envs/env_0/SurgicalTable"
+    usd_stage.DefinePrim(robot, "Xform")
+    usd_physics.ArticulationRootAPI.Apply(usd_stage.DefinePrim(f"{robot}/Asset/pelvis", "Xform"))
+    usd_stage.DefinePrim(table, "Xform")
+    usd_stage.DefinePrim(f"{table}/Asset", "Cube")
+    usd_stage.DefinePrim("/World/envs/env_0/RoomCamera", "Camera")
+
+    def said(*argv: str) -> list[str]:
+        _run_on_usd(monkeypatch, usd_stage, _Viewport(), *argv)
+        return [line for line in capsys.readouterr().out.splitlines() if line.startswith("robot_facing")]
+
+    move = ("set-transform", "--prim-path", robot)
+    line = f"robot_facing prim={robot} asset={table} off_deg="
+    assert said(*move, "--position=2.64,0,0.5") == [line + "180.0: --rotation 0,0,180.0 faces its centre"]
+    assert said(*move, "--rotation=0,0,180") == [line + "0.0: --rotation 0,0,180.0 faces its centre"]
+    assert said(*move, "--position=0,-3,0.5", "--rotation=0,0,45") == [
+        line + "45.0: --rotation 0,0,90.0 faces its centre"
+    ]
+    # Moving the asset turns the robot away from it as well; what the edit needs is measured at that time.
+    assert said("set-transform", "--prim-path", table, "--position=3,-3,0") == [
+        line + "45.0: --rotation 0,0,0.0 faces its centre"
+    ]
+    # The rotation to use is the one in the parent's frame.
+    usd_geom = pytest.importorskip("pxr.UsdGeom")
+    usd_geom.XformCommonAPI(usd_stage.GetPrimAtPath("/World/envs/env_0")).SetRotate((0, 0, 90))
+    assert said(*move, "--rotation=0,0,0") == [line + "0.0: --rotation 0,0,0.0 faces its centre"]
+    # Nothing to say without a robot, and nothing that stops the edit of a prim right under the root.
+    usd_stage.RemovePrim(robot)
+    assert said("set-transform", "--prim-path", table, "--position=1,0,0") == []
+    assert said("set-transform", "--prim-path", "/OmniverseKit_Persp", "--position=1,0,0") == []
 
 
 def test_a_rotated_robot_reports_whether_it_still_stands(usd_stage, monkeypatch, capsys) -> None:

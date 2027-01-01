@@ -620,7 +620,7 @@ function movedJoints(log) {
   });
 }
 
-export function sceneRecord(log, skills = [], changed = null, asked = "", early = null, late = null, rolloutAsked = false) {
+export function sceneRecord(log, skills = [], changed = null, asked = "", early = null, late = null, rolloutAsked = false, direction = { lines: [], away: "" }) {
   // A turn that only changed sources (a Task, a run mode) ends with the record too.
   if (!log.some((entry) => !["tests", "rollout"].includes(entry.tool)) && !changed?.length) return "";
   const find = (pattern) => log.flatMap((entry) => entry.lines.filter((line) => pattern.test(line)));
@@ -683,7 +683,7 @@ export function sceneRecord(log, skills = [], changed = null, asked = "", early 
   const checked = new Map(log.filter((entry) => entry.op === "verify-bake" && entry.seen.some((line) => /^verify_bake (?:passed|FAILED) /.test(line)))
     .map((entry) => [entry.prim, entry.seen.filter((line) => /^(?:bake_mismatch|verify_bake FAILED) /.test(line))]));
   const mismatches = [...[...checked.values()].flat(),
-    ...verifyOpen, ...[...tilts.values()].filter((line) => / not upright/.test(line))];
+    ...verifyOpen, ...(direction.away ? [`the robot does not face what the user named: ${direction.away}`] : []), ...[...tilts.values()].filter((line) => / not upright/.test(line))];
   const nothingSaved = !bakes.length && !applied.length && !lastVerify && changed?.length === 0;
   const joints = find(/^(?:joint_positions|configured_joint_positions) \{/);
   const moved = movedJoints(log);
@@ -747,6 +747,7 @@ export function sceneRecord(log, skills = [], changed = null, asked = "", early 
     `- Persisted visual checks (verify-bake --check): ${persistedVisual.length ? persistedVisual.join(" | ") : nothingSaved ? "not applicable, nothing was saved in this turn" : "none in this turn"}.`,
     `- Joints: ${[...joints.slice(-2), ...moved, ...[...savedJoints.values()].flat()].join(" | ") || "none measured in this turn"}.`,
     ...(tilts.size ? [`- Robot stance, measured: ${[...tilts.values()].join(" | ")}.`] : []),
+    ...(direction.lines.length ? [`- Robot direction, measured: ${direction.lines.join(" | ")}.`] : []),
     `- verify-bake: ${verify.length || cutShort.length ? [...verify, ...cutShort].join(" | ") : nothingSaved ? "not applicable, nothing was saved in this turn" : "not run in this turn"}.`,
     `- Dynamic rollout: ${rollouts.length ? rollouts.join("; ") : rolloutAsked ? "NOT run, although the user asked for one: what the robot does is not known" : "none run in this turn"}.`,
     `- Stop: ${[...stopped, ...(running.length ? [`session left running: ${running.join(", ")}`] : [])].join(" | ") || (bridge.length || edits.length ? "no session was stopped in this turn" :
@@ -768,11 +769,50 @@ function rolloutOpen(state) {
   return asksForRollout(state.userText) && !state.sceneLog.some((entry) => entry.tool === "rollout");
 }
 
+// The README prints its prompts in quotes, and a user pastes them that way: a message that is one quoted text is the
+// user's own words. Read as quoted text, the whole request of WF-AI-004 instructed nothing (a32877b6).
+function unwrapped(userText) {
+  const text = String(userText ?? "");
+  return text.match(/^\s*"([^"]*)"\s*$/)?.[1] ?? text.match(/^\s*\u201c([^\u201c\u201d]*)\u201d\s*$/)?.[1] ?? text;
+}
+
+// What the user wants a robot to face ("facing the center of the table"): the words that name it, and how far off its
+// front may be. Only a centre is a point; "facing the table" from beside one end is still true well off its middle.
+export function facingAsked(userText) {
+  for (const clause of unwrapped(userText).split(/[.!;\n]+/)) {
+    const at = clause.match(/^(.*?)\bfac(?:e|es|ing)\s+(.*)$/i);
+    if (!at || /\?|\b(?:no|not|never|without|don't|if|how|whether)\b/i.test(clause) || /\b(?:camera|view|light|lamp|image|picture)\b/i.test(at[1])) continue;
+    const named = at[2].split(/,|\b(?:and|then|with|while|so|but|from|at)\b/i)[0].toLowerCase().match(/[a-z0-9]+/g) ?? [];
+    if (named.includes("away")) continue;
+    const words = named.filter((word) => word.length > 2 && !/^(?:the|its|towards?|cent(?:er|re)|middle|edge|side|front|nearest)$/.test(word));
+    if (words.length) return { words, most: named.some((word) => /^(?:cent(?:er|re)|middle)$/.test(word)) ? 30 : 90 };
+  }
+  return null;
+}
+
+// The last measured direction of the robot towards what the user named, from live_scene_edit.py's robot_facing lines.
+// Nothing with two robots: which of them the user meant is not known.
+function facing(log, userText) {
+  const asked = facingAsked(userText);
+  const last = new Map();
+  for (const line of asked ? log.flatMap((entry) => entry.lines) : []) {
+    const [, prim, asset, off] = line.match(/^robot_facing prim=(\S+) asset=(\S+) off_deg=([\d.]+): /) ?? [];
+    if (!prim) continue;
+    const name = asset.split("/").at(-1).replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/);
+    if (asked.words.some((word) => name.includes(word))) last.set(`${prim} ${asset}`, { prim, line, off: Number(off) });
+  }
+  const all = [...last.values()];
+  if (!all.length || new Set(all.map((each) => each.prim)).size > 1) return { lines: [], away: "" };
+  return { lines: all.map((each) => each.line), away: all.every((each) => each.off > asked.most) ? all[0].line : "" };
+}
+const TURN = "Turn it with the rotation this line names (set-transform --rotation), or with place-facing --target <asset> " +
+  "--edge-distance <metres>; then check its camera again.";
+
 // Refusing a check needs more than a reminder does: the message itself instructs a rollout ("Run a rollout.", "add the mode,
 // then validate the rule-based rollout"). A question, an explanation, a condition, quoted text or a rollout's code, log or
 // results is no such instruction (Greptile on #440).
 export function instructsRollout(userText) {
-  const own = String(userText ?? "").replace(/```[\s\S]*?(?:```|$)|`[^`]*`|"[^"]*"|\u201c[^\u201d]*\u201d|(?<!\w)'[^'\n]*'(?!\w)/g, " QUOTED ")
+  const own = unwrapped(userText).replace(/```[\s\S]*?(?:```|$)|`[^`]*`|"[^"]*"|\u201c[^\u201d]*\u201d|(?<!\w)'[^'\n]*'(?!\w)/g, " QUOTED ")
     .replace(/^\s*>.*$/gm, "").replace(/,?[ \t]*\n[ \t]*(?=[a-z])/g, " ");
   return (own.match(/[^.!?\n;]+[.!?\n;]*/g) ?? []).some((clause) => !clause.includes("?") && asksForRollout(clause) &&
     !/\b(?:explain|describe|tell|show|say|what|why|when|whenever|whether|if|unless|would|could|can|may|might|example|means?|about|document(?:ation)?)\b/i.test(clause) &&
@@ -785,7 +825,11 @@ function rolloutFirst(command, state) {
   if (!instructsRollout(state.userText) || !rolloutOpen(state) || !state.sceneLog.some((entry) => /\brun_tests\.py\b/.test(entry.command) &&
     entry.seen.some((line) => /^all selected test suites passed/.test(line)))) return false;
   const tools = sceneEntries(command, "", null).map((entry) => entry.tool);
-  return tools.includes("tests") && !tools.includes("rollout");
+  // Told so after the passed suite, the agent printed "=== Done ===" with echo and ended its turn (a32877b6).
+  const words = shellCommands(command);
+  const onlyPrints = words.length > 0 && words.every(([name]) => /^(?:echo|printf|true|:)$/.test(name ?? "")) &&
+    !/[<>]/.test(command.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, ""));
+  return (onlyPrints || tools.includes("tests")) && !tools.includes("rollout");
 }
 
 // WF-AI-004 at ddbda5ee (NVBug 7184853): a Task written from memory ended 24 runs in a row in a new Python error, one patch
@@ -1005,6 +1049,11 @@ export async function executionPolicy({ client } = {}) {
         "passed in this turn, and the rollout the user asked for has not run. Run it now, before any other test or lint: load " +
         "i4h-workflow-validate, then ./run.sh <workflow> --<mode> --episodes 1. Report its \"k/N episodes succeeded\" line, " +
         "whatever it says; if it cannot run here, its error is the result. After it, tests and linters run again.");
+      const ops = sceneEntries(normalized, "", null).map((entry) => entry.op);
+      const { away } = facing(state.sceneLog, asker.userText);
+      if (away && ops.includes("export-scene") && !ops.includes("set-transform") && !ops.includes("place-facing"))
+        throw new Error("i4h execution guard: this export did not run. The user asked for a robot that faces " +
+          `${facingAsked(asker.userText).words.join(" ")}, and the last measurement says that it looks elsewhere: ${away}. ${TURN} Then export.`);
       if (isPipeline(normalized)) {
         state.pipelineTurn = true;
         state.pendingAttempt = true;
@@ -1040,6 +1089,9 @@ export async function executionPolicy({ client } = {}) {
           .some((entry) => entry.tool === "tests")) output.output = `${output.output ?? ""}\n[i4h] The user also asked for a ` +
             "rollout, and none has run in this turn. Static tests do not show what the robot does: load " +
             "i4h-workflow-validate, run ./run.sh <workflow> --<mode> --episodes 1, and report its \"k/N episodes succeeded\" line, whatever it says.";
+        const { away } = facing(state.sceneLog, (await userOf(input.sessionID)).userText);
+        if (output && away && String(output.output ?? "").includes(away))
+          output.output += `\n[i4h] The user asked for a robot that faces it, and it looks elsewhere. ${TURN}`;
         // WF-AI-004 at 6247ab44: the agent took the Task out of the scene to end a circular import, and reported the rollout.
         if (output && asksForRollout(state.userText) && /^==> \S+ \[[^\]]+\]: \d+ episode\(s\) ran.*; the scene has no success term/m.test(output.output ?? "") &&
           sceneEntries(input.args?.command, output.output, output.metadata?.exit).some((entry) => entry.tool === "rollout" && !entry.shared))
@@ -1062,7 +1114,7 @@ export async function executionPolicy({ client } = {}) {
     sceneRecordFor: async (sessionID, skills) => {
       const state = await stateFor(sessionID);
       return sceneRecord(state.sceneLog, skills, changedSources(state.sources, home), bakeWords(state.userText), state.early,
-        changedSources(state.verified, home), asksForRollout(state.userText));
+        changedSources(state.verified, home), asksForRollout(state.userText), facing(state.sceneLog, state.userText));
     },
     "experimental.text.complete": async (input, output) => {
       const state = await stateFor(input.sessionID);
@@ -1101,5 +1153,7 @@ export async function executionPolicy({ client } = {}) {
   };
   // For the skill gate, not a hook of OpenCode's: the scenes this conversation baked at the user's current request.
   Object.defineProperty(policy, "bakedNow", { value: async (id) => (await stateFor(id)).baked });
+  // The user's current request, which a compaction can leave out of its summary.
+  Object.defineProperty(policy, "askedNow", { value: async (id) => (await stateFor(id)).userText });
   return policy;
 }

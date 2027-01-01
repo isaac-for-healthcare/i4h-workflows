@@ -277,7 +277,7 @@ bounds = UsdGeom.BBoxCache(
 print("bounds_min=" + str(tuple(bounds.GetMin())))
 print("bounds_max=" + str(tuple(bounds.GetMax())))
 {size_validation}
-""" + (_visible_tail(args.prim_path, steps=args.steps) if finish else "")
+""" + (_facing_tail(args.prim_path) + _visible_tail(args.prim_path, steps=args.steps) if finish else "")
 
 
 def _attached_cameras_code(args: argparse.Namespace, preset) -> str:
@@ -368,8 +368,15 @@ initialize_robot_preview(stage.GetPrimAtPath(path), {args.asset!r})
 """
     asset_code = _add_usd_code(args, finish=not (preset.attached_cameras or robot_pose)) + robot_pose
     if not preset.attached_cameras:
-        return asset_code + (_visible_tail(args.prim_path, steps=args.steps) if robot_pose else "")
-    return asset_code + _attached_cameras_code(args, preset) + _visible_tail(args.prim_path, steps=args.steps)
+        return asset_code + (
+            _facing_tail(args.prim_path) + _visible_tail(args.prim_path, steps=args.steps) if robot_pose else ""
+        )
+    return (
+        asset_code
+        + _facing_tail(args.prim_path)
+        + _attached_cameras_code(args, preset)
+        + _visible_tail(args.prim_path, steps=args.steps)
+    )
 
 
 # Kit-side: set a prim's local translate / XYZ rotation / scale, through XformCommonAPI when its op stack allows it,
@@ -485,6 +492,50 @@ if any(each.HasAPI(UsdPhysics.ArticulationRootAPI) for each in Usd.PrimRange(pri
 """
 
 
+# WF-AI-004 at a32877b6 (NVBug 7184853): a G1 moved to the other side of the table with --position kept its yaw of 0 and
+# looked away from it. Nothing printed said so, and the agent baked it as facing the table. After an edit that places
+# something, print how far each robot (its front is +X, as for place-facing) is turned from each asset beside it.
+ROBOT_FACING = """
+import math
+import omni.usd
+from pxr import Gf, Usd, UsdGeom, UsdPhysics
+def report_robot_facing(stage, path):
+    now = Usd.TimeCode.Default()
+    bounds = UsdGeom.BBoxCache(now, [UsdGeom.Tokens.default_, UsdGeom.Tokens.render], useExtentsHint=True)
+    parent = stage.GetPrimAtPath(path).GetParent()
+    poses = UsdGeom.XformCache(now)  # a parent may have no type
+    to_world = poses.GetLocalToWorldTransform(parent)
+    robots, assets = [], []
+    for child in parent.GetChildren():
+        parts = Usd.PrimRange(child, Usd.TraverseInstanceProxies())
+        if any(each.HasAPI(UsdPhysics.ArticulationRootAPI) for each in parts):
+            robots.append(child)
+        elif not child.IsA(UsdGeom.Camera):
+            box = bounds.ComputeWorldBound(child).ComputeAlignedRange()
+            if not box.IsEmpty():
+                assets.append((str(child.GetPath()), box.GetMidpoint()))
+    for robot in robots:
+        pose = poses.GetLocalToWorldTransform(robot)
+        front, base = pose.TransformDir(Gf.Vec3d(1, 0, 0)).GetNormalized(), pose.ExtractTranslation()
+        if math.hypot(front[0], front[1]) < 0.5:
+            continue
+        for name, middle in assets:
+            away = Gf.Vec3d(middle[0] - base[0], middle[1] - base[1], 0)
+            if away.GetLength() < 0.05:
+                continue
+            turn = math.degrees(math.atan2(away[1], away[0]) - math.atan2(front[1], front[0]))
+            off = abs((turn + 180.0) % 360.0 - 180.0)
+            local = to_world.GetInverse().TransformDir(away)
+            yaw = math.degrees(math.atan2(local[1], local[0]))
+            print("robot_facing prim=" + str(robot.GetPath()) + " asset=" + name + " off_deg=" + str(round(off, 1))
+                  + ": --rotation 0,0," + str(round(yaw, 1) + 0.0) + " faces its centre")
+"""
+
+
+def _facing_tail(path: str) -> str:
+    return f"{ROBOT_FACING}\nreport_robot_facing(omni.usd.get_context().get_stage(), {path!r})\n"
+
+
 def _transform_code(args: argparse.Namespace) -> str:
     if args.position is None and args.rotation is None and args.scale is None:
         raise ValueError("set-transform requires --position, --rotation, or --scale")
@@ -520,6 +571,7 @@ if owner:
           "pose, so export-scene refuses it. Move " + owner + ", or add a room camera with camera-from-view")
 """
         + (ROBOT_TILT if args.rotation is not None else "")
+        + _facing_tail(args.prim_path)
         + _visible_tail(args.prim_path, steps=args.steps)
     )
 
@@ -535,7 +587,8 @@ def _place_facing_code(args: argparse.Namespace) -> str:
         textwrap.dedent(inspect.getsource(function))
         for function in (nearest_rectangle_side, spawn_pose_facing_rectangle)
     )
-    return f"""
+    return (
+        f"""
 import math
 import omni.usd
 from isaacsim.core.experimental.utils import app as app_utils
@@ -580,7 +633,10 @@ check_local_pose(robot, translate=local, rotate_xyz=(0.0, 0.0, yaw_deg))
 print("place_facing side=" + side + " edge_distance_m={args.edge_distance!r} yaw_deg=" + str(round(yaw_deg, 3)))
 print("place_facing base_world=" + str(tuple(round(v, 4) for v in position)) + " rotation_xyzw=" + str(rotation))
 print("place_facing target_center_xy=" + str(center) + " target_half_extents_xy=" + str(half))
-""" + _visible_tail(args.prim_path, steps=args.steps)
+"""
+        + _facing_tail(args.prim_path)
+        + _visible_tail(args.prim_path, steps=args.steps)
+    )
 
 
 def _robot_names() -> dict[str, str]:
