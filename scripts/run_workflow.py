@@ -211,6 +211,12 @@ def _check_mode(workflow: Workflow, mode: str, spec: dict[str, Any]) -> None:
             f"{where} names no policy. Add the class that drives the robot under it, "
             "policy: i4h_arena.policies.<module>.<Class>"
         )
+    # WF-AI-004 at b5ea6986 (NVBug 7184853): a walking task got HoldPolicy as rule-based, and 0/1 was "expected".
+    if mode not in (*BUILTIN_MODES, "teleop") and spec["policy"] == HOLD_POLICY:
+        raise UsageError(
+            f"{where} names HoldPolicy, which only holds the robot still: ./run.sh {workflow.name} does that without a "
+            "mode. Write a PolicyBase in arena/i4h_arena/policies/ that performs the task, and name it here"
+        )
     server = spec.get("server")
     if "server" in spec and not (
         isinstance(server, dict)

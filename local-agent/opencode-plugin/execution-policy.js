@@ -324,6 +324,28 @@ export function toolPaths(args) {
   return paths.filter((path) => typeof path === "string");
 }
 
+// WF-AI-004 at b5ea6986: the agent took the folder above the checkout for the checkout. OpenCode denied every command there,
+// even echo, with a list of its rules, so the agent gave up. Say which path is wrong and which one is meant.
+export function outsideCheckout(args, root) {
+  let rules = {};
+  try { rules = JSON.parse(readFileSync(resolve(root, "opencode.json"), "utf8")).permission?.external_directory ?? {}; } catch { /* no config: nothing else is allowed */ }
+  const allowed = Object.entries(rules).filter(([pattern, rule]) => rule === "allow" && pattern.endsWith("/**")).map(([pattern]) => pattern.slice(0, -3));
+  const under = (path, folder) => path === folder || path.startsWith(`${folder}/`);
+  const open = (path) => under(path, root) || allowed.some((folder) => under(path, folder));
+  const parent = dirname(root);
+  const meant = (path) => {  // <folder above>/tasks/x for <checkout>/tasks/x
+    const rest = path.startsWith(`${parent}/`) ? path.slice(parent.length + 1) : "";
+    const top = rest.split("/")[0];
+    return top && !existsSync(resolve(parent, top)) && existsSync(resolve(root, top)) ? resolve(root, rest) : "";
+  };
+  const paths = [...toolPaths(args), ...(String(args.command ?? "").match(/\/[^\s"'`;|&<>()$*?]+/g) ?? [])].map(String).filter((path) => path.startsWith("/") && !open(path));
+  const wrong = paths.find(meant);
+  const folder = args.workdir ? resolve(root, args.workdir) : root;
+  const above = !open(folder) && under(root, folder);
+  if (!wrong && !above) return "";
+  return `i4h execution guard: this call did not run, because ${wrong ?? folder} is outside the checkout, which is ${root}. ` +
+    (wrong ? `Use ${meant(wrong)}. ` : "") + "Leave workdir out: every command starts in the checkout.";
+}
 function grant(text, state) {
   // Exact user directives avoid guessing intent from keywords, negatives,
   // pasted examples or the task mixture. Tool/model quotes cannot grant rights.
@@ -933,6 +955,8 @@ export async function executionPolicy({ client } = {}) {
         throw new Error("i4h execution guard: visual-check evidence is written only by scripts/live_scene_edit.py " +
           "(capture-camera/capture-viewport --check, verify-bake --check); a hand-written record is not a check. " +
           "If no capture works, report that visual validation could not run.");
+      const stray = outsideCheckout(args, resolve(home));
+      if (stray) throw new Error(stray);
       const root = checkoutRoot(args.workdir ?? state.evidence.cwd, home);
       if (["edit", "write", "patch", "apply_patch", "multiedit"].includes(input.tool)) {
         const refusal = sceneSourceRefusal(toolPaths(args), root, turn, args);

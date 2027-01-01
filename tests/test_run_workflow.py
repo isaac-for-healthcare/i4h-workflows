@@ -118,6 +118,7 @@ def test_a_declaration_names_what_exists(name: str) -> None:
     assert "--presets" not in workflow.launcher_args, f"{name}: declare presets: [...] instead"
     scene_sources = "".join(path.read_text() for path in (ROOT / "arena" / "i4h_arena" / "scenes").glob("*.py"))
     for mode, spec in workflow.modes.items():
+        run_workflow._check_mode(workflow, mode, spec)
         policy = spec.get("policy", "")
         if policy.startswith("i4h_arena."):
             module, _, cls = policy.rpartition(".")
@@ -168,6 +169,7 @@ def test_a_malformed_declaration_is_named_not_a_traceback(tmp_path, text: str, m
     [
         ("rule-based", {}, "names no policy.*policy: i4h_arena.policies.<module>.<Class>"),
         ("rule-based", {"policy": {"a": 1}}, "names no policy"),
+        ("rule-based", {"policy": run_workflow.HOLD_POLICY}, r"HoldPolicy, which only holds .* that performs the task"),
         ("rule-based", {"args": None}, r"args is a list, such as args: \[a, b\]"),
         (
             "policy",
