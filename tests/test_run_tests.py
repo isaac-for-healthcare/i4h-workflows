@@ -225,6 +225,52 @@ def _record_suite_runs(monkeypatch, root: Path) -> list[str]:
     return projects
 
 
+def test_the_end_of_a_failed_run_names_the_failed_tests(tmp_path, monkeypatch, capsys) -> None:
+    """WF-AI-004 (NVBug 7184853): "failed: contracts and manifests" was all that a tail of the output showed."""
+
+    def fake(argv: list[str], *, timeout: int) -> subprocess.CompletedProcess[str]:
+        report = Path(argv[-1].removeprefix("--junitxml="))
+        report.write_text(
+            '<testsuites><testsuite><testcase classname="tests.test_a" name="test_ok"/>'
+            '<testcase classname="tests.test_a" name="test_b[x]"><failure message="AssertionError: add x&#10;0"/>'
+            "</testcase></testsuite></testsuites>"
+        )
+        return subprocess.CompletedProcess(argv, 1)
+
+    (tmp_path / run_tests.SUITES["arena"][0].requires_checkout).mkdir(parents=True)
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_a.py").touch()
+    _record_suite_runs(monkeypatch, tmp_path)
+    monkeypatch.setattr(run_tests, "_run_command", fake)
+    assert run_tests.main() == 1
+    said = capsys.readouterr().err.splitlines()
+    assert "failed test: tests/test_a.py::test_b[x]: AssertionError: add x" in said
+    assert said[-1] == "failed: IsaacLab Arena"
+    assert run_tests._failed_tests(tmp_path / "none.xml") == []
+
+
+def test_a_failed_test_is_named_as_pytest_takes_it(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(run_tests, "ROOT", tmp_path)
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_a.py").write_text(
+        "class TestB:\n    def test_c(self):\n        assert 0\n\n\ndef test_d():\n    assert 0\n"
+    )
+    pytest_run = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+    subprocess.run([*pytest_run, "--junitxml=r.xml", "tests"], cwd=tmp_path, capture_output=True)
+    named = [line.split(": ")[0] for line in run_tests._failed_tests(tmp_path / "r.xml")]
+    assert named == ["tests/test_a.py::TestB::test_c", "tests/test_a.py::test_d"]
+    # a project with a pytest root of its own names its tests from there
+    (tmp_path / "tools/mimic/tests").mkdir(parents=True)
+    (tmp_path / "tools/mimic/tests/test_e.py").touch()
+    (tmp_path / "own.xml").write_text(
+        '<testsuite><testcase classname="tests.test_e" name="test_f"><failure message="no"/></testcase></testsuite>'
+    )
+    own = run_tests._failed_tests(tmp_path / "own.xml", ("tools/mimic/tests",))
+    assert own == ["tools/mimic/tests/test_e.py::test_f: no"]
+    again = subprocess.run([*pytest_run, *named], cwd=tmp_path, capture_output=True, text=True)
+    assert "2 failed" in again.stdout, again.stdout
+
+
 def test_a_suite_is_skipped_without_its_component_checkout(tmp_path, monkeypatch, capsys) -> None:
     projects = _record_suite_runs(monkeypatch, tmp_path)
 
@@ -603,3 +649,13 @@ def test_timeout_without_proc_kills_the_command_as_before(monkeypatch) -> None:
     assert run_tests._run_command([sys.executable, "-c", "import time; time.sleep(600)"], timeout=2) is None
     assert time.monotonic() - begun < 5
     assert started[0].poll() is not None
+
+
+def test_no_gr00t_test_run_rewrites_the_tracked_lock() -> None:
+    """WF-AI-053 on DGX Spark: the light suite left tasks/gr00t_n17/uv.lock modified after a live-only request."""
+    commands = [c for suite in run_tests.SUITES.values() for c in suite if c.project.startswith("tasks/gr00t_")]
+    assert commands
+    for command in commands:
+        for coverage in (False, True):
+            argv = command.argv(coverage=coverage)
+            assert "--frozen" in argv[: argv.index("pytest")]

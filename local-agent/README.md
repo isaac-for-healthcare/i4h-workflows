@@ -9,7 +9,7 @@ Run this repository's root-level i4h workflow skills with a local SGLang model s
   - Needs one Blackwell GPU with 96 GB or more.
   - SGLang runs on GPU 1 when the host has one, otherwise on GPU 0, and reserves 85% of that GPU for the weights and a 256K-token cache, but at most 82 GiB (`I4H_AGENT_GPU_MEM_CAP_GIB`), what 85% of a 96 GB GPU is. A larger GPU keeps the rest for the skills. An `I4H_AGENT_GPU_UTIL` you set is used as is.
   - On a single-GPU workstation, Isaac Sim cannot share that GPU at the defaults. Use the `nvidia-hosted` profile, or lower `I4H_AGENT_GPU_UTIL` and the context (`I4H_AGENT_MAX_MODEL_LEN`).
-- DGX Spark (GB10) is detected and uses `nemotron-3.5-lightning-dgx-spark-bf16`. `nemotron-3.5-lightning-nvfp4` is the lower-memory option there.
+- DGX Spark (GB10) is detected and uses `nemotron-3.5-lightning-dgx-spark-bf16`. `nemotron-3.5-lightning-nvfp4` has the smaller weights there. Both reserve 68% of the memory the model shares with Isaac Sim, about 82 GiB, which leaves about 35 GB for the simulator. If Isaac Sim still cannot create its GPU device, lower `I4H_AGENT_GPU_UTIL` and the context (`I4H_AGENT_MAX_MODEL_LEN`).
 - DGX Station (GB300) is not detected separately and gets the default profile, which picks GPU index 1 if a second GPU is present. Set `I4H_AGENT_GPU` to the GB300's index. On a Station whose only GPU is the GB300, the server and the skills share it, and the cap leaves the skills about 170 GB.
 - The profiles on this page are the tested local models.
 
@@ -38,7 +38,7 @@ To run a single prompt:
 ./local-agent/run.sh agent "run i4h-workflow-setup"
 ```
 
-[Nemotron 3.5 Lightning NVFP4](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4) is an optional lower-memory mode for DGX Spark:
+[Nemotron 3.5 Lightning NVFP4](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4) has smaller, quantized weights and is an option for DGX Spark:
 
 ```bash
 I4H_AGENT_PROFILE=nemotron-3.5-lightning-nvfp4 ./local-agent/run.sh start
@@ -52,9 +52,13 @@ Agent shell commands share one tmux-backed session, so working-directory changes
 
 The shell adapter (`tmux-shell.sh`) refuses some commands before they run: git commands that discard uncommitted changes, stopping processes by name (`pkill`, `killall`, `kill $(pgrep ...)`; stop with `./local-agent/bridge.sh stop <scene>`, `./stop.sh <workflow>` or `kill <pid>`), and, while a live scene session from `bridge.sh start` is open, the bake steps `live_scene_edit.py export-scene` and `authoring_info.py snapshot` until `./local-agent/bridge.sh bake <scene> "<request>"` has recorded a quote of the user asking to bake, save or persist. One record covers one bake: a successful snapshot step uses it up, so baking edits made after it needs a new request, and a failed export or snapshot leaves it for the retry.
 Under the Local Agent, `authoring_info.py snapshot` refuses an export older than the last live edit, so a snapshot of an earlier bake's `live_scene.json` after a refused export fails too.
+While a recorded bake has no snapshot, the first `bridge.sh stop` under the Local Agent is refused and names the two missing commands; a repeated stop runs and says that the live edits were discarded, if the user asked to stop.
+A stop that would lose unsaved edits is refused until the user's message asks for it ("Stop the bridge."); so is a second stop on one request while newer edits are unsaved.
+`user_request.py` reads the user's message for the bridge and the OpenCode plugin alike. Only a plain instruction counts: "Save the scene.", "Bake all changes and stop.", "Stop the bridge.", "Add a rule-based task to my_workflow." A question, a remark, a robot told to stop or a file to save allows nothing; the agent then reports the live result and the user can give the instruction.
 `bridge.sh start` and `stop` clear the record, and `bake` keeps a copy in the run directory as `bake_request.txt`.
 
-The agent config loads `opencode-plugin/skill-gate.js`. A session must load a repository skill before file or shell tools run. General `i4h-workflow` orientation permits inspection but does not satisfy operation prerequisites: scene tools and owning source edits require `i4h-workflow-scene-edit`; the pipeline requires `i4h-workflow-e2e`. Multiple skills coexist. Completed loads survive resume; compaction requires reloading. Children inherit completed parent loads rather than receiving an unconditional exemption. The exact `Stop all` request retains its stop exception. `I4H_AGENT_SKILL_GATE=0` disables skill prerequisites, while execution authorization and evidence guards remain active.
+The agent config loads `opencode-plugin/skill-gate.js`. A session must load a repository skill before file or shell tools run. Until one is loaded, each request to the model carries a line that says so. A first load of the general `i4h-workflow` skill is answered once with the routing table, so a request with a row of its own loads that row's skill; the repeated call runs. General `i4h-workflow` orientation permits inspection but does not satisfy operation prerequisites: scene tools and owning source edits require `i4h-workflow-scene-edit`; the pipeline requires `i4h-workflow-e2e`. Multiple skills coexist. Completed loads survive resume; compaction requires reloading. Children inherit completed parent loads rather than receiving an unconditional exemption.
+The exact `Stop all` request retains its stop exception. `I4H_AGENT_SKILL_GATE=0` disables skill prerequisites, while execution authorization and evidence guards remain active.
 
 The execution guard refuses unrequested privileged commands, ungranted e2e skips, recursive deletion, run relocation and file-tool rewriting of run artifacts. It does not infer permission from task keywords. A user can send `I4H authorization: {"privileged_command":"<exact shell command>"}` for one privileged command or `I4H authorization: {"skip_stages":["mimic","visualize"]}` to select omitted stages. Only actual, nonsynthetic user ingress grants permission. Never have the model manufacture a grant. Stage grants persist across resume and compaction; privileged grants are consumed once and not inherited by children.
 
@@ -62,7 +66,11 @@ The maintained e2e driver additionally checks Local Agent skip flags against the
 
 The shell bake quote is still a separate, model-written receipt; it is not proof of what the user asked. The model writes the quote and the shell cannot see the user's messages: `bridge.sh bake` only checks that the quote contains bake, save or persist with no negation such as "don't" just before it. Source edits are subject to the plugin prerequisites. These omission guards are not an OS sandbox against arbitrary interpreters or code running with the same user permissions.
 
-Under the Local Agent, `live_scene_edit.py export-scene` also needs a capture in the run directory that `capture-camera` or `capture-viewport` checked with `--check "<rubric>"`, which runs `vlcheck.py` and records its verdict or that the check was deferred.
+The plugin also refuses a direct write to an existing scene's class, manifest or `assets/<scene>.py` when the user's message asks only for a live edit, whether or not a live session is open. It decides that from the words of the message (bake, save, source, offline and similar), so it can refuse a source change that was meant: ask for the source change explicitly.
+
+Under the Local Agent, `live_scene_edit.py export-scene` also needs a capture in the run directory that `capture-camera` or `capture-viewport` checked with `--check "<rubric>"`, which runs `vlcheck.py` and records its verdict or that the check was deferred. `vlcheck.py` allows 2048 reply tokens, reasoning included, and asks again with twice as many when the model reaches the limit before its answer.
+
+The capture helper records the image digest and the check it performed. Export and bake verification reject records the helper did not write, records whose image or contents changed, and checks from another run; the execution guard refuses file-tool and ordinary shell writes to those records. If every fresh check is deferred, export runs the latest check again; if the vision model is still unavailable, report visual validation as deferred. A deferred check cannot establish a verified bake.
 
 ## Long sessions and the context window
 

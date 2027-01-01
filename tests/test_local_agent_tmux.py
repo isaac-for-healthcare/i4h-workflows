@@ -584,6 +584,34 @@ def test_failed_bake_can_retry_without_another_request(tmp_path, bake_session, f
     assert (state / "my_workflow.baked").read_text() == "Save that too.\n"
 
 
+def test_a_dropped_first_character_does_not_lose_the_bake_receipt(tmp_path, bake_session):
+    # After Ctrl-C bash can drop the first character typed next. The command then ran without its receipt and the
+    # request stayed open for a second bake. This tmux always drops it from the line that runs a command.
+    state, command, env = bake_session
+    fake = tmp_path / "bin" / "tmux"
+    fake.parent.mkdir()
+    fake.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [[ $1 == send-keys && ${5:-} == Enter && $4 == *local-agent-tmux.*/*.sh* ]]; then\n'
+        f'    exec {shlex.quote(shutil.which("tmux"))} send-keys -t "$3" "${{4:1}}" Enter\n'
+        "fi\n"
+        f'exec {shlex.quote(shutil.which("tmux"))} "$@"\n'
+    )
+    fake.chmod(0o755)
+    result = _bake_command(command, env | {"PATH": f"{fake.parent}{os.pathsep}{env['PATH']}"})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not (state / "my_workflow.bake").exists()
+    assert (state / "my_workflow.baked").read_text() == "Bake it.\n"
+
+
+def test_each_command_gets_the_message_it_answers(bake_session):
+    # The pane outlives a call: the next command must not keep the previous conversation's message (NVBug 7184853).
+    _, _, env = bake_session
+    show = 'echo "message=[${I4H_USER_MESSAGE:-}]"'
+    for named in ("ab12", "cd34", ""):
+        assert f"message=[{named or 'none'}]" in _bake_command(show, env | {"I4H_USER_MESSAGE": named}).stdout
+
+
 def test_successful_snapshot_consumes_request_even_if_a_later_command_fails(bake_session):
     state, command, env = bake_session
     result = _bake_command(command + "; false", env)
@@ -595,9 +623,13 @@ def test_successful_snapshot_consumes_request_even_if_a_later_command_fails(bake
 def test_queued_snapshot_checks_authorization_after_acquiring_the_lock(tmp_path, bake_session):
     state, command, env = bake_session
     (state / "my_workflow.bake").unlink()
+    (state / "messages").mkdir(exist_ok=True)
+    (state / "messages/ab12.txt").write_text("Bake it.\n")  # the plugin records the user's message (NVBug 7083316)
+    env = env | {"I4H_USER_MESSAGE": "ab12"}
     agent = tmp_path / "local-agent"
     agent.mkdir()
-    shutil.copy2(ROOT / "local-agent/bridge.sh", agent / "bridge.sh")
+    for name in ("bridge.sh", "user_request.py"):
+        shutil.copy2(ROOT / "local-agent" / name, agent / name)
     started, release = tmp_path / "started", tmp_path / "release"
     authorize = shlex.join(["bash", str(agent / "bridge.sh"), "bake", "my_workflow", "Bake it."])
     holder = (
@@ -644,3 +676,26 @@ def test_queued_snapshot_checks_authorization_after_acquiring_the_lock(tmp_path,
         first.communicate(timeout=10)
         if second is not None:
             second.communicate(timeout=10)
+
+
+def test_a_slow_pane_runs_a_repeated_line_once(tmp_path, bake_session):
+    """The adapter types a line again when the pane has not started it: a pane that was only slow then has both."""
+    _, _, env = bake_session
+    fake = tmp_path / "bin" / "tmux"
+    fake.parent.mkdir()
+    real = shlex.quote(shutil.which("tmux"))
+    fake.write_text(
+        "#!/usr/bin/env bash\n"
+        "if [[ $1 == send-keys && ${5:-} == Enter && $4 == *local-agent-tmux.*/run.* ]]; then\n"
+        f'    {real} send-keys -t "$3" "$4" Enter\n'
+        "fi\n"
+        f'exec {real} "$@"\n'
+    )
+    fake.chmod(0o755)
+    count = tmp_path / "count"
+    result = _bake_command(
+        f"echo ran >> {shlex.quote(str(count))}; sleep .3", env | {"PATH": f"{fake.parent}{os.pathsep}{env['PATH']}"}
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    time.sleep(0.5)
+    assert count.read_text() == "ran\n"

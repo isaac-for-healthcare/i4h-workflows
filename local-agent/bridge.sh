@@ -26,12 +26,25 @@ validate_workflow() {
 }
 
 pid_file() { printf '%s/%s.pid\n' "$STATE_DIR" "$1"; }
+# Holds the scene from its launch until its pose is reset and its timeline paused. The Local Agent's shell ended a start
+# after 120 s; Kit went on alone with physics running, status said ready, and the bake the user asked for could not be
+# exported (NVBug 7184853, WF-AI-023). While it is there the scene is not ready, and another start finishes the work.
+preparing_file() { printf '%s/%s.preparing\n' "$STATE_DIR" "$1"; }
 run_file() { printf '%s/%s.run-dir\n' "$STATE_DIR" "$1"; }
 # Present while the model has quoted the user asking to bake, save or persist this session's live edits; the
 # Local Agent's shell adapter refuses the bake steps of an open live session without it and, once a snapshot
 # step has succeeded, renames it to <scene>.baked so the next bake needs a new request (NVBug 7083316).
 bake_file() { printf '%s/%s.bake\n' "$STATE_DIR" "$1"; }
+# Present once a stop was refused because the recorded bake had not been taken; the next stop goes ahead.
+stop_asked_file() { printf '%s/%s.stop-asked\n' "$STATE_DIR" "$1"; }
+# The user message whose stop request the scene's last stop answered.
+stopped_file() { printf '%s/%s.stop-message\n' "$STATE_DIR" "$1"; }
+apply_file() { printf '%s/%s.apply\n' "$STATE_DIR" "$1"; }
+applied_file() { printf '%s/%s.applied\n' "$STATE_DIR" "$1"; }
 baked_file() { printf '%s/%s.baked\n' "$STATE_DIR" "$1"; }
+# The user message (as the plugin numbered it) that authorized the scene's newest bake.
+spent_file() { printf '%s/%s.bake-spent\n' "$STATE_DIR" "$1"; }
+message_file() { printf '%s/%s.bake-message\n' "$STATE_DIR" "$1"; }
 # The run directory of the scene's newest bake while no verify-bake has finished for it. verify-bake runs in the
 # reopened session, which is a session of its own, so the start after that one no longer finds the bake as the
 # previous run directory (NVBug 7184853).
@@ -76,11 +89,17 @@ raise SystemExit(0 if ready else 1)
 PYCODE
 }
 
+# When the launcher started (clock ticks since boot): the kernel may give its PID to another process once it is gone, and
+# "continue the interrupted start" would then wait for, and stop, that process.
+start_file() { printf '%s/%s.pid-start\n' "$STATE_DIR" "$1"; }
+process_start() { sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20 || true; }  # nothing once it is gone
 managed_pid() {
-    local file
+    local file pid
     file="$(pid_file "$1")"
     [[ -s "$file" ]] || return 1
-    cat "$file"
+    pid="$(cat "$file")"
+    [[ ! -s "$(start_file "$1")" || "$(cat "$(start_file "$1")")" == "$(process_start "$pid")" ]] || return 1
+    printf '%s\n' "$pid"
 }
 
 default_run_dir() {
@@ -113,18 +132,26 @@ env_ready() {
 }
 
 start_bridge() {
-    local workflow="$1" requested_run_dir="${2:-}" pid run_dir log deadline bridge_lock readiness previous unverified
-    local bake_dir
+    local workflow="$1" requested_run_dir="${2:-}" pid run_dir log bridge_lock readiness previous
     shift 2 || shift $#
     validate_workflow "$workflow"
     exec {bridge_lock}>"$STATE_DIR/$workflow.start.lock"
     flock -n "$bridge_lock" || { echo "bridge: $workflow startup already in progress" >&2; exit 1; }
     if pid="$(managed_pid "$workflow")" && kill -0 "$pid" 2>/dev/null; then
-        echo "bridge: $workflow already managed by pid $pid" >&2
+        if [[ -e "$(preparing_file "$workflow")" ]]; then
+            run_dir="$(cat "$(run_file "$workflow")")"
+            echo "[bridge] continuing the interrupted start of scene=$workflow pid=$pid"
+            echo "RUN_DIR=$run_dir"
+            await_ready "$workflow" "$pid" "$run_dir"
+            return
+        fi
+        echo "bridge: $workflow already managed by pid $pid; it still shows the session's live scene. To reopen the" \
+            "scene from its sources, run ./local-agent/bridge.sh stop $workflow first" >&2
         exit 1
     fi
+    check_start_asked "$workflow" || exit 1
     # A new session starts live-only, whatever an earlier session was allowed to bake.
-    rm -f "$(bake_file "$workflow")" "$(baked_file "$workflow")"
+    rm -f "$(bake_file "$workflow")" "$(baked_file "$workflow")" "$(stop_asked_file "$workflow")"
     readiness=0
     port_ready || readiness=$?
     if [[ "$readiness" == 2 ]]; then exit 1; fi
@@ -139,6 +166,13 @@ start_bridge() {
             "$ROOT/runs/$workflow"/*) ;;
             *) echo "bridge: run directory must be under $ROOT/runs/$workflow/" >&2; exit 2 ;;
         esac
+        # WF-AI-078 at f2dace5e (NVBug 7184853): the reopened session wrote its log and state over those of the bake.
+        if has_bake "$run_dir"; then
+            echo "bridge: $run_dir holds the bake of $workflow and its evidence; a session started there would write over it." \
+                "Run ./local-agent/bridge.sh start $workflow without a directory: it makes a new one. verify-bake still takes" \
+                "--snapshot $run_dir/live_scene.json" >&2
+            exit 2
+        fi
     else
         run_dir="$(default_run_dir "$workflow")"
     fi
@@ -146,27 +180,64 @@ start_bridge() {
     log="$run_dir/local-agent-live.log"
     previous="$(cat "$(run_file "$workflow")" 2>/dev/null || true)"
     # The bake to verify: the previous session's when it baked, else the one an earlier start kept.
-    if has_bake "$previous"; then
-        bake_dir="$previous"
-        echo "$bake_dir" > "$(unverified_file "$workflow")"
-    else
-        bake_dir="$(cat "$(unverified_file "$workflow")" 2>/dev/null || true)"
-    fi
+    if has_bake "$previous"; then echo "$previous" > "$(unverified_file "$workflow")"; fi
     echo "$run_dir" > "$(run_file "$workflow")"
+    # A grant to apply the last snapshot stays valid until this launch, so a start that fails before it loses nothing.
+    # The message whose bake was applied stays used up in the new session, and an older export is no bake of this one.
+    [[ ! -s "$(applied_file "$workflow")" ]] || cp -f "$(message_file "$workflow")" "$(spent_file "$workflow")" 2>/dev/null || true
+    rm -f "$(apply_file "$workflow")" "$(applied_file "$workflow")" "$STATE_DIR/$workflow.export"
     # run.sh --live holds the robot still, keeps the episode as long as the session so a
     # reset never undoes an edit, and opens Isaac Sim's Python server.
-    setsid "$ROOT/run.sh" "$workflow" --live --run-dir "$run_dir" "$@" >"$log" 2>&1 {bridge_lock}>&- &
+    : > "$(preparing_file "$workflow")"
+    # Its physics waits from the first step on: a saved layout may collide, and those steps came before the pause below.
+    I4H_LIVE_START_PAUSED=1 setsid "$ROOT/run.sh" "$workflow" --live --run-dir "$run_dir" "$@" >"$log" 2>&1 {bridge_lock}>&- &
     pid=$!
+    process_start "$pid" > "$(start_file "$workflow")"
     echo "$pid" > "$(pid_file "$workflow")"
     echo "[bridge] launching scene=$workflow pid=$pid"
     echo "RUN_DIR=$run_dir"
+    await_ready "$workflow" "$pid" "$run_dir"
+}
 
+# WF-AI-053 at ca375081: the user's whole message was "Stop."; the agent stopped the scene and opened it again. Once this
+# message's stop has run, the scene opens again only for the comparison a bake still needs. A message that asks for more than the stop is not held to that.
+check_start_asked() {
+    local workflow="$1" asked bake_dir
+    [[ "${I4H_LOCAL_AGENT:-}" == "1" && -s "$(stopped_file "$workflow")" ]] || return 0
+    cmp -s "$USER_MESSAGE.id" "$(stopped_file "$workflow")" || return 0
+    asked="$(user_request only_stop)" || return 0
+    [[ -n "$asked" ]] || return 0
+    has_bake "$(cat "$(run_file "$workflow")" 2>/dev/null || true)" && return 0
+    bake_dir="$(cat "$(unverified_file "$workflow")" 2>/dev/null || true)"
+    if has_bake "$bake_dir" && [[ -n "$(bake_unverified "$bake_dir")" ]]; then return 0; fi
+    echo "bridge: $workflow was not started: the user asked to stop it, and it is stopped. Say so in your reply; the user can" \
+        "ask to open it again." >&2
+    return 1
+}
+
+# Wait for the launched scene, reset it into its saved pose and pause it, then announce READY.
+await_ready() {
+    local workflow="$1" pid="$2" run_dir="$3" log deadline readiness bake_dir unverified
+    log="$run_dir/local-agent-live.log"
+    bake_dir="$(cat "$(unverified_file "$workflow")" 2>/dev/null || true)"
     deadline=$((SECONDS + STARTUP_TIMEOUT))
     while ((SECONDS < deadline)); do
         if ! kill -0 "$pid" 2>/dev/null; then
             echo "[bridge] FAILED before ready; see $log" >&2
             tail -80 "$log" >&2 || true
-            rm -f "$(pid_file "$workflow")"
+            rm -f "$(pid_file "$workflow")" "$(start_file "$workflow")" "$(preparing_file "$workflow")"
+            exit 1
+        fi
+        # Without a GPU device Kit opens a dialog and waits for a click that never comes, so the start only ended at
+        # the timeout, 15 minutes later, and the agent tried setup.sh and more starts (NVBug 7083316, DGX Spark).
+        if grep -qF "Failed to create any GPU devices" "$log"; then
+            echo "[bridge] FAILED: Isaac Sim could not create a GPU device; see $log" >&2
+            grep -E "cudaErrorMemoryAllocation|Free Memory:" "$log" | tail -2 >&2 || true
+            echo "[bridge] Usually the GPU's memory is full, often because the local model server shares the GPU. The" \
+                "scene and the environments are fine: do not run setup.sh or edit sources, and another start fails the" \
+                "same way until memory is free. Tell the user that no live session could start and why, and that" \
+                "local-agent/README.md (Requirements) lists the settings that use less GPU memory." >&2
+            stop_bridge "$workflow" || true
             exit 1
         fi
         readiness=0
@@ -192,6 +263,7 @@ sys.exit(0 if response.get("status") == "ok" and response.get("output", "").stri
                 stop_bridge "$workflow" || true
                 return 1
             fi
+            rm -f "$(preparing_file "$workflow")"
             echo "[bridge] READY — 127.0.0.1:$PORT (timeline paused)"
             echo "[bridge] follow skills/i4h-workflow-scene-edit: one live_scene_edit.py operation per edit, check what" \
                 "it shows with capture-camera --check '<rubric>', bake only when the user asks (bridge.sh bake)"
@@ -215,25 +287,158 @@ sys.exit(0 if response.get("status") == "ok" and response.get("output", "").stri
     exit 1
 }
 
-status_bridge() {
-    local workflow="$1" pid
-    validate_workflow "$workflow"
-    if pid="$(managed_pid "$workflow")" && kill -0 "$pid" 2>/dev/null && port_ready "$pid" && env_ready; then
-        echo "bridge: ready scene=$workflow pid=$pid port=$PORT"
-        return
-    fi
-    echo "bridge: not ready scene=$workflow"
+# The commands that take a recorded bake, for the messages of bake and stop.
+bake_steps() {
+    local workflow="$1" run_dir="$2"
+    echo "arena/.venv/bin/python scripts/live_scene_edit.py export-scene --workflow $workflow" \
+        "--root-path /World/envs/env_0 --output-path $run_dir/live_scene.json &&" \
+        "arena/.venv/bin/python scripts/authoring_info.py snapshot $workflow $run_dir/live_scene.json"
+}
+
+# The Local Agent recorded a bake and then stopped the session without taking it, three times in one turn, so every
+# live edit the user asked to keep was lost (NVBug 7184853, WF-AI-004). The adapter renames the request once a
+# snapshot succeeds, so one still here was not taken: refuse the first stop and say what is missing.
+check_bake_taken() {
+    local workflow="$1" pid run_dir otherwise
+    [[ "${I4H_LOCAL_AGENT:-}" == "1" && -s "$(bake_file "$workflow")" && ! -e "$(stop_asked_file "$workflow")" ]] || return 0
+    pid="$(managed_pid "$workflow")" && kill -0 "$pid" 2>/dev/null || return 0
+    run_dir="$(cat "$(run_file "$workflow")" 2>/dev/null || true)"
+    : > "$(stop_asked_file "$workflow")"
+    otherwise="repeat this stop: it will run, and report that the edits were discarded."
+    [[ -n "$(user_request stop)" ]] ||
+        otherwise="leave the session running and tell the user what failed."
+    echo "bridge: $workflow was not stopped: the user asked to bake and nothing is saved yet. A stop now loses every" \
+        "live edit. Run $(bake_steps "$workflow" "${run_dir:-<run dir>}"). If the bake cannot be done," \
+        "$otherwise" >&2
     return 1
 }
 
+# WF-AI-023 at 0f520539 (NVBug 7184853): asked to "bake all changes and stop", the agent applied the bake, ran the tests,
+# stopped, asked for the status and reported, with the saved scene never compared. Both answers now name what is left.
+# Whether verify-bake has no result for the bake: it never ran, was cut short, or its report is cut off.
+bake_uncompared() {
+    [[ -f "$1/verify_bake.json" ]] || return 0
+    ! python3 -c 'import json, sys; sys.exit(json.load(open(sys.argv[1])).get("visual_checks") == "pending")' \
+        "$1/verify_bake.json" 2>/dev/null
+}
+
+compare_applied_bake() {
+    local workflow="$1" bake_dir="$2" unverified
+    # a newer snapshot that is still to be applied comes first, and a start would end its grant
+    [[ -s "$(applied_file "$workflow")" && ! -s "$(apply_file "$workflow")" ]] && has_bake "$bake_dir" || return 1
+    unverified="$(bake_unverified "$bake_dir")"
+    # a comparison that finished and found a difference is another matter
+    [[ "$unverified" == "is not verified" || "$unverified" == *"stopped before the camera comparison finished"* ]] || return 1
+    echo "bridge: NOT FINISHED: the bake of $workflow is in the sources, but the saved scene was never compared with the" \
+        "live one. Before your reply, run ./local-agent/bridge.sh start $workflow, then" \
+        "arena/.venv/bin/python scripts/live_scene_edit.py verify-bake --workflow $workflow --snapshot" \
+        "$bake_dir/live_scene.json --check 'Does the reopened scene show the same objects in the same places as the live one?'," \
+        "then ./local-agent/bridge.sh stop $workflow if the user asked to stop, and report the verdict"
+}
+
+status_bridge() {
+    local workflow="$1" pid start_lock
+    validate_workflow "$workflow"
+    if [[ -e "$(preparing_file "$workflow")" ]] && pid="$(managed_pid "$workflow")" && kill -0 "$pid" 2>/dev/null; then
+        exec {start_lock}>"$STATE_DIR/$workflow.start.lock"
+        if flock -n "$start_lock"; then
+            echo "bridge: not ready scene=$workflow: its start was interrupted before the scene was reset and paused." \
+                "Run ./local-agent/bridge.sh start $workflow again: it continues that start and waits for READY"
+        else
+            echo "bridge: not ready scene=$workflow: still starting"
+        fi
+        return 1
+    fi
+    if pid="$(managed_pid "$workflow")" && kill -0 "$pid" 2>/dev/null && port_ready "$pid" && env_ready; then
+        echo "bridge: ready scene=$workflow pid=$pid port=$PORT"
+        # WF-AI-078 (NVBug 7184853): asked to leave the session running, the agent read this answer and then stopped it.
+        if [[ "${I4H_LOCAL_AGENT:-}" == "1" && -n "$(user_request stay || true)" \
+            && -z "$(user_request bake || true)$(user_request source || true)" ]]; then
+            echo "bridge: the user asked to leave this session running: when the requested work is done, report and do not stop it"
+        fi
+        return
+    fi
+    echo "bridge: not ready scene=$workflow"
+    compare_applied_bake "$workflow" "$(cat "$(run_file "$workflow")" 2>/dev/null || true)" || true
+    return 1
+}
+
+# The user's message that the calling conversation answers: <name>.txt holds its text, <name>.id its id. The plugin names
+# it for each shell command, because another conversation in this checkout may write its own message at any moment; one
+# that is named and not there allows nothing.
+USER_MESSAGE="$STATE_DIR/user-message"
+[[ -z "${I4H_USER_MESSAGE:-}" ]] || USER_MESSAGE="$STATE_DIR/messages/${I4H_USER_MESSAGE//[^0-9a-z]/}"
+
+# What user_request.py reads in the user's message of this turn (or in the text on standard input, with "-"): its
+# "stop", "bake" or, for the words given, "words" answer. The OpenCode plugin asks the same reader.
+user_request() {
+    local answer="$1" message="${2:-$USER_MESSAGE.txt}"
+    [[ "$message" == "-" ]] && message=/dev/stdin
+    [[ -r "$message" ]] || return 1
+    python3 -I "$ROOT/local-agent/user_request.py" "${@:3}" < "$message" |
+        python3 -Ic 'import json, sys; answer = json.load(sys.stdin)[sys.argv[1]]; print(answer or "")' "$answer"
+}
+
+# Whether the session holds live edits newer than its snapshot (or than its start, without one).
+unsaved_edits() {
+    local workflow="$1" since="$STATE_DIR/$1.export"  # the export's receipt, whatever the snapshot is called
+    [[ -f "$since" ]] || since="$(cat "$(run_file "$workflow")" 2>/dev/null || true)/live_scene.json"
+    if [[ ! -s "$(baked_file "$workflow")" ]]; then
+        since="$(pid_file "$workflow")"
+    elif [[ ! -f "$since" ]]; then
+        return 1
+    fi
+    [[ "$STATE_DIR/live_edit.stamp" -nt "$since" ]]
+}
+
+# WF-AI-078 (NVBug 7184853): the user said to leave the bridge running, the agent stopped it at the end of the turn, and
+# every unsaved edit was gone. The next turn baked the empty scene that was left. agent-guidance.md asks to leave the
+# session running until the user says stop, so a Local Agent stop needs that when it would lose edits. One request is
+# answered by one stop: the edits made after the reopen, and the reopened scene once verified, are kept.
+check_stop_asked() {
+    local workflow="$1" pid asked bake_dir answered=""
+    [[ "${I4H_LOCAL_AGENT:-}" == "1" ]] || return 0
+    pid="$(managed_pid "$workflow")" && kill -0 "$pid" 2>/dev/null || return 0
+    asked="$(user_request stop)" || asked=""  # no recorded message, or a reader that fails, allows nothing
+    if [[ -s "$(stopped_file "$workflow")" ]] && cmp -s "$USER_MESSAGE.id" "$(stopped_file "$workflow")"; then
+        answered=1
+    fi
+    if [[ -z "$asked" || -n "$answered" ]] && unsaved_edits "$workflow"; then
+        echo "bridge: $workflow was not stopped: it holds live edits that are not saved, and the user did not ask to stop" \
+            "now, so a stop would lose them. Leave the session running and say so in your reply; the user can go on" \
+            "editing, save, or say stop in the next message. Repeating the stop gives the same answer: finish with" \
+            "the report." >&2
+        return 1
+    fi
+    bake_dir="$(cat "$(unverified_file "$workflow")" 2>/dev/null || true)"
+    # WF-AI-078 at ca375081: the reopened scene was closed before it was compared with its own bake. One that was compared and
+    # differs may be stopped: the repair needs it. A comparison cut short has no result yet.
+    if [[ -n "$answered" ]] && has_bake "$bake_dir" && bake_uncompared "$bake_dir"; then
+        echo "bridge: $workflow was not stopped: this is the reopened scene, and its comparison with the bake has no result. Run" \
+            "arena/.venv/bin/python scripts/live_scene_edit.py verify-bake --workflow $workflow --snapshot" \
+            "$bake_dir/live_scene.json --check 'Does the reopened scene show the same objects in the same places as the" \
+            "live one?' and report its verdict." >&2
+        return 1
+    fi
+    if [[ "$asked" != stop && -n "$answered" ]] && has_bake "$bake_dir" && [[ -z "$(bake_unverified "$bake_dir")" ]]; then
+        echo "bridge: $workflow was not stopped: this is the reopened scene, its bake is verified, and the user did not ask to" \
+            "stop it now. Leave it running and say so in your reply." >&2
+        return 1
+    fi
+}
+
 stop_bridge() {
-    local workflow="$1" pid baked="" run_dir
+    local workflow="$1" pid baked="" run_dir bake_dir unverified
     validate_workflow "$workflow"
     if ! pid="$(managed_pid "$workflow")" || ! kill -0 "$pid" 2>/dev/null; then
-        rm -f "$(pid_file "$workflow")" "$(bake_file "$workflow")" "$(baked_file "$workflow")"
+        # A repeated stop keeps the grant the first one left for the snapshot already taken (below).
+        rm -f "$(pid_file "$workflow")" "$(start_file "$workflow")" "$(preparing_file "$workflow")" "$(bake_file "$workflow")" "$(baked_file "$workflow")"
         echo "bridge: no managed session for $workflow"
         return
     fi
+    # Recorded first: a stop cut short by the agent's own time limit had answered the request too, and the next one closed
+    # the reopened scene, which nobody had asked for (NVBug 7184853, WF-AI-078 at f2dace5e).
+    cp -f "$USER_MESSAGE.id" "$(stopped_file "$workflow")" 2>/dev/null || true
     # run.sh stops the simulator on SIGTERM and kills it if it has not exited after 20 s.
     kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
     for _ in $(seq 45); do
@@ -241,54 +446,102 @@ stop_bridge() {
         sleep 1
     done
     if kill -0 "$pid" 2>/dev/null; then
+        rm -f "$(stopped_file "$workflow")"  # the request is still open
         echo "bridge: $workflow did not stop cleanly (pid $pid)" >&2
         return 1
     fi
     [[ -s "$(bake_file "$workflow")" || -s "$(baked_file "$workflow")" ]] && baked=1
-    rm -f "$(pid_file "$workflow")" "$(bake_file "$workflow")" "$(baked_file "$workflow")"
+    # The snapshot's apply grant outlives the stop: the sources are patched and tested between this stop and the
+    # reopen (below). The next start clears it, so it never reaches a later session.
+    if [[ "${I4H_LOCAL_AGENT:-}" == "1" && -s "$(bake_file "$workflow")" ]]; then
+        echo "bridge: the bake the user asked for was not taken: the live edits of $workflow are discarded and its sources" \
+            "are unchanged"
+    fi
+    rm -f "$(pid_file "$workflow")" "$(start_file "$workflow")" "$(preparing_file "$workflow")" "$(bake_file "$workflow")" "$(baked_file "$workflow")" \
+        "$(stop_asked_file "$workflow")"
     echo "bridge: stopped scene=$workflow"
     run_dir="$(cat "$(run_file "$workflow")" 2>/dev/null || true)"
+    if [[ -s "$(apply_file "$workflow")" ]]; then
+        echo "bridge: the bake of $workflow is not applied yet: run arena/.venv/bin/python" \
+            "scripts/apply_authored_snapshot.py $workflow ${run_dir:-<run dir>}/live_scene.json before the reopen" \
+            "(its grant lasts until the next start)"
+    fi
     if [[ -n "$baked" && -n "$run_dir" && -f "$run_dir/live_scene.json" ]]; then
+        ! compare_applied_bake "$workflow" "$run_dir" || return 0
         echo "bridge: baked session; once its sources are edited and tested, reopen once with" \
             "./local-agent/bridge.sh start $workflow and run arena/.venv/bin/python scripts/live_scene_edit.py" \
             "verify-bake --workflow $workflow --snapshot $run_dir/live_scene.json --check 'Does the reopened scene show the same objects in the same places as the live one?'"
+        return
+    fi
+    # WF-AI-023 (NVBug 7184853): the reopened session was stopped with its bake never compared, and nothing said so.
+    bake_dir="$(cat "$(unverified_file "$workflow")" 2>/dev/null || true)"
+    if has_bake "$bake_dir" && unverified="$(bake_unverified "$bake_dir")" && [[ -n "$unverified" ]]; then
+        echo "bridge: the bake in $bake_dir $unverified. To compare it, reopen with ./local-agent/bridge.sh start" \
+            "$workflow and run arena/.venv/bin/python scripts/live_scene_edit.py verify-bake --workflow $workflow" \
+            "--snapshot $bake_dir/live_scene.json --check 'Does the reopened scene show the same objects in the same places as the live one?'"
     fi
 }
 
+# Whether verify-bake found the scene's last applied bake different from the live scene. A check that is pending or
+# failed to run is no such finding, and a report older than the last apply judged an earlier bake.
+bake_failed() {
+    local bake_dir
+    bake_dir="$(cat "$(unverified_file "$1")" 2>/dev/null || true)"
+    [[ -n "$bake_dir" ]] || bake_dir="$(cat "$(run_file "$1")" 2>/dev/null || true)"
+    python3 - "$bake_dir/verify_bake.json" "$(applied_file "$1")" "$(spent_file "$1")" 2>/dev/null <<'PY'
+import json
+import sys
+from pathlib import Path
+
+report, *applied = map(Path, sys.argv[1:])
+judged = report.stat().st_mtime_ns
+newer = all(judged > path.stat().st_mtime_ns for path in applied if path.exists())
+sys.exit(not (newer and json.loads(report.read_text(encoding="utf-8")).get("mismatch") is True))
+PY
+}
+
 # Record that the user's own message asked to bake, save or persist the open session's live edits, so the
-# Local Agent may export them once (NVBug 7083316). The quote comes from the model, which this cannot check
-# against the user's messages: it is a keyword check that the quote asks for it (a verb no negation such as
-# "don't" or "no need to" comes just before), kept in the run directory as bake_request.txt.
+# Local Agent may export them once (NVBug 7083316). Under the Local Agent the words must be the user's own
+# and the message, read to its end, must ask for it; for anyone the words must ask for it. Kept in the run directory as bake_request.txt.
 bake_bridge() {
-    local workflow="$1" request="$2" pid run_dir remaining
-    local verbs='(bake|baked|baking|save|saved|saving|persist|persisted|persisting)'
-    local asks="(^|[^[:alpha:]])${verbs}([^[:alpha:]]|\$)"
-    local negated="(^|[^[:alpha:]])((do|does|did)n['’]?t|(do|does|did) not|no need to|not|never|without)"
-    # Cross common intent/politeness phrases, but not a different action in
-    # requests such as "don't move anything else and save".
-    negated+="[[:space:]]+((want|wish|intend|need|you|us|to|go|ahead|and|please|ever|really|actually|on)[[:space:]]+)*"
-    negated+="([[:alpha:]]+[[:space:]]+)?${verbs}([^[:alpha:]]|\$)"
+    local workflow="$1" request="$2" pid run_dir message_id=""
     validate_workflow "$workflow"
     if ! pid="$(managed_pid "$workflow")" || ! kill -0 "$pid" 2>/dev/null; then
         echo "bridge: no managed session for $workflow; there is no live edit to bake" >&2
         exit 1
     fi
-    shopt -s nocasematch
-    remaining="$request"
-    while [[ "$remaining" =~ $negated ]]; do
-        remaining="${remaining/"${BASH_REMATCH[0]}"/ }"
-    done
-    if [[ ! "$remaining" =~ $asks ]]; then
+    if [[ -z "$(printf '%s\n' "$request" | user_request bake -)" ]]; then
         echo "bridge: give the user's own words that ask to bake, save or persist; without them the edits stay live-only" >&2
         exit 2
     fi
-    shopt -u nocasematch
+    if [[ "${I4H_LOCAL_AGENT:-}" == "1" ]]; then
+        if [[ ! -s "$USER_MESSAGE.txt" || -z "$(user_request words "" "--words=$request")" ]]; then
+            echo "bridge: under the Local Agent the bake takes the user's own words from this turn's message, quoted whole" \
+                "(one or more of its sentences), and no later sentence may refuse it; this does not hold here, so the edits stay live-only" >&2
+            exit 2
+        fi
+        # One message asks for one bake: once its snapshot was applied, the same message cannot authorize another.
+        message_id="$(cat "$USER_MESSAGE.id" 2>/dev/null || true)"
+        # A bake that verify-bake found wrong may be repaired and saved again under the message that asked for it.
+        if [[ -n "$message_id" ]] && ! bake_failed "$workflow" && {
+            [[ "$(cat "$(spent_file "$workflow")" 2>/dev/null || true)" == "$message_id" ]] ||
+                [[ -s "$(applied_file "$workflow")" \
+                    && "$(cat "$(message_file "$workflow")" 2>/dev/null || true)" == "$message_id" ]]
+        }; then
+            echo "bridge: the bake this message asked for was already applied to $workflow; edits made since then stay" \
+                "live until the user asks again. Report the live result and wait" >&2
+            exit 2
+        fi
+        printf '%s\n' "$message_id" > "$(message_file "$workflow")"
+    fi
     printf '%s\n' "$request" > "$(bake_file "$workflow")"
+    rm -f "$(stop_asked_file "$workflow")"
     run_dir="$(cat "$(run_file "$workflow")" 2>/dev/null || true)"
     if [[ -n "$run_dir" && -d "$run_dir" ]]; then
         printf '%s\n' "$request" > "$run_dir/bake_request.txt"
     fi
     echo "bridge: bake authorized for scene=$workflow by: $request"
+    echo "bridge: nothing is saved yet. With the session still open, run $(bake_steps "$workflow" "${run_dir:-<run dir>}")"
 }
 
 show_rundir() {
@@ -327,6 +580,8 @@ case "$command" in
         ;;
     stop)
         [[ "$#" -eq 2 ]] || { usage; exit 2; }
+        check_bake_taken "$workflow"
+        check_stop_asked "$workflow"
         stop_bridge "$workflow"
         ;;
     rundir)

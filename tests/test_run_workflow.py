@@ -118,13 +118,18 @@ def test_a_declaration_names_what_exists(name: str) -> None:
     assert "--presets" not in workflow.launcher_args, f"{name}: declare presets: [...] instead"
     scene_sources = "".join(path.read_text() for path in (ROOT / "arena" / "i4h_arena" / "scenes").glob("*.py"))
     for mode, spec in workflow.modes.items():
+        run_workflow._check_mode(workflow, mode, spec)
         policy = spec.get("policy", "")
         if policy.startswith("i4h_arena."):
             module, _, cls = policy.rpartition(".")
             source = ROOT / "arena" / Path(*module.split(".")).with_suffix(".py")
             assert f"class {cls}(" in source.read_text(), f"{name} {mode}: no {policy}"
         if "server" in spec:
-            assert spec["server"]["task"] in _served_tasks(spec["server"]["stack"]), f"{name} {mode}"
+            stack, task = spec["server"]["stack"], spec["server"]["task"]
+            assert task in _served_tasks(stack), (
+                f"{name} {mode}: add {task!r} to TASKS in tasks/{stack}/i4h_tasks/{stack}/serve.py and its manifest "
+                "beside the others there, or remove the mode"
+            )
             serve = ROOT / "tasks" / spec["server"]["stack"] / "i4h_tasks" / spec["server"]["stack"] / "serve.py"
             assert '"--host"' in serve.read_text(), f"{name} {mode}: run.sh binds the server with --host"
         for device in spec.get("devices", []):
@@ -144,6 +149,12 @@ def _declare(root: Path, specialty: str, name: str, text: str) -> Path:
         ("scene: [\n", r"broken\.yaml: invalid YAML at line \d+$"),
         ("description: x\n", r"broken\.yaml: declares no scene$"),
         ("- a\n", r"broken\.yaml: declares no scene$"),
+        # WF-AI-004 at 32efe7cd (NVBug 7184853): the agent listed the mode names, then left the policy out
+        (
+            "scene: x\nmodes:\n  - rule-based\n",
+            r"broken\.yaml: modes: maps each mode .* no list.*\nmodes:\n  rule-based:\n    policy: ",
+        ),
+        ("scene: x\nmodes:\n  policy: a.B\n", r"broken\.yaml: the settings of mode 'policy' are a mapping"),
     ],
 )
 def test_a_malformed_declaration_is_named_not_a_traceback(tmp_path, text: str, message: str) -> None:
@@ -151,6 +162,35 @@ def test_a_malformed_declaration_is_named_not_a_traceback(tmp_path, text: str, m
     with pytest.raises(run_workflow.UsageError, match=message) as raised:
         run_workflow.load_workflows(tmp_path)
     assert str(raised.value).startswith(str(declared))
+
+
+@pytest.mark.parametrize(
+    "mode,spec,message",
+    [
+        ("rule-based", {}, "names no policy.*policy: i4h_arena.policies.<module>.<Class>"),
+        ("rule-based", {"policy": {"a": 1}}, "names no policy"),
+        ("rule-based", {"policy": run_workflow.HOLD_POLICY}, r"HoldPolicy, which only holds .* that performs the task"),
+        ("rule-based", {"args": None}, r"args is a list, such as args: \[a, b\]"),
+        (
+            "policy",
+            {"policy": "a.B", "server": {"stack": "gr00t_n16"}},
+            "needs server: {stack: <gr00t_n15,.*task: <name>}",
+        ),
+        ("policy", {"policy": "a.B", "server": {"stack": ["gr00t_n16"], "task": "t"}}, "needs server: {stack: <"),
+        ("policy", {"policy": "a.B", "server": {"stack": "gr00t", "task": "t"}}, "needs server: {stack: <"),
+        ("live", {"server": {"stack": "gr00t_n16"}}, "needs server: {stack: <"),
+        ("teleop", {}, r"names no device. Add devices: \[keyboard\], or xr: true"),
+    ],
+)
+def test_an_incomplete_mode_says_what_to_add(monkeypatch, mode, spec, message: str) -> None:
+    draft = run_workflow.Workflow(
+        "draft", "soarm_scissors", specialty="hospital-automation-robotics", modes={mode: spec}
+    )
+    monkeypatch.setattr(run_workflow, "load_workflows", lambda: {"draft": draft})
+    option = {"rule-based": "--rule-based", "policy": "--policy", "live": "--live", "teleop": "--teleop"}[mode]
+    with pytest.raises(run_workflow.UsageError, match=message) as raised:
+        run_workflow.plan(["draft", option], check_hardware=False)
+    assert f"workflows/hospital-automation-robotics/draft.yaml: mode '{mode}'" in str(raised.value)
 
 
 @pytest.mark.parametrize("second", ["scene: soarm_scissors\n", "scene: [\n"])

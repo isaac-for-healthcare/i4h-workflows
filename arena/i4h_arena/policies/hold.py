@@ -20,6 +20,8 @@ from isaaclab.envs.mdp.actions.task_space_actions import DifferentialInverseKine
 from isaaclab_arena.assets.register import register_policy
 from isaaclab_arena.policy.policy_base import PolicyBase, PolicyCfg
 
+from i4h_arena.authoring_joints import pause_before_first_step
+
 
 @dataclass
 class HoldPolicyCfg(PolicyCfg):
@@ -51,6 +53,7 @@ class HoldPolicy(PolicyBase[HoldPolicyCfg]):
         if self._action is None:
             self._action = torch.zeros(env.num_envs, env.action_manager.total_action_dim, device=env.device)
             self._stale = torch.ones(env.num_envs, dtype=torch.bool, device=env.device)
+            pause_before_first_step()
         if self._stale.any():
             fresh = _reset_state_action(env)
             self._action[self._stale] = fresh[self._stale]

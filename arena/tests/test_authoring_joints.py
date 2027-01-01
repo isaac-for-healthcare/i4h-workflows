@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import math
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -137,6 +138,7 @@ def test_another_managed_robot_does_not_replace_the_preview_state(monkeypatch):
     scene = SimpleNamespace(articulations={"robot": robot}, env_prim_paths=ENV_PATHS[:1])
     monkeypatch.setattr(live, "current_env", lambda: SimpleNamespace(scene=scene))
     assert robot_joint_positions(root, "robot") == pytest.approx({"hinge": 0.65, "slider": 0.12}, abs=1e-6)
+    assert robot_joint_positions(root, "robot", initial=True) == {}  # a USD pose is no configuration
 
 
 def test_preview_poses_links_using_arena_forward_kinematics():
@@ -247,13 +249,33 @@ def test_startup_resets_and_renders_before_ready_without_advancing_physics(monke
         scene=SimpleNamespace(update=record("update")),
     )
     monkeypatch.setattr(live, "current_env", lambda: env)
+    monkeypatch.setattr("i4h_arena.authoring_joints.draw_managed_robots", record("draw"))
     prepare_live_authoring()
-    assert calls == ["reset", "forward", "update", "render"]
+    assert calls == ["reset", "forward", "update", "draw", "render"]
     assert authoring_execution_state(require_paused=True) == {
         "timeline_paused": True,
         "timeline_time_s": 1.25,
         "control_step": 0,
     }
+
+
+def test_a_session_opened_for_authoring_is_paused_before_its_first_step(monkeypatch):
+    from i4h_arena.authoring_joints import pause_before_first_step
+
+    timeline = _timeline(monkeypatch, paused=False)
+    updates = []
+    app = SimpleNamespace(update=lambda: updates.append(timeline.paused))
+    kit = SimpleNamespace(app=SimpleNamespace(get_app=lambda: app))
+    sys.modules["omni"].kit = kit
+    monkeypatch.setitem(sys.modules, "omni.kit", kit)
+    monkeypatch.setitem(sys.modules, "omni.kit.app", kit.app)
+    monkeypatch.delenv("I4H_LIVE_START_PAUSED", raising=False)
+    pause_before_first_step()
+    assert not timeline.paused and not updates
+    monkeypatch.setenv("I4H_LIVE_START_PAUSED", "1")
+    pause_before_first_step()
+    # Kit applies a pause with its next update: without one a physics step still ran.
+    assert timeline.paused and updates == [True]
 
 
 def test_attached_camera_world_pose_reflects_joint_link_rotation():
@@ -280,6 +302,7 @@ def test_two_consecutive_pose_saves_restore_joints_and_attached_camera(tmp_path)
     for index, positions in enumerate(({"hinge": -0.5, "slider": 0.1}, {"hinge": 1.0, "slider": 0.2})):
         pose_usd_preview(root, positions)
         captured = usd_joint_positions(root)
+        assert captured == pytest.approx(positions, abs=1e-6)
         camera_pose = world_pose(stage.GetPrimAtPath(camera_path))
         output = tmp_path / f"save-{index}.usda"
         stage.GetRootLayer().Export(str(output))
@@ -335,3 +358,199 @@ def test_preview_slider_is_not_wrapped_like_an_angle():
     slider.CreateUpperLimitAttr(6.6)
     with pytest.raises(ValueError, match="outside limits"):
         usd_joint_positions(root)
+
+
+def test_a_preview_pose_outside_limits_is_refused_before_anything_moves():
+    """WF-AI-078 (Dec-19): set-joints wrote an out-of-limit pose, then every later joint read refused the robot."""
+    from i4h_arena.authoring_joints import pose_usd_preview_checked, usd_joint_limits
+
+    stage, root = robot_stage()
+    joint = UsdPhysics.RevoluteJoint(stage.GetPrimAtPath(str(root.GetPath()) + "/hinge"))
+    joint.CreateLowerLimitAttr(-30.0)
+    joint.CreateUpperLimitAttr(60.0)
+    assert usd_joint_limits(root)["hinge"] == pytest.approx((math.radians(-30), math.radians(60)))
+    before = usd_joint_positions(root)
+    with pytest.raises(ValueError, match="outside its limits.*nothing was moved"):
+        pose_usd_preview_checked(root, {"hinge": -1.0, "slider": 0.3})
+    assert usd_joint_positions(root) == pytest.approx(before)
+
+
+def test_a_preview_pose_that_fails_after_posing_is_rolled_back(monkeypatch):
+    from i4h_arena import authoring_joints
+
+    stage, root = robot_stage()
+    before = usd_joint_positions(root)
+    arm = str(root.GetPath()) + "/Arm"
+
+    def off_axis(root, joint_positions):  # a pose its links cannot hold: the arm shifted off its hinge
+        _move(stage, arm, Gf.Matrix4d().SetTranslate(Gf.Vec3d(0.5, 0, 0)))
+
+    monkeypatch.setattr(authoring_joints, "pose_usd_preview", off_axis)
+    with pytest.raises(ValueError, match="cannot hold"):
+        authoring_joints.pose_usd_preview_checked(root, {"hinge": 0.2})
+    assert usd_joint_positions(root) == pytest.approx(before)
+
+
+def test_a_camera_on_a_managed_robot_link_is_measured_where_the_simulation_holds_the_link(monkeypatch):
+    # NVBug 7184853 (WF-AI-078, second G1 save): set-joints turned the waist 0.3 -> -0.2 rad on the paused managed
+    # robot; USD kept the head link where the last physics step left it, so the export put the head camera 0.5 rad off.
+    import sys
+    import types
+
+    import torch
+
+    from i4h_arena.authoring_joints import world_pose
+    from i4h_arena.ui import live
+
+    stage = Usd.Stage.CreateInMemory()
+    robot_prim = UsdGeom.Xform.Define(stage, "/World/envs/env_0/Robot").GetPrim()
+    head = UsdGeom.Xform.Define(stage, "/World/envs/env_0/Robot/head_link")
+    head.AddTranslateOp().Set(Gf.Vec3d(1.0, 0.0, 1.0))  # where USD last saw the link
+    camera = UsdGeom.Camera.Define(stage, "/World/envs/env_0/Robot/head_link/RobotHeadCam")
+    camera.AddTranslateOp().Set(Gf.Vec3d(0.1, 0.0, 0.3))  # fixed on the link
+    yaw = -0.5
+    simulated = [2.0, 0.5, 1.0, 0.0, 0.0, math.sin(yaw / 2), math.cos(yaw / 2)]  # xyzw, the link's live pose
+    robot = SimpleNamespace(
+        cfg=SimpleNamespace(prim_path="/World/envs/env_.*/Robot"),
+        body_names=["pelvis", "head_link"],
+        data=SimpleNamespace(body_link_pose_w=torch.tensor([[[0.0, 0, 0, 0, 0, 0, 1], simulated]])),
+    )
+    scene = SimpleNamespace(articulations={"robot": robot}, env_prim_paths=["/World/envs/env_0"])
+    monkeypatch.setattr(live, "current_env", lambda: SimpleNamespace(scene=scene))
+    monkeypatch.setitem(sys.modules, "i4h_arena.tensor_utils", types.SimpleNamespace(to_torch=lambda value: value))
+
+    pose = world_pose(camera.GetPrim())
+
+    # the camera's 0.1 m forward offset turned with the link: (2 + 0.1 cos yaw, 0.5 + 0.1 sin yaw, 1.3)
+    assert pose["world_position_m"] == pytest.approx(
+        [2 + 0.1 * math.cos(yaw), 0.5 + 0.1 * math.sin(yaw), 1.3], abs=1e-6
+    )
+    assert pose["world_rotation_xyzw"] == pytest.approx(simulated[3:], abs=1e-6)
+    # the robot's own prim and anything outside it stay on USD
+    assert world_pose(robot_prim)["world_position_m"] == pytest.approx([0, 0, 0])
+    monkeypatch.setattr(live, "current_env", lambda: None)
+    assert world_pose(camera.GetPrim())["world_position_m"] == pytest.approx([1.1, 0, 1.3])
+
+
+def test_a_pose_the_links_did_not_take_is_undone(monkeypatch):
+    """The comparison with the asked-for joints came after the undo: a pose half taken stayed on the stage."""
+    from i4h_arena import authoring_joints
+
+    stage, root = robot_stage(angle=0.0, slide=0.0)
+    before = {str(p.GetPath()): UsdGeom.Xformable(p).GetLocalTransformation() for p in stage.Traverse()}
+    pose = authoring_joints.pose_usd_preview
+    monkeypatch.setattr(authoring_joints, "pose_usd_preview", lambda root, _: pose(root, {"hinge": 0.4, "slider": 0.0}))
+    with pytest.raises(ValueError, match=r"did not take the joint pose.*slider"):
+        authoring_joints.pose_usd_preview_checked(root, {"hinge": 0.4, "slider": 0.1})
+    assert {str(p.GetPath()): UsdGeom.Xformable(p).GetLocalTransformation() for p in stage.Traverse()} == before
+
+
+def _edge(parent, child, fixed=True):
+    edge = SimpleNamespace(parent=parent, child=child, fixed=fixed)
+    edge.reversed = lambda: _edge(child, parent)
+    return edge
+
+
+def test_a_fixed_joint_written_backwards_still_carries_its_body():
+    """The Franka's asset has TCP -> hand -> link 8: the hand stayed at the elbow of a posed arm (WF-AI-078)."""
+    from i4h_arena.authoring_joints import joints_away_from_base
+
+    edges = [
+        _edge("TCP", "hand"),
+        _edge("hand", "link8"),
+        _edge("link7", "link8"),
+        _edge("base", "link1", fixed=False),
+        _edge("link1", "link7", fixed=False),
+        _edge("hand", "finger", fixed=False),
+        _edge("", "base"),
+    ]
+    walked = [(edge.parent, edge.child) for edge in joints_away_from_base(edges, {"link1", "link7", "finger"})]
+    assert walked == [
+        ("base", "link1"),
+        ("link1", "link7"),
+        ("link7", "link8"),
+        ("link8", "hand"),
+        ("hand", "TCP"),
+        ("hand", "finger"),
+    ]
+
+
+def test_joints_the_usual_way_round_keep_their_direction():
+    from i4h_arena.authoring_joints import joints_away_from_base
+
+    edges = [_edge("base", "mount"), _edge("mount", "link1", fixed=False), _edge("link1", "tool")]
+    assert joints_away_from_base(edges, {"link1"}) == edges
+    # a slider that stands in the world has no body0; a second path to a body (a closed loop) is dropped
+    rail = [
+        _edge("", "cart", fixed=False),
+        _edge("cart", "arm", fixed=False),
+        _edge("cart", "arm2"),
+        _edge("arm2", "arm"),
+    ]
+    walked = joints_away_from_base(rail, {"cart", "arm"})
+    assert walked[0] is rail[0] and len({edge.child for edge in walked}) == len(walked) == 3
+
+
+def test_paused_robots_are_drawn_at_their_simulated_links(monkeypatch):
+    """A set-joints in a reopened scene moved the robot in physics and left the picture as it was (WF-AI-078)."""
+    from i4h_arena import authoring_joints
+
+    stage = Usd.Stage.CreateInMemory()
+    for env in (0, 1):
+        UsdGeom.Xform.Define(stage, f"/World/envs/env_{env}")
+        UsdGeom.Xform.Define(stage, f"/World/envs/env_{env}/Robot")
+        for link in ("base", "hand"):
+            prim = UsdGeom.Xform.Define(stage, f"/World/envs/env_{env}/Robot/{link}").GetPrim()
+            UsdPhysics.RigidBodyAPI.Apply(prim)
+        UsdGeom.Xform.Define(stage, f"/World/envs/env_{env}/Robot/base/hand")  # same name, no body
+    drawn, updated = {}, []
+
+    hierarchy = SimpleNamespace(
+        set_world_xform=lambda path, world: drawn.__setitem__(path, Gf.Transform(Gf.Matrix4d(*world))),
+        update_world_xforms=lambda: updated.append(len(drawn)),
+    )
+    fabric = SimpleNamespace(GetFabricId=lambda: 1, GetStageIdAsStageId=lambda: 2)
+    usdrt = SimpleNamespace(
+        Usd=SimpleNamespace(Stage=SimpleNamespace(Attach=lambda _: fabric)),
+        Gf=SimpleNamespace(Matrix4d=lambda *values: values),
+        Sdf=SimpleNamespace(Path=str),
+        hierarchy=SimpleNamespace(IFabricHierarchy=lambda: SimpleNamespace(get_fabric_hierarchy=lambda *_: hierarchy)),
+    )
+    context = SimpleNamespace(get_stage=lambda: stage, get_stage_id=lambda: 7)
+    omni = SimpleNamespace(usd=SimpleNamespace(get_context=lambda: context))
+    tensors = SimpleNamespace(to_torch=lambda value: value)
+    for name, module in {
+        "omni": omni,
+        "omni.usd": omni.usd,
+        "usdrt": usdrt,
+        "i4h_arena.tensor_utils": tensors,
+    }.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    torch = pytest.importorskip("torch")
+    poses = torch.tensor(
+        [[[0, 0, 0, 0, 0, 0, 1.0], [1, 2, 3, 0, 0, 1, 0]], [[5, 0, 0, 0, 0, 0, 1.0], [6, 2, 3, 0, 0, 1, 0]]]
+    )
+    robot = SimpleNamespace(
+        body_names=["base", "hand"],
+        cfg=SimpleNamespace(prim_path="/World/envs/env_.*/Robot"),
+        data=SimpleNamespace(body_link_pose_w=poses),
+    )
+    scene = SimpleNamespace(articulations={"robot": robot}, env_prim_paths=["/World/envs/env_0", "/World/envs/env_1"])
+    authoring_joints.draw_managed_robots(SimpleNamespace(scene=scene))
+    assert {path: tuple(pose.GetTranslation()) for path, pose in drawn.items()} == {
+        "/World/envs/env_0/Robot/base": (0, 0, 0),
+        "/World/envs/env_0/Robot/hand": (1, 2, 3),
+        "/World/envs/env_1/Robot/base": (5, 0, 0),
+        "/World/envs/env_1/Robot/hand": (6, 2, 3),
+    }
+    turn = drawn["/World/envs/env_0/Robot/hand"].GetRotation()
+    assert tuple(turn.TransformDir(Gf.Vec3d(1, 0, 0))) == pytest.approx((-1, 0, 0))  # half a turn about z
+    assert all(tuple(pose.GetScale()) == pytest.approx((1, 1, 1)) for pose in drawn.values())
+    assert updated == [4]
+    # The simulated pose has no scale: a robot added at twice its size stays that size.
+    UsdGeom.XformCommonAPI(stage.GetPrimAtPath("/World/envs/env_1/Robot")).SetScale(Gf.Vec3f(2, 2, 2))
+    authoring_joints.draw_managed_robots(SimpleNamespace(scene=scene))
+    assert tuple(drawn["/World/envs/env_1/Robot/hand"].GetScale()) == pytest.approx((2, 2, 2))
+    assert tuple(drawn["/World/envs/env_1/Robot/hand"].GetTranslation()) == pytest.approx((6, 2, 3))
+    assert tuple(drawn["/World/envs/env_0/Robot/hand"].GetScale()) == pytest.approx((1, 1, 1))
+    authoring_joints.draw_managed_robots(SimpleNamespace(scene=SimpleNamespace()))  # a scene without robots

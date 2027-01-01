@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -20,14 +21,16 @@ VLCHECK = ROOT / "local-agent" / "vlcheck.py"
 @pytest.fixture
 def endpoint():
     """A chat-completions stub that answers every POST with ``state["status"]`` and counts them."""
-    state = {"status": 200, "requests": 0, "authorization": None}
+    state = {"status": 200, "requests": 0, "authorization": None, "limits": [], "replies": []}
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):  # noqa: N802 - http.server's naming
-            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            request = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
             state["requests"] += 1
+            state["limits"].append(request.get("max_tokens"))
             state["authorization"] = self.headers.get("Authorization")
-            body = b'{"choices": [{"message": {"content": "PASS"}}]}' if state["status"] == 200 else b"{}"
+            reply = state["replies"].pop(0) if state["replies"] else {"message": {"content": "PASS"}}
+            body = json.dumps({"choices": [reply]}).encode() if state["status"] == 200 else b"{}"
             self.send_response(state["status"])
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -188,3 +191,36 @@ def test_an_auth_error_with_a_file_key_names_the_file(tmp_path, endpoint) -> Non
     assert state["requests"] == 1
     assert "; not retried; check the key in I4H_AGENT_VL_API_KEY_FILE" in result.stderr
     assert "not-a-real-key" not in result.stderr
+
+
+@pytest.mark.parametrize("content", [None, "", "The user asks whether the table is"])
+def test_a_reply_cut_off_at_the_limit_is_asked_again_with_more_room(tmp_path, endpoint, content) -> None:
+    """NVBug 7184853 (WF-AI-004): a reasoning model spent all 500 tokens before its answer, so no verdict came back."""
+    url, state = endpoint
+    state["replies"] = [{"message": {"content": content}, "finish_reason": "length"}]
+
+    result = _vlcheck(tmp_path, url)
+
+    assert (result.returncode, result.stdout) == (0, "PASS\n")
+    assert state["limits"] == [2048, 4096]
+
+
+def test_a_reply_that_never_ends_is_an_error_not_a_verdict(tmp_path, endpoint) -> None:
+    url, state = endpoint
+    state["replies"] = [{"message": {"content": "YES or"}, "finish_reason": "length"}] * 3
+
+    result = _vlcheck(tmp_path, url)
+
+    assert (result.returncode, result.stdout) == (1, "")
+    assert "after 3 attempt(s): the reply was cut off at --max-tokens 8192" in result.stderr
+
+
+def test_an_empty_reply_is_retried_then_an_error(tmp_path, endpoint) -> None:
+    url, state = endpoint
+    state["replies"] = [{"message": {"content": None}, "finish_reason": "stop"}] * 3
+
+    result = _vlcheck(tmp_path, url)
+
+    assert (result.returncode, result.stdout) == (1, "")
+    assert "the model returned an empty reply" in result.stderr
+    assert state["limits"] == [2048] * 3

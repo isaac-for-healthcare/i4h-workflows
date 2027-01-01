@@ -14,6 +14,8 @@ from __future__ import annotations
 import argparse
 import functools
 import importlib
+import importlib.util
+import traceback
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -229,6 +231,30 @@ def arena_builder_cfg(args: argparse.Namespace) -> Any:
     return ArenaEnvBuilderCfg(**values)
 
 
+def _wrong_import(name: str, error: ModuleNotFoundError) -> ModuleNotFoundError | None:
+    """Say that a scene's source names a module its installed package does not have (NVBug 7184853).
+
+    ``No module named 'isaaclab_arena.envcfg'`` reads like a missing install, but ``isaaclab_arena`` is there and the
+    import is wrong. ``None`` when the package itself is missing, which is an install problem.
+    """
+    package, _, rest = (error.name or "").partition(".")
+    if not rest or importlib.util.find_spec(package) is None:
+        return None
+    frames = [
+        frame
+        for frame in traceback.extract_tb(error.__traceback__)
+        if not frame.filename.startswith("<frozen importlib")
+    ]
+    where = f"{frames[-1].filename}:{frames[-1].lineno}" if frames else "its source"
+    return ModuleNotFoundError(
+        f"scene {name}: {where} imports {error.name!r}, which the installed package {package!r} does not have. "
+        "Correct the import; this is not a missing install. This repository's scene modules are "
+        "i4h_arena.scenes, i4h_arena.assets, i4h_arena.envcfg and i4h_arena.policies.",
+        name=error.name,
+        path=error.path,
+    )
+
+
 def scene_class(name: str) -> type[Scene]:
     """Import a scene's class by manifest name."""
     specs = scene_specs()
@@ -242,7 +268,13 @@ def scene_class(name: str) -> type[Scene]:
     module_name, _, attr = spec.impl.partition(":")
     if not attr:
         raise ValueError(f"scene {name}: impl must be 'module:Class', got {spec.impl!r}")
-    module = importlib.import_module(module_name)
+    try:
+        module = importlib.import_module(module_name)
+    except ModuleNotFoundError as error:
+        wrong_import = _wrong_import(name, error)
+        if wrong_import is None:
+            raise
+        raise wrong_import from error
     cls = getattr(module, attr, None)
     if cls is None:
         raise AttributeError(f"scene {name}: {module_name} has no attribute {attr!r} (from {spec.source})")

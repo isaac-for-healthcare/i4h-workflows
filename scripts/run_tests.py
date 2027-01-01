@@ -22,6 +22,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -51,6 +52,9 @@ class TestCommand:
             "--project",
             self.project,
         ]
+        if self.project.startswith("tasks/gr00t_"):
+            # As setup.sh installs them: a plain run lets newer uv versions rewrite the tracked uv.lock (NVBug 7083316).
+            argv.append("--frozen")
         argv.extend(("--extra", "dev") if self.project_has_dev_extra else ("--with", "pytest>=8.0"))
         if coverage:
             return [
@@ -314,6 +318,33 @@ def _run_command(argv: list[str], *, timeout: int) -> subprocess.CompletedProces
     return subprocess.CompletedProcess(argv, process.returncode)
 
 
+def _failed_tests(report: Path, paths: tuple[str, ...] = ()) -> list[str]:
+    """Each failed test of a pytest report on ``paths``, as pytest takes it from here, with its reason's first line."""
+    # A project with a pytest root of its own, such as tools/mimic, names its tests from there.
+    roots = dict.fromkeys([Path(), *(parent for path in paths for parent in Path(path).parents)])
+    try:
+        cases = ElementTree.parse(report).getroot().iter("testcase")
+    except (OSError, ElementTree.ParseError):
+        return []  # pytest stopped before it wrote one
+    failed = []
+    for case in cases:
+        problem = next((child for child in case if child.tag in ("failure", "error")), None)
+        if problem is not None:
+            reason = (problem.get("message") or problem.text or "").strip().splitlines()
+            # "tests.test_a.TestB" is tests/test_a.py::TestB, as pytest takes it
+            parts = case.get("classname", "").split(".")
+            found = [
+                ((root / Path(*parts[:n])).with_suffix(".py"), parts[n:])
+                for root in roots
+                for n in range(len(parts), 0, -1)
+                if (ROOT / root / Path(*parts[:n])).with_suffix(".py").is_file()
+            ]
+            path, classes = found[0] if found else ("/".join(parts), [])
+            where = "::".join([str(path), *classes, str(case.get("name"))])
+            failed.append(f"{where}: {reason[0][:300]}" if reason else where)
+    return failed
+
+
 def _clear_coverage_artifacts() -> None:
     for path in (COVERAGE_XML, *ROOT.glob(".coverage"), *ROOT.glob(".coverage.*")):
         path.unlink(missing_ok=True)
@@ -490,6 +521,7 @@ def main() -> int:
     else:
         selected = (args.suite,)
     failures: list[str] = []
+    failed_tests: list[str] = []
     skipped: list[str] = []
     for suite in selected:
         for command in SUITES[suite]:
@@ -501,9 +533,13 @@ def main() -> int:
                     failures.append(command.name)
                 skipped.append(command.name)
                 continue
-            result = _run_command(command.argv(coverage=args.coverage), timeout=args.timeout)
-            if result is None or result.returncode:
-                failures.append(command.name)
+            with tempfile.TemporaryDirectory() as folder:
+                report = Path(folder) / "junit.xml"
+                argv = [*command.argv(coverage=args.coverage), f"--junitxml={report}"]
+                result = _run_command(argv, timeout=args.timeout)
+                if result is None or result.returncode:
+                    failures.append(command.name)
+                    failed_tests += _failed_tests(report, command.paths)
     if args.coverage and not _finish_coverage(args.timeout):
         failures.append("coverage report")
     if args.suite == "gpu":
@@ -531,6 +567,11 @@ def main() -> int:
     if skipped:
         print("\nskipped, no component checkout: " + ", ".join(skipped))
     if failures:
+        # WF-AI-004 (NVBug 7184853): the suites after the failed one pushed its reason out of a reader's "tail -30".
+        for line in failed_tests[:20]:
+            print(f"failed test: {line}", file=sys.stderr)
+        if len(failed_tests) > 20:
+            print(f"and {len(failed_tests) - 20} more failed tests", file=sys.stderr)
         print("\nfailed: " + ", ".join(failures), file=sys.stderr)
         return 1
     print("\nall selected test suites passed")

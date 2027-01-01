@@ -178,6 +178,55 @@ def _scene_manifest(scene: str) -> dict[str, Any] | None:
     return _yaml(path) if path.is_file() else None
 
 
+def _declared_modes(path: Path, declared: Any) -> dict[str, dict[str, Any]]:
+    """The modes of a workflow file. WF-AI-004 (NVBug 7184853): a list of mode names ended in Python tracebacks."""
+    if declared is None:
+        return {}
+    example = "modes:\n  rule-based:\n    policy: i4h_arena.policies.<module>.<Class>"
+    if not isinstance(declared, dict):
+        raise UsageError(
+            f"{_display(path)}: modes: maps each mode to its settings, it is no {type(declared).__name__}. idle, live "
+            f"and replay need no entry. For example:\n{example}"
+        )
+    for name, spec in declared.items():
+        if spec is not None and not isinstance(spec, dict):
+            raise UsageError(f"{_display(path)}: the settings of mode {name!r} are a mapping. For example:\n{example}")
+    return {str(name): dict(spec or {}) for name, spec in declared.items()}
+
+
+def _check_mode(workflow: Workflow, mode: str, spec: dict[str, Any]) -> None:
+    """Refuse a mode whose declaration is not complete enough to run it, and say what to write."""
+    where = f"workflows/{workflow.specialty}/{workflow.name}.yaml: mode {mode!r}"
+
+    def named(value: Any) -> bool:
+        return isinstance(value, str) and bool(value.strip())
+
+    for key in ("args", "environment_args", "devices"):
+        if key in spec and not isinstance(spec[key], list):
+            raise UsageError(f"{where}: {key} is a list, such as {key}: [a, b]")
+    if mode == "teleop" and not spec.get("xr") and not spec.get("devices"):
+        raise UsageError(f"{where} names no device. Add devices: [keyboard], or xr: true for Isaac Teleop")
+    if mode not in (*BUILTIN_MODES, "teleop") and not named(spec.get("policy")):
+        raise UsageError(
+            f"{where} names no policy. Add the class that drives the robot under it, "
+            "policy: i4h_arena.policies.<module>.<Class>"
+        )
+    # WF-AI-004 at b5ea6986 (NVBug 7184853): a walking task got HoldPolicy as rule-based, and 0/1 was "expected".
+    if mode not in (*BUILTIN_MODES, "teleop") and spec["policy"] == HOLD_POLICY:
+        raise UsageError(
+            f"{where} names HoldPolicy, which only holds the robot still: ./run.sh {workflow.name} does that without a "
+            "mode. Write a PolicyBase in arena/i4h_arena/policies/ that performs the task, and name it here"
+        )
+    server = spec.get("server")
+    if "server" in spec and not (
+        isinstance(server, dict)
+        and named(server.get("task"))
+        and named(server.get("stack"))
+        and server["stack"] in STACKS
+    ):
+        raise UsageError(f"{where} needs server: {{stack: <{', '.join(STACKS)}>, task: <name>}}")
+
+
 def load_workflows(root: Path = WORKFLOWS) -> dict[str, Workflow]:
     workflows: dict[str, Workflow] = {}
     declared: dict[str, Path] = {}
@@ -200,7 +249,7 @@ def load_workflows(root: Path = WORKFLOWS) -> dict[str, Workflow]:
             environment_args=[str(arg) for arg in raw.get("environment_args", [])],
             env={str(key): str(value) for key, value in (raw.get("env") or {}).items()},
             presets=[str(preset) for preset in raw.get("presets", [])],
-            modes={str(name): dict(spec or {}) for name, spec in (raw.get("modes") or {}).items()},
+            modes=_declared_modes(path, raw.get("modes")),
         )
     return workflows
 
@@ -498,6 +547,7 @@ def plan(argv: list[str], *, check_hardware: bool = True) -> Plan:
                     "it may only be lowered (replay may match a longer recording)"
                 )
     spec = workflow.modes.get(mode, {})
+    _check_mode(workflow, mode, spec)
     if mode == "replay":
         if native_args.dataset_file is not None:
             raise UsageError(
@@ -1611,13 +1661,26 @@ def run(plan: Plan) -> int:
     return 128 - returncode if returncode < 0 else returncode
 
 
+def _is_bridge_session(name: str, launcher: int) -> bool:
+    """Whether ``launcher`` runs the live session local-agent/bridge.sh manages for scene ``name``."""
+    try:
+        managed = int((ROOT / ".run" / "local-agent-bridge" / f"{name}.pid").read_text())
+        return managed in (launcher, os.getpgid(launcher))
+    except (OSError, ValueError):
+        return False
+
+
 def stop(target: str) -> int:
     """Stop what this checkout's run.sh, train.sh and e2e visualizer started: all, or one name's.
 
     An entry is stopped only while its process is still the one recorded, by PID and start
     time; a PID the kernel has since given to another process is reported and left alone.
+
+    The Local Agent's stop of a live session goes through bridge.sh, which keeps edits the user has
+    not saved. It refused such a stop, and the agent then lost the edits with stop.sh (NVBug 7184853,
+    WF-AI-078).
     """
-    stopped = skipped = 0
+    stopped = skipped = kept = 0
     for pid_file in sorted(PID_DIR.glob("*.*")) if PID_DIR.is_dir() else []:
         if pid_file.name.startswith(".") or not pid_file.is_file():
             continue  # .tmp/ holds pid files being written; stray dotfiles are not ours
@@ -1640,6 +1703,19 @@ def stop(target: str) -> int:
                 )
                 skipped += len(alive)
             pid_file.unlink(missing_ok=True)
+            continue
+        if (
+            os.environ.get("I4H_LOCAL_AGENT") == "1"
+            and launcher
+            and _is_ours(*launcher)
+            and _is_bridge_session(name, launcher[0])
+        ):
+            bridge = subprocess.run(["bash", str(ROOT / "local-agent" / "bridge.sh"), "stop", name], check=False)
+            if bridge.returncode:
+                kept += 1
+            else:
+                stopped += len(groups)
+                pid_file.unlink(missing_ok=True)
             continue
         ours = []
         for pgid, start in groups:
@@ -1679,7 +1755,7 @@ def stop(target: str) -> int:
     if skipped:
         entries = "entry that no longer belongs" if skipped == 1 else "entries that no longer belong"
         print(f"skipped {skipped} stale {entries} to this checkout")
-    return 0
+    return 1 if kept else 0
 
 
 #: Grace after SIGINT x5 (10 s) before SIGKILL: SIGTERM then waits this long, so a tracked

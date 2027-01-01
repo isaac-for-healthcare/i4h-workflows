@@ -110,7 +110,7 @@ from typing import Any
 
 from i4h_arena.scenes.base import Scene
 
-# Paste the authored_items_python value from authoring_info.py snapshot here.
+# scripts/apply_authored_snapshot.py writes the snapshot's authored_items_python here.
 AUTHORED_ITEMS: tuple[dict[str, Any], ...] = ()
 
 

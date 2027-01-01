@@ -37,12 +37,14 @@ def checkout(tmp_path):
     (tmp_path / "local-agent/bridge.sh").write_text(
         (ROOT / "local-agent/bridge.sh").read_text().replace("PORT=8226", f"PORT={port}")
     )
+    shutil.copy2(ROOT / "local-agent/user_request.py", tmp_path / "local-agent/user_request.py")
     shutil.copy2(ROOT / "common/i4h_common/port_lease.py", tmp_path / "common/i4h_common/port_lease.py")
     # run() loads the ARM OpenMP setup from here on aarch64, as for a real launch.
     shutil.copy2(ROOT / "rl/i4h_rl/runtime.py", tmp_path / "rl/i4h_rl/runtime.py")
     (tmp_path / "kit.py").write_text(
         "import socket,sys,time; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); "
-        f's.bind(("127.0.0.1",{port})); s.listen(); print("kit ready",flush=True); time.sleep(60)'
+        f's.bind(("127.0.0.1",{port})); s.listen(); print("kit ready",flush=True); '
+        'import os; print("start paused:",os.environ.get("I4H_LIVE_START_PAUSED"),flush=True); time.sleep(60)'
     )
     (tmp_path / "scripts/launch.py").write_text(
         "import sys; from pathlib import Path; import run_workflow as r; "
@@ -283,3 +285,182 @@ def test_bridge_does_not_report_ready_when_remote_preparation_returns_json_error
         assert "preparation failed" in reports[0].read_text()
     finally:
         bridge(checkout, "stop", "failed_prepare")
+
+
+def test_an_interrupted_start_is_not_ready_until_another_start_finishes_it(checkout):
+    """NVBug 7184853 (WF-AI-023): the agent's shell ended the start after 120 s, before the scene was reset and paused.
+    Status then said ready, the agent edited a scene with running physics, and the bake could not be exported."""
+    root, _, env = checkout
+    state = root / ".run/local-agent-bridge"
+    client = root / "third_party/IsaacSim-fixture/skills/isaac-sim-remote/scripts/isaacsim_send.py"
+    answering = client.read_text()
+    client.write_text("raise SystemExit(1)\n")  # Kit is up, its scene is not built yet
+    start = subprocess.Popen(
+        ["bash", str(root / "local-agent/bridge.sh"), "start", "cut"],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        for line in start.stdout:
+            if line.startswith("RUN_DIR="):
+                break
+        during = bridge(checkout, "status", "cut")
+        assert during.returncode == 1
+        assert "still starting" in during.stdout
+        os.killpg(start.pid, signal.SIGTERM)
+        start.communicate(timeout=10)
+        client.write_text(answering)  # the scene is built, with nobody left to pause it
+        pid = (state / "cut.pid").read_text()
+
+        status = bridge(checkout, "status", "cut")
+        assert status.returncode == 1
+        assert "bridge.sh start cut again" in status.stdout
+
+        again = bridge(checkout, "start", "cut")
+        assert again.returncode == 0, again.stderr
+        assert "continuing the interrupted start" in again.stdout
+        assert "[bridge] READY" in again.stdout
+        assert line.strip() in again.stdout  # the same run directory and process, not a second launch
+        assert (state / "cut.pid").read_text() == pid
+        assert bridge(checkout, "status", "cut").returncode == 0
+        third = bridge(checkout, "start", "cut")
+        assert third.returncode == 1
+        assert "already managed" in third.stderr
+    finally:
+        if start.poll() is None:
+            os.killpg(start.pid, signal.SIGKILL)
+        assert bridge(checkout, "stop", "cut").returncode == 0
+    assert not (state / "cut.preparing").exists()
+
+
+def test_bridge_reports_a_missing_gpu_device_at_once(checkout):
+    """WF-AI-053 on DGX Spark: with the GPU's memory full, Kit waited on a dialog until the 900 s start timeout."""
+    root, _, _ = checkout
+    (root / "kit.py").write_text(
+        "import time; print('| Total Memory (MB): 124610 | Free Memory: 20123'); "
+        "print('[Error] [omni.gpu_foundation_factory.plugin] Failed to create any GPU devices, including an attempt "
+        "with compatibility mode.', flush=True); time.sleep(60)"
+    )
+    result = bridge(checkout, "start", "no_gpu")
+    assert result.returncode == 1
+    assert "could not create a GPU device" in result.stderr
+    assert "Free Memory: 20123" in result.stderr
+    assert "do not run setup.sh" in result.stderr
+    assert "timed out" not in result.stderr
+    assert "stopped scene=no_gpu" in result.stdout
+    assert bridge(checkout, "status", "no_gpu").returncode == 1
+
+
+def test_bridge_start_clears_a_bake_grant_and_stop_keeps_it_for_the_sources(checkout):
+    """NVBug 7184853: a grant left by an earlier session's snapshot must not let a later session persist; the stop
+    between snapshot and reopen keeps it, since the sources are patched then (WF-AI-078: stop, then the helper refused).
+    """
+    root, _, _ = checkout
+    grant = root / ".run" / "local-agent-bridge" / "granted.apply"
+    grant.parent.mkdir(parents=True, exist_ok=True)
+    grant.write_text("{}\n")
+    try:
+        assert bridge(checkout, "start", "granted").returncode == 0
+        assert not grant.exists()
+        grant.write_text("{}\n")
+    finally:
+        stopped = bridge(checkout, "stop", "granted")
+        assert stopped.returncode == 0
+    assert grant.exists()
+    assert "not applied yet" in stopped.stdout and "apply_authored_snapshot.py granted" in stopped.stdout
+    try:
+        assert bridge(checkout, "start", "granted").returncode == 0
+        assert not grant.exists()
+    finally:
+        assert bridge(checkout, "stop", "granted").returncode == 0
+
+
+def test_a_local_agent_stop_sh_keeps_unsaved_live_edits(checkout):
+    """WF-AI-078 at 3d23a15b (NVBug 7184853): bridge.sh refused the stop, and ./stop.sh then ended the session."""
+    root, _, env = checkout
+    state = root / ".run" / "local-agent-bridge"
+
+    def stop_sh(target, **extra):
+        return subprocess.run(
+            [sys.executable, str(root / "scripts/run_workflow.py"), "stop", target],
+            env={**env, **extra},
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    try:
+        assert bridge(checkout, "start", "edited").returncode == 0
+        (state / "live_edit.stamp").touch()
+        (state / "user-message.txt").write_text("Move G1 again. Leave the bridge running.\n")
+        for target in ("edited", "all"):
+            refused = stop_sh(target, I4H_LOCAL_AGENT="1")
+            assert refused.returncode == 1 and "not saved" in refused.stderr, refused
+            assert bridge(checkout, "status", "edited").returncode == 0
+        # The agent stopped it right after this answer, so the answer itself repeats the user's wish (WF-AI-078).
+        for message, kept in (
+            ("Move G1 again. Leave the bridge running.\n", True),
+            ("Move G1 again.\n", False),
+            ("Save the scene, but leave the bridge running.\n", False),  # saving stops and opens it again
+            ("Add a rule-based task to my_workflow. Leave the bridge running.\n", False),  # so does source work
+        ):
+            (state / "user-message.txt").write_text(message)
+            command = ["bash", str(root / "local-agent/bridge.sh"), "status", "edited"]
+            said = subprocess.run(command, env={**env, "I4H_LOCAL_AGENT": "1"}, capture_output=True, text=True).stdout
+            assert ("do not stop it" in said) is kept, (message, said)
+        # Another conversation's message in the shared file does not answer for the one this command names.
+        (state / "user-message.txt").write_text("Stop the bridge.\n")
+        (state / "messages").mkdir()
+        (state / "messages/ab12.txt").write_text("Leave the bridge running.\n")
+        for named in ("ab12", "0000", "none"):  # a message that is named and missing allows nothing
+            refused = stop_sh("edited", I4H_LOCAL_AGENT="1", I4H_USER_MESSAGE=named)
+            assert refused.returncode == 1 and "not saved" in refused.stderr, refused
+        # The user's own stop goes through, and a person at the terminal is not asked.
+        (state / "user-message.txt").write_text("Stop the bridge.\n")
+        assert stop_sh("edited", I4H_LOCAL_AGENT="1").returncode == 0
+        assert bridge(checkout, "status", "edited").returncode == 1
+        assert bridge(checkout, "start", "edited").returncode == 0
+        (state / "live_edit.stamp").touch()
+        (state / "user-message.txt").write_text("Move G1 again.\n")
+        assert stop_sh("edited").returncode == 0
+        assert bridge(checkout, "status", "edited").returncode == 1
+    finally:
+        bridge(checkout, "stop", "edited")
+
+
+def test_bridge_holds_physics_from_the_first_step(checkout):
+    """WF-AI-078 at 9c256478 (NVBug 7184853): a saved Franka in the table broke in the steps before the pause."""
+    root, _, _ = checkout
+    try:
+        assert bridge(checkout, "start", "still").returncode == 0
+        log = next((root / "runs/still").glob("*/local-agent-live.log")).read_text()
+        assert "start paused: 1" in log
+    finally:
+        assert bridge(checkout, "stop", "still").returncode == 0
+
+
+def test_bridge_leaves_a_process_that_got_the_launchers_pid_alone(checkout):
+    """An interrupted start whose launcher died: its PID may belong to another process by now."""
+    root, _, _ = checkout
+    state = root / ".run" / "local-agent-bridge"
+    state.mkdir(parents=True, exist_ok=True)
+    other = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    try:
+        (state / "reused.preparing").touch()
+        (state / "reused.pid").write_text(f"{other.pid}\n")
+        (state / "reused.pid-start").write_text("1\n")
+        assert "no managed session" in bridge(checkout, "stop", "reused").stdout
+        assert other.poll() is None
+        (state / "reused.preparing").touch()
+        (state / "reused.pid").write_text(f"{other.pid}\n")
+        (state / "reused.pid-start").write_text("1\n")
+        started = bridge(checkout, "start", "reused")
+        assert started.returncode == 0 and "launching scene=reused" in started.stdout, started
+        assert bridge(checkout, "status", "reused").returncode == 0
+        assert bridge(checkout, "stop", "reused").returncode == 0
+        assert other.poll() is None
+    finally:
+        other.kill()

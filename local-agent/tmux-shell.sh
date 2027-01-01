@@ -137,10 +137,13 @@ release_lock() {
     fi
     [[ -z "${env_file}" ]] || rm -f "${env_file}"
     [[ -z "${snapshot_receipt}" ]] || rm -f "${snapshot_receipt}"
+    [[ -z "${claim_dir:-}" ]] || rmdir "${claim_dir}" 2>/dev/null || true
     rm -f "${lock_dir}/owner"
     rmdir "${lock_dir}" 2>/dev/null || true
 }
-trap release_lock EXIT INT TERM
+trap release_lock EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # Check authorizations under the same lock as execution, including queued shell calls.
 # An edit request changes only the live stage (NVBug 7083316). While a live scene session that
@@ -174,7 +177,8 @@ if LC_ALL=C grep -qE "${bake_re}" <<< "${git_text}"; then
         echo "tmux-shell: BLOCKED bake: scene ${scene} is open live and the user has not asked to bake, save or" \
             "persist. An edit request changes only the live stage: report the live result and wait. Only when the" \
             "user's own message asks to bake, save or persist, run ./local-agent/bridge.sh bake ${scene}" \
-            "\"<their words>\" first." >&2
+            "\"<their words>\" first. A request recorded before the session was stopped or restarted ended with that" \
+            "session: if this turn's message asks for the bake, repeat the live edits and record it again." >&2
         exit 1
     done
 fi
@@ -213,17 +217,35 @@ snapshot_receipt="${RUNDIR}/snapshot.${id}"
 printf '%s\n' "${cmd}" > "${cmd_file}"
 : > "${output_file}"
 
-runline="export I4H_BAKE_SNAPSHOT_RECEIPT=$(printf '%q' "${snapshot_receipt}"); touch $(printf '%q' "${started_file}") ; { source $(printf '%q' "${cmd_file}") ; } > $(printf '%q' "${output_file}") 2>&1 ; echo \$? > $(printf '%q' "${rc_file}"); unset I4H_BAKE_SNAPSHOT_RECEIPT"
+# After Ctrl-C, bash can drop the first character typed next. Typed out in full, the line then ran as "xport
+# I4H_BAKE_SNAPSHOT_RECEIPT=...; ...": the bake succeeded without its receipt, so the user's one request stayed
+# open for a second bake (NVBug 7083316). Type one short line after spare spaces: it runs whole or not at all, and
+# a line that did not start is typed again below.
+run_file="${RUNDIR}/run.${id}.sh"
+claim_dir="${RUNDIR}/claim.${id}"
+{
+    # A slow pane may read both the first line and the one typed again: only the first that starts runs the command.
+    printf 'if mkdir %q 2>/dev/null; then\n' "${claim_dir}"
+    printf 'export I4H_BAKE_SNAPSHOT_RECEIPT=%q\n' "${snapshot_receipt}"
+    # The user's message this command answers, for bridge.sh; the pane outlives the call, so it is set each time;
+    # "none" names no message, so it allows nothing, whatever another conversation has said.
+    printf 'export I4H_USER_MESSAGE=%q\n' "${I4H_USER_MESSAGE:-none}"
+    printf 'touch %q\n' "${started_file}"
+    printf '{ source %q ; } > %q 2>&1\n' "${cmd_file}" "${output_file}"
+    # shellcheck disable=SC2016 # $? is for the pane's shell
+    printf 'echo $? > %q; unset I4H_BAKE_SNAPSHOT_RECEIPT I4H_USER_MESSAGE\nfi\n' "${rc_file}"
+} > "${run_file}"
+runline="   source $(printf '%q' "${run_file}")"
 tmux send-keys -t "=${SESSION}:" "${runline}" Enter
 
 grace="${I4H_TMUX_START_GRACE:-25}"
 waited=0
 resent=0
-while [[ ! -f "${rc_file}" ]]; do
+while [[ ! -s "${rc_file}" ]]; do
     tmux has-session -t "=${SESSION}" 2>/dev/null || {
         [[ -f "${output_file}" ]] && sed -n '1,200p' "${output_file}"
         echo "tmux-shell: session ended" >&2
-        rm -f "${cmd_file}" "${output_file}" "${started_file}"
+        rm -f "${cmd_file}" "${run_file}" "${output_file}" "${started_file}"
         exit 1
     }
     if [[ ! -f "${started_file}" ]]; then
@@ -237,7 +259,7 @@ while [[ ! -f "${rc_file}" ]]; do
             else
                 echo "tmux-shell: command did not execute; resetting session" >&2
                 tmux kill-session -t "=${SESSION}" 2>/dev/null
-                rm -f "${cmd_file}" "${output_file}" "${started_file}"
+                rm -f "${cmd_file}" "${run_file}" "${output_file}" "${started_file}"
                 exit 1
             fi
         fi
@@ -247,5 +269,5 @@ done
 
 code="$(sed -n '1p' "${rc_file}" 2>/dev/null || echo 1)"
 [[ -f "${output_file}" ]] && sed -n '1,100000p' "${output_file}"
-rm -f "${cmd_file}" "${output_file}" "${rc_file}" "${started_file}"
+rm -f "${cmd_file}" "${run_file}" "${output_file}" "${rc_file}" "${started_file}"
 exit "${code:-1}"
